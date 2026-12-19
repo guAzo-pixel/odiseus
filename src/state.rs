@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::lock::RunLock;
 
 /// Current schema version. Each entry of `MIGRATIONS` moves the schema up by one.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const MIGRATIONS: &[&str] = &[
     // 1: first schema.
@@ -56,6 +56,12 @@ const MIGRATIONS: &[&str] = &[
         SELECT id, state, resource_id, fingerprint, last_error, changed_at FROM operations;
      DROP TABLE operations;
      ALTER TABLE operations_v2 RENAME TO operations;",
+    // 3: v1 recorded drift only in last_error. Also fix databases already on v2,
+    // including the state that a manual operation will return to.
+    "UPDATE operations SET state = 'changed'
+        WHERE state <> 'manual' AND last_error GLOB 'Changed*';
+     UPDATE operations SET manual_from = 'changed'
+        WHERE state = 'manual' AND last_error GLOB 'Changed*';",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -488,6 +494,32 @@ mod tests {
         s.set_manual("a", false).unwrap();
         assert_eq!(s.operation("a").unwrap().unwrap(), record);
         assert_eq!(s.users_of("sonarr").unwrap(), ["multimedia"]);
+    }
+
+    #[test]
+    fn migration_turns_v1_drift_into_changed_without_losing_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("odiseus.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        for state in ["applying", "failed", "done"] {
+            db.execute(
+                "INSERT INTO operations VALUES (?1, ?1, '42', 'fp', 'Changed { field: old }', 123)",
+                [state],
+            )
+            .unwrap();
+        }
+        drop(db);
+        let s = open_at(&path).unwrap();
+        for id in ["applying", "failed", "done"] {
+            let record = s.operation(id).unwrap().unwrap();
+            assert_eq!(record.state, OpState::Changed);
+            assert_eq!(record.resource_id.as_deref(), Some("42"));
+            assert_eq!(record.fingerprint.as_deref(), Some("fp"));
+            let error = record.last_error.unwrap();
+            assert_eq!(error, "Changed { field: old }");
+        }
     }
 
     #[test]

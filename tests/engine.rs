@@ -79,11 +79,15 @@ impl Runner for Fake {
                     field: "path".into(),
                 }
             }
-            Some((_, value, _)) => Check::Changed {
+            Some((rid, value, _)) => Check::Changed {
                 field: "password".into(),
                 current: value.clone(),
                 wanted: WANTED.into(),
                 secret: op.id.contains("download_client"),
+                observed: Known {
+                    resource_id: Some(rid.clone()),
+                    fingerprint: Some(value.clone()),
+                },
             },
         })
     }
@@ -532,8 +536,48 @@ fn manual_operations_are_reported_even_after_an_earlier_stop() {
     state.set_manual("another.package", true).unwrap();
     let report = drift_run(&fake, &mut state, &mut |_| Choice::Stop);
     assert!(matches!(report.outcome, Outcome::Stopped { .. }));
-    assert_eq!(report.manual, ["another.package", "test.d"]);
+    assert_eq!(report.manual, ["test.d"]);
     assert!(!fake.with(|a| a.checks.contains_key("test.d")));
+}
+
+#[test]
+fn a_stop_still_reports_later_dependents_of_manual_steps() {
+    let (_d, mut state) = db();
+    let fake = Fake::default();
+    state.register_operations(&["test.a"]).unwrap();
+    state.set_manual("test.a", true).unwrap();
+    fake.with(|a| a.restart_fail = Some("test.d".into()));
+    let [a, b, c, d] = &DRIFT_OPS;
+    let report = run_with_choices(
+        &[a, d, b, c],
+        Arc::new(fake.clone()),
+        &mut state,
+        timing(),
+        &redact,
+        &mut |_| panic!("unexpected prompt"),
+    )
+    .unwrap();
+    let Outcome::Stopped { operation, .. } = report.outcome else {
+        panic!("expected a stop");
+    };
+    assert_eq!(operation, d.id);
+    assert_eq!(report.manual, [a.id]);
+    assert_eq!(report.skipped.len(), 2);
+    assert_eq!(report.skipped[0].operation, b.id);
+    assert_eq!(report.skipped[1].operation, c.id);
+    assert_eq!(report.skipped[1].dependency, b.id);
+    assert_eq!(fake.with(|a| a.checks.len()), 1);
+}
+
+#[test]
+fn unrelated_manual_steps_do_not_make_a_completed_plan_partial() {
+    let (_d, mut state) = db();
+    state.register_operations(&["another.package"]).unwrap();
+    state.set_manual("another.package", true).unwrap();
+    let report = drift_run(&Fake::default(), &mut state, &mut |_| Choice::Stop);
+    assert_eq!(report.outcome, Outcome::Completed);
+    assert!(report.manual.is_empty());
+    assert!(report.skipped.is_empty());
 }
 
 #[test]
@@ -541,6 +585,10 @@ fn overwrite_preserves_identity_and_verifies_before_continuing() {
     let (_d, mut state) = db();
     let fake = Fake::default();
     changed_resource(&fake, &mut state);
+    // The marker found id 1, but the last successful run recorded a stale id.
+    state
+        .set_operation("test.a", OpState::Done, Some("99"), Some(WANTED), None)
+        .unwrap();
     let report = drift_run(&fake, &mut state, &mut |_| Choice::Overwrite);
     assert_eq!(report.outcome, Outcome::Completed);
     let record = state.operation("test.a").unwrap().unwrap();
@@ -552,10 +600,9 @@ fn overwrite_preserves_identity_and_verifies_before_continuing() {
         assert_eq!(a.checks["test.a"], 2);
         assert_eq!(a.creations["test.a"], 1);
         assert_eq!(a.overwrites["test.a"], 1);
-        assert_eq!(
-            a.overwrite_known.as_ref().unwrap().resource_id.as_deref(),
-            Some("1")
-        );
+        let observed = a.overwrite_known.as_ref().unwrap();
+        assert_eq!(observed.resource_id.as_deref(), Some("1"));
+        assert_eq!(observed.fingerprint.as_deref(), Some("user value"));
     });
 }
 

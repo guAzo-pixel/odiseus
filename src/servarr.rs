@@ -3,9 +3,13 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
-use crate::engine::Check;
+use crate::engine::{Apply, Check, Known};
+use crate::http_error as err;
 
 /// Names Odiseus gives the resources it creates, so a check can find them again.
 pub const DL_CLIENT_NAME: &str = "qBittorrent (Odiseus)";
@@ -28,19 +32,6 @@ pub struct Arr {
     pub version: &'static str,
     pub key: String,
     agent: ureq::Agent,
-}
-
-fn err(e: ureq::Error) -> String {
-    match e {
-        ureq::Error::Status(code, r) => {
-            let body = r.into_string().unwrap_or_default();
-            format!(
-                "HTTP {code}: {}",
-                body.chars().take(300).collect::<String>()
-            )
-        }
-        other => other.to_string(),
-    }
 }
 
 /// Sets `fields[name].value`. Fails if the field does not exist, so a renamed field in a
@@ -119,6 +110,17 @@ pub fn find<'a>(
         )),
     }
 }
+
+// Keep a digest of the entire item in memory until consent. PUT sends even the
+// unowned fields back to the app, so a change to any of them invalidates consent.
+fn snapshot(item: &Value) -> Known {
+    let digest = Sha256::digest(item.to_string());
+    Known {
+        resource_id: item["id"].as_u64().map(|id| id.to_string()),
+        fingerprint: Some(STANDARD.encode(digest)),
+    }
+}
+
 /// Compares owned values; returns a Changed check for the first that differs.
 pub fn compare(item: &Value, wanted: &[(&str, Value)]) -> Option<Check> {
     for (name, want) in wanted {
@@ -132,6 +134,7 @@ pub fn compare(item: &Value, wanted: &[(&str, Value)]) -> Option<Check> {
                 current: cur.to_string(),
                 wanted: want.to_string(),
                 secret: false,
+                observed: snapshot(item),
             });
         }
     }
@@ -177,7 +180,7 @@ impl Arr {
     pub fn list(&self, path: &str) -> Result<Vec<Value>, String> {
         match self.get(path)? {
             Value::Array(a) => Ok(a),
-            other => Err(format!("expected a list from {path}, got {other}")),
+            _ => Err(format!("expected a list from {path}")),
         }
     }
 
@@ -199,28 +202,70 @@ impl Arr {
             .ok_or_else(|| format!("the app offers no `{implementation}` in {path}"))
     }
 
-    /// Replace the owned settings of an existing client. Missing or ambiguous
-    /// resources are refused; overwrite never falls back to POST.
-    pub fn overwrite_download_client(
+    pub fn check_download_client(
         &self,
         known_id: Option<&str>,
         wanted: &[(&str, Value)],
-        password: &str,
-    ) -> Result<(), String> {
-        let list = self
-            .list("downloadclient")
-            .map_err(|_| "cannot read the existing download clients")?;
-        let mut item = find(&list, known_id, DL_CLIENT_NAME, "QBittorrent")?
-            .ok_or("download client no longer exists; keep or stop")?
-            .clone();
+    ) -> Result<Check, String> {
+        let list = self.list("downloadclient")?;
+        let Some(item) = find(&list, known_id, DL_CLIENT_NAME, "QBittorrent")? else {
+            return Ok(Check::Missing);
+        };
         let id = item["id"]
             .as_u64()
             .ok_or("download client has no valid id")?;
+        if let Some(changed) = compare(item, wanted) {
+            return Ok(changed);
+        }
+        // The API masks the password. Only the app can test it.
+        Ok(match self.test_saved("downloadclient", item)? {
+            None => Check::Correct {
+                resource_id: Some(id.to_string()),
+                fingerprint: fingerprint(wanted),
+            },
+            Some(why) => Check::Changed {
+                field: "connection test (password or address)".into(),
+                current: why,
+                wanted: "the app reaches qBittorrent".into(),
+                secret: false,
+                observed: snapshot(item),
+            },
+        })
+    }
+
+    /// Only the initial check may fall back to the marker. Never retarget a PUT.
+    pub fn overwrite_download_client(
+        &self,
+        observed: &Known,
+        wanted: &[(&str, Value)],
+        password: &str,
+    ) -> Result<Apply, String> {
+        let id = observed.resource_id.as_deref();
+        let Some(id) = id.and_then(|s| s.parse::<u64>().ok()) else {
+            return Ok(Apply::Refused("no download client was observed".into()));
+        };
+        let mut matches = self
+            .list("downloadclient")?
+            .into_iter()
+            .filter(|item| item["id"].as_u64() == Some(id));
+        let Some(mut item) = matches.next() else {
+            return Ok(Apply::Refused("download client no longer exists".into()));
+        };
+        let changed = "download client changed since the check";
+        if matches.next().is_some()
+            || item["implementation"] != "QBittorrent"
+            || snapshot(&item) != *observed
+        {
+            return Ok(Apply::Refused(changed.into()));
+        }
+        // A masked password may have been fixed while the prompt was open.
+        let masked = compare(&item, wanted).is_none();
+        if masked && self.test_saved("downloadclient", &item)?.is_none() {
+            return Ok(Apply::Refused(changed.into()));
+        }
         configure_download_client(&mut item, wanted, password)?;
-        // API errors can echo passwords, including the user's unknown old password.
-        self.send("PUT", &format!("downloadclient/{id}"), &item)
-            .map_err(|_| "Servarr refused the download client overwrite")?;
-        Ok(())
+        self.send("PUT", &format!("downloadclient/{id}"), &item)?;
+        Ok(Apply::Ok)
     }
 
     /// Is the admin login set and required for everyone (installer R10)? Checks the
@@ -236,7 +281,7 @@ impl Arr {
         let anon = match self.agent.get(&format!("{}/", self.base)).call() {
             Ok(r) => r,
             Err(ureq::Error::Status(_, r)) => r,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(err(e)),
         };
         let to_login = (300..400).contains(&anon.status())
             && anon
@@ -262,7 +307,7 @@ impl Arr {
         let resp = match r {
             Ok(r) => r,
             Err(ureq::Error::Status(_, r)) => r,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(err(e)),
         };
         let Some(location) = resp.header("Location").map(str::to_owned) else {
             return Ok(false);
@@ -282,8 +327,8 @@ impl Arr {
             .send_json(item.clone())
         {
             Ok(_) => Ok(None),
-            Err(ureq::Error::Status(code, r)) if (400..500).contains(&code) => {
-                Ok(Some(r.into_string().unwrap_or_default()))
+            Err(ureq::Error::Status(code, _)) if (400..500).contains(&code) => {
+                Ok(Some(format!("connection test failed (HTTP {code})")))
             }
             Err(e) => Err(err(e)),
         }
@@ -306,8 +351,12 @@ impl Arr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::Operation;
+    use crate::engine::{Choice, Outcome, Runner, Stop, Timing, run_with_choices};
+    use crate::state::{OpState, State};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    use std::sync::Arc;
     use std::thread::{self, JoinHandle};
     use std::time::Instant;
 
@@ -381,13 +430,13 @@ mod tests {
     }
 
     /// Minimal HTTP fixture; requests and bodies are inspected after the client runs.
-    fn api(responses: Vec<Value>) -> (Arr, JoinHandle<Vec<(String, Value)>>) {
+    fn api(responses: Vec<(u16, Value)>) -> (Arr, JoinHandle<Vec<(String, Value)>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
         let handle = thread::spawn(move || {
             let mut requests = Vec::new();
-            for response in responses {
+            for (status, response) in responses {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 let mut stream = loop {
                     match listener.accept() {
@@ -426,7 +475,7 @@ mod tests {
                     serde_json::from_slice(&body).unwrap_or(Value::Null),
                 ));
                 let body = response.to_string();
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
             requests
         });
@@ -446,9 +495,9 @@ mod tests {
                 {"name": "custom", "value": "leave me"}]
         });
         let other = json!({"id": 99, "name": DL_CLIENT_NAME, "implementation": "QBittorrent"});
-        let (arr, server) = api(vec![json!([saved, other]), json!({})]);
+        let (arr, server) = api(vec![(200, json!([saved, other])), (200, json!({}))]);
         arr.overwrite_download_client(
-            Some("42"),
+            &snapshot(&saved),
             &[("host", json!("qbittorrent")), ("enable", json!(true))],
             "new-password",
         )
@@ -470,25 +519,139 @@ mod tests {
     fn overwrite_finds_the_unique_marker_when_no_recorded_id_exists() {
         let saved = json!({"id": 7, "name": DL_CLIENT_NAME, "implementation": "QBittorrent",
             "fields": [{"name": "password", "value": "********"}]});
-        let (arr, server) = api(vec![json!([saved]), json!({})]);
-        arr.overwrite_download_client(None, &[], "password")
+        let list = json!([saved]);
+        let (arr, server) = api(vec![(200, list.clone()), (200, list), (200, json!({}))]);
+        let wanted = [("enable", json!(true))];
+        let check = arr.check_download_client(None, &wanted).unwrap();
+        let Check::Changed { observed, .. } = check else {
+            panic!("expected drift");
+        };
+        arr.overwrite_download_client(&observed, &wanted, "password")
             .unwrap();
         assert_eq!(
-            server.join().unwrap()[1].0,
+            server.join().unwrap()[2].0,
             "PUT /api/v3/downloadclient/7 HTTP/1.1"
         );
     }
 
     #[test]
-    fn overwrite_refuses_missing_or_ambiguous_clients() {
-        let saved = json!({"id": 7, "name": DL_CLIENT_NAME, "implementation": "QBittorrent"});
-        for list in [json!([]), json!([saved.clone(), saved])] {
-            let (arr, server) = api(vec![list]);
-            let error = arr
-                .overwrite_download_client(Some("42"), &[], "password")
-                .unwrap_err();
-            assert!(error.contains("no longer exists") || error.contains("2 resources"));
-            assert_eq!(server.join().unwrap().len(), 1);
+    fn overwrite_refuses_missing_replaced_ambiguous_or_edited_clients() {
+        let saved = json!({"id": 7, "name": DL_CLIENT_NAME, "implementation": "QBittorrent",
+            "fields": [{"name": "password", "value": "********"}]});
+        let mut other = saved.clone();
+        other["id"] = json!(8);
+        let mut edited = saved.clone();
+        edited["priority"] = json!(5);
+        let duplicate = json!([saved, saved]);
+        for list in [json!([]), json!([other]), duplicate, json!([edited])] {
+            let (arr, server) = api(vec![(200, json!([saved])), (200, list)]);
+            let wanted = [("enable", json!(true))];
+            let check = arr.check_download_client(Some("7"), &wanted).unwrap();
+            let Check::Changed { observed, .. } = check else {
+                panic!("expected drift");
+            };
+            let result = arr
+                .overwrite_download_client(&observed, &wanted, "password")
+                .unwrap();
+            assert!(matches!(result, Apply::Refused(_)));
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(requests.iter().all(|(line, _)| line.starts_with("GET ")));
         }
+    }
+
+    #[test]
+    fn http_errors_never_return_response_text() {
+        let body = json!({"message": "external-password"});
+        let (arr, server) = api(vec![(422, body.clone()), (500, body.clone()), (401, body)]);
+        let error = arr.test_saved("applications", &json!({})).unwrap();
+        assert_eq!(error.as_deref(), Some("connection test failed (HTTP 422)"));
+        assert_eq!(
+            arr.test_saved("downloadclient", &json!({})).unwrap_err(),
+            "request failed (HTTP 500)"
+        );
+        assert_eq!(
+            arr.list("applications").unwrap_err(),
+            "request failed (HTTP 401)"
+        );
+        server.join().unwrap();
+    }
+
+    // Exercise the HTTP adapter and engine together without a Docker daemon.
+    impl Runner for Arr {
+        fn check(&self, _: &'static Operation, known: &Known) -> Check {
+            self.check_download_client(known.resource_id.as_deref(), &[])
+                .unwrap_or_else(Check::CannotCheck)
+        }
+
+        fn apply(&self, _: &'static Operation) -> Apply {
+            panic!("must not create a replacement")
+        }
+
+        fn supports_overwrite(&self, _: &'static Operation) -> bool {
+            true
+        }
+
+        fn overwrite(&self, _: &'static Operation, observed: &Known) -> Apply {
+            self.overwrite_download_client(observed, &[], "password")
+                .unwrap_or_else(Apply::Failed)
+        }
+    }
+
+    #[test]
+    fn connection_failure_is_safe_to_show_and_consent_expires_if_client_disappears() {
+        const OP: Operation = Operation {
+            id: "sonarr.download_client.qbittorrent",
+            depends_on: &[],
+            after: &[],
+            needs_stopped: false,
+            owned_fields: &["password"],
+            find_by: DL_CLIENT_NAME,
+        };
+        let client = json!({"id": 7, "name": DL_CLIENT_NAME, "implementation": "QBittorrent"});
+        let mut replacement = client.clone();
+        replacement["id"] = json!(8);
+        let failure = json!({"message": "external-password"});
+        let (arr, server) = api(vec![
+            (200, json!([client])),
+            (400, failure.clone()),
+            (200, json!([client])),
+            (400, failure),
+            (200, json!([replacement])),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let lock = crate::lock::acquire(&dir.path().join("lock")).unwrap();
+        let mut state = State::open(&dir.path().join("db"), &lock).unwrap();
+        let runner: Arc<dyn Runner> = Arc::new(arr);
+        let run = |state: &mut State, choice| {
+            run_with_choices(
+                &[&OP],
+                Arc::clone(&runner),
+                state,
+                Timing {
+                    retry_for: Duration::ZERO,
+                    settle: Duration::ZERO,
+                    ..Timing::default()
+                },
+                &str::to_owned,
+                &mut |drift| {
+                    assert_eq!(drift.current, "connection test failed (HTTP 400)");
+                    choice
+                },
+            )
+            .unwrap()
+        };
+        run(&mut state, Choice::Stop);
+        let dump = state.dump().unwrap();
+        assert!(dump.contains("HTTP 400"));
+        assert!(!dump.contains("external-password"));
+        let report = run(&mut state, Choice::Overwrite);
+        let Outcome::Stopped { reason, .. } = report.outcome else {
+            panic!("expected a stop");
+        };
+        assert!(matches!(reason, Stop::ApplyFailed(e) if e.contains("no longer exists")));
+        let record = state.operation(OP.id).unwrap().unwrap();
+        assert_eq!(record.state, OpState::Changed);
+        assert_eq!(server.join().unwrap().len(), 5);
     }
 }

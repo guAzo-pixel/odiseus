@@ -15,6 +15,14 @@ pub mod server;
 pub mod state;
 pub mod system;
 
+// Response bodies and even status text can echo credentials unknown to Odiseus.
+fn http_error(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(code, _) => format!("request failed (HTTP {code})"),
+        _ => "could not reach the app".into(),
+    }
+}
+
 /// Name and version shown by the binary.
 pub fn version_line() -> String {
     format!("odiseus {}", env!("CARGO_PKG_VERSION"))

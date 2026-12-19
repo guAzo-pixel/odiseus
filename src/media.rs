@@ -5,31 +5,14 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::http_error as err;
+
 fn agent(redirects: u32) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(3))
         .timeout(Duration::from_secs(30))
         .redirects(redirects)
         .build()
-}
-
-/// Only the app's own error message, never the whole body: a body may echo tokens or
-/// cookies that the secret store does not know about, so redaction could miss them.
-fn err(e: ureq::Error) -> String {
-    match e {
-        ureq::Error::Status(code, r) => {
-            let body: Value = r.into_json().unwrap_or(Value::Null);
-            let msg = ["message", "error", "Message"]
-                .iter()
-                .find_map(|k| body.get(*k).and_then(Value::as_str))
-                .map(|m| m.chars().take(200).collect::<String>());
-            match msg {
-                Some(m) => format!("HTTP {code}: {m}"),
-                None => format!("HTTP {code}"),
-            }
-        }
-        other => other.to_string(),
-    }
 }
 
 fn json_of(r: Result<ureq::Response, ureq::Error>) -> Result<Value, String> {

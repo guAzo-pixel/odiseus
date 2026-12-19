@@ -4,7 +4,7 @@
 //! containers and waiting until each app answers. Connections come in PR B.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use crate::engine::{Apply, Check, Known, Runner, Timing};
 use crate::media;
 use crate::package::Package;
 use crate::qbit;
-use crate::secrets::SecretStore;
+use crate::secrets::{O_NOFOLLOW, SecretStore};
 use crate::servarr;
 use crate::system;
 use serde_json::Value;
@@ -96,6 +96,7 @@ fn unsafe_path(why: String) -> Check {
         current: why,
         wanted: "a real folder created by Odiseus".into(),
         secret: false,
+        observed: Known::default(),
     }
 }
 
@@ -117,6 +118,129 @@ fn write_file(path: &Path, text: &str, mode: u32, owner: Option<(u32, u32)>) -> 
     }
     fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+fn config_exists(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => Ok(true),
+        Ok(_) => Err(format!("{} is not a regular file", path.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("cannot inspect {}: {e}", path.display())),
+    }
+}
+
+/// Only an absent base file is missing. Compare it before looking for companions.
+fn check_config(
+    path: &Path,
+    wanted: &str,
+    known: &Known,
+    active: Option<&Value>,
+) -> Result<Check, String> {
+    if !config_exists(path)? {
+        return Ok(Check::Missing);
+    }
+    let current =
+        fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let fp = compose::fingerprint(&current);
+    let observed = Known {
+        resource_id: None,
+        fingerprint: Some(match active {
+            Some(v) => format!("{fp}:{}", compose::fingerprint(&v.to_string())),
+            None => fp.clone(),
+        }),
+    };
+    if current != wanted {
+        if known.fingerprint.as_deref() == Some(fp.as_str()) {
+            let name = path.file_name().unwrap_or_default();
+            return Ok(Check::PlannedUpdate {
+                field: name.to_string_lossy().into_owned(),
+            });
+        }
+        return Ok(Check::Changed {
+            field: path.display().to_string(),
+            current: format!("contents with fingerprint {fp}"),
+            wanted: format!("contents with fingerprint {}", compose::fingerprint(wanted)),
+            secret: false,
+            observed,
+        });
+    }
+    if let Some(active) = active {
+        let want: Value = serde_json::from_str(wanted).map_err(|e| e.to_string())?;
+        if active != &want {
+            return Ok(Check::Changed {
+                field: "Caddy's running config".into(),
+                current: format!("fingerprint {}", compose::fingerprint(&active.to_string())),
+                wanted: format!("fingerprint {}", compose::fingerprint(&want.to_string())),
+                secret: false,
+                observed,
+            });
+        }
+    }
+    Ok(Check::Correct {
+        resource_id: None,
+        fingerprint: fp,
+    })
+}
+
+fn parse_active_config(output: &system::Output) -> Result<Value, String> {
+    if output.ok()
+        && let Ok(value @ Value::Object(_)) = serde_json::from_str(&output.stdout)
+    {
+        return Ok(value);
+    }
+    Err("cannot read Caddy's running config".into())
+}
+
+fn check_compose(l: &Layout, wanted: &str, known: &Known) -> Result<Check, String> {
+    let check = check_config(&l.compose_file(), wanted, known, None)?;
+    if matches!(check, Check::Correct { .. }) && !config_exists(&l.override_file())? {
+        return Ok(Check::Incomplete);
+    }
+    Ok(check)
+}
+
+/// Create exclusively unless replacing Caddy's single-file bind mount. In that
+/// case Docker must keep seeing the same inode when Caddy reloads.
+fn write_config(path: &Path, text: &str, in_place: bool) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(!in_place)
+        .truncate(in_place)
+        .custom_flags(O_NOFOLLOW)
+        .mode(0o644)
+        .open(path)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| e.to_string())
+}
+
+fn apply_compose(l: &Layout, wanted: &str, observed: Option<&Known>) -> Result<Apply, String> {
+    let path = l.compose_file();
+    match check_config(&path, wanted, &Known::default(), None)? {
+        Check::Missing if observed.is_none_or(|o| o.fingerprint.is_none()) => {
+            write_config(&path, wanted, false)?;
+        }
+        Check::Changed { observed: now, .. } if observed == Some(&now) => {
+            write_file(&path, wanted, 0o644, None)?;
+        }
+        _ => {
+            let reason = "compose.yaml changed since the check";
+            return Ok(Apply::Refused(reason.into()));
+        }
+    }
+    ensure_override(l)
+}
+
+fn ensure_override(l: &Layout) -> Result<Apply, String> {
+    if !config_exists(&l.override_file())? {
+        write_config(
+            &l.override_file(),
+            "# Your own changes to the Odiseus services go here.\n# Odiseus never writes this file.\nservices: {}\n",
+            false,
+        )?;
+    }
+    Ok(Apply::Ok)
 }
 
 impl ServerRunner {
@@ -231,23 +355,31 @@ impl ServerRunner {
         ))
     }
 
-    /// The config Caddy is running, from its admin API, if Caddy runs.
-    fn caddy_active_config(&self) -> Option<Value> {
-        self.running(compose::CADDY)?;
-        let o = system::run(
+    /// Only a successful query showing no running container permits a file-only check.
+    fn caddy_active_config() -> Result<Option<Value>, String> {
+        let name = compose::container(compose::CADDY);
+        let running = system::run("docker", &["ps", "--format", "{{.Names}}"], None, secs(10))
+            .map_err(|e| e.to_string())?;
+        if !running.ok() {
+            return Err("cannot check whether Caddy is running".into());
+        }
+        if !running.stdout.lines().any(|line| line == name) {
+            return Ok(None);
+        }
+        let output = system::run(
             "docker",
             &[
                 "exec",
-                &compose::container(compose::CADDY),
+                &name,
                 "wget",
                 "-qO-",
                 "http://127.0.0.1:2019/config/",
             ],
             None,
-            secs(20),
+            secs(15),
         )
-        .ok()?;
-        serde_json::from_str(o.stdout.trim()).ok()
+        .map_err(|e| e.to_string())?;
+        parse_active_config(&output).map(Some)
     }
 
     /// Image and config label of the running container, if it runs.
@@ -365,79 +497,14 @@ impl ServerRunner {
             }
             "host.compose_file" => {
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
-                let wanted = compose::generate(&self.package, &l);
-                let path = l.compose_file();
-                let Ok(current) = fs::read_to_string(&path) else {
-                    return Ok(Check::Missing);
-                };
-                if !l.override_file().is_file() {
-                    return Ok(Check::Missing);
-                }
-                let fp = compose::fingerprint(&current);
-                Ok(if current == wanted {
-                    correct(fp)
-                } else if known.fingerprint.as_deref() == Some(fp.as_str()) {
-                    Check::PlannedUpdate {
-                        field: "compose.yaml".into(),
-                    }
-                } else {
-                    Check::Changed {
-                        field: path.display().to_string(),
-                        current: format!("contents with fingerprint {fp}"),
-                        wanted: format!(
-                            "contents with fingerprint {}",
-                            compose::fingerprint(&wanted)
-                        ),
-                        secret: false,
-                    }
-                })
+                check_compose(&l, &compose::generate(&self.package, &l), known)
             }
-            "host.caddy_config" => {
-                let wanted = compose::caddy_config(&self.package);
-                let path = self.base.caddy_config();
-                let Ok(current) = fs::read_to_string(&path) else {
-                    return Ok(Check::Missing);
-                };
-                let fp = compose::fingerprint(&current);
-                // The config Caddy is running, read through its admin API, must be the
-                // same as the file: a change made through the API is drift too.
-                if current == wanted
-                    && let Some(active) = self.caddy_active_config()
-                {
-                    let want: Value = serde_json::from_str(&wanted).map_err(|e| e.to_string())?;
-                    if active != want {
-                        return Ok(Check::Changed {
-                            field: "Caddy's running config".into(),
-                            current: format!(
-                                "fingerprint {}",
-                                compose::fingerprint(&active.to_string())
-                            ),
-                            wanted: format!(
-                                "fingerprint {}",
-                                compose::fingerprint(&want.to_string())
-                            ),
-                            secret: false,
-                        });
-                    }
-                }
-                Ok(if current == wanted {
-                    correct(fp)
-                } else if known.fingerprint.as_deref() == Some(fp.as_str()) {
-                    Check::PlannedUpdate {
-                        field: "caddy.json".into(),
-                    }
-                } else {
-                    Check::Changed {
-                        field: path.display().to_string(),
-                        current: format!("contents with fingerprint {fp}"),
-                        wanted: format!(
-                            "contents with fingerprint {}",
-                            compose::fingerprint(&wanted)
-                        ),
-                        secret: false,
-                    }
-                })
-            }
+            "host.caddy_config" => check_config(
+                &self.base.caddy_config(),
+                &compose::caddy_config(&self.package),
+                known,
+                Self::caddy_active_config()?.as_ref(),
+            ),
             "host.caddy_start" => {
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
                 let label = compose::fingerprint(&compose::caddy_block(&self.package, &l));
@@ -460,6 +527,7 @@ impl ServerRunner {
                                 current: format!("{ports} on {net}"),
                                 wanted: "one IPv4 port per app on odiseus_apps".into(),
                                 secret: false,
+                                observed: Known::default(),
                             }
                         } else {
                             correct(label)
@@ -470,6 +538,7 @@ impl ServerRunner {
                         current: format!("{img} {lab}"),
                         wanted: format!("{} {label}", compose::CADDY_IMAGE),
                         secret: false,
+                        observed: Known::default(),
                     },
                 })
             }
@@ -509,9 +578,10 @@ impl ServerRunner {
                         } else {
                             Check::Changed {
                                 field: format!("{svc} through Caddy"),
-                                current: format!("HTTP {status} {location}"),
+                                current: format!("HTTP {status}"),
                                 wanted: "the app's login page".into(),
                                 secret: false,
+                                observed: Known::default(),
                             }
                         });
                     }
@@ -545,6 +615,7 @@ impl ServerRunner {
                                         current: format!("{:o}", m.mode() & 0o777),
                                         wanted: "700".into(),
                                         secret: false,
+                                        observed: Known::default(),
                                     })
                                 } else if ids.is_some_and(|(u, _)| u != m.uid()) {
                                     Ok(Check::Changed {
@@ -552,6 +623,7 @@ impl ServerRunner {
                                         current: m.uid().to_string(),
                                         wanted: USER.into(),
                                         secret: false,
+                                        observed: Known::default(),
                                     })
                                 } else {
                                     Ok(correct("folder".into()))
@@ -576,6 +648,7 @@ impl ServerRunner {
                                 current: "<secret>".into(),
                                 wanted: "<secret>".into(),
                                 secret: true,
+                                observed: Known::default(),
                             }
                         })
                     }
@@ -592,6 +665,7 @@ impl ServerRunner {
                             None => correct("qbittorrent config".into()),
                             Some((field, current, wanted)) => Check::Changed {
                                 secret: field.contains("Password"),
+                                observed: Known::default(),
                                 field,
                                 current,
                                 wanted,
@@ -621,6 +695,7 @@ impl ServerRunner {
                                         current: ports.to_string(),
                                         wanted: "none (only Caddy publishes ports)".into(),
                                         secret: false,
+                                        observed: Known::default(),
                                     }
                                 }
                             }
@@ -629,12 +704,14 @@ impl ServerRunner {
                                 current: img,
                                 wanted: svc.image.clone(),
                                 secret: false,
+                                observed: Known::default(),
                             },
                             Some((_, lab)) => Check::Changed {
                                 field: "container settings (odiseus.config label)".into(),
                                 current: lab,
                                 wanted: label,
                                 secret: false,
+                                observed: Known::default(),
                             },
                         })
                     }
@@ -651,7 +728,11 @@ impl ServerRunner {
         }
     }
 
-    fn apply_inner(&self, op: &'static Operation) -> Result<Apply, String> {
+    fn apply_inner(
+        &self,
+        op: &'static Operation,
+        observed: Option<&Known>,
+    ) -> Result<Apply, String> {
         match op.id {
             "host.docker" => {
                 let env_ok = |o: system::Output, what: &str| {
@@ -743,21 +824,7 @@ impl ServerRunner {
             }
             "host.compose_file" => {
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
-                write_file(
-                    &l.compose_file(),
-                    &compose::generate(&self.package, &l),
-                    0o644,
-                    None,
-                )?;
-                if !l.override_file().exists() {
-                    write_file(
-                        &l.override_file(),
-                        "# Your own changes to the Odiseus services go here.\n# Odiseus never writes this file.\nservices: {}\n",
-                        0o644,
-                        None,
-                    )?;
-                }
-                Ok(Apply::Ok)
+                apply_compose(&l, &compose::generate(&self.package, &l), observed)
             }
             "host.caddy_config" => {
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
@@ -765,14 +832,23 @@ impl ServerRunner {
                 make_dir(&l.caddy_dir(), 0o755, None)?;
                 make_dir(&l.caddy_dir().join("data"), 0o700, ids)?;
                 make_dir(&l.caddy_dir().join("config"), 0o700, ids)?;
-                write_file(
-                    &l.caddy_config(),
-                    &compose::caddy_config(&self.package),
-                    0o644,
-                    None,
-                )?;
-                // A running Caddy loads it through its admin API (localhost inside the container).
-                if self.running(compose::CADDY).is_some() {
+                let active = Self::caddy_active_config()?;
+                let path = l.caddy_config();
+                let wanted = compose::caddy_config(&self.package);
+                let check = check_config(&path, &wanted, &Known::default(), active.as_ref())?;
+                match check {
+                    Check::Missing if observed.is_none_or(|o| o.fingerprint.is_none()) => {
+                        write_config(&path, &wanted, false)?;
+                    }
+                    Check::Changed { observed: now, .. } if observed == Some(&now) => {
+                        write_config(&path, &wanted, true)?;
+                    }
+                    _ => {
+                        let reason = "Caddy config changed since the check";
+                        return Ok(Apply::Refused(reason.into()));
+                    }
+                }
+                if active.is_some() {
                     let o = system::run(
                         "docker",
                         &[
@@ -790,10 +866,7 @@ impl ServerRunner {
                     )
                     .map_err(|e| e.to_string())?;
                     if !o.ok() {
-                        return Ok(Apply::Failed(format!(
-                            "Caddy refused the config: {}",
-                            o.stderr.trim()
-                        )));
+                        return Ok(Apply::Failed("Caddy refused the config".into()));
                     }
                 }
                 Ok(Apply::Ok)
@@ -1018,33 +1091,7 @@ impl ServerRunner {
                     )
                 }
                 "download_client" => {
-                    let wanted = self.dl_wanted(app)?;
-                    let list = arr.list("downloadclient")?;
-                    let item = match servarr::find(
-                        &list,
-                        known.resource_id.as_deref(),
-                        servarr::DL_CLIENT_NAME,
-                        "QBittorrent",
-                    ) {
-                        Err(e) => return Ok(Check::CannotCheck(e)),
-                        Ok(None) => return Ok(Check::Missing),
-                        Ok(Some(i)) => i,
-                    };
-                    if let Some(changed) = servarr::compare(item, &wanted) {
-                        return Ok(changed);
-                    }
-                    // The password is masked in the API: let the app test it.
-                    Ok(match arr.test_saved("downloadclient", item)? {
-                        None => {
-                            correct(Some(item["id"].to_string()), servarr::fingerprint(&wanted))
-                        }
-                        Some(why) => Check::Changed {
-                            field: "connection test (password or address)".into(),
-                            current: why,
-                            wanted: "the app reaches qBittorrent".into(),
-                            secret: false,
-                        },
-                    })
+                    arr.check_download_client(known.resource_id.as_deref(), &self.dl_wanted(app)?)
                 }
                 _ => {
                     let target_app = op.id.rsplit('.').next().unwrap_or_default();
@@ -1073,6 +1120,7 @@ impl ServerRunner {
                             current: why,
                             wanted: format!("Prowlarr reaches {target_app}"),
                             secret: false,
+                            observed: Known::default(),
                         },
                     })
                 }
@@ -1240,6 +1288,7 @@ impl ServerRunner {
                             current: t[field].to_string(),
                             wanted: want.to_string(),
                             secret: field == "apikey",
+                            observed: Known::default(),
                         });
                     }
                 }
@@ -1256,6 +1305,7 @@ impl ServerRunner {
                             current: "Bazarr cannot reach it".into(),
                             wanted: format!("Bazarr sees {target}'s version"),
                             secret: false,
+                            observed: Known::default(),
                         }
                     },
                 )
@@ -1313,6 +1363,7 @@ impl ServerRunner {
                         current: lib["CollectionType"].to_string(),
                         wanted: want.1.to_string(),
                         secret: false,
+                        observed: Known::default(),
                     });
                 }
                 let paths: Vec<&str> = lib["Locations"]
@@ -1327,6 +1378,7 @@ impl ServerRunner {
                         current: paths.join(", "),
                         wanted: want.2,
                         secret: false,
+                        observed: Known::default(),
                     }
                 })
             })(),
@@ -1362,6 +1414,7 @@ impl ServerRunner {
                                     current: format!("{}:{}", st["ip"], st["port"]),
                                     wanted: format!("{jf}:8096"),
                                     secret: false,
+                                    observed: Known::default(),
                                 }
                             })
                         }
@@ -1414,6 +1467,7 @@ impl ServerRunner {
                                         current: item[field].to_string(),
                                         wanted: want.to_string(),
                                         secret: field == "apiKey",
+                                        observed: Known::default(),
                                     });
                                 }
                             }
@@ -1433,6 +1487,7 @@ impl ServerRunner {
                                         current: e,
                                         wanted: format!("Seerr reaches {target}"),
                                         secret: false,
+                                        observed: Known::default(),
                                     });
                                 }
                             };
@@ -1442,6 +1497,7 @@ impl ServerRunner {
                                     current: item["activeProfileId"].to_string(),
                                     wanted: "a quality profile that exists".into(),
                                     secret: false,
+                                    observed: Known::default(),
                                 });
                             }
                             Ok(correct(format!("{tsvc}:{port}")))
@@ -1613,6 +1669,7 @@ impl Runner for ServerRunner {
             let what = match &c {
                 Check::Correct { .. } => "correct",
                 Check::Missing => "missing",
+                Check::Incomplete => "incomplete",
                 Check::Changed { .. } => "changed",
                 Check::PlannedUpdate { .. } => "planned update",
                 Check::CannotCheck(_) => "cannot check",
@@ -1623,8 +1680,13 @@ impl Runner for ServerRunner {
     }
 
     fn apply(&self, op: &'static Operation) -> Apply {
-        self.apply_inner(op)
+        self.apply_inner(op, None)
             .unwrap_or_else(|e| Apply::Failed(self.secrets.redact(&e)))
+    }
+
+    fn complete(&self, op: &'static Operation) -> Apply {
+        debug_assert_eq!(op.id, "host.compose_file");
+        ensure_override(&self.base).unwrap_or_else(Apply::Failed)
     }
 
     fn supports_overwrite(&self, op: &'static Operation) -> bool {
@@ -1637,31 +1699,18 @@ impl Runner for ServerRunner {
         )
     }
 
-    fn overwrite(&self, op: &'static Operation, known: &Known) -> Apply {
-        let result = (|| {
-            match op.id {
-                "host.compose_file" => {
-                    let l = self.layout().ok_or("the odiseus user does not exist")?;
-                    // This path must never create or change the user's override file.
-                    write_file(
-                        &l.compose_file(),
-                        &compose::generate(&self.package, &l),
-                        0o644,
-                        None,
-                    )?;
-                }
-                "host.caddy_config" => return self.apply_inner(op),
-                "sonarr.download_client.qbittorrent" | "radarr.download_client.qbittorrent" => {
-                    let (service, app) = self.service_of(op).ok_or("unknown service")?;
-                    self.arr(&service, &app)?.overwrite_download_client(
-                        known.resource_id.as_deref(),
-                        &self.dl_wanted(&app)?,
-                        &self.admin_password(false)?,
-                    )?;
-                }
-                _ => return Err(crate::engine::OVERWRITE_UNSUPPORTED.into()),
+    fn overwrite(&self, op: &'static Operation, observed: &Known) -> Apply {
+        let result = (|| match op.id {
+            "host.compose_file" | "host.caddy_config" => self.apply_inner(op, Some(observed)),
+            "sonarr.download_client.qbittorrent" | "radarr.download_client.qbittorrent" => {
+                let (service, app) = self.service_of(op).ok_or("unknown service")?;
+                self.arr(&service, &app)?.overwrite_download_client(
+                    observed,
+                    &self.dl_wanted(&app)?,
+                    &self.admin_password(false)?,
+                )
             }
-            Ok(Apply::Ok)
+            _ => Err(crate::engine::OVERWRITE_UNSUPPORTED.into()),
         })();
         result.unwrap_or_else(|e: String| Apply::Failed(self.secrets.redact(&e)))
     }
@@ -1695,6 +1744,106 @@ impl Runner for ServerRunner {
             })
         } else {
             None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    fn layout() -> (tempfile::TempDir, Layout) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = Layout::standard(1000, 1000, "UTC");
+        l.root = dir.path().to_owned();
+        fs::create_dir_all(l.caddy_dir()).unwrap();
+        (dir, l)
+    }
+
+    #[test]
+    fn missing_override_never_hides_drift_or_allows_a_blind_write() {
+        let (_dir, l) = layout();
+        let path = l.compose_file();
+        let check = || check_compose(&l, "wanted", &Known::default()).unwrap();
+        assert_eq!(check(), Check::Missing);
+        fs::write(&path, "custom-secret").unwrap();
+        let Check::Changed { observed, current, .. } = check() else {
+            panic!("expected drift");
+        };
+        assert!(!current.contains("custom-secret"));
+        let apply = apply_compose(&l, "wanted", None).unwrap();
+        assert!(matches!(apply, Apply::Refused(_)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "custom-secret");
+        assert!(!l.override_file().exists());
+
+        fs::write(&path, "edited again").unwrap();
+        let apply = apply_compose(&l, "wanted", Some(&observed)).unwrap();
+        assert!(matches!(apply, Apply::Refused(_)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "edited again");
+    }
+
+    #[test]
+    fn correct_compose_only_needs_the_missing_override() {
+        let (_dir, l) = layout();
+        let path = l.compose_file();
+        fs::write(&path, "wanted").unwrap();
+        let original = fs::metadata(&path).unwrap();
+        let check = || check_compose(&l, "wanted", &Known::default()).unwrap();
+        assert_eq!(check(), Check::Incomplete);
+        ensure_override(&l).unwrap();
+        assert!(matches!(check(), Check::Correct { .. }));
+        assert_eq!(fs::metadata(&path).unwrap().ino(), original.ino());
+        fs::write(l.override_file(), "user settings").unwrap();
+        fs::write(&path, "custom").unwrap();
+        let Check::Changed { observed, .. } = check() else {
+            panic!("expected drift");
+        };
+        let apply = apply_compose(&l, "wanted", Some(&observed)).unwrap();
+        assert_eq!(apply, Apply::Ok);
+        let settings = fs::read_to_string(l.override_file()).unwrap();
+        assert_eq!(settings, "user settings");
+    }
+
+    #[test]
+    fn unreadable_configs_and_dangling_links_are_not_missing() {
+        let (_dir, l) = layout();
+        for path in [l.compose_file(), l.caddy_config()] {
+            let check = || check_config(&path, "{}", &Known::default(), None);
+            fs::write(&path, [0xff]).unwrap();
+            assert!(check().is_err());
+            assert!(write_config(&path, "{}", false).is_err());
+            assert_eq!(fs::read(&path).unwrap(), [0xff]);
+            fs::remove_file(&path).unwrap();
+            symlink("missing", &path).unwrap();
+            assert!(check().is_err());
+            assert!(write_config(&path, "{}", true).is_err());
+        }
+    }
+
+    #[test]
+    fn caddy_reload_sees_the_new_config_through_the_original_inode() {
+        let (_dir, l) = layout();
+        let path = l.caddy_config();
+        write_config(&path, r#"{"old":true}"#, false).unwrap();
+        let mounted = l.caddy_dir().join("mounted");
+        fs::hard_link(&path, &mounted).unwrap();
+        write_config(&path, "{}", true).unwrap();
+        assert_eq!(fs::read_to_string(mounted).unwrap(), "{}");
+        let active = json!({"old": true});
+        let check = check_config(&path, "{}", &Known::default(), Some(&active)).unwrap();
+        assert!(matches!(check, Check::Changed { .. }));
+    }
+
+    #[test]
+    fn failed_or_invalid_active_config_queries_are_errors() {
+        for (status, stdout) in [(1, "{}"), (0, "not json"), (0, "null")] {
+            let output = system::Output {
+                status,
+                stdout: stdout.into(),
+                stderr: String::new(),
+            };
+            assert!(parse_active_config(&output).is_err());
         }
     }
 }

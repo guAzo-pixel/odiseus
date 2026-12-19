@@ -261,17 +261,12 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
             )
         },
     );
-    // Print the manual list even when the run stops before reaching those operations.
-    if let Ok(records) = state.operations() {
-        for (id, r) in records {
-            if r.state == OpState::Manual {
-                println!("MANUAL: {id} (left to you)");
-            }
-        }
-    }
     let mut partial = false;
     if let Ok(report) = &result {
         partial = !report.manual.is_empty() || !report.skipped.is_empty();
+        for id in &report.manual {
+            println!("MANUAL: {id} (left to you)");
+        }
         for skip in &report.skipped {
             println!(
                 "SKIPPED: {} (dependency {} is manual or skipped)",
@@ -413,8 +408,6 @@ fn status_label(record: &OpRecord) -> String {
         OpState::Changed => "! CHANGED".into(),
         OpState::Failed => "! FAILED".into(),
         other => match record.last_error.as_deref() {
-            // Version 1 kept done/applying on failure to retain ownership evidence.
-            Some(e) if e.starts_with("Changed") => "! CHANGED".into(),
             Some(e) if e.starts_with("PlannedUpdate") => {
                 format!("{} (planned update)", other.as_str())
             }
@@ -677,7 +670,5 @@ mod tests {
         assert_eq!(status_label(&record), "done");
         record.last_error = Some("CannotCheck(\"offline\")".into());
         assert_eq!(status_label(&record), "! FAILED (done)");
-        record.last_error = Some("Changed { field: old }".into());
-        assert_eq!(status_label(&record), "! CHANGED");
     }
 }

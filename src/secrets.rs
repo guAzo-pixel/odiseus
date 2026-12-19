@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 /// `open` flag: fail instead of following a symbolic link (Linux value).
-const O_NOFOLLOW: i32 = 0o400000;
+pub(crate) const O_NOFOLLOW: i32 = 0o400000;
 /// Error number `open` gives for a link refused by `O_NOFOLLOW`.
 const ELOOP: i32 = 40;
 
