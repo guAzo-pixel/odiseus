@@ -559,6 +559,9 @@ fn check_operations(c: &mut Checker<'_>, services: &[Service], connections: &[(S
         .map(|s| (s.name.as_str(), s.app.as_str()))
         .collect();
     let mut ops: BTreeMap<&'static str, &'static Operation> = BTreeMap::new();
+    for o in adapters::host().operations {
+        ops.insert(o.id, o);
+    }
     for s in services {
         let a = adapters::find(&s.app).expect("adapters already checked");
         for o in a.operations {

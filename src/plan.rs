@@ -12,7 +12,8 @@ pub fn plan(package: &Package) -> Vec<&'static Operation> {
         .iter()
         .map(|s| (s.name.as_str(), s.app.as_str()))
         .collect();
-    let apps: BTreeSet<&str> = app_of.values().copied().collect();
+    let mut apps: BTreeSet<&str> = app_of.values().copied().collect();
+    apps.insert(adapters::HOST);
 
     // Every operation the package includes, in declaration order: adapters in the
     // order Odiseus declares them, each adapter's operations, then its connections.
