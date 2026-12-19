@@ -74,6 +74,27 @@ fn make_dir(dir: &Path, mode: u32, owner: Option<(u32, u32)>) -> Result<bool, St
     Ok(true)
 }
 
+/// Is `path` a real folder? `Ok(false)` if missing; an error if it is a link or a file.
+fn real_dir(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Err(_) => Ok(false),
+        Ok(m) if m.file_type().is_symlink() => {
+            Err(format!("{} is a symbolic link", path.display()))
+        }
+        Ok(m) if !m.is_dir() => Err(format!("{} is not a folder", path.display())),
+        Ok(_) => Ok(true),
+    }
+}
+
+fn unsafe_path(why: String) -> Check {
+    Check::Changed {
+        field: "(path)".into(),
+        current: why,
+        wanted: "a real folder created by Odiseus".into(),
+        secret: false,
+    }
+}
+
 /// Writes a file atomically with `mode`.
 fn write_file(path: &Path, text: &str, mode: u32, owner: Option<(u32, u32)>) -> Result<(), String> {
     let tmp = path.with_extension("odiseus-tmp");
@@ -155,17 +176,23 @@ impl ServerRunner {
         (o.ok() && !ip.is_empty()).then_some(ip)
     }
 
-    fn admin_password(&self) -> Result<String, String> {
-        self.secrets
-            .get_or_create(ADMIN_SECRET)
-            .map_err(|e| e.to_string())
+    /// Reads a secret. Only applies may create one (`create`); checks never do, so a
+    /// lost secret is reported instead of silently replaced (state-and-steps R15).
+    fn secret(&self, name: &str, create: bool) -> Result<String, String> {
+        let r = if create {
+            self.secrets.get_or_create(name)
+        } else {
+            self.secrets.get(name)
+        };
+        r.map_err(|e| e.to_string())
     }
 
-    fn env_text(&self, service: &str, app: &str) -> Result<String, String> {
-        let key = self
-            .secrets
-            .get_or_create(&format!("{service}.api_key"))
-            .map_err(|e| e.to_string())?;
+    fn admin_password(&self, create: bool) -> Result<String, String> {
+        self.secret(ADMIN_SECRET, create)
+    }
+
+    fn env_text(&self, service: &str, app: &str, create: bool) -> Result<String, String> {
+        let key = self.secret(&format!("{service}.api_key"), create)?;
         let p = app.to_ascii_uppercase();
         Ok(format!(
             "{p}__AUTH__APIKEY={key}\n{p}__AUTH__METHOD=Forms\n{p}__AUTH__REQUIRED=Enabled\n"
@@ -178,23 +205,29 @@ impl ServerRunner {
             .join("qBittorrent.conf")
     }
 
-    fn running_image(&self, service: &str) -> Option<String> {
+    /// Image and config label of the running container, if it runs.
+    fn running(&self, service: &str) -> Option<(String, String)> {
         let o = system::run(
             "docker",
             &[
                 "inspect",
                 "-f",
-                "{{.State.Running}} {{.Config.Image}}",
+                "{{.State.Running}} {{.Config.Image}} {{index .Config.Labels \"odiseus.config\"}}",
                 &compose::container(service),
             ],
             None,
             secs(15),
         )
         .ok()?;
-        let out = o.stdout.trim();
-        o.ok()
-            .then(|| out.strip_prefix("true ").map(str::to_owned))
-            .flatten()
+        if !o.ok() {
+            return None;
+        }
+        let mut it = o.stdout.split_whitespace();
+        if it.next() != Some("true") {
+            return None;
+        }
+        let image = it.next()?.to_owned();
+        Some((image, it.next().unwrap_or_default().to_owned()))
     }
 
     fn agent() -> ureq::Agent {
@@ -225,7 +258,7 @@ impl ServerRunner {
                     .is_ok()
             }
             "qbittorrent" => {
-                let pw = self.admin_password()?;
+                let pw = self.admin_password(false)?;
                 agent
                     .post(&format!("{base}/api/v2/auth/login"))
                     .send_form(&[("username", "admin"), ("password", &pw)])
@@ -248,9 +281,17 @@ impl ServerRunner {
         };
         match op.id {
             "host.docker" => {
-                let ok = system::run("docker", &["compose", "version"], None, secs(20))
+                // The daemon must answer too, not only the client be installed.
+                let daemon = system::run(
+                    "docker",
+                    &["info", "--format", "{{.ServerVersion}}"],
+                    None,
+                    secs(20),
+                )
+                .is_ok_and(|o| o.ok());
+                let compose = system::run("docker", &["compose", "version"], None, secs(20))
                     .is_ok_and(|o| o.ok());
-                Ok(if ok {
+                Ok(if daemon && compose {
                     correct("docker".into())
                 } else {
                     Check::Missing
@@ -264,11 +305,18 @@ impl ServerRunner {
                 let l = &self.base;
                 let mut all = vec![l.root.clone(), l.apps(), l.state(), l.secrets()];
                 all.extend(self.data_dirs(l));
-                Ok(if all.iter().all(|d| d.is_dir()) {
-                    correct("layout".into())
-                } else {
-                    Check::Missing
-                })
+                for d in &all {
+                    match real_dir(d) {
+                        Err(e) => return Ok(unsafe_path(e)),
+                        Ok(false) => return Ok(Check::Missing),
+                        Ok(true) => {}
+                    }
+                }
+                // The disk check (installer R5) needs the recorded device.
+                if !l.state().join("data-root-device").is_file() {
+                    return Ok(Check::Missing);
+                }
+                Ok(correct("layout".into()))
             }
             "host.compose_file" => {
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
@@ -277,6 +325,9 @@ impl ServerRunner {
                 let Ok(current) = fs::read_to_string(&path) else {
                     return Ok(Check::Missing);
                 };
+                if !l.override_file().is_file() {
+                    return Ok(Check::Missing);
+                }
                 let fp = compose::fingerprint(&current);
                 Ok(if current == wanted {
                     correct(fp)
@@ -299,32 +350,64 @@ impl ServerRunner {
                     .ok_or("operation of an unknown service")?;
                 let what = id.rsplit('.').next().unwrap_or_default();
                 match what {
-                    "folders" => Ok(if self.base.app_config(&service).is_dir() {
-                        correct("folder".into())
-                    } else {
-                        Check::Missing
-                    }),
-                    "env" => {
-                        let wanted = self.env_text(&service, &app)?;
-                        match fs::read_to_string(self.base.env_file(&service)) {
-                            Err(_) => Ok(Check::Missing),
-                            Ok(cur) if cur == wanted => {
-                                Ok(correct(compose::fingerprint(&self.secrets.redact(&cur))))
+                    "folders" => {
+                        let dir = self.base.app_config(&service);
+                        match real_dir(&dir) {
+                            Err(e) => Ok(unsafe_path(e)),
+                            Ok(false) => Ok(Check::Missing),
+                            Ok(true) => {
+                                use std::os::unix::fs::MetadataExt;
+                                let m = fs::metadata(&dir).map_err(|e| e.to_string())?;
+                                let ids = odiseus_ids();
+                                if m.mode() & 0o077 != 0 {
+                                    Ok(Check::Changed {
+                                        field: format!("mode of {}", dir.display()),
+                                        current: format!("{:o}", m.mode() & 0o777),
+                                        wanted: "700".into(),
+                                        secret: false,
+                                    })
+                                } else if ids.is_some_and(|(u, _)| u != m.uid()) {
+                                    Ok(Check::Changed {
+                                        field: format!("owner of {}", dir.display()),
+                                        current: m.uid().to_string(),
+                                        wanted: USER.into(),
+                                        secret: false,
+                                    })
+                                } else {
+                                    Ok(correct("folder".into()))
+                                }
                             }
-                            Ok(_) => Ok(Check::Changed {
-                                field: self.base.env_file(&service).display().to_string(),
+                        }
+                    }
+                    "env" => {
+                        let path = self.base.env_file(&service);
+                        let Ok(cur) = fs::read_to_string(&path) else {
+                            return Ok(Check::Missing);
+                        };
+                        let wanted = match self.env_text(&service, &app, false) {
+                            Ok(w) => w,
+                            Err(e) => return Ok(Check::CannotCheck(e)),
+                        };
+                        Ok(if cur == wanted {
+                            correct(compose::fingerprint(&self.secrets.redact(&cur)))
+                        } else {
+                            Check::Changed {
+                                field: path.display().to_string(),
                                 current: "<secret>".into(),
                                 wanted: "<secret>".into(),
                                 secret: true,
-                            }),
-                        }
+                            }
+                        })
                     }
                     "config" if app == "qbittorrent" => {
                         let l = &self.base;
                         let Ok(conf) = fs::read_to_string(self.qbit_conf_path(l, &service)) else {
                             return Ok(Check::Missing);
                         };
-                        let pw = self.admin_password()?;
+                        let pw = match self.admin_password(false) {
+                            Ok(p) => p,
+                            Err(e) => return Ok(Check::CannotCheck(e)),
+                        };
                         Ok(match qbit::first_difference(&conf, &pw) {
                             None => correct("qbittorrent config".into()),
                             Some((field, current, wanted)) => Check::Changed {
@@ -336,20 +419,27 @@ impl ServerRunner {
                         })
                     }
                     "start" => {
-                        let wanted = self
+                        let l = self.layout().ok_or("the odiseus user does not exist")?;
+                        let svc = self
                             .package
                             .services
                             .iter()
                             .find(|s| s.name == service)
-                            .map(|s| s.image.clone())
-                            .unwrap_or_default();
-                        Ok(match self.running_image(&service) {
+                            .ok_or("unknown service")?;
+                        let label = compose::service_fingerprint(svc, &l);
+                        Ok(match self.running(&service) {
                             None => Check::Missing,
-                            Some(img) if img == wanted => correct(img),
-                            Some(img) => Check::Changed {
+                            Some((img, lab)) if img == svc.image && lab == label => correct(label),
+                            Some((img, _)) if img != svc.image => Check::Changed {
                                 field: "image".into(),
                                 current: img,
-                                wanted,
+                                wanted: svc.image.clone(),
+                                secret: false,
+                            },
+                            Some((_, lab)) => Check::Changed {
+                                field: "container settings (odiseus.config label)".into(),
+                                current: lab,
+                                wanted: label,
                                 secret: false,
                             },
                         })
@@ -474,14 +564,14 @@ impl ServerRunner {
                     "env" => {
                         write_file(
                             &l.env_file(&service),
-                            &self.env_text(&service, &app)?,
+                            &self.env_text(&service, &app, true)?,
                             0o600,
                             None,
                         )?;
                         Ok(Apply::Ok)
                     }
                     "config" if app == "qbittorrent" => {
-                        let was_running = self.running_image(&service).is_some();
+                        let was_running = self.running(&service).is_some();
                         if was_running {
                             self.compose(&l, &["stop", &service], secs(120))?;
                         }
@@ -492,7 +582,7 @@ impl ServerRunner {
                         fs::File::open("/dev/urandom")
                             .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut salt))
                             .map_err(|e| e.to_string())?;
-                        let hash = qbit::hash_password(&self.admin_password()?, &salt);
+                        let hash = qbit::hash_password(&self.admin_password(true)?, &salt);
                         write_file(&path, &qbit::initial_config(&hash), 0o600, ids)?;
                         if was_running {
                             let o = self.compose(&l, &["start", &service], secs(120));

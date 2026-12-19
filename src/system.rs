@@ -45,8 +45,11 @@ pub fn run(
     stdin: Option<&str>,
     limit: Duration,
 ) -> Result<Output, RunError> {
+    use std::os::unix::process::CommandExt;
     let mut child = Command::new(program)
         .args(args)
+        // Its own process group, so a timeout kills everything it started.
+        .process_group(0)
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -70,21 +73,31 @@ pub fn run(
     }
     let mut out = child.stdout.take().expect("piped");
     let mut err = child.stderr.take().expect("piped");
-    let out_t = thread::spawn(move || {
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
         let mut s = String::new();
         let _ = out.read_to_string(&mut s);
-        s
+        let _ = out_tx.send(s);
     });
-    let err_t = thread::spawn(move || {
+    thread::spawn(move || {
         let mut s = String::new();
         let _ = err.read_to_string(&mut s);
-        s
+        let _ = err_tx.send(s);
     });
     let deadline = Instant::now() + limit;
+    let kill_group = |pid: u32| {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    };
     let status = loop {
         match child.try_wait().map_err(|e| RunError::Io(e.to_string()))? {
             Some(s) => break s,
             None if Instant::now() >= deadline => {
+                kill_group(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(RunError::TimedOut(program.to_owned()));
@@ -92,13 +105,20 @@ pub fn run(
             None => thread::sleep(Duration::from_millis(50)),
         }
     };
+    // A process it left behind may keep the pipes open: wait a little, then give up.
+    let grace = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_secs(2));
+    let stdout = out_rx.recv_timeout(grace).unwrap_or_default();
+    let stderr = err_rx
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap_or_default();
     Ok(Output {
         status: status.code().unwrap_or(-1),
-        stdout: out_t.join().unwrap_or_default(),
-        stderr: err_t.join().unwrap_or_default(),
+        stdout,
+        stderr,
     })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +154,25 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn left_behind_children_do_not_hang_the_call() {
+        let start = Instant::now();
+        // The shell exits at once but leaves a sleeper holding stdout.
+        let o = run(
+            "sh",
+            &["-c", "sleep 30 & echo done"],
+            None,
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(o.status, 0);
     }
 
     #[test]

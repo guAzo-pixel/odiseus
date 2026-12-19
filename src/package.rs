@@ -239,6 +239,14 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// `[a-z][a-z0-9-]{0,31}`.
+pub fn valid_service_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && name.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 /// Reads and checks `package.toml` text. Returns the package, or every problem found.
 pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
     let raw: RawFile = match toml::from_str(text) {
@@ -370,6 +378,18 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
         let app = c.required(&span, &r.app, "app", "[[service]]");
         let image = c.required(&span, &r.image, "image", "[[service]]");
 
+        // Names become folder names, container names and YAML keys.
+        if let Some(n) = &name
+            && !valid_service_name(n.get_ref())
+        {
+            c.at(
+                &n.span(),
+                format!(
+                    "service name `{}` must start with a lowercase letter and use only a-z, 0-9 and -, up to 32 characters",
+                    n.get_ref()
+                ),
+            );
+        }
         if let Some(n) = &name
             && let Some(first) = names_seen.insert(n.get_ref().clone(), c.line_of(n.span().start))
         {

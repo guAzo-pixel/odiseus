@@ -111,17 +111,25 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
     let recorded = std::fs::read_to_string(base.state().join("data-root-device"))
         .ok()
         .and_then(|s| s.trim().parse().ok());
-    let facts = preflight::gather(&base.data_root, given, recorded);
-    // Ports already used by Odiseus's own Caddy are not a conflict.
+    let facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
+    // Ports published by Odiseus's own Caddy, from an earlier run, are not a conflict.
+    let caddy_running = odiseus::system::run(
+        "docker",
+        &["inspect", "-f", "{{.State.Running}}", "odiseus-caddy"],
+        None,
+        std::time::Duration::from_secs(15),
+    )
+    .is_ok_and(|o| o.stdout.trim() == "true");
     let ports: Vec<u16> = pkg
         .services
         .iter()
         .filter_map(|s| s.web_port)
         .filter(|p| {
-            facts
-                .ports_in_use
-                .get(p)
-                .is_none_or(|prog| prog != "docker-proxy" || recorded.is_none())
+            !(caddy_running
+                && facts
+                    .ports_in_use
+                    .get(p)
+                    .is_some_and(|prog| prog == "docker-proxy"))
         })
         .collect();
     let problems = preflight::decide(&facts, &ports);
@@ -164,11 +172,8 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
     }
 
     // From here on, under the lock.
-    if let Err(e) = std::fs::create_dir_all(base.state()).and_then(|()| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(base.state(), std::fs::Permissions::from_mode(0o700))
-    }) {
-        eprintln!("cannot create {}: {e}", base.state().display());
+    if let Err(e) = make_state_dir(&base.state()) {
+        eprintln!("{e}");
         return ExitCode::from(1);
     }
     let run_lock = match lock::acquire(&base.state().join("lock")) {
@@ -247,6 +252,32 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
         Err(e) => {
             eprintln!("{e}");
             ExitCode::from(1)
+        }
+    }
+}
+
+/// Creates the state folder (mode 700) if missing. Refuses a link or a file; never
+/// changes an existing folder.
+fn make_state_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+            Err(format!("{} must be a real folder", dir.display()))
+        }
+        Ok(_) => Ok(()),
+        Err(_) => {
+            let err = |e: std::io::Error| format!("cannot create {}: {e}", dir.display());
+            if let Some(parent) = dir.parent() {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o755)
+                    .create(parent)
+                    .map_err(err)?;
+            }
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(dir)
+                .map_err(err)
         }
     }
 }

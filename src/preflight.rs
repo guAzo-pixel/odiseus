@@ -34,6 +34,8 @@ pub struct Facts {
     /// `docker compose version` output, if Docker is installed.
     pub docker_installed: bool,
     pub compose_version: Option<(u32, u32)>,
+    /// Another Odiseus run holds the lock.
+    pub lock_busy: bool,
 }
 
 pub const MIN_FREE: u64 = 10 * 1024 * 1024 * 1024;
@@ -75,6 +77,14 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
         p.push(format!(
             "{root} is not a mounted disk. Mount the disk first (check /etc/fstab), or leave out --data-root."
         ));
+    }
+    if f.device_recorded.is_some() && f.device_now.is_none() {
+        p.push(format!(
+            "The data folder {root} is gone. Is its disk mounted? Odiseus will not create it again on another disk."
+        ));
+    }
+    if f.lock_busy {
+        p.push("Another Odiseus run is in progress. Wait for it to finish.".to_owned());
     }
     if let (Some(now), Some(rec)) = (f.device_now, f.device_recorded)
         && now != rec
@@ -168,15 +178,24 @@ fn free_bytes(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// Uses util-linux `mountpoint`, which also sees bind mounts on the same device.
 fn is_mount_point(path: &Path) -> bool {
-    let (Ok(me), Some(parent)) = (std::fs::metadata(path), path.parent()) else {
-        return false;
-    };
-    std::fs::metadata(parent).is_ok_and(|pm| pm.dev() != me.dev())
+    system::run(
+        "mountpoint",
+        &["-q", &path.to_string_lossy()],
+        None,
+        Duration::from_secs(10),
+    )
+    .is_ok_and(|o| o.ok())
 }
 
 /// Reads the machine. Writes nothing.
-pub fn gather(data_root: &Path, data_root_given: bool, device_recorded: Option<u64>) -> Facts {
+pub fn gather(
+    data_root: &Path,
+    data_root_given: bool,
+    device_recorded: Option<u64>,
+    lock_path: &Path,
+) -> Facts {
     let (os_id, os_version) = os_release();
     let arch = system::run("uname", &["-m"], None, Duration::from_secs(5))
         .map(|o| o.stdout.trim().to_owned())
@@ -210,6 +229,7 @@ pub fn gather(data_root: &Path, data_root_given: bool, device_recorded: Option<u
             .ok()
             .filter(|o| o.ok())
             .and_then(|o| parse_compose_version(&o.stdout)),
+        lock_busy: crate::lock::is_busy(lock_path),
     }
 }
 
@@ -234,6 +254,7 @@ mod tests {
             device_recorded: None,
             docker_installed: false,
             compose_version: None,
+            lock_busy: false,
         }
     }
 
@@ -272,6 +293,8 @@ mod tests {
                 "not on the disk",
             ),
             (Box::new(|f| f.free_bytes = 1024), "at least 10 GB"),
+            (Box::new(|f| f.device_recorded = Some(2)), "is gone"),
+            (Box::new(|f| f.lock_busy = true), "in progress"),
             (
                 Box::new(|f| f.docker_installed = true),
                 "Compose plugin is missing",

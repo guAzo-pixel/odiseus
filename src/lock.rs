@@ -71,6 +71,15 @@ pub fn acquire(path: &Path) -> Result<RunLock, LockError> {
     Ok(RunLock { _file: file })
 }
 
+/// Is another run holding the lock? Reads only: opens the file read-only and asks for
+/// a shared lock, which conflicts with a run's exclusive one.
+pub fn is_busy(path: &Path) -> bool {
+    let Ok(f) = File::open(path) else {
+        return false;
+    };
+    matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,7 +93,9 @@ mod tests {
             Err(LockError::Busy(who)) => assert!(who.contains("started at unix time"), "{who}"),
             other => panic!("expected Busy, got {other:?}"),
         }
+        assert!(is_busy(&path));
         drop(first);
+        assert!(!is_busy(&path));
         assert!(acquire(&path).is_ok());
     }
 }
