@@ -1,0 +1,23 @@
+# Roadmap to v0.1
+
+v0.1 is defined in [decision 0010](decisions/0010-first-internal-version.md).
+Each step is a spec in `docs/specs/` and then small PRs. Order matters: each step
+uses what the previous one found.
+
+| # | Step | Spec | State |
+| --- | --- | --- | --- |
+| 1 | Multimedia wiring spike: what each connection needs, tested by hand on the VM | [multimedia-spike](specs/multimedia-spike.md) | Spec draft |
+| 2 | Package format for one official package, based on the spike | to write | Not started |
+| 3 | State and steps: SQLite state, recorded steps, resume after interruption | to write | Not started |
+| 4 | `odiseus install multimedia`: preflight checks, compose, wiring, Caddy | to write | Not started |
+| 5 | Drift detection and manual mode ([decision 0012](decisions/0012-ownership-contract.md)) | to write | Not started |
+| 6 | Update one app to a newer pinned version | to write | Not started |
+| 7 | Backup and restore on a second VM | to write | Not started |
+| 8 | `odiseus doctor`: why a service does not load | to write | Not started |
+
+## Decisions still open (Marcos)
+- Local names and HTTPS after v0.1: real domain with DNS validation, plain HTTP at home,
+  or Caddy's own certificates with a guided install.
+- Remote access after v0.1: Tailscale or WireGuard.
+- Whether network admin login can be optional once a web panel exists.
+- Who reviews the technical side before releasing to other people.
