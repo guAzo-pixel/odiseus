@@ -334,9 +334,15 @@ pub static ADAPTERS: &[Adapter] = &[
         operations: &[
             op("seerr.folders", &[], &[], FOLDERS),
             op("seerr.ready", &["seerr.folders"], &[], READY),
+            op(
+                "seerr.libraries",
+                &["seerr.connect.jellyfin"],
+                &["libraries.enabled"],
+                "the enabled flag of each library in Seerr's Jellyfin settings",
+            ),
             Operation {
                 id: "seerr.initialize",
-                depends_on: &["seerr.connect.jellyfin"],
+                depends_on: &["seerr.libraries"],
                 // Finish setup only after every selected connection is made.
                 after: &["seerr.connect.sonarr", "seerr.connect.radarr"],
                 needs_stopped: false,
@@ -354,7 +360,7 @@ pub static ADAPTERS: &[Adapter] = &[
                         "jellyfin.library.movies",
                         "jellyfin.library.tv",
                     ],
-                    &["ip", "port", "libraries.enabled"],
+                    &["ip", "port"],
                     "the Jellyfin server in Seerr's settings",
                 ),
             ),
