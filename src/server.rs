@@ -348,7 +348,62 @@ impl ServerRunner {
                     }
                 })
             }
-            id => {
+            "host.caddy_config" => {
+                let wanted = compose::caddy_config(&self.package);
+                let path = self.base.caddy_config();
+                let Ok(current) = fs::read_to_string(&path) else {
+                    return Ok(Check::Missing);
+                };
+                let fp = compose::fingerprint(&current);
+                Ok(if current == wanted {
+                    correct(fp)
+                } else if known.fingerprint.as_deref() == Some(fp.as_str()) {
+                    Check::PlannedUpdate {
+                        field: "caddy.json".into(),
+                    }
+                } else {
+                    Check::Changed {
+                        field: path.display().to_string(),
+                        current: format!("contents with fingerprint {fp}"),
+                        wanted: "the file Odiseus generated".into(),
+                        secret: false,
+                    }
+                })
+            }
+            "host.caddy_start" => {
+                let l = self.layout().ok_or("the odiseus user does not exist")?;
+                let label = compose::fingerprint(&compose::caddy_block(&self.package, &l));
+                Ok(match self.running(compose::CADDY) {
+                    None => Check::Missing,
+                    Some((img, lab)) if img == compose::CADDY_IMAGE && lab == label => correct(label),
+                    Some((img, lab)) => Check::Changed {
+                        field: "Caddy container".into(),
+                        current: format!("{img} {lab}"),
+                        wanted: format!("{} {label}", compose::CADDY_IMAGE),
+                        secret: false,
+                    },
+                })
+            }
+            "host.caddy_ready" => {
+                let agent = ureq::AgentBuilder::new()
+                    .timeout_connect(secs(3))
+                    .timeout(secs(10))
+                    .redirects(0)
+                    .build();
+                for (svc, port) in compose::web_ports(&self.package) {
+                    // Any HTTP answer, even a login redirect or 401, means Caddy reached it.
+                    let answered = match agent.get(&format!("http://127.0.0.1:{port}/")).call() {
+                        Ok(_) => true,
+                        Err(ureq::Error::Status(code, _)) => code != 502 && code != 503,
+                        Err(_) => false,
+                    };
+                    if !answered {
+                        let _ = svc;
+                        return Ok(Check::Missing);
+                    }
+                }
+                Ok(correct("caddy answers".into()))
+            }            id => {
                 let (service, app) = self
                     .service_of(op)
                     .ok_or("operation of an unknown service")?;
@@ -560,7 +615,29 @@ impl ServerRunner {
                 }
                 Ok(Apply::Ok)
             }
-            id => {
+            "host.caddy_config" => {
+                let l = self.layout().ok_or("the odiseus user does not exist")?;
+                let ids = Some((l.uid, l.gid));
+                make_dir(&l.caddy_dir(), 0o755, None)?;
+                make_dir(&l.caddy_dir().join("data"), 0o700, ids)?;
+                make_dir(&l.caddy_dir().join("config"), 0o700, ids)?;
+                write_file(&l.caddy_config(), &compose::caddy_config(&self.package), 0o644, None)?;
+                Ok(Apply::Ok)
+            }
+            "host.caddy_start" => {
+                let l = self.layout().ok_or("the odiseus user does not exist")?;
+                let o = self.compose(
+                    &l,
+                    &["up", "-d", "--no-deps", "--quiet-pull", compose::CADDY],
+                    secs(900),
+                )?;
+                Ok(if o.ok() {
+                    Apply::Ok
+                } else {
+                    Apply::Failed(format!("Caddy did not start: {}", o.stderr.trim()))
+                })
+            }
+            "host.caddy_ready" => Ok(Apply::Ok),            id => {
                 let (service, app) = self
                     .service_of(op)
                     .ok_or("operation of an unknown service")?;
@@ -1385,12 +1462,12 @@ impl Runner for ServerRunner {
                 apply: secs(1200),
                 ..base
             })
-        } else if op.id.ends_with(".start") {
+        } else if op.id.ends_with(".start") || op.id == "host.caddy_start" {
             Some(Timing {
                 apply: secs(960),
                 ..base
             })
-        } else if op.id.ends_with(".ready") {
+        } else if op.id.ends_with(".ready") || op.id == "host.caddy_ready" {
             // Bazarr's first start in the lab took several minutes.
             Some(Timing {
                 settle: secs(900),
