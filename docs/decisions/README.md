@@ -9,8 +9,13 @@ Numbered in order. To change a decision, add a new file that replaces the old on
 | [0002](0002-agpl.md) | AGPL-3.0 license |
 | [0003](0003-docker-compose.md) | Services as Docker Compose files |
 | [0004](0004-caddy-admin-api.md) | Caddy configured through its admin API |
-| [0005](0005-sqlite-default.md) | SQLite by default, PostgreSQL optional |
+| [0005](0005-sqlite-default.md) | SQLite by default, PostgreSQL optional (replaced by 0011) |
 | [0006](0006-local-dns-adguard.md) | Local DNS with AdGuard Home |
 | [0007](0007-vpn-remote-access.md) | Remote access through a VPN |
 | [0008](0008-cli-first-systemd.md) | CLI first, running as a systemd service |
 | [0009](0009-ai-workflow.md) | Spec-first workflow with AI |
+| [0010](0010-first-internal-version.md) | Scope of the first internal version (v0.1) |
+| [0011](0011-sqlite-only.md) | SQLite only (replaces 0005) |
+| [0012](0012-ownership-contract.md) | Who owns each setting |
+| [0013](0013-security-baseline-v01.md) | Security baseline for v0.1 |
+| [0014](0014-workflow-roles.md) | Working roles and lab testing |
