@@ -32,6 +32,12 @@ impl std::fmt::Display for LockError {
 /// deleted, so every run locks the same file. Rust opens files close-on-exec, so child
 /// processes do not inherit the lock.
 pub fn acquire(path: &Path) -> Result<RunLock, LockError> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(LockError::Io(format!(
+            "{} is a symbolic link",
+            path.display()
+        )));
+    }
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)

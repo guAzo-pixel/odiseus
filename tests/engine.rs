@@ -23,6 +23,8 @@ struct Apps {
     interrupt_after: Option<String>,
     timeout_after_create: Option<String>,
     fail_once: Option<String>,
+    fail_times: u32,
+    restart_fail: Option<String>,
     hidden_for: Option<(String, u32)>,
     hang_check: Option<String>,
 }
@@ -82,10 +84,16 @@ impl Runner for Fake {
             return Apply::Interrupted;
         }
         if a.fail_once.as_deref() == Some(op.id) {
-            a.fail_once = None;
+            if a.fail_times <= 1 {
+                a.fail_once = None;
+            }
+            a.fail_times = a.fail_times.saturating_sub(1);
             return Apply::Failed(format!("server said no to {SECRET}"));
         }
         Fake::create(&mut a, op.id);
+        if a.restart_fail.as_deref() == Some(op.id) {
+            return Apply::RestartFailed("container exited".into());
+        }
         if a.interrupt_after.as_deref() == Some(op.id) {
             a.interrupt_after = None;
             return Apply::Interrupted;
@@ -127,7 +135,8 @@ fn go(fake: &Fake, state: &mut State) -> Outcome {
 
 fn db() -> (tempfile::TempDir, State) {
     let dir = tempfile::tempdir().unwrap();
-    let s = State::open(&dir.path().join("odiseus.db")).unwrap();
+    let lock = odiseus::lock::acquire(&dir.path().join("lock")).unwrap();
+    let s = State::open(&dir.path().join("odiseus.db"), &lock).unwrap();
     (dir, s)
 }
 
@@ -246,6 +255,27 @@ fn resource_removed_by_the_user_is_not_recreated() {
         other => panic!("expected a stop, got {other:?}"),
     }
     assert_eq!(fake.with(|a| a.creations["prowlarr.application.radarr"]), 1);
+    // And it keeps refusing on the next run too.
+    assert!(matches!(go(&fake, &mut s), Outcome::Stopped { .. }));
+    assert_eq!(fake.with(|a| a.creations["prowlarr.application.radarr"]), 1);
+}
+
+#[test]
+fn failed_restart_is_a_failure_even_if_the_change_is_there() {
+    let (_d, mut s) = db();
+    let fake = Fake::default();
+    fake.with(|a| a.restart_fail = Some("qbittorrent.config".into()));
+    assert!(matches!(
+        go(&fake, &mut s),
+        Outcome::Stopped {
+            reason: Stop::ApplyFailed(_),
+            ..
+        }
+    ));
+    assert_ne!(
+        s.operation("qbittorrent.config").unwrap().unwrap().state,
+        OpState::Done
+    );
 }
 
 #[test]
@@ -322,8 +352,24 @@ fn secrets_never_reach_the_state() {
     let (_d, mut s) = db();
     let fake = Fake::default();
     // Fails twice in a row so the error (which contains the secret) is recorded.
-    fake.with(|a| a.fail_once = Some("seerr.folders".into()));
-    go(&fake, &mut s);
+    fake.with(|a| {
+        a.fail_once = Some("seerr.folders".into());
+        a.fail_times = 2;
+    });
+    assert!(matches!(
+        go(&fake, &mut s),
+        Outcome::Stopped {
+            reason: Stop::ApplyFailed(_),
+            ..
+        }
+    ));
+    let err = s
+        .operation("seerr.folders")
+        .unwrap()
+        .unwrap()
+        .last_error
+        .unwrap();
+    assert!(err.contains("<secret>"), "{err}");
     let dump = s.dump().unwrap();
     assert!(!dump.contains(SECRET), "{dump}");
 }

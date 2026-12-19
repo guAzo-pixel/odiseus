@@ -7,6 +7,11 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+/// `open` flag: fail instead of following a symbolic link (Linux value).
+const O_NOFOLLOW: i32 = 0o400000;
+/// Error number `open` gives for a link refused by `O_NOFOLLOW`.
+const ELOOP: i32 = 40;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum SecretError {
     Missing(String),
@@ -87,15 +92,25 @@ impl SecretStore {
     }
 
     /// Reads a secret. A missing secret is an error, never a reason to make a new one.
+    /// The file is opened without following links and checked through the open handle,
+    /// so it cannot be swapped between the check and the read.
     pub fn get(&self, name: &str) -> Result<String, SecretError> {
         let path = self.path(name)?;
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(m) => m,
+        let mut f = match OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW)
+            .open(&path)
+        {
+            Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(SecretError::Missing(name.to_owned()));
             }
+            Err(e) if e.raw_os_error() == Some(ELOOP) => {
+                return Err(SecretError::Unsafe(format!("{name} is a symbolic link")));
+            }
             Err(e) => return Err(io(e)),
         };
+        let meta = f.metadata().map_err(io)?;
         if !meta.file_type().is_file() {
             return Err(SecretError::Unsafe(format!("{name} is not a regular file")));
         }
@@ -106,12 +121,23 @@ impl SecretStore {
             )));
         }
         let mut value = String::new();
-        File::open(&path)
-            .and_then(|mut f| f.read_to_string(&mut value))
-            .map_err(io)?;
+        f.read_to_string(&mut value).map_err(io)?;
         Ok(value)
     }
 
+    /// Stores a secret the app generated itself (for example Bazarr's API key).
+    /// If one is stored already it must be the same value: a different one means the
+    /// app was reset, which needs a person to decide.
+    pub fn record_generated(&self, name: &str, value: &str) -> Result<(), SecretError> {
+        match self.get(name) {
+            Ok(v) if v == value => Ok(()),
+            Ok(_) => Err(SecretError::Unsafe(format!(
+                "{name} changed in the app since Odiseus stored it"
+            ))),
+            Err(SecretError::Missing(_)) => self.write(name, value),
+            Err(e) => Err(e),
+        }
+    }
     /// Returns the secret, generating it first if it has never existed.
     /// Only call this when the app has not been given a value yet.
     pub fn get_or_create(&self, name: &str) -> Result<String, SecretError> {
@@ -146,10 +172,14 @@ impl SecretStore {
         Ok(())
     }
 
-    /// Replaces every stored secret value in `text` with `<secret>`.
+    /// Replaces every stored secret value in `text` with `<secret>`. If the store cannot
+    /// be read, the whole text is hidden rather than risk showing a secret.
     pub fn redact(&self, text: &str) -> String {
         let mut out = text.to_owned();
-        if let Ok(entries) = fs::read_dir(&self.dir) {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return "(hidden: the secret store could not be read)".to_owned();
+        };
+        {
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if let Ok(v) = self.get(&name)
@@ -245,6 +275,18 @@ mod tests {
         for n in ["", "../x", "a/b", ".hidden"] {
             assert!(matches!(s.get(n), Err(SecretError::BadName(_))), "{n}");
         }
+    }
+
+    #[test]
+    fn app_generated_secret_is_recorded_once() {
+        let (_d, s) = store();
+        s.record_generated("bazarr.api_key", "abc").unwrap();
+        s.record_generated("bazarr.api_key", "abc").unwrap();
+        assert!(matches!(
+            s.record_generated("bazarr.api_key", "other"),
+            Err(SecretError::Unsafe(_))
+        ));
+        assert_eq!(s.get("bazarr.api_key").unwrap(), "abc");
     }
 
     #[test]

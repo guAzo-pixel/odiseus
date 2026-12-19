@@ -5,6 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::lock::RunLock;
+
 /// Current schema version. Each entry of `MIGRATIONS` moves the schema up by one.
 pub const SCHEMA_VERSION: i64 = 1;
 
@@ -140,8 +142,8 @@ pub struct State {
 
 impl State {
     /// Opens the database, creating it and running migrations as needed.
-    /// Call only while holding the run lock.
-    pub fn open(path: &Path) -> Result<Self, StateError> {
+    /// Needs the run lock, so migrations and every change happen under it (R14).
+    pub fn open(path: &Path, _lock: &RunLock) -> Result<Self, StateError> {
         let db = Connection::open(path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
@@ -335,20 +337,26 @@ mod tests {
 
     fn fresh() -> (tempfile::TempDir, State) {
         let dir = tempfile::tempdir().unwrap();
-        let s = State::open(&dir.path().join("odiseus.db")).unwrap();
+        let lock = crate::lock::acquire(&dir.path().join("lock")).unwrap();
+        let s = State::open(&dir.path().join("odiseus.db"), &lock).unwrap();
         (dir, s)
+    }
+
+    fn open_at(path: &Path) -> Result<State, StateError> {
+        let lock = crate::lock::acquire(&path.with_extension("lock")).unwrap();
+        State::open(path, &lock)
     }
 
     #[test]
     fn new_database_gets_schema_and_reopen_is_noop() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("odiseus.db");
-        let mut s = State::open(&path).unwrap();
+        let mut s = open_at(&path).unwrap();
         assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         s.set_operation("a.b", OpState::Done, Some("1"), Some("fp"), None)
             .unwrap();
         drop(s);
-        let s = State::open(&path).unwrap();
+        let s = open_at(&path).unwrap();
         assert_eq!(s.operation("a.b").unwrap().unwrap().state, OpState::Done);
     }
 
@@ -361,7 +369,7 @@ mod tests {
             .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
             .unwrap();
         assert_eq!(
-            State::open(&path).err(),
+            open_at(&path).err(),
             Some(StateError::TooNew(SCHEMA_VERSION + 1))
         );
     }
@@ -439,5 +447,24 @@ mod tests {
             s.db.query_row("SELECT COUNT(*) FROM packages", [], |r| r.get(0))
                 .unwrap();
         assert_eq!(packages, 1);
+    }
+
+    #[test]
+    fn failure_midway_through_a_change_rolls_it_back() {
+        let (_d, mut s) = fresh();
+        // Make the last insert of add_service_use fail, after the service row was written.
+        s.db.execute_batch(
+            "CREATE TRIGGER boom BEFORE INSERT ON package_services
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+        assert!(
+            s.add_service_use("a", "1.0.0", "sonarr", "sonarr", "i")
+                .is_err()
+        );
+        let services: i64 =
+            s.db.query_row("SELECT COUNT(*) FROM services", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(services, 0, "the service row must be rolled back");
     }
 }

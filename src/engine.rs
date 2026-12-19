@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, mpsc};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::adapters::Operation;
@@ -23,7 +23,8 @@ pub struct Known {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
     Missing,
-    /// Every owned field has the wanted value.
+    /// Every owned field has the wanted value. The fingerprint must not contain
+    /// secret values (hash them); it is stored, after redaction, in the state.
     Correct {
         resource_id: Option<String>,
         fingerprint: String,
@@ -50,17 +51,25 @@ pub enum Apply {
     Ok,
     /// Failed or unknown: the change may or may not have happened.
     Failed(String),
+    /// The change may have happened, but the app's container could not be started
+    /// again after a `needs_stopped` operation (R9). Always a failure.
+    RestartFailed(String),
     /// The process is going away (Ctrl+C, shutdown). Nothing more is recorded.
     Interrupted,
 }
 
 /// Talks to the apps. Implementations must be safe to call from another thread,
-/// because every call runs with a time limit (R7).
+/// because every call runs with a time limit (R7). An `apply` that outlives its limit
+/// is waited for before the run ends, so the runner should use its own timeouts too.
 pub trait Runner: Send + Sync + 'static {
     fn check(&self, op: &'static Operation, known: &Known) -> Check;
     /// `op.needs_stopped` tells the runner to stop the container first and start it
-    /// after (R9); a failed restart is a `Failed`.
+    /// after (R9).
     fn apply(&self, op: &'static Operation) -> Apply;
+    /// Time limits for one operation, when they differ from the run's defaults.
+    fn timing(&self, _op: &'static Operation) -> Option<Timing> {
+        None
+    }
 }
 
 /// Time limits and pauses (R7).
@@ -108,65 +117,104 @@ pub enum Outcome {
     Interrupted { operation: String },
 }
 
-/// Runs `f` with a time limit. On timeout the call is abandoned and `None` returned.
-fn timed<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+/// Runs `f` with a time limit. On timeout returns the thread still running.
+fn timed<T: Send + 'static>(
+    limit: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, JoinHandle<()>> {
     let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
+    let handle = thread::spawn(move || {
         let _ = tx.send(f());
     });
-    rx.recv_timeout(limit).ok()
+    match rx.recv_timeout(limit) {
+        Ok(v) => {
+            let _ = handle.join();
+            Ok(v)
+        }
+        Err(_) => Err(handle),
+    }
 }
 
 struct Engine<'a> {
     runner: Arc<dyn Runner>,
     state: &'a mut State,
-    timing: Timing,
+    defaults: Timing,
     redact: &'a dyn Fn(&str) -> String,
+    /// Applies that outlived their limit. Waited for before the run ends, so nothing
+    /// keeps changing apps after the lock is released.
+    stragglers: Vec<JoinHandle<()>>,
 }
 
 impl Engine<'_> {
+    fn timing(&self, op: &'static Operation) -> Timing {
+        self.runner.timing(op).unwrap_or(self.defaults)
+    }
+
     fn check_once(&self, op: &'static Operation, known: &Known) -> Check {
         let runner = Arc::clone(&self.runner);
         let known = known.clone();
-        timed(self.timing.check, move || runner.check(op, &known))
-            .unwrap_or_else(|| Check::CannotCheck("the check did not answer in time".into()))
+        // A hung check is abandoned; checks only read.
+        timed(self.timing(op).check, move || runner.check(op, &known))
+            .unwrap_or_else(|_| Check::CannotCheck("the check did not answer in time".into()))
     }
 
     /// Checks, retrying "cannot check" until `retry_for` passes.
     fn check(&self, op: &'static Operation, known: &Known) -> Check {
-        let deadline = Instant::now() + self.timing.retry_for;
+        let t = self.timing(op);
+        let deadline = Instant::now() + t.retry_for;
         loop {
             let c = self.check_once(op, known);
             if !matches!(c, Check::CannotCheck(_)) || Instant::now() >= deadline {
                 return c;
             }
-            thread::sleep(self.timing.pause);
+            thread::sleep(t.pause);
         }
     }
 
-    /// Checks repeatedly until something other than "missing" shows up or the settle
-    /// time passes (R6). Used when a change may have happened without us knowing.
+    /// Checks repeatedly for the settle time (R6). Returns the first result that is not
+    /// "missing". "Missing" is returned only if every check in the window said so; if
+    /// some could not check, the result is "cannot check".
     fn settle(&self, op: &'static Operation, known: &Known) -> Check {
-        let deadline = Instant::now() + self.timing.settle;
+        let t = self.timing(op);
+        let deadline = Instant::now() + t.settle;
+        let mut unsure = None;
         loop {
-            let c = self.check(op, known);
-            if c != Check::Missing || Instant::now() >= deadline {
-                return c;
+            match self.check_once(op, known) {
+                Check::Missing => {}
+                Check::CannotCheck(r) => unsure = Some(r),
+                other => return other,
             }
-            thread::sleep(self.timing.pause);
+            if Instant::now() >= deadline {
+                return match unsure {
+                    Some(r) => Check::CannotCheck(format!("could not confirm the result: {r}")),
+                    None => Check::Missing,
+                };
+            }
+            thread::sleep(t.pause);
         }
     }
 
-    fn apply(&self, op: &'static Operation) -> Apply {
+    fn apply(&mut self, op: &'static Operation) -> Result<Apply, ()> {
         let runner = Arc::clone(&self.runner);
-        timed(self.timing.apply, move || runner.apply(op))
-            .unwrap_or_else(|| Apply::Failed("applying did not finish in time".into()))
+        match timed(self.timing(op).apply, move || runner.apply(op)) {
+            Ok(a) => Ok(a),
+            Err(handle) => {
+                self.stragglers.push(handle);
+                Err(())
+            }
+        }
     }
 
+    /// Stops the run. An operation Odiseus made (`done`) or may have made (`applying`)
+    /// keeps that state, so the next run still refuses to recreate it (R2, R6).
     fn stop(&mut self, op: &'static Operation, reason: Stop) -> Result<Outcome, StateError> {
         let message = (self.redact)(&format!("{reason:?}"));
+        let keep = match self.state.operation(op.id)?.map(|r| r.state) {
+            Some(s @ (OpState::Done | OpState::Applying)) => s,
+            _ => OpState::Failed,
+        };
         self.state
-            .set_operation(op.id, OpState::Failed, None, None, Some(&message))?;
+            .set_operation(op.id, keep, None, None, Some(&message))?;
         Ok(Outcome::Stopped {
             operation: op.id.to_owned(),
             reason,
@@ -180,6 +228,7 @@ impl Engine<'_> {
                 resource_id,
                 fingerprint,
             } => {
+                let fingerprint = (self.redact)(&fingerprint);
                 self.state.set_operation(
                     op.id,
                     OpState::Done,
@@ -256,21 +305,43 @@ impl Engine<'_> {
             return self.finish(op, c);
         }
 
-        // Missing: apply, at most twice, and only retry when we are sure nothing happened.
+        // Missing: apply. Apply again only after a prompt failure and a settle window
+        // that saw nothing, never after a timeout (the first apply may still be running).
         for attempt in 0..2 {
             self.state
                 .set_operation(op.id, OpState::Applying, None, None, None)?;
             match self.apply(op) {
-                Apply::Interrupted => {
+                Err(()) => {
+                    let after = self.settle(op, &known);
+                    if after != Check::Missing {
+                        return self.finish(op, after);
+                    }
+                    return self
+                        .stop(
+                            op,
+                            Stop::ApplyFailed("applying did not finish in time".into()),
+                        )
+                        .map(Some);
+                }
+                Ok(Apply::Interrupted) => {
                     return Ok(Some(Outcome::Interrupted {
                         operation: op.id.to_owned(),
                     }));
                 }
-                Apply::Ok => {
+                Ok(Apply::RestartFailed(e)) => {
+                    let e = (self.redact)(&e);
+                    return self
+                        .stop(
+                            op,
+                            Stop::ApplyFailed(format!("the container did not start again: {e}")),
+                        )
+                        .map(Some);
+                }
+                Ok(Apply::Ok) => {
                     let after = self.settle(op, &known);
                     return self.finish(op, after);
                 }
-                Apply::Failed(e) => {
+                Ok(Apply::Failed(e)) => {
                     let after = self.settle(op, &known);
                     if after != Check::Missing {
                         return self.finish(op, after);
@@ -288,7 +359,7 @@ impl Engine<'_> {
 
 /// Runs a plan against the apps, recording progress in `state`.
 /// `redact` hides secret values in anything that is stored or shown.
-/// Call only while holding the run lock.
+/// `state` can only be opened under the run lock, so this runs under it too.
 pub fn run(
     plan: &[&'static Operation],
     runner: Arc<dyn Runner>,
@@ -300,8 +371,9 @@ pub fn run(
     let mut engine = Engine {
         runner,
         state,
-        timing,
+        defaults: timing,
         redact,
+        stragglers: Vec::new(),
     };
     let mut done: HashSet<&str> = HashSet::new();
     let mut outcome = Outcome::Completed;
@@ -310,11 +382,24 @@ pub fn run(
             outcome = engine.stop(op, Stop::DependencyNotDone((*d).to_owned()))?;
             break;
         }
-        if let Some(o) = engine.run_operation(op)? {
-            outcome = o;
-            break;
+        match engine.run_operation(op) {
+            Ok(None) => {
+                done.insert(op.id);
+            }
+            Ok(Some(o)) => {
+                outcome = o;
+                break;
+            }
+            Err(e) => {
+                for h in engine.stragglers.drain(..) {
+                    let _ = h.join();
+                }
+                return Err(e);
+            }
         }
-        done.insert(op.id);
+    }
+    for h in engine.stragglers.drain(..) {
+        let _ = h.join();
     }
     if !matches!(outcome, Outcome::Interrupted { .. }) {
         let result = redact(&format!("{outcome:?}"));
