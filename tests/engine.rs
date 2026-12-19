@@ -6,7 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use odiseus::adapters::Operation;
-use odiseus::engine::{Apply, Check, Known, Outcome, Runner, Stop, Timing, run};
+use odiseus::engine::{
+    Apply, Check, Choice, Drift, Known, Outcome, RunReport, Runner, Stop, Timing, run,
+    run_with_choices,
+};
 use odiseus::plan::plan;
 use odiseus::state::{OpState, State};
 
@@ -27,6 +30,13 @@ struct Apps {
     restart_fail: Option<String>,
     hidden_for: Option<(String, u32)>,
     hang_check: Option<String>,
+    checks: HashMap<String, u32>,
+    overwrites: HashMap<String, u32>,
+    overwrite_enabled: bool,
+    overwrite_no_change: bool,
+    overwrite_result: Option<Apply>,
+    overwrite_delay: Option<Duration>,
+    overwrite_known: Option<Known>,
 }
 
 #[derive(Clone, Default)]
@@ -50,6 +60,7 @@ impl Fake {
 
 impl Runner for Fake {
     fn check(&self, op: &'static Operation, known: &Known) -> Check {
+        self.with(|a| *a.checks.entry(op.id.into()).or_default() += 1);
         if self.with(|a| a.hang_check.as_deref() == Some(op.id)) {
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -105,6 +116,32 @@ impl Runner for Fake {
             return Apply::Ok;
         }
         Apply::Ok
+    }
+
+    fn supports_overwrite(&self, _op: &'static Operation) -> bool {
+        self.with(|a| a.overwrite_enabled)
+    }
+
+    fn overwrite(&self, op: &'static Operation, known: &Known) -> Apply {
+        let (result, delay) = self.with(|a| {
+            *a.overwrites.entry(op.id.into()).or_default() += 1;
+            a.overwrite_known = Some(known.clone());
+            if !a.overwrite_no_change {
+                if let Some((_, value, _)) = a.resources.get_mut(op.id) {
+                    *value = WANTED.into();
+                } else {
+                    return (Apply::Failed("resource missing".into()), None);
+                }
+            }
+            (
+                a.overwrite_result.clone().unwrap_or(Apply::Ok),
+                a.overwrite_delay,
+            )
+        });
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
+        }
+        result
     }
 }
 
@@ -373,4 +410,264 @@ fn secrets_never_reach_the_state() {
     assert!(err.contains("<secret>"), "{err}");
     let dump = s.dump().unwrap();
     assert!(!dump.contains(SECRET), "{dump}");
+}
+
+// Small graph: a -> b -> c, plus independent d. c uses an optional `after` edge.
+const BASE_OP: Operation = Operation {
+    id: "test.a",
+    depends_on: &[],
+    after: &[],
+    needs_stopped: false,
+    owned_fields: &["value"],
+    find_by: "marker",
+};
+
+static DRIFT_OPS: [Operation; 4] = [
+    BASE_OP,
+    Operation {
+        id: "test.b",
+        depends_on: &["test.a"],
+        ..BASE_OP
+    },
+    Operation {
+        id: "test.c",
+        after: &["test.b", "not.included"],
+        ..BASE_OP
+    },
+    Operation {
+        id: "test.d",
+        ..BASE_OP
+    },
+];
+
+fn drift_run(
+    fake: &Fake,
+    state: &mut State,
+    choose: &mut dyn FnMut(&Drift) -> Choice,
+) -> RunReport {
+    run_with_choices(
+        &DRIFT_OPS.iter().collect::<Vec<_>>(),
+        Arc::new(fake.clone()),
+        state,
+        timing(),
+        &redact,
+        choose,
+    )
+    .unwrap()
+}
+
+fn changed_resource(fake: &Fake, state: &mut State) {
+    fake.with(|a| {
+        Fake::create(a, "test.a");
+        a.resources.get_mut("test.a").unwrap().1 = "user value".into();
+        a.overwrite_enabled = true;
+    });
+    state
+        .set_operation("test.a", OpState::Done, Some("1"), Some(WANTED), None)
+        .unwrap();
+}
+
+#[test]
+fn keep_skips_transitive_dependents_and_continues_independent_work() {
+    let (_d, mut state) = db();
+    let fake = Fake::default();
+    changed_resource(&fake, &mut state);
+    let mut prompts = Vec::new();
+    let report = drift_run(&fake, &mut state, &mut |drift| {
+        prompts.push(drift.clone());
+        Choice::Keep
+    });
+    assert_eq!(report.outcome, Outcome::Completed);
+    assert_eq!(report.manual, ["test.a"]);
+    assert_eq!(
+        report
+            .skipped
+            .iter()
+            .map(|s| s.operation.as_str())
+            .collect::<Vec<_>>(),
+        ["test.b", "test.c"]
+    );
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].current, "user value");
+    assert_eq!(prompts[0].wanted, WANTED);
+    assert_eq!(
+        state.operation("test.a").unwrap().unwrap().state,
+        OpState::Manual
+    );
+    assert_eq!(
+        state.operation("test.b").unwrap().unwrap().state,
+        OpState::Pending
+    );
+    assert_eq!(
+        state.operation("test.d").unwrap().unwrap().state,
+        OpState::Done
+    );
+    assert_eq!(state.operations().unwrap().len(), 4);
+    fake.with(|a| {
+        assert_eq!(a.checks["test.a"], 1);
+        assert!(!a.checks.contains_key("test.b"));
+        assert!(!a.checks.contains_key("test.c"));
+        assert_eq!(a.creations["test.d"], 1);
+        assert!(a.overwrites.is_empty());
+    });
+    let again = drift_run(&fake, &mut state, &mut |_| panic!("manual must not prompt"));
+    assert_eq!(again, report);
+    assert_eq!(fake.with(|a| a.checks["test.a"]), 1);
+    state.set_manual("test.a", false).unwrap();
+    assert!(matches!(
+        drift_run(&fake, &mut state, &mut |_| Choice::Stop).outcome,
+        Outcome::Stopped { .. }
+    ));
+}
+
+#[test]
+fn manual_operations_are_reported_even_after_an_earlier_stop() {
+    let (_d, mut state) = db();
+    let fake = Fake::default();
+    changed_resource(&fake, &mut state);
+    state
+        .register_operations(&["test.d", "another.package"])
+        .unwrap();
+    state.set_manual("test.d", true).unwrap();
+    state.set_manual("another.package", true).unwrap();
+    let report = drift_run(&fake, &mut state, &mut |_| Choice::Stop);
+    assert!(matches!(report.outcome, Outcome::Stopped { .. }));
+    assert_eq!(report.manual, ["another.package", "test.d"]);
+    assert!(!fake.with(|a| a.checks.contains_key("test.d")));
+}
+
+#[test]
+fn overwrite_preserves_identity_and_verifies_before_continuing() {
+    let (_d, mut state) = db();
+    let fake = Fake::default();
+    changed_resource(&fake, &mut state);
+    let report = drift_run(&fake, &mut state, &mut |_| Choice::Overwrite);
+    assert_eq!(report.outcome, Outcome::Completed);
+    let record = state.operation("test.a").unwrap().unwrap();
+    assert_eq!(record.state, OpState::Done);
+    assert_eq!(record.resource_id.as_deref(), Some("1"));
+    assert_eq!(record.fingerprint.as_deref(), Some(WANTED));
+    assert!(record.last_error.is_none());
+    fake.with(|a| {
+        assert_eq!(a.checks["test.a"], 2);
+        assert_eq!(a.creations["test.a"], 1);
+        assert_eq!(a.overwrites["test.a"], 1);
+        assert_eq!(
+            a.overwrite_known.as_ref().unwrap().resource_id.as_deref(),
+            Some("1")
+        );
+    });
+}
+
+#[test]
+fn unsuccessful_overwrite_is_not_retried_or_granted_consent_on_rerun() {
+    for result in [
+        Apply::Ok,
+        Apply::Failed(format!("rejected {SECRET}")),
+        Apply::Interrupted,
+        Apply::RestartFailed(format!("restart {SECRET}")),
+    ] {
+        let (_d, mut state) = db();
+        let fake = Fake::default();
+        changed_resource(&fake, &mut state);
+        fake.with(|a| {
+            a.overwrite_result = Some(result.clone());
+            a.overwrite_no_change = true;
+        });
+        let mut prompts = 0;
+        let report = drift_run(&fake, &mut state, &mut |_| {
+            prompts += 1;
+            Choice::Overwrite
+        });
+        assert_ne!(report.outcome, Outcome::Completed);
+        assert_eq!(prompts, 1);
+        assert_eq!(
+            state.operation("test.a").unwrap().unwrap().state,
+            OpState::Changed
+        );
+        // Even a missing resource on rerun must not enter the ordinary create path.
+        fake.with(|a| a.resources.remove("test.a"));
+        let next = drift_run(&fake, &mut state, &mut |_| Choice::Stop);
+        assert!(matches!(
+            next.outcome,
+            Outcome::Stopped {
+                reason: Stop::Changed { .. },
+                ..
+            }
+        ));
+        assert_eq!(fake.with(|a| a.overwrites["test.a"]), 1);
+        assert_eq!(fake.with(|a| a.creations["test.a"]), 1);
+        assert!(!state.dump().unwrap().contains(SECRET));
+    }
+}
+
+#[test]
+fn overwrite_timeout_settles_without_a_second_apply() {
+    for changed in [false, true] {
+        let (_d, mut state) = db();
+        let fake = Fake::default();
+        changed_resource(&fake, &mut state);
+        fake.with(|a| {
+            a.overwrite_delay = Some(Duration::from_millis(450));
+            a.overwrite_no_change = !changed;
+        });
+        let report = drift_run(&fake, &mut state, &mut |_| Choice::Overwrite);
+        assert_eq!(report.outcome == Outcome::Completed, changed);
+        assert_eq!(fake.with(|a| a.overwrites["test.a"]), 1);
+        assert_eq!(fake.with(|a| a.creations["test.a"]), 1);
+    }
+}
+
+#[test]
+fn unsupported_overwrite_never_calls_the_runner() {
+    let (_d, mut state) = db();
+    let fake = Fake::default();
+    changed_resource(&fake, &mut state);
+    fake.with(|a| a.overwrite_enabled = false);
+    let report = drift_run(&fake, &mut state, &mut |drift| {
+        assert!(!drift.overwrite_supported);
+        Choice::Overwrite
+    });
+    assert!(
+        matches!(report.outcome, Outcome::Stopped { reason: Stop::ApplyFailed(ref e), .. }
+        if e.contains("not supported yet, keep or stop"))
+    );
+    assert!(fake.with(|a| a.overwrites.is_empty()));
+    assert_eq!(fake.with(|a| a.creations.len()), 1);
+}
+
+#[test]
+fn prompt_receives_only_redacted_values() {
+    let (_d, mut state) = db();
+    let fake = Fake::default();
+    go(&fake, &mut state);
+    let id = "radarr.download_client.qbittorrent";
+    fake.with(|a| a.resources.get_mut(id).unwrap().1 = "unknown-user-secret".into());
+    let mut prompts = 0;
+    run_with_choices(
+        &ops(),
+        Arc::new(fake.clone()),
+        &mut state,
+        timing(),
+        &redact,
+        &mut |drift| {
+            prompts += 1;
+            assert_eq!(drift.operation, id);
+            assert_eq!(drift.current, "<secret>");
+            assert_eq!(drift.wanted, "<secret>");
+            Choice::Keep
+        },
+    )
+    .unwrap();
+    assert_eq!(prompts, 1);
+    assert!(!state.dump().unwrap().contains("unknown-user-secret"));
+    state.set_manual(id, false).unwrap();
+    fake.with(|a| a.resources.get_mut(id).unwrap().1 = WANTED.into());
+    changed_resource(&fake, &mut state);
+    fake.with(|a| a.resources.get_mut("test.a").unwrap().1 = SECRET.into());
+    drift_run(&fake, &mut state, &mut |drift| {
+        assert_eq!(drift.current, "<secret>");
+        Choice::Stop
+    });
+    assert!(!state.dump().unwrap().contains(SECRET));
 }

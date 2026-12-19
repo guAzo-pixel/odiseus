@@ -384,7 +384,10 @@ impl ServerRunner {
                     Check::Changed {
                         field: path.display().to_string(),
                         current: format!("contents with fingerprint {fp}"),
-                        wanted: "the file Odiseus generated".into(),
+                        wanted: format!(
+                            "contents with fingerprint {}",
+                            compose::fingerprint(&wanted)
+                        ),
                         secret: false,
                     }
                 })
@@ -405,8 +408,14 @@ impl ServerRunner {
                     if active != want {
                         return Ok(Check::Changed {
                             field: "Caddy's running config".into(),
-                            current: "differs from caddy.json".into(),
-                            wanted: "the config Odiseus generated".into(),
+                            current: format!(
+                                "fingerprint {}",
+                                compose::fingerprint(&active.to_string())
+                            ),
+                            wanted: format!(
+                                "fingerprint {}",
+                                compose::fingerprint(&want.to_string())
+                            ),
                             secret: false,
                         });
                     }
@@ -421,7 +430,10 @@ impl ServerRunner {
                     Check::Changed {
                         field: path.display().to_string(),
                         current: format!("contents with fingerprint {fp}"),
-                        wanted: "the file Odiseus generated".into(),
+                        wanted: format!(
+                            "contents with fingerprint {}",
+                            compose::fingerprint(&wanted)
+                        ),
                         secret: false,
                     }
                 })
@@ -1096,14 +1108,11 @@ impl ServerRunner {
                 }
                 "download_client" => {
                     let mut item = arr.schema_item("downloadclient", "QBittorrent")?;
-                    for (k, v) in self.dl_wanted(app)? {
-                        if k == "enable" {
-                            item["enable"] = v;
-                        } else {
-                            servarr::set_field(&mut item, k, v)?;
-                        }
-                    }
-                    servarr::set_field(&mut item, "password", json!(self.admin_password(false)?))?;
+                    servarr::configure_download_client(
+                        &mut item,
+                        &self.dl_wanted(app)?,
+                        &self.admin_password(false)?,
+                    )?;
                     item["name"] = json!(servarr::DL_CLIENT_NAME);
                     arr.send("POST", "downloadclient", &item)?;
                 }
@@ -1616,6 +1625,45 @@ impl Runner for ServerRunner {
     fn apply(&self, op: &'static Operation) -> Apply {
         self.apply_inner(op)
             .unwrap_or_else(|e| Apply::Failed(self.secrets.redact(&e)))
+    }
+
+    fn supports_overwrite(&self, op: &'static Operation) -> bool {
+        matches!(
+            op.id,
+            "host.compose_file"
+                | "host.caddy_config"
+                | "sonarr.download_client.qbittorrent"
+                | "radarr.download_client.qbittorrent"
+        )
+    }
+
+    fn overwrite(&self, op: &'static Operation, known: &Known) -> Apply {
+        let result = (|| {
+            match op.id {
+                "host.compose_file" => {
+                    let l = self.layout().ok_or("the odiseus user does not exist")?;
+                    // This path must never create or change the user's override file.
+                    write_file(
+                        &l.compose_file(),
+                        &compose::generate(&self.package, &l),
+                        0o644,
+                        None,
+                    )?;
+                }
+                "host.caddy_config" => return self.apply_inner(op),
+                "sonarr.download_client.qbittorrent" | "radarr.download_client.qbittorrent" => {
+                    let (service, app) = self.service_of(op).ok_or("unknown service")?;
+                    self.arr(&service, &app)?.overwrite_download_client(
+                        known.resource_id.as_deref(),
+                        &self.dl_wanted(&app)?,
+                        &self.admin_password(false)?,
+                    )?;
+                }
+                _ => return Err(crate::engine::OVERWRITE_UNSUPPORTED.into()),
+            }
+            Ok(Apply::Ok)
+        })();
+        result.unwrap_or_else(|e: String| Apply::Failed(self.secrets.redact(&e)))
     }
 
     fn timing(&self, op: &'static Operation) -> Option<Timing> {

@@ -66,6 +66,22 @@ pub fn field<'a>(item: &'a Value, name: &str) -> Option<&'a Value> {
         .get("value")
 }
 
+/// Change only the owned settings; preserve the id and all other app/user fields.
+pub fn configure_download_client(
+    item: &mut Value,
+    wanted: &[(&str, Value)],
+    password: &str,
+) -> Result<(), String> {
+    for (k, v) in wanted {
+        if *k == "enable" {
+            item["enable"] = v.clone();
+        } else {
+            set_field(item, k, v.clone())?;
+        }
+    }
+    set_field(item, "password", json!(password))
+}
+
 /// Finds a resource by recorded id first, then by the name Odiseus gave it (R2).
 /// It must be of the expected `implementation`, and the name must match only one.
 pub fn find<'a>(
@@ -183,6 +199,30 @@ impl Arr {
             .ok_or_else(|| format!("the app offers no `{implementation}` in {path}"))
     }
 
+    /// Replace the owned settings of an existing client. Missing or ambiguous
+    /// resources are refused; overwrite never falls back to POST.
+    pub fn overwrite_download_client(
+        &self,
+        known_id: Option<&str>,
+        wanted: &[(&str, Value)],
+        password: &str,
+    ) -> Result<(), String> {
+        let list = self
+            .list("downloadclient")
+            .map_err(|_| "cannot read the existing download clients")?;
+        let mut item = find(&list, known_id, DL_CLIENT_NAME, "QBittorrent")?
+            .ok_or("download client no longer exists; keep or stop")?
+            .clone();
+        let id = item["id"]
+            .as_u64()
+            .ok_or("download client has no valid id")?;
+        configure_download_client(&mut item, wanted, password)?;
+        // API errors can echo passwords, including the user's unknown old password.
+        self.send("PUT", &format!("downloadclient/{id}"), &item)
+            .map_err(|_| "Servarr refused the download client overwrite")?;
+        Ok(())
+    }
+
     /// Is the admin login set and required for everyone (installer R10)? Checks the
     /// app's settings, that an anonymous visit is sent to the login page, and that the
     /// admin password logs in.
@@ -266,6 +306,10 @@ impl Arr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::thread::{self, JoinHandle};
+    use std::time::Instant;
 
     fn schema() -> Value {
         json!({"name":"", "implementation":"QBittorrent", "fields":[
@@ -333,6 +377,118 @@ mod tests {
                 assert_eq!(current, "\"tv-sonarr\"");
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// Minimal HTTP fixture; requests and bodies are inspected after the client runs.
+    fn api(responses: Vec<Value>) -> (Arr, JoinHandle<Vec<(String, Value)>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let handle = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in responses {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "expected an HTTP request");
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("accept: {e}"),
+                    }
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                drop(reader);
+                requests.push((
+                    request.trim().into(),
+                    serde_json::from_slice(&body).unwrap_or(Value::Null),
+                ));
+                let body = response.to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            requests
+        });
+        (
+            Arr::new("127.0.0.1", port, "sonarr", "test-key".into()),
+            handle,
+        )
+    }
+
+    #[test]
+    fn overwrite_puts_the_existing_client_by_id_and_preserves_unowned_fields() {
+        let saved = json!({
+            "id": 42, "name": "user renamed it", "implementation": "QBittorrent",
+            "enable": false, "priority": 7,
+            "fields": [{"name": "host", "value": "user-host"},
+                {"name": "password", "value": "********"},
+                {"name": "custom", "value": "leave me"}]
+        });
+        let other = json!({"id": 99, "name": DL_CLIENT_NAME, "implementation": "QBittorrent"});
+        let (arr, server) = api(vec![json!([saved, other]), json!({})]);
+        arr.overwrite_download_client(
+            Some("42"),
+            &[("host", json!("qbittorrent")), ("enable", json!(true))],
+            "new-password",
+        )
+        .unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(requests[0].0, "GET /api/v3/downloadclient HTTP/1.1");
+        assert_eq!(requests[1].0, "PUT /api/v3/downloadclient/42 HTTP/1.1");
+        let body = &requests[1].1;
+        assert_eq!(body["id"], 42);
+        assert_eq!(body["priority"], 7);
+        assert_eq!(body["name"], "user renamed it");
+        assert_eq!(body["enable"], true);
+        assert_eq!(field(body, "host"), Some(&json!("qbittorrent")));
+        assert_eq!(field(body, "password"), Some(&json!("new-password")));
+        assert_eq!(field(body, "custom"), Some(&json!("leave me")));
+    }
+
+    #[test]
+    fn overwrite_finds_the_unique_marker_when_no_recorded_id_exists() {
+        let saved = json!({"id": 7, "name": DL_CLIENT_NAME, "implementation": "QBittorrent",
+            "fields": [{"name": "password", "value": "********"}]});
+        let (arr, server) = api(vec![json!([saved]), json!({})]);
+        arr.overwrite_download_client(None, &[], "password")
+            .unwrap();
+        assert_eq!(
+            server.join().unwrap()[1].0,
+            "PUT /api/v3/downloadclient/7 HTTP/1.1"
+        );
+    }
+
+    #[test]
+    fn overwrite_refuses_missing_or_ambiguous_clients() {
+        let saved = json!({"id": 7, "name": DL_CLIENT_NAME, "implementation": "QBittorrent"});
+        for list in [json!([]), json!([saved.clone(), saved])] {
+            let (arr, server) = api(vec![list]);
+            let error = arr
+                .overwrite_download_client(Some("42"), &[], "password")
+                .unwrap_err();
+            assert!(error.contains("no longer exists") || error.contains("2 resources"));
+            assert_eq!(server.join().unwrap().len(), 1);
         }
     }
 }

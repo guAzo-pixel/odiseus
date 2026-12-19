@@ -6,36 +6,60 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use odiseus::compose::Layout;
-use odiseus::engine::{self, Outcome, Runner, Timing};
+use odiseus::engine::{self, Choice, Drift, Outcome, Runner, Timing};
 use odiseus::server::{self, ServerRunner};
+use odiseus::state::{OpRecord, OpState};
 use odiseus::{lock, package, plan, preflight, secrets::SecretStore, state::State};
 
 const USAGE: &str = "usage:
   odiseus --version
   odiseus package check <dir>
   odiseus install <package-dir> [--yes] [--data-root <path>]
+  odiseus status
+  odiseus manual <operation-id> on|off
   odiseus password";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args.as_slice() {
-        [] | ["--version"] | ["-V"] => {
+    match Command::parse(&args) {
+        Ok(Command::Version) => {
             println!("{}", odiseus::version_line());
             ExitCode::SUCCESS
         }
-        ["package", "check", dir] => package_check(Path::new(dir)),
-        ["install", dir, rest @ ..] => match InstallArgs::parse(rest) {
-            Ok(a) => install(Path::new(dir), a),
-            Err(e) => {
-                eprintln!("{e}\n{USAGE}");
-                ExitCode::from(2)
-            }
-        },
-        ["password"] => password(),
-        _ => {
-            eprintln!("{USAGE}");
+        Ok(Command::PackageCheck(dir)) => package_check(Path::new(dir)),
+        Ok(Command::Install(dir, a)) => install(Path::new(dir), a),
+        Ok(Command::Password) => password(),
+        Ok(Command::Status) => state_command(None),
+        Ok(Command::Manual(id, enabled)) => state_command(Some((id, enabled))),
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
             ExitCode::from(2)
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Command<'a> {
+    Version,
+    PackageCheck(&'a str),
+    Install(&'a str, InstallArgs),
+    Password,
+    Status,
+    Manual(&'a str, bool),
+}
+
+impl<'a> Command<'a> {
+    fn parse(args: &[&'a str]) -> Result<Self, String> {
+        match args {
+            [] | ["--version"] | ["-V"] => Ok(Self::Version),
+            ["package", "check", dir] => Ok(Self::PackageCheck(dir)),
+            ["install", dir, rest @ ..] => Ok(Self::Install(dir, InstallArgs::parse(rest)?)),
+            ["password"] => Ok(Self::Password),
+            ["status"] => Ok(Self::Status),
+            ["manual", id, "on"] if !id.is_empty() => Ok(Self::Manual(id, true)),
+            ["manual", id, "off"] if !id.is_empty() => Ok(Self::Manual(id, false)),
+            _ => Err("invalid command or arguments".into()),
         }
     }
 }
@@ -62,7 +86,7 @@ fn package_check(dir: &Path) -> ExitCode {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct InstallArgs {
     yes: bool,
     data_root: Option<PathBuf>,
@@ -217,10 +241,54 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
     println!(
         "Running {total} steps. This can take a while the first time (images are downloaded)."
     );
-    match engine::run(&ops, runner, &mut state, Timing::default(), &redact) {
+    let interactive = can_prompt_drift(
+        args.yes,
+        std::io::stdin().is_terminal(),
+        std::io::stdout().is_terminal(),
+    );
+    let result = engine::run_with_choices(
+        &ops,
+        runner,
+        &mut state,
+        Timing::default(),
+        &redact,
+        &mut |drift| {
+            drift_choice(
+                drift,
+                interactive,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )
+        },
+    );
+    // Print the manual list even when the run stops before reaching those operations.
+    if let Ok(records) = state.operations() {
+        for (id, r) in records {
+            if r.state == OpState::Manual {
+                println!("MANUAL: {id} (left to you)");
+            }
+        }
+    }
+    let mut partial = false;
+    if let Ok(report) = &result {
+        partial = !report.manual.is_empty() || !report.skipped.is_empty();
+        for skip in &report.skipped {
+            println!(
+                "SKIPPED: {} (dependency {} is manual or skipped)",
+                skip.operation, skip.dependency
+            );
+        }
+    }
+    match result.map(|r| r.outcome) {
         Ok(Outcome::Completed) => {
-            println!("Done: all {total} steps are in place.");
-            finish_message(&pkg, &secrets);
+            if partial {
+                println!(
+                    "Finished with manual operations; skipped steps were not checked or applied."
+                );
+            } else {
+                println!("Done: all {total} steps are in place.");
+                finish_message(&pkg, &secrets);
+            }
             ExitCode::SUCCESS
         }
         Ok(Outcome::Stopped { operation, reason }) => {
@@ -239,6 +307,120 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
             eprintln!("{e}");
             ExitCode::from(1)
         }
+    }
+}
+
+fn can_prompt_drift(yes: bool, input_terminal: bool, output_terminal: bool) -> bool {
+    !yes && input_terminal && output_terminal
+}
+
+fn drift_choice(
+    drift: &Drift,
+    interactive: bool,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Choice {
+    if writeln!(
+        output,
+        "Changed: {}\n  Field: {:?}\n  Current: {:?}\n  Wanted: {:?}",
+        drift.operation, drift.field, drift.current, drift.wanted
+    )
+    .is_err()
+        || !interactive
+    {
+        return Choice::Stop;
+    }
+    loop {
+        if write!(
+            output,
+            "[k]eep your version (manual), [o]verwrite with Odiseus's version, [s]top: "
+        )
+        .and_then(|()| output.flush())
+        .is_err()
+        {
+            return Choice::Stop;
+        }
+        let mut line = String::new();
+        match input.read_line(&mut line) {
+            Ok(0) | Err(_) => return Choice::Stop,
+            Ok(_) => {}
+        }
+        match line.trim().to_ascii_lowercase().as_str() {
+            "k" => return Choice::Keep,
+            "o" if drift.overwrite_supported => return Choice::Overwrite,
+            "o" => {
+                if writeln!(output, "{}", engine::OVERWRITE_UNSUPPORTED).is_err() {
+                    return Choice::Stop;
+                }
+            }
+            "s" | "" => return Choice::Stop,
+            _ => {
+                if writeln!(output, "Choose k, o or s.").is_err() {
+                    return Choice::Stop;
+                }
+            }
+        }
+    }
+}
+
+/// Shows stored state only; opening an old DB can migrate it, so take the lock too.
+fn state_command(manual: Option<(&str, bool)>) -> ExitCode {
+    let base = Layout::standard(0, 0, "Etc/UTC");
+    let result = (|| -> Result<(), String> {
+        let path = base.state().join("odiseus.db");
+        match std::fs::metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if manual.is_some() {
+                    return Err("no operations recorded; install a package first".into());
+                }
+                println!("No operations recorded.");
+                return Ok(());
+            }
+            Err(e) => return Err(format!("cannot read state: {e}; run as root")),
+            Ok(_) => {}
+        }
+        let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+        let mut state = State::open(&path, &run_lock).map_err(|e| e.to_string())?;
+        if let Some((id, enabled)) = manual {
+            state.set_manual(id, enabled).map_err(|e| e.to_string())?;
+            if enabled {
+                println!("{id}: manual (will not be checked or applied)");
+            } else {
+                println!(
+                    "{id}: manual off (the next install checks again; drift still needs consent)"
+                );
+            }
+        } else {
+            println!("Recorded operations (last known state; no live checks):");
+            for (id, r) in state.operations().map_err(|e| e.to_string())? {
+                println!("{id:<42} {}", status_label(&r));
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn status_label(record: &OpRecord) -> String {
+    match record.state {
+        OpState::Manual => "! MANUAL".into(),
+        OpState::Changed => "! CHANGED".into(),
+        OpState::Failed => "! FAILED".into(),
+        other => match record.last_error.as_deref() {
+            // Version 1 kept done/applying on failure to retain ownership evidence.
+            Some(e) if e.starts_with("Changed") => "! CHANGED".into(),
+            Some(e) if e.starts_with("PlannedUpdate") => {
+                format!("{} (planned update)", other.as_str())
+            }
+            Some(_) => format!("! FAILED ({})", other.as_str()),
+            None => other.as_str().into(),
+        },
     }
 }
 
@@ -353,5 +535,149 @@ fn password() -> ExitCode {
             eprintln!("{e}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_status_manual_and_existing_install_flags() {
+        assert_eq!(Command::parse(&["status"]), Ok(Command::Status));
+        assert_eq!(
+            Command::parse(&["manual", "host.compose_file", "on"]),
+            Ok(Command::Manual("host.compose_file", true))
+        );
+        assert_eq!(
+            Command::parse(&["manual", "host.compose_file", "off"]),
+            Ok(Command::Manual("host.compose_file", false))
+        );
+        assert_eq!(
+            Command::parse(&[
+                "install",
+                "packages/multimedia",
+                "--yes",
+                "--data-root",
+                "/data"
+            ]),
+            Ok(Command::Install(
+                "packages/multimedia",
+                InstallArgs {
+                    yes: true,
+                    data_root: Some(PathBuf::from("/data")),
+                }
+            ))
+        );
+        assert!(InstallArgs::parse(&["-y"]).unwrap().yes);
+    }
+
+    #[test]
+    fn rejects_incomplete_and_extra_arguments() {
+        for args in [
+            vec!["status", "extra"],
+            vec!["manual"],
+            vec!["manual", "host.compose_file"],
+            vec!["manual", "host.compose_file", "yes"],
+            vec!["manual", "host.compose_file", "on", "extra"],
+            vec!["manual", "", "off"],
+            vec!["install", "pkg", "--data-root"],
+            vec!["install", "pkg", "--overwrite"],
+        ] {
+            assert!(Command::parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    fn drift() -> Drift {
+        Drift {
+            operation: "host.compose_file",
+            field: "compose.yaml".into(),
+            current: "current fingerprint".into(),
+            wanted: "wanted fingerprint".into(),
+            overwrite_supported: true,
+        }
+    }
+
+    #[test]
+    fn yes_or_redirected_io_never_reads_drift_consent() {
+        for yes in [false, true] {
+            for input_terminal in [false, true] {
+                for output_terminal in [false, true] {
+                    let allowed = can_prompt_drift(yes, input_terminal, output_terminal);
+                    assert_eq!(allowed, !yes && input_terminal && output_terminal);
+                    if !allowed {
+                        let mut input = &b"o\n"[..];
+                        let mut output = Vec::new();
+                        assert_eq!(
+                            drift_choice(&drift(), allowed, &mut input, &mut output),
+                            Choice::Stop
+                        );
+                        assert_eq!(input, b"o\n");
+                        let output = String::from_utf8(output).unwrap();
+                        assert!(output.contains("host.compose_file"));
+                        assert!(output.contains("current fingerprint"));
+                        assert!(output.contains("wanted fingerprint"));
+                        assert!(!output.contains("[o]"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_choices_and_eof_are_safe() {
+        for (text, expected) in [
+            ("k\n", Choice::Keep),
+            ("O\n", Choice::Overwrite),
+            ("s\n", Choice::Stop),
+            ("\n", Choice::Stop),
+            ("", Choice::Stop),
+            ("yes\nk\n", Choice::Keep),
+        ] {
+            assert_eq!(
+                drift_choice(&drift(), true, &mut text.as_bytes(), &mut Vec::new()),
+                expected
+            );
+        }
+        let mut d = drift();
+        d.overwrite_supported = false;
+        let mut output = Vec::new();
+        assert_eq!(
+            drift_choice(&d, true, &mut &b"o\nk\n"[..], &mut output),
+            Choice::Keep
+        );
+        assert!(
+            String::from_utf8(output)
+                .unwrap()
+                .contains("not supported yet, keep or stop")
+        );
+    }
+
+    #[test]
+    fn status_highlights_attention_states_without_printing_errors() {
+        for (state, expected) in [
+            (OpState::Changed, "! CHANGED"),
+            (OpState::Manual, "! MANUAL"),
+            (OpState::Failed, "! FAILED"),
+        ] {
+            let record = OpRecord {
+                state,
+                resource_id: None,
+                fingerprint: None,
+                last_error: Some("not for display".into()),
+            };
+            assert_eq!(status_label(&record), expected);
+        }
+        let mut record = OpRecord {
+            state: OpState::Done,
+            resource_id: None,
+            fingerprint: None,
+            last_error: None,
+        };
+        assert_eq!(status_label(&record), "done");
+        record.last_error = Some("CannotCheck(\"offline\")".into());
+        assert_eq!(status_label(&record), "! FAILED (done)");
+        record.last_error = Some("Changed { field: old }".into());
+        assert_eq!(status_label(&record), "! CHANGED");
     }
 }
