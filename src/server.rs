@@ -652,21 +652,36 @@ impl ServerRunner {
                         ))
                     }
                 };
-                env_ok(
-                    system::run("apt-get", &["update", "-q"], None, secs(300))
-                        .map_err(|e| e.to_string())?,
-                    "apt-get update",
-                )?;
-                env_ok(
-                    system::run(
-                        "apt-get",
-                        &["install", "-y", "-q", "docker.io", "docker-compose-v2"],
-                        None,
-                        secs(900),
-                    )
-                    .map_err(|e| e.to_string())?,
-                    "installing Docker",
-                )?;
+                // A server installed from an ISO often keeps a `cdrom:` package source that no
+                // longer works, which makes `apt-get update` fail as a whole. The other
+                // sources are still refreshed, so carry on and only fail if Docker cannot be
+                // installed; then explain the likely cause.
+                let update = system::run("apt-get", &["update", "-q"], None, secs(300))
+                    .map_err(|e| e.to_string())?;
+                let update_note = if update.ok() {
+                    String::new()
+                } else {
+                    let last = update.stderr.lines().last().unwrap_or("").to_owned();
+                    let hint = if update.stderr.contains("cdrom") {
+                        " (an old installation-disc source; remove its line from /etc/apt/sources.list or /etc/apt/sources.list.d/)"
+                    } else {
+                        ""
+                    };
+                    format!("; earlier, apt-get update said: {last}{hint}")
+                };
+                let install = system::run(
+                    "apt-get",
+                    &["install", "-y", "-q", "docker.io", "docker-compose-v2"],
+                    None,
+                    secs(900),
+                )
+                .map_err(|e| e.to_string())?;
+                if !install.ok() {
+                    return Ok(Apply::Failed(format!(
+                        "installing Docker failed: {}{update_note}",
+                        install.stderr.lines().last().unwrap_or("")
+                    )));
+                }
                 env_ok(
                     system::run("systemctl", &["enable", "--now", "docker"], None, secs(120))
                         .map_err(|e| e.to_string())?,
