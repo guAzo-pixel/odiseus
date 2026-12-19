@@ -107,6 +107,7 @@ const FOLDERS: &str = "the config folder exists, owned by the app user, mode 700
 const READY: &str = "the app's API answers and accepts Odiseus's credentials";
 const START: &str = "the container `odiseus-<service>` is running the package's image";
 const ENV: &str = "the app's env file in the secrets folder, mode 600";
+const LOGIN: &str = "the Forms login accepts the admin user and password";
 
 /// The server itself. Not named in packages: every plan includes it first.
 pub const HOST: &str = "host";
@@ -209,6 +210,12 @@ pub static ADAPTERS: &[Adapter] = &[
                 START,
             ),
             op("prowlarr.ready", &["prowlarr.start"], &[], READY),
+            op(
+                "prowlarr.login",
+                &["prowlarr.ready"],
+                &["admin login required for every address"],
+                LOGIN,
+            ),
         ],
         connections: &[
             conn(
@@ -217,7 +224,7 @@ pub static ADAPTERS: &[Adapter] = &[
                     "prowlarr.application.sonarr",
                     &["prowlarr.ready", "sonarr.ready"],
                     &["baseUrl", "prowlarrUrl", "apiKey", "syncLevel"],
-                    "application named `Sonarr`",
+                    "application named `Sonarr (Odiseus)`",
                 ),
             ),
             conn(
@@ -226,7 +233,7 @@ pub static ADAPTERS: &[Adapter] = &[
                     "prowlarr.application.radarr",
                     &["prowlarr.ready", "radarr.ready"],
                     &["baseUrl", "prowlarrUrl", "apiKey", "syncLevel"],
-                    "application named `Radarr`",
+                    "application named `Radarr (Odiseus)`",
                 ),
             ),
         ],
@@ -253,6 +260,12 @@ pub static ADAPTERS: &[Adapter] = &[
             ),
             op("sonarr.ready", &["sonarr.start"], &[], READY),
             op(
+                "sonarr.login",
+                &["sonarr.ready"],
+                &["admin login required for every address"],
+                LOGIN,
+            ),
+            op(
                 "sonarr.root_folder",
                 &["sonarr.ready"],
                 &["path"],
@@ -272,7 +285,7 @@ pub static ADAPTERS: &[Adapter] = &[
                     "tvCategory",
                     "enable",
                 ],
-                "download client named `qBittorrent`",
+                "download client named `qBittorrent (Odiseus)`",
             ),
         )],
     },
@@ -298,6 +311,12 @@ pub static ADAPTERS: &[Adapter] = &[
             ),
             op("radarr.ready", &["radarr.start"], &[], READY),
             op(
+                "radarr.login",
+                &["radarr.ready"],
+                &["admin login required for every address"],
+                LOGIN,
+            ),
+            op(
                 "radarr.root_folder",
                 &["radarr.ready"],
                 &["path"],
@@ -317,7 +336,7 @@ pub static ADAPTERS: &[Adapter] = &[
                     "movieCategory",
                     "enable",
                 ],
-                "download client named `qBittorrent`",
+                "download client named `qBittorrent (Odiseus)`",
             ),
         )],
     },

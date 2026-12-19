@@ -9,6 +9,7 @@ pub mod plan;
 pub mod preflight;
 pub mod qbit;
 pub mod secrets;
+pub mod servarr;
 pub mod server;
 pub mod state;
 pub mod system;

@@ -218,6 +218,9 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
                     .iter()
                     .any(|s| o.id.ends_with(s))
                 || (o.id.ends_with(".ready") && o.id != "jellyfin.ready")
+                || ["sonarr", "radarr", "prowlarr"]
+                    .iter()
+                    .any(|a| o.id.starts_with(a))
                 || o.id == "qbittorrent.config"
         });
     }
