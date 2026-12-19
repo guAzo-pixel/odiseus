@@ -12,8 +12,9 @@ log() { printf '\n== %s (%ss)\n' "$*" "$SECONDS"; }
 # Generated once, kept in .env (mode 600). Never printed.
 umask 077
 touch .env
+chmod 600 .env
 ensure_secret() { grep -q "^$1=" .env || echo "$1=$(openssl rand -hex 16)" >> .env; }
-for s in PROWLARR_API_KEY SONARR_API_KEY RADARR_API_KEY BAZARR_API_KEY QBIT_PASSWORD JELLYFIN_PASSWORD; do
+for s in PROWLARR_API_KEY SONARR_API_KEY RADARR_API_KEY QBIT_PASSWORD JELLYFIN_PASSWORD; do
   ensure_secret "$s"
 done
 set -a; . ./.env; set +a
@@ -25,13 +26,14 @@ umask 022
 log "Folders"
 sudo mkdir -p config/{qbittorrent,prowlarr,sonarr,radarr,bazarr,jellyfin,seerr} \
   /data/torrents/{tv,movies} /data/media/{tv,movies}
-sudo chown -R 1000:1000 config /data
+sudo chown -R 1000:1000 config /data/torrents /data/media
+sudo chmod 700 config/*
 
 $DC up -d --quiet-pull 2>/dev/null
 
 wait_http() { # url [header]
   for _ in $(seq 1 90); do
-    code=$(curl -s -o /dev/null -w '%{http_code}' ${2:+-H "$2"} "$1" || true)
+    code=$(curl -s --connect-timeout 3 --max-time 10 -o /dev/null -w '%{http_code}' ${2:+-H "$2"} "$1" || true)
     [[ $code =~ ^(200|204|302|401)$ ]] && return 0
     sleep 2
   done
@@ -68,7 +70,7 @@ fi
 # --- Servarr helpers ---------------------------------------------------------
 # API keys are injected with <APP>__AUTH__APIKEY, so we know them up front.
 api() { # method app-port api-version key path [json]
-  curl -sf -X "$1" -H "X-Api-Key: $4" -H 'Content-Type: application/json' \
+  curl -sf --connect-timeout 3 --max-time 30 -X "$1" -H "X-Api-Key: $4" -H 'Content-Type: application/json' \
     "http://localhost:$2/api/$3/$5" ${6:+--data "$6"}
 }
 

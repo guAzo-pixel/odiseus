@@ -10,6 +10,14 @@ own API, in about 30 seconds from a clean VM. No app needs a UI step. Only the
 three Servarr apps accept their API key from an environment variable; every other
 secret has to be written to a file or set through an API after the app starts.
 
+This proves the wiring is possible. It does not prove safe resume after an
+interruption: the script's checks only test that a resource exists, not that it is
+correct (see [Limits](#limits-of-this-spike)). Codex reviewed the spike; its findings
+are folded in below.
+
+Prerequisites the script assumes on the VM: Docker with the Compose plugin, `curl`,
+`jq`, `openssl`, `python3` and passwordless `sudo`.
+
 ## Versions tested
 
 | App | Image |
@@ -50,8 +58,9 @@ Each step says how it is made and how a rerun knows it already happened (R2, R3)
 - **Folder ownership.** Docker creates a missing bind folder as root. Seerr runs as
   uid 1000 and crashes in a loop (`EACCES mkdir /app/config/logs`). The installer must
   create every folder first.
-- **Building payloads from the schema** (steps 6 and 7) keeps working when an app adds
-  or renames fields between versions. Hand-written payloads would break.
+- **Building payloads from the schema** (steps 6 and 7) picks up defaults and new
+  fields. It does not catch a renamed field: setting a field that no longer exists
+  silently does nothing. The installer must check that every field it sets exists.
 - **Seerr's API changed in 3.x.** `GET /settings/jellyfin/library?sync=true` is now
   `POST /settings/jellyfin/library/sync`. Sending the Jellyfin server a second time is
   refused with "hostname already configured", so a rerun must log in without it.
@@ -64,17 +73,23 @@ Each step says how it is made and how a rerun knows it already happened (R2, R3)
 
 ## Secrets (R5)
 
-| Secret | In logs | In `docker inspect` | In config files |
+Every secret is stored in plain text in `.env` (mode 600). Besides that copy:
+
+| Secret | In app logs | In `docker inspect` | Other copies |
 | --- | --- | --- | --- |
 | Sonarr, Radarr API keys | no | yes (env var) | Seerr `settings.json`, Bazarr `config.yaml` |
-| Prowlarr API key | no | yes (env var) | no |
-| qBittorrent password | no | no | only its hash in `qBittorrent.conf` |
-| Jellyfin admin password | no | no | no (Jellyfin stores a hash) |
+| Prowlarr API key | no | yes (env var) | none |
+| Bazarr API key | no | no | Bazarr `config.yaml` (Bazarr generates it) |
+| qBittorrent password | no | no | its hash in `qBittorrent.conf` |
+| qBittorrent temporary password | **yes**, printed on first start before ours is set | no | none |
+| Jellyfin admin password | no | no | Jellyfin stores a hash |
+| Seerr session cookie | no | no | a temp file during the run, deleted on exit |
 
-The Servarr apps do not write an env-injected key to `config.xml`. All config files are
-mode 644 owned by the app user, so any local user can read the keys in Seerr and Bazarr
-config. The installer should make the config folders 700. `docker inspect` needs root
-or the docker group, which is already root-equivalent.
+The Servarr apps do not write an env-injected key to `config.xml`. The apps create their
+config files as mode 644, so the script now makes each config folder 700. The script
+passes keys and passwords to `curl` and `jq` as arguments, so they show up in the
+process list while it runs. `docker inspect` needs root or the docker group, which is
+already root-equivalent.
 
 ## Acceptance checks
 
@@ -82,16 +97,44 @@ or the docker group, which is already root-equivalent.
 | --- | --- |
 | Clean VM to "all connected" with no clicks | passed: 30 s after images are pulled |
 | Second run changes nothing, no duplicates | passed: every step reports "already there" |
-| Every connection works after a reboot | passed: download client tests 200, Prowlarr app tests valid, Bazarr sees both apps, Seerr initialized |
-| Test file ends in Jellyfin as a hard link | passed: *Big Buck Bunny* (public domain, archive.org torrent) via qBittorrent, imported by Radarr, same inode (link count 2), listed by Jellyfin |
+| Every connection works after a reboot | passed for qBittorrent, Prowlarr and Bazarr: download client tests 200, Prowlarr app tests valid, Bazarr sees both apps. For Seerr only `initialized` was checked, not its connections |
+| Test file ends in Jellyfin as a hard link | passed through **Radarr**, not Sonarr as the spec said: *Big Buck Bunny* (public domain, archive.org torrent) via qBittorrent, imported by Radarr's manual import, same inode (link count 2), listed by Jellyfin. Sonarr uses the same `/data` layout and import code, but was not tested |
+
+These checks were run by hand over SSH; their commands are not in the repository.
+
+## Limits of this spike
+
+- **Checks test existence, not correctness.** A client named `qBittorrent` counts as done
+  even if disabled or with a wrong password; a library named `Movies` even if it points
+  elsewhere. Once Seerr is `initialized`, its connections are skipped entirely.
+  The installer needs four states per step: missing, correct, changed, cannot check.
+- **Some failures do not stop the script.** A failed Seerr library sync gives an empty
+  loop and the script carries on. The installer must check every response.
+- **Unexplained 10-minute stall.** Twice out of five runs, `docker compose up` left the
+  containers in "Created" for exactly 600 s before starting them (Docker 29.1.3 from the
+  Ubuntu archive). It did not happen again when retried on purpose. The installer needs a
+  timeout and a clear message on every Docker call, and this needs investigating (#7).
+- **Secrets are not handled safely enough to copy.** Generation is not atomic, two runs at
+  once can clash, and losing `.env` while keeping `config/` leaves apps with old passwords.
+
+## Do not copy into the installer
+
+- Secrets on command lines or exported to child processes: use an in-process HTTP client.
+- `chown -R` over shared data: only touch folders Odiseus created, never existing media.
+- uid 1000 as the default owner: it may be a real person on the host. Use a dedicated user.
+- Waiting on "port answers" (including 401) as "ready": check that the key actually works.
+- Image tags without digests (decision 0013 requires both).
+- Servarr's `DisabledForLocalAddresses`: every container on the shared network counts as
+  local. Review this when Caddy is added.
 
 ## What this means for the next steps
 
 - **Package format (#5):** a package is a compose file plus an ordered list of steps,
   each with an action (API call, file edit, env var) and a check. That maps one to one
   to the table above. A generic "env vars only" format would not work.
-- **State and steps (#6):** every step already has a cheap check, so "resume after
-  interruption" can simply rerun the checks from the start.
+- **State and steps (#6):** every step has a check that can be run again, which is the
+  base for resuming after an interruption. Those checks must first be upgraded to test
+  correctness, not just existence (see Limits).
 - **Ownership (decision 0012):** the things Odiseus owns inside apps are exactly
   steps 5 to 13. Each has a name or path to fingerprint.
 - **Open question still for Marcos:** qBittorrent in the core package or as an add-on.

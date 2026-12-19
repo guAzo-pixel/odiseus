@@ -36,7 +36,7 @@ Checked on the Ubuntu Server VM:
 - [x] A throwaway script brings a clean VM to "all apps connected" with no manual clicks.
 - [x] Running the script a second time changes nothing and creates no duplicates.
 - [x] After a reboot, every connection still works.
-- [x] A legal test file added to qBittorrent through Sonarr ends up in the Jellyfin library
+- [x] (Tested through Radarr, see research doc.) A legal test file added to qBittorrent through Sonarr ends up in the Jellyfin library
       as a hard link (same inode), not a copy.
 - [x] `docs/research/multimedia-wiring.md` lists every step from R2, R3 and R5.
 
