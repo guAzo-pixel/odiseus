@@ -6,7 +6,7 @@ uses what the previous one found.
 
 | # | Step | Spec | State |
 | --- | --- | --- | --- |
-| 1 | Multimedia wiring spike: what each connection needs, tested by hand on the VM | [multimedia-spike](specs/multimedia-spike.md) | Spec draft |
+| 1 | Multimedia wiring spike: what each connection needs, tested by hand on the VM | [multimedia-spike](specs/multimedia-spike.md) | Done: [results](research/multimedia-wiring.md) |
 | 2 | Package format for one official package, based on the spike | to write | Not started |
 | 3 | State and steps: SQLite state, recorded steps, resume after interruption | to write | Not started |
 | 4 | `odiseus install multimedia`: preflight checks, compose, wiring, Caddy | to write | Not started |

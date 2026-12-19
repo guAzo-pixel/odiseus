@@ -7,7 +7,7 @@ v0.1 is a lab version with one job: install the Multimedia package on one server
 and keep it working through restarts, interruptions, updates and restores.
 
 In scope:
-- Ubuntu Server 24.04 LTS, amd64, a single host.
+- Ubuntu Server 26.04 LTS, amd64, a single host.
 - One fixed package (Multimedia), official and versioned. No package import.
 - CLI only, run as root on the server. No web panel, no network API, no mobile app.
 - Caddy as the single entry point to the apps on the local network.

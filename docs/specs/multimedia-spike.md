@@ -1,7 +1,7 @@
 # Multimedia wiring spike
 
-- Status: draft
-- Issue: (to create)
+- Status: implemented
+- Issue: #4
 
 ## Goal
 Find out, on the lab VM, exactly what it takes to leave the Multimedia apps
@@ -33,12 +33,12 @@ It decides how the real installer and the package format are designed.
 
 ## Acceptance criteria
 Checked on the Ubuntu Server VM:
-- [ ] A throwaway script brings a clean VM to "all apps connected" with no manual clicks.
-- [ ] Running the script a second time changes nothing and creates no duplicates.
-- [ ] After a reboot, every connection still works.
-- [ ] A legal test file added to qBittorrent through Sonarr ends up in the Jellyfin library
+- [x] A throwaway script brings a clean VM to "all apps connected" with no manual clicks.
+- [x] Running the script a second time changes nothing and creates no duplicates.
+- [x] After a reboot, every connection still works.
+- [x] A legal test file added to qBittorrent through Sonarr ends up in the Jellyfin library
       as a hard link (same inode), not a copy.
-- [ ] `docs/research/multimedia-wiring.md` lists every step from R2, R3 and R5.
+- [x] `docs/research/multimedia-wiring.md` lists every step from R2, R3 and R5.
 
 ## Open questions
 - Should qBittorrent be part of the core package, or a separate optional "downloads"
