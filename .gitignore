@@ -1,2 +1,8 @@
 /MV/
 /IdeaInicial.docx
+
+# Rust build output
+/target/
+
+# Personal AI instructions (not shared)
+CLAUDE.local.md

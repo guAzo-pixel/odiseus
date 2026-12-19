@@ -1,0 +1,10 @@
+[package]
+name = "odiseus"
+version = "0.1.0"
+edition = "2024"
+description = "Simple, secure home server management with connected service packages"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/guAzo-pixel/odiseus"
+publish = false
+
+[dependencies]
