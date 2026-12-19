@@ -150,6 +150,19 @@ impl Jellyfin {
     /// before setting the user.
     pub fn run_wizard(&self, password: &str) -> Result<(), String> {
         let b = &self.base;
+        // Jellyfin answers 503 for a while after its container starts.
+        let deadline = std::time::Instant::now() + Duration::from_secs(300);
+        while self
+            .agent
+            .get(&format!("{b}/System/Info/Public"))
+            .call()
+            .is_err()
+        {
+            if std::time::Instant::now() > deadline {
+                return Err("Jellyfin did not finish starting".into());
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
         self.agent
             .get(&format!("{b}/Startup/User"))
             .call()

@@ -280,11 +280,15 @@ fn finish_message(pkg: &package::Package, secrets: &SecretStore) {
         println!("  {svc:<12} http://{ip}:{port}");
     }
     println!("\nOne login opens all of them. User: admin");
-    let marker = Layout::standard(0, 0, "Etc/UTC").state().join("password-shown");
+    let marker = Layout::standard(0, 0, "Etc/UTC")
+        .state()
+        .join("password-shown");
     if std::io::stdout().is_terminal() && !marker.exists() {
         if let Ok(p) = secrets.get("admin.password") {
             println!("Password: {p}");
-            println!("This is shown only once. Keep it safe; `sudo odiseus password` shows it again.");
+            println!(
+                "This is shown only once. Keep it safe; `sudo odiseus password` shows it again."
+            );
             let _ = std::fs::write(&marker, "");
         }
     } else {

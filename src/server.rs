@@ -375,7 +375,9 @@ impl ServerRunner {
                 let label = compose::fingerprint(&compose::caddy_block(&self.package, &l));
                 Ok(match self.running(compose::CADDY) {
                     None => Check::Missing,
-                    Some((img, lab)) if img == compose::CADDY_IMAGE && lab == label => correct(label),
+                    Some((img, lab)) if img == compose::CADDY_IMAGE && lab == label => {
+                        correct(label)
+                    }
                     Some((img, lab)) => Check::Changed {
                         field: "Caddy container".into(),
                         current: format!("{img} {lab}"),
@@ -403,7 +405,8 @@ impl ServerRunner {
                     }
                 }
                 Ok(correct("caddy answers".into()))
-            }            id => {
+            }
+            id => {
                 let (service, app) = self
                     .service_of(op)
                     .ok_or("operation of an unknown service")?;
@@ -621,7 +624,12 @@ impl ServerRunner {
                 make_dir(&l.caddy_dir(), 0o755, None)?;
                 make_dir(&l.caddy_dir().join("data"), 0o700, ids)?;
                 make_dir(&l.caddy_dir().join("config"), 0o700, ids)?;
-                write_file(&l.caddy_config(), &compose::caddy_config(&self.package), 0o644, None)?;
+                write_file(
+                    &l.caddy_config(),
+                    &compose::caddy_config(&self.package),
+                    0o644,
+                    None,
+                )?;
                 Ok(Apply::Ok)
             }
             "host.caddy_start" => {
@@ -637,7 +645,8 @@ impl ServerRunner {
                     Apply::Failed(format!("Caddy did not start: {}", o.stderr.trim()))
                 })
             }
-            "host.caddy_ready" => Ok(Apply::Ok),            id => {
+            "host.caddy_ready" => Ok(Apply::Ok),
+            id => {
                 let (service, app) = self
                     .service_of(op)
                     .ok_or("operation of an unknown service")?;
@@ -1460,6 +1469,14 @@ impl Runner for ServerRunner {
         if op.id == "host.docker" {
             Some(Timing {
                 apply: secs(1200),
+                ..base
+            })
+        } else if op.id == "jellyfin.first_run" {
+            // Jellyfin answers 503 for minutes on its first start, and again after the wizard.
+            Some(Timing {
+                apply: secs(960),
+                settle: secs(600),
+                pause: secs(3),
                 ..base
             })
         } else if op.id.ends_with(".start") || op.id == "host.caddy_start" {

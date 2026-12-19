@@ -192,20 +192,34 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
     y.push_str(&format!("    container_name: {}\n", q(&container(CADDY))));
     y.push_str(&format!("    image: {}\n", q(CADDY_IMAGE)));
     y.push_str("    restart: unless-stopped\n    networks: [apps]\n");
-    y.push_str(&format!("    user: {}\n", q(&format!("{}:{}", layout.uid, layout.gid))));
-    y.push_str("    read_only: true\n    cap_drop: [\"ALL\"]\n");
+    y.push_str(&format!(
+        "    user: {}\n",
+        q(&format!("{}:{}", layout.uid, layout.gid))
+    ));
+    // Caddy's binary carries the bind capability; without it the exec is refused.
+    y.push_str(
+        "    read_only: true\n    cap_drop: [\"ALL\"]\n    cap_add: [\"NET_BIND_SERVICE\"]\n",
+    );
     y.push_str("    security_opt: [\"no-new-privileges:true\"]\n");
     y.push_str("    command: [\"caddy\", \"run\", \"--config\", \"/etc/caddy/caddy.json\"]\n");
-    y.push_str("    environment:\n      XDG_DATA_HOME: \"/data\"\n      XDG_CONFIG_HOME: \"/config\"\n");
+    y.push_str(
+        "    environment:\n      XDG_DATA_HOME: \"/data\"\n      XDG_CONFIG_HOME: \"/config\"\n",
+    );
     y.push_str("    tmpfs: [\"/tmp\"]\n");
     y.push_str("    ports:\n");
     for (_, port) in web_ports(package) {
-        y.push_str(&format!("      - {}\n", q(&format!("0.0.0.0:{port}:{port}"))));
+        y.push_str(&format!(
+            "      - {}\n",
+            q(&format!("0.0.0.0:{port}:{port}"))
+        ));
     }
     y.push_str("    volumes:\n");
     y.push_str(&format!(
         "      - {}\n",
-        q(&format!("{}:/etc/caddy/caddy.json:ro", p(&layout.caddy_config())))
+        q(&format!(
+            "{}:/etc/caddy/caddy.json:ro",
+            p(&layout.caddy_config())
+        ))
     ));
     y.push_str(&format!(
         "      - {}\n",
@@ -213,7 +227,10 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
     ));
     y.push_str(&format!(
         "      - {}\n",
-        q(&format!("{}:/config", p(&layout.caddy_dir().join("config"))))
+        q(&format!(
+            "{}:/config",
+            p(&layout.caddy_dir().join("config"))
+        ))
     ));
     y
 }
@@ -331,7 +348,8 @@ mod caddy_tests {
 
     #[test]
     fn caddy_config_proxies_every_app_and_keeps_admin_local() {
-        let pkg = crate::package::check(include_str!("../packages/multimedia/package.toml")).unwrap();
+        let pkg =
+            crate::package::check(include_str!("../packages/multimedia/package.toml")).unwrap();
         let cfg: serde_json::Value = serde_json::from_str(&caddy_config(&pkg)).unwrap();
         assert_eq!(cfg["admin"]["listen"], "localhost:2019");
         let servers = cfg["apps"]["http"]["servers"].as_object().unwrap();
