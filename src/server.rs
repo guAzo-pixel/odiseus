@@ -13,11 +13,13 @@ use std::time::Duration;
 use crate::adapters::Operation;
 use crate::compose::{self, Layout};
 use crate::engine::{Apply, Check, Known, Runner, Timing};
+use crate::media;
 use crate::package::Package;
 use crate::qbit;
 use crate::secrets::SecretStore;
 use crate::servarr;
 use crate::system;
+use serde_json::Value;
 use serde_json::json;
 
 pub const USER: &str = "odiseus";
@@ -353,6 +355,9 @@ impl ServerRunner {
                 if let Some(r) = self.arr_check(op, known, &service, &app) {
                     return r;
                 }
+                if let Some(r) = self.media_check(op, &service, &app) {
+                    return r;
+                }
                 let what = id.rsplit('.').next().unwrap_or_default();
                 match what {
                     "folders" => {
@@ -560,6 +565,9 @@ impl ServerRunner {
                     .service_of(op)
                     .ok_or("operation of an unknown service")?;
                 if let Some(r) = self.arr_apply(op, &service, &app) {
+                    return r;
+                }
+                if let Some(r) = self.media_apply(op, &service, &app) {
                     return r;
                 }
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
@@ -884,10 +892,485 @@ impl ServerRunner {
     }
 }
 
+/// Bazarr, Jellyfin and Seerr: installer part B2.
+impl ServerRunner {
+    fn ip(&self, service: &str) -> Result<String, String> {
+        self.container_ip(service)
+            .ok_or_else(|| format!("{service} is not running"))
+    }
+
+    fn bazarr(&self, service: &str) -> Result<media::Bazarr, String> {
+        let yaml = fs::read_to_string(
+            self.base
+                .app_config(service)
+                .join("config")
+                .join("config.yaml"),
+        )
+        .map_err(|e| format!("cannot read Bazarr's config: {e}"))?;
+        let key = media::bazarr_key(&yaml).ok_or("Bazarr has not made its API key yet")?;
+        Ok(media::Bazarr::new(&self.ip(service)?, key))
+    }
+
+    fn seerr(&self, service: &str) -> Result<media::Seerr, String> {
+        Ok(media::Seerr::new(&self.ip(service)?))
+    }
+
+    fn jellyfin_service(&self) -> Result<String, String> {
+        self.service_for_app("jellyfin")
+            .ok_or_else(|| "no jellyfin service".into())
+    }
+
+    /// Library name, Jellyfin kind and path inside the container for each media role.
+    fn jf_libraries(&self) -> Vec<(&'static str, &'static str, String)> {
+        let mut v = Vec::new();
+        if let Some(p) = self.container_path("media.movies") {
+            v.push(("Movies", "movies", p));
+        }
+        if let Some(p) = self.container_path("media.tv") {
+            v.push(("Shows", "tvshows", p));
+        }
+        v
+    }
+
+    fn media_check(
+        &self,
+        op: &'static Operation,
+        service: &str,
+        app: &str,
+    ) -> Option<Result<Check, String>> {
+        if !matches!(app, "bazarr" | "jellyfin" | "seerr") {
+            return None;
+        }
+        let rest: Vec<&str> = op.id.split('.').skip(1).collect();
+        let correct = |fp: String| Check::Correct {
+            resource_id: None,
+            fingerprint: fp,
+        };
+        let unavailable = |e: String| Ok(Check::CannotCheck(e));
+        let r = match (app, rest.as_slice()) {
+            ("bazarr", ["login"]) => (|| {
+                let b = match self.bazarr(service) {
+                    Ok(b) => b,
+                    Err(e) => return unavailable(e),
+                };
+                let s = b.settings()?;
+                let pw = self.admin_password(false)?;
+                Ok(
+                    if s["auth"]["type"] == "form"
+                        && b.refuses_anonymous()?
+                        && b.login_works(&pw)?
+                    {
+                        correct("form".into())
+                    } else {
+                        Check::Missing
+                    },
+                )
+            })(),
+            ("bazarr", ["connect", target]) => (|| {
+                let b = match self.bazarr(service) {
+                    Ok(b) => b,
+                    Err(e) => return unavailable(e),
+                };
+                let tsvc = self.service_for_app(target).ok_or("target missing")?;
+                let s = b.settings()?;
+                let use_key = format!("use_{target}");
+                if s["general"][&use_key] != json!(true) {
+                    return Ok(Check::Missing);
+                }
+                let key = self.secret(&format!("{tsvc}.api_key"), false)?;
+                let port = app_port(target).ok_or("unknown app")?;
+                let t = &s[*target];
+                for (field, want) in [
+                    ("ip", json!(tsvc)),
+                    ("port", json!(port)),
+                    ("apikey", json!(key)),
+                ] {
+                    if t[field] != want {
+                        return Ok(Check::Changed {
+                            field: format!("{target}.{field}"),
+                            current: t[field].to_string(),
+                            wanted: want.to_string(),
+                            secret: field == "apikey",
+                        });
+                    }
+                }
+                let st = b.status()?;
+                Ok(
+                    if st["data"][format!("{target}_version")]
+                        .as_str()
+                        .is_some_and(|v| !v.is_empty())
+                    {
+                        correct(format!("{target}={tsvc}:{port}"))
+                    } else {
+                        Check::Changed {
+                            field: format!("{target} connection"),
+                            current: "Bazarr cannot reach it".into(),
+                            wanted: format!("Bazarr sees {target}'s version"),
+                            secret: false,
+                        }
+                    },
+                )
+            })(),
+            ("jellyfin", ["first_run"]) => (|| {
+                let j = match self.ip(service) {
+                    Ok(ip) => media::Jellyfin::new(&ip),
+                    Err(e) => return unavailable(e),
+                };
+                Ok(if j.wizard_done()? {
+                    correct("wizard".into())
+                } else {
+                    Check::Missing
+                })
+            })(),
+            ("jellyfin", ["ready"]) => (|| {
+                let Ok(ip) = self.ip(service) else {
+                    return Ok(Check::Missing);
+                };
+                let pw = self.admin_password(false)?;
+                let j = media::Jellyfin::new(&ip);
+                Ok(match j.token(&pw) {
+                    // Ready means: admin logs in, is an administrator, anonymous is refused.
+                    Ok(Some(t)) if j.admin_only(&t).unwrap_or(false) => correct("ready".into()),
+                    _ => Check::Missing,
+                })
+            })(),
+            ("jellyfin", ["library", which]) => (|| {
+                let j = media::Jellyfin::new(&self.ip(service)?);
+                let pw = self.admin_password(false)?;
+                let Some(token) = j.token(&pw)? else {
+                    return unavailable("the Jellyfin admin password is refused".into());
+                };
+                let want = self
+                    .jf_libraries()
+                    .into_iter()
+                    .find(|(_, kind, _)| (*which == "movies") == (*kind == "movies"))
+                    .ok_or("no such media folder")?;
+                let libs = j.libraries(&token)?;
+                let named: Vec<&Value> = libs.iter().filter(|l| l["Name"] == want.0).collect();
+                let lib = match named.as_slice() {
+                    [] => return Ok(Check::Missing),
+                    [l] => *l,
+                    _ => {
+                        return Ok(Check::CannotCheck(format!(
+                            "there are {} Jellyfin libraries named {}",
+                            named.len(),
+                            want.0
+                        )));
+                    }
+                };
+                if lib["CollectionType"] != json!(want.1) {
+                    return Ok(Check::Changed {
+                        field: format!("type of library {}", want.0),
+                        current: lib["CollectionType"].to_string(),
+                        wanted: want.1.to_string(),
+                        secret: false,
+                    });
+                }
+                let paths: Vec<&str> = lib["Locations"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                Ok(if paths.iter().any(|p| p.trim_end_matches('/') == want.2) {
+                    correct(format!("{}={}", want.0, want.2))
+                } else {
+                    Check::Changed {
+                        field: format!("path of library {}", want.0),
+                        current: paths.join(", "),
+                        wanted: want.2,
+                        secret: false,
+                    }
+                })
+            })(),
+            ("seerr", rest)
+                if !rest.is_empty()
+                    && rest[0] != "folders"
+                    && rest[0] != "start"
+                    && rest[0] != "ready" =>
+            {
+                (|| {
+                    let s = match self.seerr(service) {
+                        Ok(s) => s,
+                        Err(e) => return unavailable(e),
+                    };
+                    let pw = self.admin_password(false)?;
+                    match rest {
+                        ["initialize"] => Ok(if s.public()?["initialized"] == json!(true) {
+                            correct("initialized".into())
+                        } else {
+                            Check::Missing
+                        }),
+                        ["connect", "jellyfin"] => {
+                            if !s.login(&pw, None)? {
+                                return Ok(Check::Missing);
+                            }
+                            let jf = self.jellyfin_service()?;
+                            let st = s.get("settings/jellyfin")?;
+                            Ok(if st["ip"] == json!(jf) && st["port"] == json!(8096) {
+                                correct(format!("{jf}:8096"))
+                            } else {
+                                Check::Changed {
+                                    field: "Jellyfin server in Seerr".into(),
+                                    current: format!("{}:{}", st["ip"], st["port"]),
+                                    wanted: format!("{jf}:8096"),
+                                    secret: false,
+                                }
+                            })
+                        }
+                        ["libraries"] => {
+                            if !s.login(&pw, None)? {
+                                return unavailable("Seerr refuses the Jellyfin admin".into());
+                            }
+                            let libs = s.get("settings/jellyfin/library")?;
+                            let libs = libs.as_array().cloned().unwrap_or_default();
+                            // Every library Odiseus made in Jellyfin must be there and enabled.
+                            let wanted: Vec<&str> =
+                                self.jf_libraries().iter().map(|(n, _, _)| *n).collect();
+                            let all = wanted.iter().all(|n| {
+                                libs.iter()
+                                    .any(|l| l["name"] == json!(n) && l["enabled"] == json!(true))
+                            });
+                            Ok(if all {
+                                correct(wanted.join(","))
+                            } else {
+                                Check::Missing
+                            })
+                        }
+                        ["connect", target] => {
+                            if !s.login(&pw, None)? {
+                                return unavailable("Seerr refuses the Jellyfin admin".into());
+                            }
+                            let tsvc = self.service_for_app(target).ok_or("target missing")?;
+                            let list = s.get(&format!("settings/{target}"))?;
+                            let list = list.as_array().cloned().unwrap_or_default();
+                            let Some(item) = list.iter().find(|x| x["name"] == json!(tsvc)) else {
+                                return Ok(Check::Missing);
+                            };
+                            let key = self.secret(&format!("{tsvc}.api_key"), false)?;
+                            let port = app_port(target).ok_or("unknown app")?;
+                            let dir = self
+                                .container_path(Self::root_role(target))
+                                .ok_or("no media folder")?;
+                            for (field, want) in [
+                                ("hostname", json!(tsvc)),
+                                ("port", json!(port)),
+                                ("apiKey", json!(key)),
+                                ("activeDirectory", json!(dir)),
+                                ("useSsl", json!(false)),
+                                ("isDefault", json!(true)),
+                                ("is4k", json!(false)),
+                            ] {
+                                if item[field] != want {
+                                    return Ok(Check::Changed {
+                                        field: format!("{target} in Seerr: {field}"),
+                                        current: item[field].to_string(),
+                                        wanted: want.to_string(),
+                                        secret: field == "apiKey",
+                                    });
+                                }
+                            }
+                            // Ask Seerr to test the connection; it answers with the profiles,
+                            // so the chosen profile must be among them.
+                            let test = s.send(
+                                "POST",
+                                &format!("settings/{target}/test"),
+                                Some(json!({"hostname": tsvc, "port": port, "apiKey": key,
+                                            "useSsl": false, "baseUrl": ""})),
+                            );
+                            let profiles = match test {
+                                Ok(v) => v["profiles"].as_array().cloned().unwrap_or_default(),
+                                Err(e) => {
+                                    return Ok(Check::Changed {
+                                        field: format!("{target} connection test in Seerr"),
+                                        current: e,
+                                        wanted: format!("Seerr reaches {target}"),
+                                        secret: false,
+                                    });
+                                }
+                            };
+                            if !profiles.iter().any(|p| p["id"] == item["activeProfileId"]) {
+                                return Ok(Check::Changed {
+                                    field: format!("{target} in Seerr: activeProfileId"),
+                                    current: item["activeProfileId"].to_string(),
+                                    wanted: "a quality profile that exists".into(),
+                                    secret: false,
+                                });
+                            }
+                            Ok(correct(format!("{tsvc}:{port}")))
+                        }
+                        _ => Ok(Check::CannotCheck(format!("unknown operation {}", op.id))),
+                    }
+                })()
+            }
+            _ => return None,
+        };
+        Some(r)
+    }
+
+    fn media_apply(
+        &self,
+        op: &'static Operation,
+        service: &str,
+        app: &str,
+    ) -> Option<Result<Apply, String>> {
+        if !matches!(app, "bazarr" | "jellyfin" | "seerr") {
+            return None;
+        }
+        let rest: Vec<&str> = op.id.split('.').skip(1).collect();
+        let r = match (app, rest.as_slice()) {
+            ("bazarr", ["login"]) => (|| {
+                let b = self.bazarr(service)?;
+                // Bazarr generated its own key: keep a copy like every other secret.
+                let yaml = fs::read_to_string(
+                    self.base
+                        .app_config(service)
+                        .join("config")
+                        .join("config.yaml"),
+                )
+                .map_err(|e| e.to_string())?;
+                if let Some(k) = media::bazarr_key(&yaml) {
+                    self.secrets
+                        .record_generated(&format!("{service}.api_key"), &k)
+                        .map_err(|e| e.to_string())?;
+                }
+                let pw = self.admin_password(true)?;
+                b.save(&[
+                    ("settings-auth-type", "form"),
+                    ("settings-auth-username", "admin"),
+                    ("settings-auth-password", &pw),
+                ])?;
+                Ok(Apply::Ok)
+            })(),
+            ("bazarr", ["connect", target]) => (|| {
+                let b = self.bazarr(service)?;
+                let tsvc = self.service_for_app(target).ok_or("target missing")?;
+                let key = self.secret(&format!("{tsvc}.api_key"), false)?;
+                let port = app_port(target).ok_or("unknown app")?.to_string();
+                let use_key = format!("settings-general-use_{target}");
+                let ip_key = format!("settings-{target}-ip");
+                let port_key = format!("settings-{target}-port");
+                let api_key = format!("settings-{target}-apikey");
+                b.save(&[
+                    (use_key.as_str(), "true"),
+                    (ip_key.as_str(), tsvc.as_str()),
+                    (port_key.as_str(), port.as_str()),
+                    (api_key.as_str(), key.as_str()),
+                ])?;
+                Ok(Apply::Ok)
+            })(),
+            ("jellyfin", ["first_run"]) => (|| {
+                media::Jellyfin::new(&self.ip(service)?).run_wizard(&self.admin_password(true)?)?;
+                Ok(Apply::Ok)
+            })(),
+            ("jellyfin", ["ready"]) => Ok(Apply::Ok),
+            ("jellyfin", ["library", which]) => (|| {
+                let j = media::Jellyfin::new(&self.ip(service)?);
+                let token = j
+                    .token(&self.admin_password(false)?)?
+                    .ok_or("the Jellyfin admin password is refused")?;
+                let (name, kind, path) = self
+                    .jf_libraries()
+                    .into_iter()
+                    .find(|(_, kind, _)| (*which == "movies") == (*kind == "movies"))
+                    .ok_or("no such media folder")?;
+                j.add_library(&token, name, kind, &path)?;
+                Ok(Apply::Ok)
+            })(),
+            ("seerr", ["connect", "jellyfin"]) => (|| {
+                let s = self.seerr(service)?;
+                let pw = self.admin_password(false)?;
+                let jf = self.jellyfin_service()?;
+                if !s.login(&pw, Some((&jf, 8096)))? && !s.login(&pw, None)? {
+                    return Ok(Apply::Failed(
+                        "Seerr refused the Jellyfin admin login".into(),
+                    ));
+                }
+                Ok(Apply::Ok)
+            })(),
+            ("seerr", ["libraries"]) => (|| {
+                let s = self.seerr(service)?;
+                if !s.login(&self.admin_password(false)?, None)? {
+                    return Ok(Apply::Failed(
+                        "Seerr refused the Jellyfin admin login".into(),
+                    ));
+                }
+                let libs = s.send("POST", "settings/jellyfin/library/sync", None)?;
+                for l in libs.as_array().cloned().unwrap_or_default() {
+                    if l["enabled"] != json!(true)
+                        && let Some(id) = l["id"].as_str()
+                    {
+                        s.send(
+                            "PUT",
+                            &format!("settings/jellyfin/library/{id}"),
+                            Some(json!({"enabled": true})),
+                        )?;
+                    }
+                }
+                Ok(Apply::Ok)
+            })(),
+            ("seerr", ["connect", target]) => (|| {
+                let s = self.seerr(service)?;
+                if !s.login(&self.admin_password(false)?, None)? {
+                    return Ok(Apply::Failed(
+                        "Seerr refused the Jellyfin admin login".into(),
+                    ));
+                }
+                let tsvc = self.service_for_app(target).ok_or("target missing")?;
+                let port = app_port(target).ok_or("unknown app")?;
+                let key = self.secret(&format!("{tsvc}.api_key"), false)?;
+                let dir = self
+                    .container_path(Self::root_role(target))
+                    .ok_or("no media folder")?;
+                let arr = self.arr(&tsvc, target)?;
+                let profile = arr
+                    .list("qualityprofile")?
+                    .into_iter()
+                    .next()
+                    .ok_or("no quality profile")?;
+                let body = json!({
+                    "name": tsvc, "hostname": tsvc, "port": port, "apiKey": key,
+                    "useSsl": false, "baseUrl": "",
+                    "activeProfileId": profile["id"], "activeProfileName": profile["name"],
+                    "activeDirectory": dir, "is4k": false, "isDefault": true,
+                    "syncEnabled": true, "preventSearch": false,
+                    "minimumAvailability": "released", "enableSeasonFolders": true,
+                    "seriesType": "standard", "animeSeriesType": "anime"
+                });
+                s.send("POST", &format!("settings/{target}"), Some(body))?;
+                Ok(Apply::Ok)
+            })(),
+            ("seerr", ["initialize"]) => (|| {
+                let s = self.seerr(service)?;
+                if !s.login(&self.admin_password(false)?, None)? {
+                    return Ok(Apply::Failed(
+                        "Seerr refused the Jellyfin admin login".into(),
+                    ));
+                }
+                s.send("POST", "settings/initialize", None)?;
+                Ok(Apply::Ok)
+            })(),
+            _ => return None,
+        };
+        Some(r)
+    }
+}
+
 impl Runner for ServerRunner {
     fn check(&self, op: &'static Operation, known: &Known) -> Check {
-        self.check_inner(op, known)
-            .unwrap_or_else(|e| Check::CannotCheck(self.secrets.redact(&e)))
+        let start = std::time::Instant::now();
+        let c = self
+            .check_inner(op, known)
+            .unwrap_or_else(|e| Check::CannotCheck(self.secrets.redact(&e)));
+        if std::env::var_os("ODISEUS_TRACE").is_some() {
+            let what = match &c {
+                Check::Correct { .. } => "correct",
+                Check::Missing => "missing",
+                Check::Changed { .. } => "changed",
+                Check::PlannedUpdate { .. } => "planned update",
+                Check::CannotCheck(_) => "cannot check",
+            };
+            eprintln!("check {:<40} {what:<14} {:?}", op.id, start.elapsed());
+        }
+        c
     }
 
     fn apply(&self, op: &'static Operation) -> Apply {

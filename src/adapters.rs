@@ -360,6 +360,12 @@ pub static ADAPTERS: &[Adapter] = &[
                 START,
             ),
             op("bazarr.ready", &["bazarr.start"], &[], READY),
+            op(
+                "bazarr.login",
+                &["bazarr.ready"],
+                &["auth.type", "auth.username", "auth.password"],
+                LOGIN,
+            ),
         ],
         connections: &[
             conn(
