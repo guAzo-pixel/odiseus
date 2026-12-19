@@ -4,8 +4,9 @@ Home server management tool for Ubuntu Server, written in Rust. Installs connect
 packages of self-hosted services (Docker Compose) behind Caddy, with local DNS.
 
 ## How we work
-- Marcos (project owner) decides product and design. Claude implements; it does not
-  make product decisions or merge its own PRs.
+- Marcos (project owner) decides product and design. Claude implements and does not
+  make product decisions. Claude may merge small PRs once CI, the Codex review and the
+  lab checks pass; PRs that complete a milestone or change scope wait for Marcos.
 - Spec first: every feature starts as a spec in `docs/specs/`, approved by Marcos,
   before any code. Use `docs/specs/TEMPLATE.md`.
 - One small PR per step, reviewable in about 15 minutes, with tests.
@@ -24,7 +25,9 @@ packages of self-hosted services (Docker Compose) behind Caddy, with local DNS.
 - Format: `cargo fmt`
 - Lint: `cargo clippy --all-targets -- -D warnings`
 - Test: `cargo test`
-CI runs all three; a PR is not ready until they pass.
+- Package check: `cargo run -- package check packages/multimedia`
+CI runs all four; a PR is not ready until they pass.
+There is no Rust toolchain on the Windows PC: build and test on the lab VM (`~/build/odiseus`).
 
 ## Rules
 - Never commit secrets, API keys or passwords.

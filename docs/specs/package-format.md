@@ -1,6 +1,6 @@
 # Package format
 
-- Status: draft
+- Status: implemented
 - Issue: #5
 
 ## Goal
@@ -95,17 +95,17 @@ adapters of the services listed.
 
 ## Acceptance criteria
 Each requirement maps to tests (`cargo test`):
-- [ ] R1, R2: a valid minimal package parses; each missing required key is an error.
-- [ ] R3: a literal value in a secret-looking key is an error.
-- [ ] R4: one failing test per forbidden setting.
-- [ ] R5: an unknown `app`, and a connection with no adapter, are errors.
-- [ ] R6: no digest, an untested tag, and a tested tag with another digest are errors.
-- [ ] R7: one failing test per rule listed.
-- [ ] R8: several problems are all reported with lines; exit codes 0 and 1; a TOML syntax
+- [x] R1, R2: a valid minimal package parses; each missing required key is an error.
+- [x] R3: a literal value in a secret-looking key is an error.
+- [x] R4: one failing test per forbidden setting.
+- [x] R5: an unknown `app`, and a connection with no adapter, are errors.
+- [x] R6: no digest, an untested tag, and a tested tag with another digest are errors.
+- [x] R7: one failing test per rule listed.
+- [x] R8: several problems are all reported with lines; exit codes 0 and 1; a TOML syntax
       error is reported alone.
-- [ ] Adapter contract: across the Multimedia package every operation id is unique, every
+- [x] Adapter contract: across the Multimedia package every operation id is unique, every
       dependency exists, and there are no cycles.
-- [ ] R9: CI runs `odiseus package check packages/multimedia` and it passes.
+- [x] R9: CI runs `odiseus package check packages/multimedia` and it passes.
 
 And one human check: Marcos reads `packages/multimedia/package.toml` and can say what it
 installs without asking.
@@ -134,6 +134,8 @@ to = "jellyfin"
 ```
 
 ## Open questions (Marcos)
+Until Marcos answers, the official package uses the proposed answers: qBittorrent in the
+core package, and `/data` as data root.
 - qBittorrent in the core package or an optional add-on? R9 needs an answer. Proposed for
   v0.1: in the core package, since Sonarr and Radarr need a download client to work.
 - Default data root: `/data` (as on the lab VM) or `/srv/odiseus/data`?
