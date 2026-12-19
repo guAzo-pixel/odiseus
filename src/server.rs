@@ -16,7 +16,9 @@ use crate::engine::{Apply, Check, Known, Runner, Timing};
 use crate::package::Package;
 use crate::qbit;
 use crate::secrets::SecretStore;
+use crate::servarr;
 use crate::system;
+use serde_json::json;
 
 pub const USER: &str = "odiseus";
 const ADMIN_SECRET: &str = "admin.password";
@@ -348,6 +350,9 @@ impl ServerRunner {
                 let (service, app) = self
                     .service_of(op)
                     .ok_or("operation of an unknown service")?;
+                if let Some(r) = self.arr_check(op, known, &service, &app) {
+                    return r;
+                }
                 let what = id.rsplit('.').next().unwrap_or_default();
                 match what {
                     "folders" => {
@@ -554,6 +559,9 @@ impl ServerRunner {
                 let (service, app) = self
                     .service_of(op)
                     .ok_or("operation of an unknown service")?;
+                if let Some(r) = self.arr_apply(op, &service, &app) {
+                    return r;
+                }
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
                 let ids = Some((l.uid, l.gid));
                 match id.rsplit('.').next().unwrap_or_default() {
@@ -624,6 +632,223 @@ impl ServerRunner {
                 }
             }
         }
+    }
+}
+
+/// The Servarr operations of installer part B1.
+impl ServerRunner {
+    fn arr(&self, service: &str, app: &str) -> Result<servarr::Arr, String> {
+        let ip = self
+            .container_ip(service)
+            .ok_or_else(|| format!("{service} is not running"))?;
+        let port = app_port(app).ok_or("unknown app")?;
+        let key = self.secret(&format!("{service}.api_key"), false)?;
+        Ok(servarr::Arr::new(&ip, port, app, key))
+    }
+
+    fn service_for_app(&self, app: &str) -> Option<String> {
+        self.package
+            .services
+            .iter()
+            .find(|s| s.app == app)
+            .map(|s| s.name.clone())
+    }
+
+    /// Path inside the containers of a package folder role (the data root is /data).
+    fn container_path(&self, role: &str) -> Option<String> {
+        self.package
+            .folders
+            .iter()
+            .find(|f| f.role == role)
+            .map(|f| format!("/data/{}", f.default.trim_end_matches('/')))
+    }
+
+    fn root_role(app: &str) -> &'static str {
+        if app == "sonarr" {
+            "media.tv"
+        } else {
+            "media.movies"
+        }
+    }
+
+    fn dl_wanted(&self, app: &str) -> Result<Vec<(&'static str, serde_json::Value)>, String> {
+        let host = self
+            .service_for_app("qbittorrent")
+            .ok_or("no qbittorrent service")?;
+        let (cat_field, cat) = if app == "sonarr" {
+            ("tvCategory", "tv")
+        } else {
+            ("movieCategory", "movies")
+        };
+        Ok(vec![
+            ("host", json!(host)),
+            ("port", json!(8080)),
+            ("username", json!("admin")),
+            (cat_field, json!(cat)),
+            ("enable", json!(true)),
+        ])
+    }
+
+    fn app_wanted(
+        &self,
+        target_app: &str,
+    ) -> Result<Vec<(&'static str, serde_json::Value)>, String> {
+        let target = self
+            .service_for_app(target_app)
+            .ok_or("target service missing")?;
+        let prowlarr = self
+            .service_for_app("prowlarr")
+            .ok_or("no prowlarr service")?;
+        let port = app_port(target_app).ok_or("unknown app")?;
+        Ok(vec![
+            ("baseUrl", json!(format!("http://{target}:{port}"))),
+            ("prowlarrUrl", json!(format!("http://{prowlarr}:9696"))),
+            ("syncLevel", json!("fullSync")),
+        ])
+    }
+
+    fn arr_check(
+        &self,
+        op: &'static Operation,
+        known: &Known,
+        service: &str,
+        app: &str,
+    ) -> Option<Result<Check, String>> {
+        if !matches!(app, "sonarr" | "radarr" | "prowlarr") {
+            return None;
+        }
+        let kind = op.id.split('.').nth(1)?;
+        if !matches!(
+            kind,
+            "login" | "root_folder" | "download_client" | "application"
+        ) {
+            return None;
+        }
+        Some((|| {
+            let arr = match self.arr(service, app) {
+                Ok(a) => a,
+                Err(e) => return Ok(Check::CannotCheck(e)),
+            };
+            let correct = |id: Option<String>, fp: String| Check::Correct {
+                resource_id: id,
+                fingerprint: fp,
+            };
+            match kind {
+                "login" => {
+                    let pw = self.admin_password(false)?;
+                    Ok(if arr.login_works(&pw)? {
+                        correct(None, "admin".into())
+                    } else {
+                        Check::Missing
+                    })
+                }
+                "root_folder" => {
+                    let path = self
+                        .container_path(Self::root_role(app))
+                        .ok_or("no media folder in the package")?;
+                    let list = arr.list("rootfolder")?;
+                    Ok(
+                        match list.iter().find(|r| {
+                            r["path"].as_str().map(|p| p.trim_end_matches('/'))
+                                == Some(path.as_str())
+                        }) {
+                            Some(r) => correct(Some(r["id"].to_string()), path),
+                            None => Check::Missing,
+                        },
+                    )
+                }
+                "download_client" => {
+                    let wanted = self.dl_wanted(app)?;
+                    let list = arr.list("downloadclient")?;
+                    let Some(item) =
+                        servarr::find(&list, known.resource_id.as_deref(), servarr::DL_CLIENT_NAME)
+                    else {
+                        return Ok(Check::Missing);
+                    };
+                    Ok(servarr::compare(item, &wanted).unwrap_or_else(|| {
+                        correct(Some(item["id"].to_string()), servarr::fingerprint(&wanted))
+                    }))
+                }
+                _ => {
+                    let target_app = op.id.rsplit('.').next().unwrap_or_default();
+                    let wanted = self.app_wanted(target_app)?;
+                    let list = arr.list("applications")?;
+                    let Some(item) = servarr::find(
+                        &list,
+                        known.resource_id.as_deref(),
+                        &servarr::application_name(target_app),
+                    ) else {
+                        return Ok(Check::Missing);
+                    };
+                    Ok(servarr::compare(item, &wanted).unwrap_or_else(|| {
+                        correct(Some(item["id"].to_string()), servarr::fingerprint(&wanted))
+                    }))
+                }
+            }
+        })())
+    }
+
+    fn arr_apply(
+        &self,
+        op: &'static Operation,
+        service: &str,
+        app: &str,
+    ) -> Option<Result<Apply, String>> {
+        if !matches!(app, "sonarr" | "radarr" | "prowlarr") {
+            return None;
+        }
+        let kind = op.id.split('.').nth(1)?;
+        if !matches!(
+            kind,
+            "login" | "root_folder" | "download_client" | "application"
+        ) {
+            return None;
+        }
+        Some((|| {
+            let arr = self.arr(service, app)?;
+            match kind {
+                "login" => arr.set_login(&self.admin_password(true)?)?,
+                "root_folder" => {
+                    let path = self
+                        .container_path(Self::root_role(app))
+                        .ok_or("no media folder in the package")?;
+                    arr.send("POST", "rootfolder", &json!({ "path": path }))?;
+                }
+                "download_client" => {
+                    let mut item = arr.schema_item("downloadclient", "QBittorrent")?;
+                    for (k, v) in self.dl_wanted(app)? {
+                        if k == "enable" {
+                            item["enable"] = v;
+                        } else {
+                            servarr::set_field(&mut item, k, v)?;
+                        }
+                    }
+                    servarr::set_field(&mut item, "password", json!(self.admin_password(false)?))?;
+                    item["name"] = json!(servarr::DL_CLIENT_NAME);
+                    arr.send("POST", "downloadclient", &item)?;
+                }
+                _ => {
+                    let target_app = op.id.rsplit('.').next().unwrap_or_default();
+                    let target = self
+                        .service_for_app(target_app)
+                        .ok_or("target service missing")?;
+                    let mut item =
+                        arr.schema_item("applications", servarr::app_name(target_app))?;
+                    for (k, v) in self.app_wanted(target_app)? {
+                        if k == "syncLevel" {
+                            item["syncLevel"] = v;
+                        } else {
+                            servarr::set_field(&mut item, k, v)?;
+                        }
+                    }
+                    let key = self.secret(&format!("{target}.api_key"), false)?;
+                    servarr::set_field(&mut item, "apiKey", json!(key))?;
+                    item["name"] = json!(servarr::application_name(target_app));
+                    arr.send("POST", "applications", &item)?;
+                }
+            }
+            Ok(Apply::Ok)
+        })())
     }
 }
 
