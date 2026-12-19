@@ -151,7 +151,120 @@ pub fn generate(package: &Package, layout: &Layout) -> String {
             q(&service_fingerprint(s, layout))
         ));
     }
+    if !web_ports(package).is_empty() {
+        y.push_str(&format!("  {CADDY}:\n"));
+        let block = caddy_block(package, layout);
+        y.push_str(&block);
+        y.push_str(&format!(
+            "    labels: {{\"odiseus.config\": {}}}\n",
+            q(&fingerprint(&block))
+        ));
+    }
     y
+}
+
+/// The reverse proxy, the only service with published ports (installer R11).
+pub const CADDY: &str = "caddy";
+pub const CADDY_IMAGE: &str =
+    "caddy:2.11.7@sha256:f2a1290d0463aad60660d4ec134943f183ee2a5f6c3eb7bf32dd984f2f020772";
+
+impl Layout {
+    pub fn caddy_dir(&self) -> PathBuf {
+        self.apps().join(CADDY)
+    }
+    pub fn caddy_config(&self) -> PathBuf {
+        self.caddy_dir().join("caddy.json")
+    }
+}
+
+/// (service, port) for every service with a `web_port`, in package order.
+pub fn web_ports(package: &Package) -> Vec<(String, u16)> {
+    package
+        .services
+        .iter()
+        .filter_map(|s| s.web_port.map(|p| (s.name.clone(), p)))
+        .collect()
+}
+
+/// Caddy's settings: IPv4 only, one published port per app.
+pub fn caddy_block(package: &Package, layout: &Layout) -> String {
+    let mut y = String::new();
+    y.push_str(&format!("    container_name: {}\n", q(&container(CADDY))));
+    y.push_str(&format!("    image: {}\n", q(CADDY_IMAGE)));
+    y.push_str("    restart: unless-stopped\n    networks: [apps]\n");
+    y.push_str(&format!(
+        "    user: {}\n",
+        q(&format!("{}:{}", layout.uid, layout.gid))
+    ));
+    // Caddy's binary carries the bind capability; without it the exec is refused.
+    y.push_str(
+        "    read_only: true\n    cap_drop: [\"ALL\"]\n    cap_add: [\"NET_BIND_SERVICE\"]\n",
+    );
+    y.push_str("    security_opt: [\"no-new-privileges:true\"]\n");
+    y.push_str("    command: [\"caddy\", \"run\", \"--config\", \"/etc/caddy/caddy.json\"]\n");
+    y.push_str(
+        "    environment:\n      XDG_DATA_HOME: \"/data\"\n      XDG_CONFIG_HOME: \"/config\"\n",
+    );
+    y.push_str("    tmpfs: [\"/tmp\"]\n");
+    y.push_str("    ports:\n");
+    for (_, port) in web_ports(package) {
+        y.push_str(&format!(
+            "      - {}\n",
+            q(&format!("0.0.0.0:{port}:{port}"))
+        ));
+    }
+    y.push_str("    volumes:\n");
+    y.push_str(&format!(
+        "      - {}\n",
+        q(&format!(
+            "{}:/etc/caddy/caddy.json:ro",
+            p(&layout.caddy_config())
+        ))
+    ));
+    y.push_str(&format!(
+        "      - {}\n",
+        q(&format!("{}:/data", p(&layout.caddy_dir().join("data"))))
+    ));
+    y.push_str(&format!(
+        "      - {}\n",
+        q(&format!(
+            "{}:/config",
+            p(&layout.caddy_dir().join("config"))
+        ))
+    ));
+    y
+}
+
+/// Caddy's JSON config: one HTTP server per app, proxying to it by service name.
+/// The admin API listens on localhost inside the Caddy container only (decision 0013).
+pub fn caddy_config(package: &Package) -> String {
+    let servers: serde_json::Map<String, serde_json::Value> = web_ports(package)
+        .into_iter()
+        .map(|(svc, port)| {
+            (
+                svc.clone(),
+                serde_json::json!({
+                    "listen": [format!(":{port}")],
+                    "automatic_https": {"disable": true},
+                    "routes": [{"handle": [{
+                        "handler": "reverse_proxy",
+                        "upstreams": [{"dial": format!("{svc}:{}", internal_port(package, &svc).unwrap_or(port))}]
+                    }]}]
+                }),
+            )
+        })
+        .collect();
+    let cfg = serde_json::json!({
+        "admin": {"listen": "localhost:2019"},
+        "apps": {"http": {"servers": servers}}
+    });
+    serde_json::to_string_pretty(&cfg).expect("json") + "\n"
+}
+
+/// The port the app listens on inside its container.
+fn internal_port(package: &Package, service: &str) -> Option<u16> {
+    let app = &package.services.iter().find(|s| s.name == service)?.app;
+    crate::server::app_port(app)
 }
 
 /// FNV-1a 64-bit, as hex. Used to fingerprint files Odiseus writes; not for secrets.
@@ -194,7 +307,10 @@ mod tests {
     #[test]
     fn no_published_ports_and_no_secrets() {
         let a = generate(&multimedia(), &layout());
-        assert!(!a.contains("ports:"), "only Caddy publishes ports");
+        assert_eq!(a.matches("ports:").count(), 1, "only Caddy publishes ports");
+        assert!(a.find("ports:") > a.find("  caddy:"));
+        assert!(!a.contains("[::]"), "IPv4 only");
+        assert!(a.contains("\"0.0.0.0:8096:8096\""));
         assert!(!a.to_lowercase().contains("apikey"), "keys go in env files");
         assert!(!a.contains("privileged"));
     }
@@ -223,5 +339,26 @@ mod tests {
     fn fingerprint_changes_with_content() {
         assert_ne!(fingerprint("a"), fingerprint("b"));
         assert_eq!(fingerprint("a"), fingerprint("a"));
+    }
+}
+
+#[cfg(test)]
+mod caddy_tests {
+    use super::*;
+
+    #[test]
+    fn caddy_config_proxies_every_app_and_keeps_admin_local() {
+        let pkg =
+            crate::package::check(include_str!("../packages/multimedia/package.toml")).unwrap();
+        let cfg: serde_json::Value = serde_json::from_str(&caddy_config(&pkg)).unwrap();
+        assert_eq!(cfg["admin"]["listen"], "localhost:2019");
+        let servers = cfg["apps"]["http"]["servers"].as_object().unwrap();
+        assert_eq!(servers.len(), 7);
+        assert_eq!(servers["jellyfin"]["listen"][0], ":8096");
+        assert_eq!(
+            servers["jellyfin"]["routes"][0]["handle"][0]["upstreams"][0]["dial"],
+            "jellyfin:8096"
+        );
+        assert_eq!(caddy_config(&pkg), caddy_config(&pkg));
     }
 }

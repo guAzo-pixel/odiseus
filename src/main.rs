@@ -13,7 +13,7 @@ use odiseus::{lock, package, plan, preflight, secrets::SecretStore, state::State
 const USAGE: &str = "usage:
   odiseus --version
   odiseus package check <dir>
-  odiseus install <package-dir> [--yes] [--data-root <path>] [--stage start]
+  odiseus install <package-dir> [--yes] [--data-root <path>]
   odiseus password";
 
 fn main() -> ExitCode {
@@ -66,8 +66,6 @@ fn package_check(dir: &Path) -> ExitCode {
 struct InstallArgs {
     yes: bool,
     data_root: Option<PathBuf>,
-    /// Development: stop after the containers are started (installer PR A).
-    stage_start: bool,
 }
 
 impl InstallArgs {
@@ -80,10 +78,7 @@ impl InstallArgs {
                 "--data-root" => {
                     a.data_root = Some(PathBuf::from(it.next().ok_or("--data-root needs a path")?))
                 }
-                "--stage" => match it.next() {
-                    Some(&"start") => a.stage_start = true,
-                    _ => return Err("--stage takes: start".into()),
-                },
+
                 other => return Err(format!("unknown option {other}")),
             }
         }
@@ -210,20 +205,7 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
         }
     }
 
-    let mut ops = plan::plan(&pkg);
-    if args.stage_start {
-        ops.retain(|o| {
-            o.id.starts_with("host.")
-                || [".folders", ".env", ".start"]
-                    .iter()
-                    .any(|s| o.id.ends_with(s))
-                || (o.id.ends_with(".ready") && o.id != "jellyfin.ready")
-                || ["sonarr", "radarr", "prowlarr"]
-                    .iter()
-                    .any(|a| o.id.starts_with(a))
-                || o.id == "qbittorrent.config"
-        });
-    }
+    let ops = plan::plan(&pkg);
     let pkg = Arc::new(pkg);
     let runner: Arc<dyn Runner> = Arc::new(ServerRunner {
         package: Arc::clone(&pkg),
@@ -238,6 +220,7 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
     match engine::run(&ops, runner, &mut state, Timing::default(), &redact) {
         Ok(Outcome::Completed) => {
             println!("Done: all {total} steps are in place.");
+            finish_message(&pkg, &secrets);
             ExitCode::SUCCESS
         }
         Ok(Outcome::Stopped { operation, reason }) => {
@@ -283,6 +266,49 @@ fn make_state_dir(dir: &Path) -> Result<(), String> {
                 .map_err(err)
         }
     }
+}
+
+/// How to open each app and log in (installer R11, R12). The password is printed once,
+/// on a terminal only.
+fn finish_message(pkg: &package::Package, secrets: &SecretStore) {
+    // The IPv4 address used to reach the network: the one other devices see.
+    let ip = odiseus::system::run(
+        "ip",
+        &["-4", "route", "get", "1.1.1.1"],
+        None,
+        std::time::Duration::from_secs(5),
+    )
+    .ok()
+    .and_then(|o| {
+        let words: Vec<String> = o.stdout.split_whitespace().map(str::to_owned).collect();
+        words
+            .iter()
+            .position(|w| w == "src")
+            .and_then(|i| words.get(i + 1).cloned())
+    })
+    .unwrap_or_else(|| "<this server>".into());
+    println!("\nOpen the apps from any device on your network:");
+    for (svc, port) in odiseus::compose::web_ports(pkg) {
+        println!("  {svc:<12} http://{ip}:{port}");
+    }
+    println!("\nOne login opens all of them. User: admin");
+    let marker = Layout::standard(0, 0, "Etc/UTC")
+        .state()
+        .join("password-shown");
+    if std::io::stdout().is_terminal() && !marker.exists() {
+        if let Ok(p) = secrets.get("admin.password") {
+            println!("Password: {p}");
+            println!(
+                "This is shown only once. Keep it safe; `sudo odiseus password` shows it again."
+            );
+            let _ = std::fs::write(&marker, "");
+        }
+    } else {
+        println!("Password: run `sudo odiseus password` on a terminal to see it.");
+    }
+    println!(
+        "\nNote: these ports are open to your whole local network. Docker's published ports are not\nfiltered by UFW. Do not forward them on your router."
+    );
 }
 
 fn confirm() -> bool {

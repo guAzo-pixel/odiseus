@@ -209,6 +209,47 @@ impl ServerRunner {
             .join("qBittorrent.conf")
     }
 
+    /// Published ports (Docker's PortBindings) and network mode of a container.
+    fn published(&self, service: &str) -> Result<(Value, String), String> {
+        let o = system::run(
+            "docker",
+            &[
+                "inspect",
+                "-f",
+                "{{json .HostConfig.PortBindings}} {{.HostConfig.NetworkMode}}",
+                &compose::container(service),
+            ],
+            None,
+            secs(15),
+        )
+        .map_err(|e| e.to_string())?;
+        let out = o.stdout.trim();
+        let (ports, net) = out.rsplit_once(' ').unwrap_or((out, ""));
+        Ok((
+            serde_json::from_str(ports).unwrap_or(Value::Null),
+            net.to_owned(),
+        ))
+    }
+
+    /// The config Caddy is running, from its admin API, if Caddy runs.
+    fn caddy_active_config(&self) -> Option<Value> {
+        self.running(compose::CADDY)?;
+        let o = system::run(
+            "docker",
+            &[
+                "exec",
+                &compose::container(compose::CADDY),
+                "wget",
+                "-qO-",
+                "http://127.0.0.1:2019/config/",
+            ],
+            None,
+            secs(20),
+        )
+        .ok()?;
+        serde_json::from_str(o.stdout.trim()).ok()
+    }
+
     /// Image and config label of the running container, if it runs.
     fn running(&self, service: &str) -> Option<(String, String)> {
         let o = system::run(
@@ -348,6 +389,123 @@ impl ServerRunner {
                     }
                 })
             }
+            "host.caddy_config" => {
+                let wanted = compose::caddy_config(&self.package);
+                let path = self.base.caddy_config();
+                let Ok(current) = fs::read_to_string(&path) else {
+                    return Ok(Check::Missing);
+                };
+                let fp = compose::fingerprint(&current);
+                // The config Caddy is running, read through its admin API, must be the
+                // same as the file: a change made through the API is drift too.
+                if current == wanted
+                    && let Some(active) = self.caddy_active_config()
+                {
+                    let want: Value = serde_json::from_str(&wanted).map_err(|e| e.to_string())?;
+                    if active != want {
+                        return Ok(Check::Changed {
+                            field: "Caddy's running config".into(),
+                            current: "differs from caddy.json".into(),
+                            wanted: "the config Odiseus generated".into(),
+                            secret: false,
+                        });
+                    }
+                }
+                Ok(if current == wanted {
+                    correct(fp)
+                } else if known.fingerprint.as_deref() == Some(fp.as_str()) {
+                    Check::PlannedUpdate {
+                        field: "caddy.json".into(),
+                    }
+                } else {
+                    Check::Changed {
+                        field: path.display().to_string(),
+                        current: format!("contents with fingerprint {fp}"),
+                        wanted: "the file Odiseus generated".into(),
+                        secret: false,
+                    }
+                })
+            }
+            "host.caddy_start" => {
+                let l = self.layout().ok_or("the odiseus user does not exist")?;
+                let label = compose::fingerprint(&compose::caddy_block(&self.package, &l));
+                Ok(match self.running(compose::CADDY) {
+                    None => Check::Missing,
+                    Some((img, lab)) if img == compose::CADDY_IMAGE && lab == label => {
+                        // The override file could change ports or network and keep the label:
+                        // compare what Docker actually publishes.
+                        let mut want = serde_json::Map::new();
+                        for (_, p) in compose::web_ports(&self.package) {
+                            want.insert(
+                                format!("{p}/tcp"),
+                                json!([{"HostIp": "0.0.0.0", "HostPort": p.to_string()}]),
+                            );
+                        }
+                        let (ports, net) = self.published(compose::CADDY)?;
+                        if ports != Value::Object(want) || net != "odiseus_apps" {
+                            Check::Changed {
+                                field: "Caddy's published ports or network".into(),
+                                current: format!("{ports} on {net}"),
+                                wanted: "one IPv4 port per app on odiseus_apps".into(),
+                                secret: false,
+                            }
+                        } else {
+                            correct(label)
+                        }
+                    }
+                    Some((img, lab)) => Check::Changed {
+                        field: "Caddy container".into(),
+                        current: format!("{img} {lab}"),
+                        wanted: format!("{} {label}", compose::CADDY_IMAGE),
+                        secret: false,
+                    },
+                })
+            }
+            "host.caddy_ready" => {
+                let agent = ureq::AgentBuilder::new()
+                    .timeout_connect(secs(3))
+                    .timeout(secs(10))
+                    .redirects(0)
+                    .build();
+                for (svc, port) in compose::web_ports(&self.package) {
+                    let app = self
+                        .package
+                        .services
+                        .iter()
+                        .find(|s| s.name == svc)
+                        .map(|s| s.app.clone())
+                        .unwrap_or_default();
+                    let resp = match agent.get(&format!("http://127.0.0.1:{port}/")).call() {
+                        Ok(r) => r,
+                        Err(ureq::Error::Status(_, r)) => r,
+                        Err(_) => return Ok(Check::Missing),
+                    };
+                    let status = resp.status();
+                    let location = resp.header("Location").unwrap_or_default().to_owned();
+                    // Through Caddy, an anonymous visit must land on the app's login
+                    // (or on Jellyfin's web client, which asks for it).
+                    let ok = match app.as_str() {
+                        "sonarr" | "radarr" | "prowlarr" | "seerr" => {
+                            (300..400).contains(&status) && location.contains("/login")
+                        }
+                        "jellyfin" => (300..400).contains(&status) && location.contains("web"),
+                        _ => status == 200,
+                    };
+                    if !ok {
+                        return Ok(if status == 502 || status == 503 {
+                            Check::Missing
+                        } else {
+                            Check::Changed {
+                                field: format!("{svc} through Caddy"),
+                                current: format!("HTTP {status} {location}"),
+                                wanted: "the app's login page".into(),
+                                secret: false,
+                            }
+                        });
+                    }
+                }
+                Ok(correct("caddy answers".into()))
+            }
             id => {
                 let (service, app) = self
                     .service_of(op)
@@ -439,7 +597,21 @@ impl ServerRunner {
                         let label = compose::service_fingerprint(svc, &l);
                         Ok(match self.running(&service) {
                             None => Check::Missing,
-                            Some((img, lab)) if img == svc.image && lab == label => correct(label),
+                            Some((img, lab)) if img == svc.image && lab == label => {
+                                let (ports, _) = self.published(&service)?;
+                                let none = ports.is_null()
+                                    || ports.as_object().is_some_and(|m| m.is_empty());
+                                if none {
+                                    correct(label)
+                                } else {
+                                    Check::Changed {
+                                        field: format!("published ports of {service}"),
+                                        current: ports.to_string(),
+                                        wanted: "none (only Caddy publishes ports)".into(),
+                                        secret: false,
+                                    }
+                                }
+                            }
                             Some((img, _)) if img != svc.image => Check::Changed {
                                 field: "image".into(),
                                 current: img,
@@ -480,21 +652,36 @@ impl ServerRunner {
                         ))
                     }
                 };
-                env_ok(
-                    system::run("apt-get", &["update", "-q"], None, secs(300))
-                        .map_err(|e| e.to_string())?,
-                    "apt-get update",
-                )?;
-                env_ok(
-                    system::run(
-                        "apt-get",
-                        &["install", "-y", "-q", "docker.io", "docker-compose-v2"],
-                        None,
-                        secs(900),
-                    )
-                    .map_err(|e| e.to_string())?,
-                    "installing Docker",
-                )?;
+                // A server installed from an ISO often keeps a `cdrom:` package source that no
+                // longer works, which makes `apt-get update` fail as a whole. The other
+                // sources are still refreshed, so carry on and only fail if Docker cannot be
+                // installed; then explain the likely cause.
+                let update = system::run("apt-get", &["update", "-q"], None, secs(300))
+                    .map_err(|e| e.to_string())?;
+                let update_note = if update.ok() {
+                    String::new()
+                } else {
+                    let last = update.stderr.lines().last().unwrap_or("").to_owned();
+                    let hint = if update.stderr.contains("cdrom") {
+                        " (an old installation-disc source; remove its line from /etc/apt/sources.list or /etc/apt/sources.list.d/)"
+                    } else {
+                        ""
+                    };
+                    format!("; earlier, apt-get update said: {last}{hint}")
+                };
+                let install = system::run(
+                    "apt-get",
+                    &["install", "-y", "-q", "docker.io", "docker-compose-v2"],
+                    None,
+                    secs(900),
+                )
+                .map_err(|e| e.to_string())?;
+                if !install.ok() {
+                    return Ok(Apply::Failed(format!(
+                        "installing Docker failed: {}{update_note}",
+                        install.stderr.lines().last().unwrap_or("")
+                    )));
+                }
                 env_ok(
                     system::run("systemctl", &["enable", "--now", "docker"], None, secs(120))
                         .map_err(|e| e.to_string())?,
@@ -560,6 +747,59 @@ impl ServerRunner {
                 }
                 Ok(Apply::Ok)
             }
+            "host.caddy_config" => {
+                let l = self.layout().ok_or("the odiseus user does not exist")?;
+                let ids = Some((l.uid, l.gid));
+                make_dir(&l.caddy_dir(), 0o755, None)?;
+                make_dir(&l.caddy_dir().join("data"), 0o700, ids)?;
+                make_dir(&l.caddy_dir().join("config"), 0o700, ids)?;
+                write_file(
+                    &l.caddy_config(),
+                    &compose::caddy_config(&self.package),
+                    0o644,
+                    None,
+                )?;
+                // A running Caddy loads it through its admin API (localhost inside the container).
+                if self.running(compose::CADDY).is_some() {
+                    let o = system::run(
+                        "docker",
+                        &[
+                            "exec",
+                            &compose::container(compose::CADDY),
+                            "caddy",
+                            "reload",
+                            "--config",
+                            "/etc/caddy/caddy.json",
+                            "--address",
+                            "127.0.0.1:2019",
+                        ],
+                        None,
+                        secs(60),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if !o.ok() {
+                        return Ok(Apply::Failed(format!(
+                            "Caddy refused the config: {}",
+                            o.stderr.trim()
+                        )));
+                    }
+                }
+                Ok(Apply::Ok)
+            }
+            "host.caddy_start" => {
+                let l = self.layout().ok_or("the odiseus user does not exist")?;
+                let o = self.compose(
+                    &l,
+                    &["up", "-d", "--no-deps", "--quiet-pull", compose::CADDY],
+                    secs(900),
+                )?;
+                Ok(if o.ok() {
+                    Apply::Ok
+                } else {
+                    Apply::Failed(format!("Caddy did not start: {}", o.stderr.trim()))
+                })
+            }
+            "host.caddy_ready" => Ok(Apply::Ok),
             id => {
                 let (service, app) = self
                     .service_of(op)
@@ -1385,12 +1625,20 @@ impl Runner for ServerRunner {
                 apply: secs(1200),
                 ..base
             })
-        } else if op.id.ends_with(".start") {
+        } else if op.id == "jellyfin.first_run" {
+            // Jellyfin answers 503 for minutes on its first start, and again after the wizard.
+            Some(Timing {
+                apply: secs(960),
+                settle: secs(600),
+                pause: secs(3),
+                ..base
+            })
+        } else if op.id.ends_with(".start") || op.id == "host.caddy_start" {
             Some(Timing {
                 apply: secs(960),
                 ..base
             })
-        } else if op.id.ends_with(".ready") {
+        } else if op.id.ends_with(".ready") || op.id == "host.caddy_ready" {
             // Bazarr's first start in the lab took several minutes.
             Some(Timing {
                 settle: secs(900),

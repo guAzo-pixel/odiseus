@@ -245,6 +245,8 @@ pub fn valid_service_name(name: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && name.len() <= 32
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        // Reserved for Odiseus's own reverse proxy.
+        && name != crate::compose::CADDY
 }
 
 /// Reads and checks `package.toml` text. Returns the package, or every problem found.
@@ -385,7 +387,7 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
             c.at(
                 &n.span(),
                 format!(
-                    "service name `{}` must start with a lowercase letter and use only a-z, 0-9 and -, up to 32 characters",
+                    "service name `{}` must start with a lowercase letter and use only a-z, 0-9 and -, up to 32 characters, and not be `caddy`",
                     n.get_ref()
                 ),
             );

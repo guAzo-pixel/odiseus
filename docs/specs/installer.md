@@ -1,6 +1,6 @@
 # Installer: `odiseus install multimedia`
 
-- Status: draft
+- Status: implemented (see the lab results in the milestone PR)
 - Issue: #7
 
 ## Goal
