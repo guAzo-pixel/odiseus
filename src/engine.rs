@@ -208,7 +208,11 @@ impl Engine<'_> {
     /// Stops the run. An operation Odiseus made (`done`) or may have made (`applying`)
     /// keeps that state, so the next run still refuses to recreate it (R2, R6).
     fn stop(&mut self, op: &'static Operation, reason: Stop) -> Result<Outcome, StateError> {
-        let message = (self.redact)(&format!("{reason:?}"));
+        // Redact the whole text first, then shorten it, so no part of a secret survives.
+        let message: String = (self.redact)(&format!("{reason:?}"))
+            .chars()
+            .take(1000)
+            .collect();
         let keep = match self.state.operation(op.id)?.map(|r| r.state) {
             Some(s @ (OpState::Done | OpState::Applying)) => s,
             _ => OpState::Failed,

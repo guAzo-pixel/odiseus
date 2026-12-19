@@ -736,7 +736,7 @@ impl ServerRunner {
             match kind {
                 "login" => {
                     let pw = self.admin_password(false)?;
-                    Ok(if arr.login_works(&pw)? {
+                    Ok(if arr.login_enforced(&pw)? {
                         correct(None, "admin".into())
                     } else {
                         Check::Missing
@@ -760,29 +760,61 @@ impl ServerRunner {
                 "download_client" => {
                     let wanted = self.dl_wanted(app)?;
                     let list = arr.list("downloadclient")?;
-                    let Some(item) =
-                        servarr::find(&list, known.resource_id.as_deref(), servarr::DL_CLIENT_NAME)
-                    else {
-                        return Ok(Check::Missing);
+                    let item = match servarr::find(
+                        &list,
+                        known.resource_id.as_deref(),
+                        servarr::DL_CLIENT_NAME,
+                        "QBittorrent",
+                    ) {
+                        Err(e) => return Ok(Check::CannotCheck(e)),
+                        Ok(None) => return Ok(Check::Missing),
+                        Ok(Some(i)) => i,
                     };
-                    Ok(servarr::compare(item, &wanted).unwrap_or_else(|| {
-                        correct(Some(item["id"].to_string()), servarr::fingerprint(&wanted))
-                    }))
+                    if let Some(changed) = servarr::compare(item, &wanted) {
+                        return Ok(changed);
+                    }
+                    // The password is masked in the API: let the app test it.
+                    Ok(match arr.test_saved("downloadclient", item)? {
+                        None => {
+                            correct(Some(item["id"].to_string()), servarr::fingerprint(&wanted))
+                        }
+                        Some(why) => Check::Changed {
+                            field: "connection test (password or address)".into(),
+                            current: why,
+                            wanted: "the app reaches qBittorrent".into(),
+                            secret: false,
+                        },
+                    })
                 }
                 _ => {
                     let target_app = op.id.rsplit('.').next().unwrap_or_default();
                     let wanted = self.app_wanted(target_app)?;
                     let list = arr.list("applications")?;
-                    let Some(item) = servarr::find(
+                    let item = match servarr::find(
                         &list,
                         known.resource_id.as_deref(),
                         &servarr::application_name(target_app),
-                    ) else {
-                        return Ok(Check::Missing);
+                        servarr::app_name(target_app),
+                    ) {
+                        Err(e) => return Ok(Check::CannotCheck(e)),
+                        Ok(None) => return Ok(Check::Missing),
+                        Ok(Some(i)) => i,
                     };
-                    Ok(servarr::compare(item, &wanted).unwrap_or_else(|| {
-                        correct(Some(item["id"].to_string()), servarr::fingerprint(&wanted))
-                    }))
+                    if let Some(changed) = servarr::compare(item, &wanted) {
+                        return Ok(changed);
+                    }
+                    // The API key is masked: let Prowlarr test the connection.
+                    Ok(match arr.test_saved("applications", item)? {
+                        None => {
+                            correct(Some(item["id"].to_string()), servarr::fingerprint(&wanted))
+                        }
+                        Some(why) => Check::Changed {
+                            field: "connection test (API key or address)".into(),
+                            current: why,
+                            wanted: format!("Prowlarr reaches {target_app}"),
+                            secret: false,
+                        },
+                    })
                 }
             }
         })())

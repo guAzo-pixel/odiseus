@@ -67,18 +67,42 @@ pub fn field<'a>(item: &'a Value, name: &str) -> Option<&'a Value> {
 }
 
 /// Finds a resource by recorded id first, then by the name Odiseus gave it (R2).
-pub fn find<'a>(list: &'a [Value], known_id: Option<&str>, name: &str) -> Option<&'a Value> {
-    known_id
-        .and_then(|id| {
-            list.iter()
-                .find(|x| x.get("id").map(Value::to_string).as_deref() == Some(id))
-        })
-        .or_else(|| {
-            list.iter()
-                .find(|x| x.get("name").and_then(Value::as_str) == Some(name))
-        })
+/// It must be of the expected `implementation`, and the name must match only one.
+pub fn find<'a>(
+    list: &'a [Value],
+    known_id: Option<&str>,
+    name: &str,
+    implementation: &str,
+) -> Result<Option<&'a Value>, String> {
+    let is_impl =
+        |x: &&Value| x.get("implementation").and_then(Value::as_str) == Some(implementation);
+    if let Some(id) = known_id
+        && let Some(x) = list
+            .iter()
+            .find(|x| x.get("id").map(Value::to_string).as_deref() == Some(id))
+    {
+        return if is_impl(&x) {
+            Ok(Some(x))
+        } else {
+            Err(format!(
+                "the resource with id {id} is no longer a {implementation}"
+            ))
+        };
+    }
+    let named: Vec<&Value> = list
+        .iter()
+        .filter(|x| x.get("name").and_then(Value::as_str) == Some(name))
+        .collect();
+    match named.as_slice() {
+        [] => Ok(None),
+        [x] if is_impl(x) => Ok(Some(x)),
+        [_] => Err(format!("`{name}` exists but is not a {implementation}")),
+        _ => Err(format!(
+            "there are {} resources named `{name}`",
+            named.len()
+        )),
+    }
 }
-
 /// Compares owned values; returns a Changed check for the first that differs.
 pub fn compare(item: &Value, wanted: &[(&str, Value)]) -> Option<Check> {
     for (name, want) in wanted {
@@ -159,8 +183,33 @@ impl Arr {
             .ok_or_else(|| format!("the app offers no `{implementation}` in {path}"))
     }
 
-    /// Does the Forms login accept admin and `password`? A wrong login redirects back to
-    /// the login page with `loginFailed`.
+    /// Is the admin login set and required for everyone (installer R10)? Checks the
+    /// app's settings, that an anonymous visit is sent to the login page, and that the
+    /// admin password logs in.
+    pub fn login_enforced(&self, password: &str) -> Result<bool, String> {
+        let host = self.get("config/host")?;
+        let method = host["authenticationMethod"].as_str().unwrap_or_default();
+        let required = host["authenticationRequired"].as_str().unwrap_or_default();
+        if !method.eq_ignore_ascii_case("forms") || !required.eq_ignore_ascii_case("enabled") {
+            return Ok(false);
+        }
+        let anon = match self.agent.get(&format!("{}/", self.base)).call() {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => return Err(e.to_string()),
+        };
+        let to_login = (300..400).contains(&anon.status())
+            && anon
+                .header("Location")
+                .is_some_and(|l| l.contains("/login"));
+        if !to_login && anon.status() != 401 {
+            return Ok(false);
+        }
+        self.login_works(password)
+    }
+
+    /// Does the Forms login accept admin and `password`? Success redirects away from the
+    /// login page; a wrong login redirects back with `loginFailed`.
     pub fn login_works(&self, password: &str) -> Result<bool, String> {
         let r = self
             .agent
@@ -175,8 +224,29 @@ impl Arr {
             Err(ureq::Error::Status(_, r)) => r,
             Err(e) => return Err(e.to_string()),
         };
-        let location = resp.header("Location").unwrap_or_default().to_owned();
-        Ok((300..400).contains(&resp.status()) && !location.contains("loginFailed"))
+        let Some(location) = resp.header("Location").map(str::to_owned) else {
+            return Ok(false);
+        };
+        Ok((300..400).contains(&resp.status())
+            && !location.contains("loginFailed")
+            && !location.contains("/login"))
+    }
+
+    /// Asks the app to test a saved download client or application. `Ok(None)` if it
+    /// works, `Ok(Some(reason))` if the app says it does not.
+    pub fn test_saved(&self, path: &str, item: &Value) -> Result<Option<String>, String> {
+        match self
+            .agent
+            .post(&self.url(&format!("{path}/test")))
+            .set("X-Api-Key", &self.key)
+            .send_json(item.clone())
+        {
+            Ok(_) => Ok(None),
+            Err(ureq::Error::Status(code, r)) if (400..500).contains(&code) => {
+                Ok(Some(r.into_string().unwrap_or_default()))
+            }
+            Err(e) => Err(err(e)),
+        }
     }
 
     /// Sets the admin login and requires it for every address (installer R10).
@@ -218,12 +288,36 @@ mod tests {
     #[test]
     fn find_by_id_then_by_name() {
         let list = vec![
-            json!({"id": 4, "name": "renamed by user"}),
-            json!({"id": 7, "name": DL_CLIENT_NAME}),
+            json!({"id": 4, "name": "renamed by user", "implementation": "QBittorrent"}),
+            json!({"id": 7, "name": DL_CLIENT_NAME, "implementation": "QBittorrent"}),
         ];
-        assert_eq!(find(&list, Some("4"), DL_CLIENT_NAME).unwrap()["id"], 4);
-        assert_eq!(find(&list, None, DL_CLIENT_NAME).unwrap()["id"], 7);
-        assert!(find(&list, Some("9"), "nope").is_none());
+        let q = "QBittorrent";
+        assert_eq!(
+            find(&list, Some("4"), DL_CLIENT_NAME, q).unwrap().unwrap()["id"],
+            4
+        );
+        assert_eq!(
+            find(&list, None, DL_CLIENT_NAME, q).unwrap().unwrap()["id"],
+            7
+        );
+        assert!(find(&list, Some("9"), "nope", q).unwrap().is_none());
+    }
+
+    #[test]
+    fn find_refuses_wrong_type_and_duplicates() {
+        let q = "QBittorrent";
+        let wrong =
+            vec![json!({"id": 1, "name": DL_CLIENT_NAME, "implementation": "Transmission"})];
+        assert!(find(&wrong, None, DL_CLIENT_NAME, q).is_err());
+        let twice = vec![
+            json!({"id": 1, "name": DL_CLIENT_NAME, "implementation": q}),
+            json!({"id": 2, "name": DL_CLIENT_NAME, "implementation": q}),
+        ];
+        assert!(
+            find(&twice, None, DL_CLIENT_NAME, q)
+                .unwrap_err()
+                .contains("2 resources")
+        );
     }
 
     #[test]
