@@ -1,6 +1,6 @@
 # Package format
 
-- Status: draft
+- Status: implemented
 - Issue: #5
 
 ## Goal
@@ -44,7 +44,7 @@ Keeping them in Rust adapters means:
 - R7: Unknown keys anywhere in `package.toml` are errors, so typos never pass silently.
   Also errors: duplicate service names or folder roles, a connection naming a service that
   does not exist, a connection to itself or listed twice, a required folder role missing,
-  `web_port` outside 1 to 65535, a folder path that is absolute or contains `..`, and a
+  two services using the same app (operation ids are per app in v0.1), a value of the wrong type, `web_port` outside 1 to 65535, a folder path that is absolute or contains `..`, and a
   `min_odiseus` newer than the running Odiseus.
 - R8: `odiseus package check <dir>` prints every problem found (not just the first), each
   with its line, and exits 1 if there is any error, 0 otherwise. If the file is not valid
@@ -64,7 +64,10 @@ Each adapter declares:
 - Its operations, in order. Each operation has:
   - a stable id, `<service>.<what>` or `<service>.<what>.<target>`, for example
     `jellyfin.first_run`, `jellyfin.library.movies`, `sonarr.download_client.qbittorrent`;
-  - the operations it depends on, including other services being ready;
+  - the operations it depends on, including other services being ready (each app has a
+    `<app>.ready` operation: its API answers and accepts the credentials);
+  - operations it must come after only when the package includes them (for example
+    Seerr finishes setup after whichever Sonarr and Radarr connections are selected);
   - whether the container must be stopped while it runs;
   - the fields Odiseus owns in the resource it creates, used for fingerprints.
 - A check for every operation, answering one of four states: missing, correct, changed
@@ -95,17 +98,17 @@ adapters of the services listed.
 
 ## Acceptance criteria
 Each requirement maps to tests (`cargo test`):
-- [ ] R1, R2: a valid minimal package parses; each missing required key is an error.
-- [ ] R3: a literal value in a secret-looking key is an error.
-- [ ] R4: one failing test per forbidden setting.
-- [ ] R5: an unknown `app`, and a connection with no adapter, are errors.
-- [ ] R6: no digest, an untested tag, and a tested tag with another digest are errors.
-- [ ] R7: one failing test per rule listed.
-- [ ] R8: several problems are all reported with lines; exit codes 0 and 1; a TOML syntax
+- [x] R1, R2: a valid minimal package parses; each missing required key is an error.
+- [x] R3: a literal value in a secret-looking key is an error.
+- [x] R4: one failing test per forbidden setting.
+- [x] R5: an unknown `app`, and a connection with no adapter, are errors.
+- [x] R6: no digest, an untested tag, and a tested tag with another digest are errors.
+- [x] R7: one failing test per rule listed.
+- [x] R8: several problems are all reported with lines; exit codes 0 and 1; a TOML syntax
       error is reported alone.
-- [ ] Adapter contract: across the Multimedia package every operation id is unique, every
+- [x] Adapter contract: across the Multimedia package every operation id is unique, every
       dependency exists, and there are no cycles.
-- [ ] R9: CI runs `odiseus package check packages/multimedia` and it passes.
+- [x] R9: CI runs `odiseus package check packages/multimedia` and it passes.
 
 And one human check: Marcos reads `packages/multimedia/package.toml` and can say what it
 installs without asking.
@@ -134,6 +137,8 @@ to = "jellyfin"
 ```
 
 ## Open questions (Marcos)
+Until Marcos answers, the official package uses the proposed answers: qBittorrent in the
+core package, and `/data` as data root.
 - qBittorrent in the core package or an optional add-on? R9 needs an answer. Proposed for
   v0.1: in the core package, since Sonarr and Radarr need a download client to work.
 - Default data root: `/data` (as on the lab VM) or `/srv/odiseus/data`?

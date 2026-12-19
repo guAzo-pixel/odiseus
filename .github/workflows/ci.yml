@@ -26,3 +26,5 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+      - name: Check official packages
+        run: cargo run --quiet -- package check packages/multimedia
