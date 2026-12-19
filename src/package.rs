@@ -10,7 +10,7 @@ use std::ops::Range;
 use serde::Deserialize;
 use toml::Spanned;
 
-use crate::adapters::{self, Adapter, FOLDER_ROLES};
+use crate::adapters::{self, Adapter, FOLDER_ROLES, Operation};
 
 /// One problem found in a package, with the line it is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,36 +74,36 @@ struct RawFile {
 
 #[derive(Deserialize)]
 struct RawMeta {
-    name: Option<Spanned<String>>,
-    version: Option<Spanned<String>>,
-    description: Option<Spanned<String>>,
-    min_odiseus: Option<Spanned<String>>,
+    name: Option<Spanned<toml::Value>>,
+    version: Option<Spanned<toml::Value>>,
+    description: Option<Spanned<toml::Value>>,
+    min_odiseus: Option<Spanned<toml::Value>>,
     #[serde(flatten)]
     extra: Extra,
 }
 
 #[derive(Deserialize)]
 struct RawService {
-    name: Option<Spanned<String>>,
-    app: Option<Spanned<String>>,
-    image: Option<Spanned<String>>,
-    web_port: Option<Spanned<i64>>,
+    name: Option<Spanned<toml::Value>>,
+    app: Option<Spanned<toml::Value>>,
+    image: Option<Spanned<toml::Value>>,
+    web_port: Option<Spanned<toml::Value>>,
     #[serde(flatten)]
     extra: Extra,
 }
 
 #[derive(Deserialize)]
 struct RawFolder {
-    role: Option<Spanned<String>>,
-    default: Option<Spanned<String>>,
+    role: Option<Spanned<toml::Value>>,
+    default: Option<Spanned<toml::Value>>,
     #[serde(flatten)]
     extra: Extra,
 }
 
 #[derive(Deserialize)]
 struct RawConnection {
-    from: Option<Spanned<String>>,
-    to: Option<Spanned<String>>,
+    from: Option<Spanned<toml::Value>>,
+    to: Option<Spanned<toml::Value>>,
     #[serde(flatten)]
     extra: Extra,
 }
@@ -165,7 +165,22 @@ impl<'a> Checker<'a> {
 
     /// Line of `key = ...` in the table starting at `table`, or the table's first line.
     /// The table runs until the next table header, whatever span the parser reports.
+    /// For the top level (`table` starting at 0), headers `[key]` and `[[key]]` count too.
     fn key_line(&self, table: &Range<usize>, key: &str) -> usize {
+        if table.start == 0 {
+            let mut offset = 0;
+            for l in self.text.split_inclusive('\n') {
+                let t = l.trim();
+                let header = t == format!("[{key}]") || t == format!("[[{key}]]");
+                let assign = t
+                    .strip_prefix(key)
+                    .is_some_and(|r| r.trim_start().starts_with(['=', '.']));
+                if header || assign {
+                    return self.line_of(offset);
+                }
+                offset += l.len();
+            }
+        }
         let start = table.start.min(self.text.len());
         let mut offset = start;
         for (i, l) in self.text[start..].split_inclusive('\n').enumerate() {
@@ -200,17 +215,27 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn required<'v, T>(
+    /// A required text key: reports it missing or of the wrong type.
+    fn required(
         &mut self,
         table: &Range<usize>,
-        value: &'v Option<Spanned<T>>,
+        value: &Option<Spanned<toml::Value>>,
         key: &str,
         place: &str,
-    ) -> Option<&'v Spanned<T>> {
-        if value.is_none() {
-            self.at(table, format!("missing `{key}` in {place}"));
+    ) -> Option<Spanned<String>> {
+        match value {
+            None => {
+                self.at(table, format!("missing `{key}` in {place}"));
+                None
+            }
+            Some(v) => match v.get_ref().as_str() {
+                Some(s) => Some(Spanned::new(v.span(), s.to_owned())),
+                None => {
+                    self.at(&v.span(), format!("`{key}` in {place} must be text"));
+                    None
+                }
+            },
         }
-        value.as_ref()
     }
 }
 
@@ -245,7 +270,7 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
             c.extras(&span, &m.extra, "[package]");
             let name = c
                 .required(&span, &m.name, "name", "[package]")
-                .map(|s| s.get_ref().clone());
+                .map(Spanned::into_inner);
             let version = c
                 .required(&span, &m.version, "version", "[package]")
                 .and_then(|v| match semver::Version::parse(v.get_ref()) {
@@ -260,7 +285,7 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
                 });
             let description = c
                 .required(&span, &m.description, "description", "[package]")
-                .map(|s| s.get_ref().clone());
+                .map(Spanned::into_inner);
             if let Some(min) = c.required(&span, &m.min_odiseus, "min_odiseus", "[package]") {
                 match semver::Version::parse(min.get_ref()) {
                     Err(_) => c.at(
@@ -294,7 +319,7 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
         c.extras(&span, &r.extra, "[[folder]]");
         let role = c.required(&span, &r.role, "role", "[[folder]]");
         let default = c.required(&span, &r.default, "default", "[[folder]]");
-        if let Some(role) = role {
+        if let Some(role) = &role {
             let v = role.get_ref();
             if !FOLDER_ROLES.contains(&v.as_str()) {
                 c.at(
@@ -311,7 +336,7 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
                 );
             }
         }
-        if let Some(d) = default {
+        if let Some(d) = &default {
             let v = d.get_ref();
             if v.is_empty()
                 || v.starts_with('/')
@@ -336,6 +361,7 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
     let mut services = Vec::new();
     let mut by_name: HashMap<String, &'static Adapter> = HashMap::new();
     let mut names_seen: HashMap<String, usize> = HashMap::new();
+    let mut apps_seen: HashMap<String, usize> = HashMap::new();
     for s in &raw.service {
         let span = s.span();
         let r = s.get_ref();
@@ -344,7 +370,7 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
         let app = c.required(&span, &r.app, "app", "[[service]]");
         let image = c.required(&span, &r.image, "image", "[[service]]");
 
-        if let Some(n) = name
+        if let Some(n) = &name
             && let Some(first) = names_seen.insert(n.get_ref().clone(), c.line_of(n.span().start))
         {
             c.at(
@@ -355,7 +381,19 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
                 ),
             );
         }
-        let adapter = app.and_then(|a| {
+        // Operation ids are per app, so v0.1 allows one service per app.
+        if let Some(a) = &app
+            && let Some(first) = apps_seen.insert(a.get_ref().clone(), c.line_of(a.span().start))
+        {
+            c.at(
+                &a.span(),
+                format!(
+                    "app `{}` is used by two services (first on line {first}); only one is allowed",
+                    a.get_ref()
+                ),
+            );
+        }
+        let adapter = app.as_ref().and_then(|a| {
             let found = adapters::find(a.get_ref());
             if found.is_none() {
                 c.at(
@@ -365,14 +403,12 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
             }
             found
         });
-        if let (Some(img), Some(adapter)) = (image, adapter) {
+        if let (Some(img), Some(adapter)) = (&image, adapter) {
             check_image(&mut c, img, adapter);
         }
-        let web_port = r
-            .web_port
-            .as_ref()
-            .and_then(|p| match u16::try_from(*p.get_ref()) {
-                Ok(v) if v > 0 => Some(v),
+        let web_port = r.web_port.as_ref().and_then(|p| {
+            match p.get_ref().as_integer().and_then(|i| u16::try_from(i).ok()) {
+                Some(v) if v > 0 => Some(v),
                 _ => {
                     c.at(
                         &p.span(),
@@ -383,8 +419,9 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
                     );
                     None
                 }
-            });
-        if let (Some(n), Some(adapter)) = (name, adapter) {
+            }
+        });
+        if let (Some(n), Some(adapter)) = (&name, adapter) {
             by_name.entry(n.get_ref().clone()).or_insert(adapter);
         }
         if let (Some(n), Some(a), Some(i)) = (name, app, image) {
@@ -521,22 +558,22 @@ fn check_operations(c: &mut Checker<'_>, services: &[Service], connections: &[(S
         .iter()
         .map(|s| (s.name.as_str(), s.app.as_str()))
         .collect();
-    let mut ops: BTreeMap<&'static str, &'static [&'static str]> = BTreeMap::new();
+    let mut ops: BTreeMap<&'static str, &'static Operation> = BTreeMap::new();
     for s in services {
         let a = adapters::find(&s.app).expect("adapters already checked");
         for o in a.operations {
-            ops.insert(o.id, o.depends_on);
+            ops.insert(o.id, o);
         }
     }
     for (f, t) in connections {
         let a = adapters::find(app_of[f.as_str()]).expect("adapters already checked");
         let to_app = app_of[t.as_str()];
         if let Some(x) = a.connections.iter().find(|x| x.to_app == to_app) {
-            ops.insert(x.operation.id, x.operation.depends_on);
+            ops.insert(x.operation.id, &x.operation);
         }
     }
-    for (id, deps) in &ops {
-        for d in *deps {
+    for (id, o) in &ops {
+        for d in o.depends_on {
             if !ops.contains_key(d) {
                 c.nowhere(format!(
                     "operation `{id}` needs `{d}`, which this package does not include"
@@ -544,10 +581,24 @@ fn check_operations(c: &mut Checker<'_>, services: &[Service], connections: &[(S
             }
         }
     }
+    // Edges: hard dependencies, plus soft ones (`after`) that the package includes.
+    let edges: BTreeMap<&str, Vec<&str>> = ops
+        .iter()
+        .map(|(id, o)| {
+            let deps = o
+                .depends_on
+                .iter()
+                .chain(o.after.iter())
+                .copied()
+                .filter(|d| ops.contains_key(d))
+                .collect();
+            (*id, deps)
+        })
+        .collect();
     // Depth-first search for cycles.
     fn visit<'o>(
         id: &'o str,
-        ops: &BTreeMap<&'o str, &'o [&'o str]>,
+        edges: &BTreeMap<&'o str, Vec<&'o str>>,
         state: &mut HashMap<&'o str, u8>,
     ) -> Option<&'o str> {
         match state.get(id) {
@@ -556,8 +607,8 @@ fn check_operations(c: &mut Checker<'_>, services: &[Service], connections: &[(S
             _ => {}
         }
         state.insert(id, 1);
-        for d in ops.get(id).copied().unwrap_or(&[]) {
-            if let Some(cyc) = visit(d, ops, state) {
+        for d in edges.get(id).map(Vec::as_slice).unwrap_or(&[]) {
+            if let Some(cyc) = visit(d, edges, state) {
                 return Some(cyc);
             }
         }
@@ -565,12 +616,47 @@ fn check_operations(c: &mut Checker<'_>, services: &[Service], connections: &[(S
         None
     }
     let mut state = HashMap::new();
-    for id in ops.keys() {
-        if let Some(cyc) = visit(id, &ops, &mut state) {
+    for id in edges.keys() {
+        if let Some(cyc) = visit(id, &edges, &mut state) {
             c.nowhere(format!(
                 "operations depend on each other in a cycle at `{cyc}`"
             ));
             break;
         }
     }
+}
+/// Reads and checks a package folder: `package.toml` and nothing else (R1).
+pub fn check_dir(dir: &std::path::Path) -> Result<Package, Vec<Problem>> {
+    let problem = |message: String| {
+        vec![Problem {
+            line: None,
+            message,
+        }]
+    };
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| problem(format!("cannot read folder {}: {e}", dir.display())))?;
+    let mut others = Vec::new();
+    for e in entries {
+        let e = e.map_err(|e| problem(format!("cannot read folder {}: {e}", dir.display())))?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name != "package.toml" {
+            others.push(name);
+        }
+    }
+    let text = std::fs::read_to_string(dir.join("package.toml"))
+        .map_err(|e| problem(format!("cannot read package.toml: {e}")))?;
+    let result = check(&text);
+    if others.is_empty() {
+        return result;
+    }
+    others.sort();
+    let mut problems = result.err().unwrap_or_default();
+    problems.push(Problem {
+        line: None,
+        message: format!(
+            "a package folder holds only package.toml; also found: {}",
+            others.join(", ")
+        ),
+    });
+    Err(problems)
 }

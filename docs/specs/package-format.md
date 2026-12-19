@@ -44,7 +44,7 @@ Keeping them in Rust adapters means:
 - R7: Unknown keys anywhere in `package.toml` are errors, so typos never pass silently.
   Also errors: duplicate service names or folder roles, a connection naming a service that
   does not exist, a connection to itself or listed twice, a required folder role missing,
-  `web_port` outside 1 to 65535, a folder path that is absolute or contains `..`, and a
+  two services using the same app (operation ids are per app in v0.1), a value of the wrong type, `web_port` outside 1 to 65535, a folder path that is absolute or contains `..`, and a
   `min_odiseus` newer than the running Odiseus.
 - R8: `odiseus package check <dir>` prints every problem found (not just the first), each
   with its line, and exits 1 if there is any error, 0 otherwise. If the file is not valid
@@ -64,7 +64,10 @@ Each adapter declares:
 - Its operations, in order. Each operation has:
   - a stable id, `<service>.<what>` or `<service>.<what>.<target>`, for example
     `jellyfin.first_run`, `jellyfin.library.movies`, `sonarr.download_client.qbittorrent`;
-  - the operations it depends on, including other services being ready;
+  - the operations it depends on, including other services being ready (each app has a
+    `<app>.ready` operation: its API answers and accepts the credentials);
+  - operations it must come after only when the package includes them (for example
+    Seerr finishes setup after whichever Sonarr and Radarr connections are selected);
   - whether the container must be stopped while it runs;
   - the fields Odiseus owns in the resource it creates, used for fingerprints.
 - A check for every operation, answering one of four states: missing, correct, changed

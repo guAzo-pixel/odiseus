@@ -306,3 +306,61 @@ fn connection_needing_missing_operation_is_rejected() {
     // Seerr's Sonarr connection depends on seerr.connect.jellyfin, which is not listed.
     has(&text, "needs `seerr.connect.jellyfin`");
 }
+
+// ---- Added after Codex's review
+
+#[test]
+fn missing_folder_and_connection_keys_are_reported() {
+    let text = minimal().replace("default = \"media/tv\"\n", "");
+    has(&text, "missing `default` in [[folder]]");
+    let base = format!(
+        "{}\n[[service]]\nname = \"seerr\"\napp = \"seerr\"\nimage = \"{SEERR}\"\n",
+        minimal()
+    );
+    has(
+        &format!("{base}\n[[connection]]\nfrom = \"seerr\"\n"),
+        "missing `to`",
+    );
+    has(
+        &format!("{base}\n[[connection]]\nto = \"jellyfin\"\n"),
+        "missing `from`",
+    );
+}
+
+#[test]
+fn wrong_types_are_reported_without_hiding_other_problems() {
+    let text = minimal()
+        .replace("name = \"mini\"", "name = 3")
+        .replace("web_port = 8096", "web_port = \"abc\"\nfoo = 1");
+    let ps = problems(&text);
+    let all: Vec<_> = ps.iter().map(|p| p.message.as_str()).collect();
+    assert!(
+        all.iter()
+            .any(|m| m.contains("`name` in [package] must be text")),
+        "{all:?}"
+    );
+    assert!(
+        all.iter().any(|m| m.contains("between 1 and 65535")),
+        "{all:?}"
+    );
+    assert!(
+        all.iter().any(|m| m.contains("unknown key `foo`")),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn two_services_with_the_same_app_are_rejected() {
+    let text = format!(
+        "{}\n[[service]]\nname = \"jellyfin2\"\napp = \"jellyfin\"\nimage = \"{JELLYFIN}\"\n",
+        minimal()
+    );
+    has(&text, "app `jellyfin` is used by two services");
+}
+
+#[test]
+fn unknown_table_at_the_end_points_at_its_header() {
+    let text = format!("{}\n[extras]\nfoo = 1\n", minimal());
+    let p = has(&text, "unknown key `extras`");
+    assert_eq!(p.line, Some(21));
+}

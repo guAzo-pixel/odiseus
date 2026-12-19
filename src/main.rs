@@ -24,15 +24,7 @@ fn main() -> ExitCode {
 }
 
 fn package_check(dir: &Path) -> ExitCode {
-    let file = dir.join("package.toml");
-    let text = match std::fs::read_to_string(&file) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("{}: error: cannot read: {e}", file.display());
-            return ExitCode::from(1);
-        }
-    };
-    match odiseus::package::check(&text) {
+    match odiseus::package::check_dir(dir) {
         Ok(p) => {
             println!(
                 "{} {}: ok ({} services, {} connections)",

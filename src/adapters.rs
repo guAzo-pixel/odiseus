@@ -33,12 +33,17 @@ pub struct Secret {
 pub struct Operation {
     /// Stable id: `<app>.<what>` or `<app>.<what>.<target>`.
     pub id: &'static str,
-    /// Operation ids that must be done first.
+    /// Operations that must be done first. The package must include them.
     pub depends_on: &'static [&'static str],
+    /// Operations that, when the package includes them, must be done first.
+    pub after: &'static [&'static str],
     /// The app's container must be stopped while this runs.
     pub needs_stopped: bool,
     /// Fields of the created resource that Odiseus owns (decision 0012).
     pub owned_fields: &'static [&'static str],
+    /// How the check finds the resource, so a rerun adopts one created just before
+    /// an interruption instead of making a duplicate.
+    pub find_by: &'static str,
 }
 
 /// A connection this app can make to another app, and the operation that makes it.
@@ -48,7 +53,8 @@ pub struct Connection {
     pub operation: Operation,
 }
 
-/// What a check finds when it looks at an operation's resource.
+/// What a check finds when it looks at an operation's resource. Every operation
+/// has a check that answers one of these (spec: "Adapter contract").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckState {
     /// Not there: the operation runs.
@@ -70,7 +76,7 @@ pub struct Adapter {
     /// Folder roles the app needs.
     pub folders: &'static [&'static str],
     pub secrets: &'static [Secret],
-    /// Copies of other apps' secrets this app stores in its own config.
+    /// Copies of secrets (its own or other apps') this app keeps in its own config.
     pub stores_copies_of: &'static [&'static str],
     /// Operations that are not connections, in order.
     pub operations: &'static [Operation],
@@ -81,18 +87,24 @@ const fn op(
     id: &'static str,
     depends_on: &'static [&'static str],
     owned_fields: &'static [&'static str],
+    find_by: &'static str,
 ) -> Operation {
     Operation {
         id,
         depends_on,
+        after: &[],
         needs_stopped: false,
         owned_fields,
+        find_by,
     }
 }
 
 const fn conn(to_app: &'static str, operation: Operation) -> Connection {
     Connection { to_app, operation }
 }
+
+const FOLDERS: &str = "the config folder exists, owned by the app user, mode 700";
+const READY: &str = "the app's API answers and accepts Odiseus's credentials";
 
 pub static ADAPTERS: &[Adapter] = &[
     Adapter {
@@ -105,19 +117,25 @@ pub static ADAPTERS: &[Adapter] = &[
             name: "qbittorrent.password",
             delivery: SecretDelivery::File,
         }],
-        stores_copies_of: &[],
+        stores_copies_of: &["qbittorrent.password (as a hash)"],
         operations: &[
-            op("qbittorrent.folders", &[], &[]),
+            op("qbittorrent.folders", &[], &[], FOLDERS),
             Operation {
                 id: "qbittorrent.config",
                 depends_on: &["qbittorrent.folders"],
+                after: &[],
                 needs_stopped: true,
                 owned_fields: &[
                     "WebUI\\Username",
                     "WebUI\\Password_PBKDF2",
+                    "Session\\DefaultSavePath",
+                    "Session\\TempPath",
                     "Downloads\\SavePath",
+                    "Downloads\\TempPath",
                 ],
+                find_by: "keys in qBittorrent.conf",
             },
+            op("qbittorrent.ready", &["qbittorrent.config"], &[], READY),
         ],
         connections: &[],
     },
@@ -132,22 +150,27 @@ pub static ADAPTERS: &[Adapter] = &[
             delivery: SecretDelivery::EnvVar("PROWLARR__AUTH__APIKEY"),
         }],
         stores_copies_of: &["sonarr.api_key", "radarr.api_key"],
-        operations: &[op("prowlarr.folders", &[], &[])],
+        operations: &[
+            op("prowlarr.folders", &[], &[], FOLDERS),
+            op("prowlarr.ready", &["prowlarr.folders"], &[], READY),
+        ],
         connections: &[
             conn(
                 "sonarr",
                 op(
                     "prowlarr.application.sonarr",
-                    &["prowlarr.folders", "sonarr.folders"],
+                    &["prowlarr.ready", "sonarr.ready"],
                     &["baseUrl", "prowlarrUrl", "apiKey", "syncLevel"],
+                    "application named `Sonarr`",
                 ),
             ),
             conn(
                 "radarr",
                 op(
                     "prowlarr.application.radarr",
-                    &["prowlarr.folders", "radarr.folders"],
+                    &["prowlarr.ready", "radarr.ready"],
                     &["baseUrl", "prowlarrUrl", "apiKey", "syncLevel"],
+                    "application named `Radarr`",
                 ),
             ),
         ],
@@ -164,14 +187,20 @@ pub static ADAPTERS: &[Adapter] = &[
         }],
         stores_copies_of: &["qbittorrent.password"],
         operations: &[
-            op("sonarr.folders", &[], &[]),
-            op("sonarr.root_folder", &["sonarr.folders"], &["path"]),
+            op("sonarr.folders", &[], &[], FOLDERS),
+            op("sonarr.ready", &["sonarr.folders"], &[], READY),
+            op(
+                "sonarr.root_folder",
+                &["sonarr.ready"],
+                &["path"],
+                "root folder with the media.tv path",
+            ),
         ],
         connections: &[conn(
             "qbittorrent",
             op(
                 "sonarr.download_client.qbittorrent",
-                &["sonarr.folders", "qbittorrent.config"],
+                &["sonarr.ready", "qbittorrent.ready"],
                 &[
                     "host",
                     "port",
@@ -180,6 +209,7 @@ pub static ADAPTERS: &[Adapter] = &[
                     "tvCategory",
                     "enable",
                 ],
+                "download client named `qBittorrent`",
             ),
         )],
     },
@@ -195,14 +225,20 @@ pub static ADAPTERS: &[Adapter] = &[
         }],
         stores_copies_of: &["qbittorrent.password"],
         operations: &[
-            op("radarr.folders", &[], &[]),
-            op("radarr.root_folder", &["radarr.folders"], &["path"]),
+            op("radarr.folders", &[], &[], FOLDERS),
+            op("radarr.ready", &["radarr.folders"], &[], READY),
+            op(
+                "radarr.root_folder",
+                &["radarr.ready"],
+                &["path"],
+                "root folder with the media.movies path",
+            ),
         ],
         connections: &[conn(
             "qbittorrent",
             op(
                 "radarr.download_client.qbittorrent",
-                &["radarr.folders", "qbittorrent.config"],
+                &["radarr.ready", "qbittorrent.ready"],
                 &[
                     "host",
                     "port",
@@ -211,6 +247,7 @@ pub static ADAPTERS: &[Adapter] = &[
                     "movieCategory",
                     "enable",
                 ],
+                "download client named `qBittorrent`",
             ),
         )],
     },
@@ -224,23 +261,28 @@ pub static ADAPTERS: &[Adapter] = &[
             name: "bazarr.api_key",
             delivery: SecretDelivery::GeneratedByApp,
         }],
-        stores_copies_of: &["sonarr.api_key", "radarr.api_key"],
-        operations: &[op("bazarr.folders", &[], &[])],
+        stores_copies_of: &["bazarr.api_key", "sonarr.api_key", "radarr.api_key"],
+        operations: &[
+            op("bazarr.folders", &[], &[], FOLDERS),
+            op("bazarr.ready", &["bazarr.folders"], &[], READY),
+        ],
         connections: &[
             conn(
                 "sonarr",
                 op(
                     "bazarr.connect.sonarr",
-                    &["bazarr.folders", "sonarr.folders"],
+                    &["bazarr.ready", "sonarr.ready"],
                     &["use_sonarr", "sonarr.ip", "sonarr.port", "sonarr.apikey"],
+                    "the sonarr section of Bazarr's settings",
                 ),
             ),
             conn(
                 "radarr",
                 op(
                     "bazarr.connect.radarr",
-                    &["bazarr.folders", "radarr.folders"],
+                    &["bazarr.ready", "radarr.ready"],
                     &["use_radarr", "radarr.ip", "radarr.port", "radarr.apikey"],
+                    "the radarr section of Bazarr's settings",
                 ),
             ),
         ],
@@ -257,17 +299,25 @@ pub static ADAPTERS: &[Adapter] = &[
         }],
         stores_copies_of: &[],
         operations: &[
-            op("jellyfin.folders", &[], &[]),
-            op("jellyfin.first_run", &["jellyfin.folders"], &["admin user"]),
+            op("jellyfin.folders", &[], &[], FOLDERS),
+            op(
+                "jellyfin.first_run",
+                &["jellyfin.folders"],
+                &["admin user name"],
+                "`StartupWizardCompleted` in the public system info",
+            ),
+            op("jellyfin.ready", &["jellyfin.first_run"], &[], READY),
             op(
                 "jellyfin.library.movies",
-                &["jellyfin.first_run"],
+                &["jellyfin.ready"],
                 &["name", "collectionType", "path"],
+                "library named `Movies`",
             ),
             op(
                 "jellyfin.library.tv",
-                &["jellyfin.first_run"],
+                &["jellyfin.ready"],
                 &["name", "collectionType", "path"],
+                "library named `Shows`",
             ),
         ],
         connections: &[],
@@ -279,18 +329,20 @@ pub static ADAPTERS: &[Adapter] = &[
         ],
         folders: &[],
         secrets: &[],
-        stores_copies_of: &[
-            "jellyfin.admin_password",
-            "sonarr.api_key",
-            "radarr.api_key",
-        ],
+        // Seerr keeps its own Jellyfin API key and the Sonarr and Radarr keys in settings.json.
+        stores_copies_of: &["a Jellyfin API key", "sonarr.api_key", "radarr.api_key"],
         operations: &[
-            op("seerr.folders", &[], &[]),
-            op(
-                "seerr.initialize",
-                &["seerr.connect.jellyfin"],
-                &["initialized"],
-            ),
+            op("seerr.folders", &[], &[], FOLDERS),
+            op("seerr.ready", &["seerr.folders"], &[], READY),
+            Operation {
+                id: "seerr.initialize",
+                depends_on: &["seerr.connect.jellyfin"],
+                // Finish setup only after every selected connection is made.
+                after: &["seerr.connect.sonarr", "seerr.connect.radarr"],
+                needs_stopped: false,
+                owned_fields: &["initialized"],
+                find_by: "`initialized` in the public settings",
+            },
         ],
         connections: &[
             conn(
@@ -298,11 +350,12 @@ pub static ADAPTERS: &[Adapter] = &[
                 op(
                     "seerr.connect.jellyfin",
                     &[
-                        "seerr.folders",
+                        "seerr.ready",
                         "jellyfin.library.movies",
                         "jellyfin.library.tv",
                     ],
                     &["ip", "port", "libraries.enabled"],
+                    "the Jellyfin server in Seerr's settings",
                 ),
             ),
             conn(
@@ -317,6 +370,7 @@ pub static ADAPTERS: &[Adapter] = &[
                         "activeDirectory",
                         "activeProfileId",
                     ],
+                    "Sonarr server named `sonarr`",
                 ),
             ),
             conn(
@@ -331,6 +385,7 @@ pub static ADAPTERS: &[Adapter] = &[
                         "activeDirectory",
                         "activeProfileId",
                     ],
+                    "Radarr server named `radarr`",
                 ),
             ),
         ],
@@ -347,15 +402,17 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    fn all_ops(a: &Adapter) -> impl Iterator<Item = &Operation> {
+        a.operations
+            .iter()
+            .chain(a.connections.iter().map(|c| &c.operation))
+    }
+
     #[test]
     fn operation_ids_are_unique_and_prefixed_by_app() {
         let mut seen = HashSet::new();
         for a in ADAPTERS {
-            let ops = a
-                .operations
-                .iter()
-                .chain(a.connections.iter().map(|c| &c.operation));
-            for o in ops {
+            for o in all_ops(a) {
                 assert!(seen.insert(o.id), "duplicate operation id {}", o.id);
                 assert!(
                     o.id.starts_with(&format!("{}.", a.app)),
@@ -363,6 +420,15 @@ mod tests {
                     o.id,
                     a.app
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn every_operation_says_how_to_find_its_resource() {
+        for a in ADAPTERS {
+            for o in all_ops(a) {
+                assert!(!o.find_by.is_empty(), "{} has no find_by", o.id);
             }
         }
     }
