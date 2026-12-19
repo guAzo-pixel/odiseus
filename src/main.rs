@@ -271,10 +271,22 @@ fn make_state_dir(dir: &Path) -> Result<(), String> {
 /// How to open each app and log in (installer R11, R12). The password is printed once,
 /// on a terminal only.
 fn finish_message(pkg: &package::Package, secrets: &SecretStore) {
-    let ip = odiseus::system::run("hostname", &["-I"], None, std::time::Duration::from_secs(5))
-        .ok()
-        .and_then(|o| o.stdout.split_whitespace().next().map(str::to_owned))
-        .unwrap_or_else(|| "<this server>".into());
+    // The IPv4 address used to reach the network: the one other devices see.
+    let ip = odiseus::system::run(
+        "ip",
+        &["-4", "route", "get", "1.1.1.1"],
+        None,
+        std::time::Duration::from_secs(5),
+    )
+    .ok()
+    .and_then(|o| {
+        let words: Vec<String> = o.stdout.split_whitespace().map(str::to_owned).collect();
+        words
+            .iter()
+            .position(|w| w == "src")
+            .and_then(|i| words.get(i + 1).cloned())
+    })
+    .unwrap_or_else(|| "<this server>".into());
     println!("\nOpen the apps from any device on your network:");
     for (svc, port) in odiseus::compose::web_ports(pkg) {
         println!("  {svc:<12} http://{ip}:{port}");
