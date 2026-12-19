@@ -8,7 +8,11 @@ repository = "https://github.com/guAzo-pixel/odiseus"
 publish = false
 
 [dependencies]
+base64 = "0"
+pbkdf2 = "0"
 rusqlite = { version = "0", features = ["bundled"] }
+sha2 = "0"
+ureq = { version = "2", default-features = false }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "0"

@@ -364,3 +364,11 @@ fn unknown_table_at_the_end_points_at_its_header() {
     let p = has(&text, "unknown key `extras`");
     assert_eq!(p.line, Some(21));
 }
+
+#[test]
+fn service_names_must_be_safe() {
+    for bad in ["../etc", "/abs", "Jelly", "a b", "x\\ny", "9lives", ""] {
+        let text = minimal().replace("name = \"jellyfin\"", &format!("name = {bad:?}"));
+        has(&text, "must start with a lowercase letter");
+    }
+}

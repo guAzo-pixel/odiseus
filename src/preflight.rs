@@ -1,0 +1,338 @@
+//! Checks before the installer changes anything (spec: installer, R1 and R2).
+//!
+//! `gather` reads the machine; `decide` is pure, so every rule is tested without root.
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::system;
+
+/// What preflight needs to know about the machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    pub is_root: bool,
+    /// `ID` and `VERSION_ID` from /etc/os-release.
+    pub os_id: String,
+    pub os_version: String,
+    pub arch: String,
+    /// Port -> program listening on it, for TCP ports in use.
+    pub ports_in_use: BTreeMap<u16, String>,
+    pub data_root: PathBuf,
+    /// The data root was given with `--data-root`.
+    pub data_root_given: bool,
+    pub data_root_is_symlink: bool,
+    /// None when the path does not exist yet.
+    pub data_root_is_dir: Option<bool>,
+    pub data_root_is_mount: bool,
+    /// Free bytes on the filesystem that will hold the data root.
+    pub free_bytes: u64,
+    /// The data root's device id now, and the one recorded at first install.
+    pub device_now: Option<u64>,
+    pub device_recorded: Option<u64>,
+    /// `docker compose version` output, if Docker is installed.
+    pub docker_installed: bool,
+    pub compose_version: Option<(u32, u32)>,
+    /// Another Odiseus run holds the lock.
+    pub lock_busy: bool,
+}
+
+pub const MIN_FREE: u64 = 10 * 1024 * 1024 * 1024;
+pub const MIN_COMPOSE: (u32, u32) = (2, 20);
+
+/// Every reason not to go ahead, each with what to do. Empty means go.
+pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
+    let mut p = Vec::new();
+    if !f.is_root {
+        p.push("Odiseus must run as root. Run it again with sudo.".to_owned());
+    }
+    if f.os_id != "ubuntu" || f.os_version != "26.04" {
+        p.push(format!(
+            "This version of Odiseus supports Ubuntu Server 26.04 only; this machine is {} {}.",
+            f.os_id, f.os_version
+        ));
+    }
+    if f.arch != "x86_64" {
+        p.push(format!(
+            "This version of Odiseus supports amd64 (x86_64) only; this machine is {}.",
+            f.arch
+        ));
+    }
+    for port in ports_needed {
+        if let Some(prog) = f.ports_in_use.get(port) {
+            p.push(format!(
+                "Port {port} is already used by {prog}. Stop it or move it to another port, then run Odiseus again."
+            ));
+        }
+    }
+    let root = f.data_root.display();
+    if f.data_root_is_symlink {
+        p.push(format!("The data folder {root} is a symbolic link. Point Odiseus at the real folder with --data-root."));
+    }
+    if f.data_root_is_dir == Some(false) {
+        p.push(format!("{root} exists but is not a folder."));
+    }
+    if f.data_root_given && !f.data_root_is_mount {
+        p.push(format!(
+            "{root} is not a mounted disk. Mount the disk first (check /etc/fstab), or leave out --data-root."
+        ));
+    }
+    if f.device_recorded.is_some() && f.device_now.is_none() {
+        p.push(format!(
+            "The data folder {root} is gone. Is its disk mounted? Odiseus will not create it again on another disk."
+        ));
+    }
+    if f.lock_busy {
+        p.push("Another Odiseus run is in progress. Wait for it to finish.".to_owned());
+    }
+    if let (Some(now), Some(rec)) = (f.device_now, f.device_recorded)
+        && now != rec
+    {
+        p.push(format!(
+            "The data folder {root} is not on the disk Odiseus installed to. Is the disk mounted?"
+        ));
+    }
+    if f.free_bytes < MIN_FREE {
+        p.push(format!(
+            "Only {} GB free for {root}; Odiseus needs at least 10 GB.",
+            f.free_bytes / 1024 / 1024 / 1024
+        ));
+    }
+    if f.docker_installed {
+        match f.compose_version {
+            None => p.push("Docker is installed but its Compose plugin is missing. Install it with: apt install docker-compose-v2".to_owned()),
+            Some(v) if v < MIN_COMPOSE => p.push(format!(
+                "Docker Compose {}.{} is too old; Odiseus needs {}.{} or newer.",
+                v.0, v.1, MIN_COMPOSE.0, MIN_COMPOSE.1
+            )),
+            _ => {}
+        }
+    }
+    p
+}
+
+/// Parses `ss -Hltnp` output into port -> program.
+pub fn parse_ss(out: &str) -> BTreeMap<u16, String> {
+    let mut m = BTreeMap::new();
+    for line in out.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        let Some(local) = cols.get(3) else { continue };
+        let Some(port) = local.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) else {
+            continue;
+        };
+        let prog = line
+            .split("((\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .unwrap_or("another program")
+            .to_owned();
+        m.entry(port).or_insert(prog);
+    }
+    m
+}
+
+/// Parses "Docker Compose version v2.40.3+ds1-0ubuntu1" (or "2.40.3") into (2, 40).
+pub fn parse_compose_version(out: &str) -> Option<(u32, u32)> {
+    let v = out.split_whitespace().last()?.trim_start_matches('v');
+    let mut it = v.split(['.', '+', '-']);
+    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+}
+
+fn os_release() -> (String, String) {
+    let text = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let get = |k: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("{k}=")))
+            .map(|v| v.trim_matches('"').to_owned())
+            .unwrap_or_default()
+    };
+    (get("ID"), get("VERSION_ID"))
+}
+
+/// The nearest existing folder at or above `path`.
+fn existing_ancestor(path: &Path) -> PathBuf {
+    let mut p = path.to_path_buf();
+    while !p.exists() {
+        if !p.pop() {
+            return PathBuf::from("/");
+        }
+    }
+    p
+}
+
+fn free_bytes(path: &Path) -> u64 {
+    let dir = existing_ancestor(path);
+    let Ok(o) = system::run(
+        "df",
+        &["--output=avail", "-B1", &dir.to_string_lossy()],
+        None,
+        Duration::from_secs(10),
+    ) else {
+        return 0;
+    };
+    o.stdout
+        .lines()
+        .nth(1)
+        .and_then(|l| l.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Uses util-linux `mountpoint`, which also sees bind mounts on the same device.
+fn is_mount_point(path: &Path) -> bool {
+    system::run(
+        "mountpoint",
+        &["-q", &path.to_string_lossy()],
+        None,
+        Duration::from_secs(10),
+    )
+    .is_ok_and(|o| o.ok())
+}
+
+/// Reads the machine. Writes nothing.
+pub fn gather(
+    data_root: &Path,
+    data_root_given: bool,
+    device_recorded: Option<u64>,
+    lock_path: &Path,
+) -> Facts {
+    let (os_id, os_version) = os_release();
+    let arch = system::run("uname", &["-m"], None, Duration::from_secs(5))
+        .map(|o| o.stdout.trim().to_owned())
+        .unwrap_or_default();
+    let ports_in_use = system::run("ss", &["-Hltnp"], None, Duration::from_secs(10))
+        .map(|o| parse_ss(&o.stdout))
+        .unwrap_or_default();
+    let link = std::fs::symlink_metadata(data_root).ok();
+    let compose = system::run(
+        "docker",
+        &["compose", "version"],
+        None,
+        Duration::from_secs(20),
+    );
+    Facts {
+        is_root: std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0),
+        os_id,
+        os_version,
+        arch,
+        ports_in_use,
+        data_root: data_root.to_path_buf(),
+        data_root_given,
+        data_root_is_symlink: link.as_ref().is_some_and(|m| m.file_type().is_symlink()),
+        data_root_is_dir: link.as_ref().map(|m| m.is_dir()),
+        data_root_is_mount: is_mount_point(data_root),
+        free_bytes: free_bytes(data_root),
+        device_now: std::fs::metadata(data_root).ok().map(|m| m.dev()),
+        device_recorded,
+        docker_installed: !matches!(compose, Err(system::RunError::NotFound(_))),
+        compose_version: compose
+            .ok()
+            .filter(|o| o.ok())
+            .and_then(|o| parse_compose_version(&o.stdout)),
+        lock_busy: crate::lock::is_busy(lock_path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn good() -> Facts {
+        Facts {
+            is_root: true,
+            os_id: "ubuntu".into(),
+            os_version: "26.04".into(),
+            arch: "x86_64".into(),
+            ports_in_use: BTreeMap::from([(22, "sshd".into())]),
+            data_root: "/srv/odiseus/data".into(),
+            data_root_given: false,
+            data_root_is_symlink: false,
+            data_root_is_dir: None,
+            data_root_is_mount: false,
+            free_bytes: 100 * 1024 * 1024 * 1024,
+            device_now: None,
+            device_recorded: None,
+            docker_installed: false,
+            compose_version: None,
+            lock_busy: false,
+        }
+    }
+
+    #[test]
+    fn a_clean_server_passes() {
+        assert!(decide(&good(), &[8096, 5055]).is_empty());
+    }
+
+    #[test]
+    fn each_rule_stops_with_a_message() {
+        type Change = Box<dyn Fn(&mut Facts)>;
+        let cases: Vec<(Change, &str)> = vec![
+            (Box::new(|f| f.is_root = false), "must run as root"),
+            (
+                Box::new(|f| f.os_version = "24.04".into()),
+                "Ubuntu Server 26.04 only",
+            ),
+            (Box::new(|f| f.arch = "aarch64".into()), "amd64"),
+            (
+                Box::new(|f| {
+                    f.ports_in_use.insert(8096, "jellyfin".into());
+                }),
+                "Port 8096 is already used by jellyfin",
+            ),
+            (Box::new(|f| f.data_root_is_symlink = true), "symbolic link"),
+            (
+                Box::new(|f| f.data_root_is_dir = Some(false)),
+                "not a folder",
+            ),
+            (Box::new(|f| f.data_root_given = true), "not a mounted disk"),
+            (
+                Box::new(|f| {
+                    f.device_now = Some(1);
+                    f.device_recorded = Some(2);
+                }),
+                "not on the disk",
+            ),
+            (Box::new(|f| f.free_bytes = 1024), "at least 10 GB"),
+            (Box::new(|f| f.device_recorded = Some(2)), "is gone"),
+            (Box::new(|f| f.lock_busy = true), "in progress"),
+            (
+                Box::new(|f| f.docker_installed = true),
+                "Compose plugin is missing",
+            ),
+            (
+                Box::new(|f| {
+                    f.docker_installed = true;
+                    f.compose_version = Some((2, 5));
+                }),
+                "too old",
+            ),
+        ];
+        for (change, needle) in cases {
+            let mut f = good();
+            change(&mut f);
+            let p = decide(&f, &[8096]);
+            assert!(p.iter().any(|m| m.contains(needle)), "{needle}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn parses_ss_output() {
+        let out = "LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\nLISTEN 0 4096 [::]:8096 [::]:* users:((\"docker-proxy\",pid=9,fd=4))\n";
+        let m = parse_ss(out);
+        assert_eq!(m[&22], "sshd");
+        assert_eq!(m[&8096], "docker-proxy");
+    }
+
+    #[test]
+    fn parses_compose_versions() {
+        assert_eq!(
+            parse_compose_version("Docker Compose version v2.40.3+ds1-0ubuntu1"),
+            Some((2, 40))
+        );
+        assert_eq!(
+            parse_compose_version("Docker Compose version 2.20.0"),
+            Some((2, 20))
+        );
+        assert_eq!(parse_compose_version("garbage"), None);
+    }
+}

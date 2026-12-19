@@ -105,8 +105,50 @@ const fn conn(to_app: &'static str, operation: Operation) -> Connection {
 
 const FOLDERS: &str = "the config folder exists, owned by the app user, mode 700";
 const READY: &str = "the app's API answers and accepts Odiseus's credentials";
+const START: &str = "the container `odiseus-<service>` is running the package's image";
+const ENV: &str = "the app's env file in the secrets folder, mode 600";
+
+/// The server itself. Not named in packages: every plan includes it first.
+pub const HOST: &str = "host";
 
 pub static ADAPTERS: &[Adapter] = &[
+    Adapter {
+        app: HOST,
+        tested_images: &[],
+        folders: &[],
+        secrets: &[Secret {
+            name: "admin.password",
+            delivery: SecretDelivery::ApiAfterStart,
+        }],
+        stores_copies_of: &[],
+        operations: &[
+            op(
+                "host.docker",
+                &[],
+                &["docker compose version"],
+                "`docker compose version` answers",
+            ),
+            op(
+                "host.user",
+                &[],
+                &["uid", "gid"],
+                "the `odiseus` system user",
+            ),
+            op(
+                "host.layout",
+                &["host.user"],
+                &["paths", "owners", "modes"],
+                "the folders of decision 0016 and the package's data folders",
+            ),
+            op(
+                "host.compose_file",
+                &["host.layout", "host.docker"],
+                &["file contents"],
+                "/srv/odiseus/apps/compose.yaml and its fingerprint",
+            ),
+        ],
+        connections: &[],
+    },
     Adapter {
         app: "qbittorrent",
         tested_images: &[
@@ -119,7 +161,7 @@ pub static ADAPTERS: &[Adapter] = &[
         }],
         stores_copies_of: &["qbittorrent.password (as a hash)"],
         operations: &[
-            op("qbittorrent.folders", &[], &[], FOLDERS),
+            op("qbittorrent.folders", &["host.layout"], &[], FOLDERS),
             Operation {
                 id: "qbittorrent.config",
                 depends_on: &["qbittorrent.folders"],
@@ -135,7 +177,14 @@ pub static ADAPTERS: &[Adapter] = &[
                 ],
                 find_by: "keys in qBittorrent.conf",
             },
-            op("qbittorrent.ready", &["qbittorrent.config"], &[], READY),
+            // The password is in the config before the first start (installer R8).
+            op(
+                "qbittorrent.start",
+                &["qbittorrent.config", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op("qbittorrent.ready", &["qbittorrent.start"], &[], READY),
         ],
         connections: &[],
     },
@@ -151,8 +200,15 @@ pub static ADAPTERS: &[Adapter] = &[
         }],
         stores_copies_of: &["sonarr.api_key", "radarr.api_key"],
         operations: &[
-            op("prowlarr.folders", &[], &[], FOLDERS),
-            op("prowlarr.ready", &["prowlarr.folders"], &[], READY),
+            op("prowlarr.folders", &["host.layout"], &[], FOLDERS),
+            op("prowlarr.env", &["prowlarr.folders"], &["env file"], ENV),
+            op(
+                "prowlarr.start",
+                &["prowlarr.env", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op("prowlarr.ready", &["prowlarr.start"], &[], READY),
         ],
         connections: &[
             conn(
@@ -187,8 +243,15 @@ pub static ADAPTERS: &[Adapter] = &[
         }],
         stores_copies_of: &["qbittorrent.password"],
         operations: &[
-            op("sonarr.folders", &[], &[], FOLDERS),
-            op("sonarr.ready", &["sonarr.folders"], &[], READY),
+            op("sonarr.folders", &["host.layout"], &[], FOLDERS),
+            op("sonarr.env", &["sonarr.folders"], &["env file"], ENV),
+            op(
+                "sonarr.start",
+                &["sonarr.env", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op("sonarr.ready", &["sonarr.start"], &[], READY),
             op(
                 "sonarr.root_folder",
                 &["sonarr.ready"],
@@ -225,8 +288,15 @@ pub static ADAPTERS: &[Adapter] = &[
         }],
         stores_copies_of: &["qbittorrent.password"],
         operations: &[
-            op("radarr.folders", &[], &[], FOLDERS),
-            op("radarr.ready", &["radarr.folders"], &[], READY),
+            op("radarr.folders", &["host.layout"], &[], FOLDERS),
+            op("radarr.env", &["radarr.folders"], &["env file"], ENV),
+            op(
+                "radarr.start",
+                &["radarr.env", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op("radarr.ready", &["radarr.start"], &[], READY),
             op(
                 "radarr.root_folder",
                 &["radarr.ready"],
@@ -263,8 +333,14 @@ pub static ADAPTERS: &[Adapter] = &[
         }],
         stores_copies_of: &["bazarr.api_key", "sonarr.api_key", "radarr.api_key"],
         operations: &[
-            op("bazarr.folders", &[], &[], FOLDERS),
-            op("bazarr.ready", &["bazarr.folders"], &[], READY),
+            op("bazarr.folders", &["host.layout"], &[], FOLDERS),
+            op(
+                "bazarr.start",
+                &["bazarr.folders", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op("bazarr.ready", &["bazarr.start"], &[], READY),
         ],
         connections: &[
             conn(
@@ -299,10 +375,16 @@ pub static ADAPTERS: &[Adapter] = &[
         }],
         stores_copies_of: &[],
         operations: &[
-            op("jellyfin.folders", &[], &[], FOLDERS),
+            op("jellyfin.folders", &["host.layout"], &[], FOLDERS),
+            op(
+                "jellyfin.start",
+                &["jellyfin.folders", "host.compose_file"],
+                &["image"],
+                START,
+            ),
             op(
                 "jellyfin.first_run",
-                &["jellyfin.folders"],
+                &["jellyfin.start"],
                 &["admin user name"],
                 "`StartupWizardCompleted` in the public system info",
             ),
@@ -332,8 +414,14 @@ pub static ADAPTERS: &[Adapter] = &[
         // Seerr keeps its own Jellyfin API key and the Sonarr and Radarr keys in settings.json.
         stores_copies_of: &["a Jellyfin API key", "sonarr.api_key", "radarr.api_key"],
         operations: &[
-            op("seerr.folders", &[], &[], FOLDERS),
-            op("seerr.ready", &["seerr.folders"], &[], READY),
+            op("seerr.folders", &["host.layout"], &[], FOLDERS),
+            op(
+                "seerr.start",
+                &["seerr.folders", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op("seerr.ready", &["seerr.start"], &[], READY),
             op(
                 "seerr.libraries",
                 &["seerr.connect.jellyfin"],
@@ -398,9 +486,17 @@ pub static ADAPTERS: &[Adapter] = &[
     },
 ];
 
-/// Finds the adapter for an app name.
+/// Finds the adapter for an app a package can name (never `host`).
 pub fn find(app: &str) -> Option<&'static Adapter> {
-    ADAPTERS.iter().find(|a| a.app == app)
+    ADAPTERS.iter().find(|a| a.app == app && a.app != HOST)
+}
+
+/// The adapter for the server itself, part of every plan.
+pub fn host() -> &'static Adapter {
+    ADAPTERS
+        .iter()
+        .find(|a| a.app == HOST)
+        .expect("the host adapter is built in")
 }
 
 #[cfg(test)]
@@ -441,7 +537,7 @@ mod tests {
 
     #[test]
     fn tested_images_are_pinned_by_digest() {
-        for a in ADAPTERS {
+        for a in ADAPTERS.iter().filter(|a| a.app != HOST) {
             assert!(!a.tested_images.is_empty(), "{} has no tested image", a.app);
             for i in a.tested_images {
                 assert!(i.contains("@sha256:"), "{i} has no digest");

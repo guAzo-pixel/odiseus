@@ -328,7 +328,8 @@ fn old_fingerprint_is_a_planned_update() {
 fn hanging_check_fails_within_its_limits() {
     let (_d, mut s) = db();
     let fake = Fake::default();
-    fake.with(|a| a.hang_check = Some("qbittorrent.folders".into()));
+    // The first operation of the plan, so nothing before it was created.
+    fake.with(|a| a.hang_check = Some(ops()[0].id.into()));
     let start = Instant::now();
     let outcome = go(&fake, &mut s);
     assert!(matches!(
