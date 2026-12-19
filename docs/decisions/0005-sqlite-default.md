@@ -1,6 +1,7 @@
 # 0005: SQLite by default, PostgreSQL optional
 
 Date: 2026-12-19
+Status: replaced by [0011](0011-sqlite-only.md)
 
 ## Decision
 Odiseus stores its state in SQLite by default, with PostgreSQL as an option for large installations.
