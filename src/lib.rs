@@ -4,6 +4,7 @@ pub mod adapters;
 pub mod compose;
 pub mod engine;
 pub mod lock;
+pub mod media;
 pub mod package;
 pub mod plan;
 pub mod preflight;
