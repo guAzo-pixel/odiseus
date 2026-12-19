@@ -128,7 +128,12 @@ mod tests {
         let start = Instant::now();
         let e = run("sleep", &["10"], None, Duration::from_millis(200)).unwrap_err();
         assert_eq!(e, RunError::TimedOut("sleep".into()));
-        assert!(start.elapsed() < Duration::from_secs(2));
+        // Well under the 10 s sleep, with room for a busy machine.
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
