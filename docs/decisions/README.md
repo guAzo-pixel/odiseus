@@ -19,3 +19,5 @@ Numbered in order. To change a decision, add a new file that replaces the old on
 | [0012](0012-ownership-contract.md) | Who owns each setting |
 | [0013](0013-security-baseline-v01.md) | Security baseline for v0.1 |
 | [0014](0014-workflow-roles.md) | Working roles and lab testing |
+| [0015](0015-shared-services.md) | Shared services |
+| [0016](0016-server-layout.md) | Where Odiseus keeps things on the server |

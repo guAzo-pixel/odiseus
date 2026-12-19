@@ -30,7 +30,7 @@ Keeping them in Rust adapters means:
     `sonarr`), `image` (repository, tag and digest), and optional `web_port`
     (the port Caddy routes to).
   - `[[folder]]`: data folders the package needs, by role (`media.movies`, `media.tv`,
-    `downloads`), each with a default path relative to one data root, so hard links work.
+    `downloads`), each with a default path relative to one data root (`/srv/odiseus/data` by default, decision 0016), so hard links work.
   - `[[connection]]`: `from` and `to` service names (for example `prowlarr` to `sonarr`).
 - R3: Secrets are never written in a package. Each adapter declares which secrets its app
   needs; the installer generates and stores them. A literal value in any key is an error.
@@ -136,9 +136,8 @@ from = "seerr"
 to = "jellyfin"
 ```
 
-## Open questions (Marcos)
-Until Marcos answers, the official package uses the proposed answers: qBittorrent in the
-core package, and `/data` as data root.
-- qBittorrent in the core package or an optional add-on? R9 needs an answer. Proposed for
-  v0.1: in the core package, since Sonarr and Radarr need a download client to work.
-- Default data root: `/data` (as on the lab VM) or `/srv/odiseus/data`?
+## Decided (2026-12-19)
+- qBittorrent is part of the Multimedia package, as a shared service other packages will
+  use too ([decision 0015](../decisions/0015-shared-services.md)).
+- The data root defaults to `/srv/odiseus/data`
+  ([decision 0016](../decisions/0016-server-layout.md)).
