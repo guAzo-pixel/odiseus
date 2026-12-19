@@ -6,3 +6,7 @@
 
 # Personal AI instructions (not shared)
 CLAUDE.local.md
+
+# Spike runs: generated secrets and app data
+/spike/**/.env
+/spike/**/config/
