@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Watch your own movies and series, with requests, subtitles and downloads."
 min_odiseus = "0.1.0"
 
-# Folders, relative to the data root (default /data). One root so hard links work.
+# Folders, relative to the data root (default /srv/odiseus/data). One root so hard links work.
 [[folder]]
 role = "downloads"
 default = "torrents"
