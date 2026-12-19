@@ -13,10 +13,20 @@ fn agent(redirects: u32) -> ureq::Agent {
         .build()
 }
 
+/// Only the app's own error message, never the whole body: a body may echo tokens or
+/// cookies that the secret store does not know about, so redaction could miss them.
 fn err(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(code, r) => {
-            format!("HTTP {code}: {}", r.into_string().unwrap_or_default())
+            let body: Value = r.into_json().unwrap_or(Value::Null);
+            let msg = ["message", "error", "Message"]
+                .iter()
+                .find_map(|k| body.get(*k).and_then(Value::as_str))
+                .map(|m| m.chars().take(200).collect::<String>());
+            match msg {
+                Some(m) => format!("HTTP {code}: {m}"),
+                None => format!("HTTP {code}"),
+            }
         }
         other => other.to_string(),
     }
@@ -82,6 +92,19 @@ impl Bazarr {
                 .set("X-API-KEY", &self.key)
                 .call(),
         )
+    }
+
+    /// Are API requests without the key refused?
+    pub fn refuses_anonymous(&self) -> Result<bool, String> {
+        match self
+            .agent
+            .get(&format!("{}/api/system/status", self.base))
+            .call()
+        {
+            Ok(_) => Ok(false),
+            Err(ureq::Error::Status(401 | 403, _)) => Ok(true),
+            Err(e) => Err(err(e)),
+        }
     }
 
     /// Does the form login accept admin and `password`?
@@ -165,6 +188,20 @@ impl Jellyfin {
             Err(ureq::Error::Status(401, _)) => Ok(None),
             Err(e) => Err(err(e)),
         }
+    }
+
+    /// Is the token's user an administrator, and are anonymous requests refused?
+    pub fn admin_only(&self, token: &str) -> Result<bool, String> {
+        let me = json_of(
+            self.agent
+                .get(&format!("{}/Users/Me", self.base))
+                .set("Authorization", &format!("{JF_AUTH}, Token=\"{token}\""))
+                .call(),
+        )?;
+        let admin = me["Policy"]["IsAdministrator"] == json!(true);
+        let anon = self.agent.get(&format!("{}/Users", self.base)).call();
+        let refused = matches!(anon, Err(ureq::Error::Status(401 | 403, _)));
+        Ok(admin && refused)
     }
 
     pub fn libraries(&self, token: &str) -> Result<Vec<Value>, String> {

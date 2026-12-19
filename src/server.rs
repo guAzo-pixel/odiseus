@@ -955,11 +955,16 @@ impl ServerRunner {
                 };
                 let s = b.settings()?;
                 let pw = self.admin_password(false)?;
-                Ok(if s["auth"]["type"] == "form" && b.login_works(&pw)? {
-                    correct("form".into())
-                } else {
-                    Check::Missing
-                })
+                Ok(
+                    if s["auth"]["type"] == "form"
+                        && b.refuses_anonymous()?
+                        && b.login_works(&pw)?
+                    {
+                        correct("form".into())
+                    } else {
+                        Check::Missing
+                    },
+                )
             })(),
             ("bazarr", ["connect", target]) => (|| {
                 let b = match self.bazarr(service) {
@@ -1022,8 +1027,10 @@ impl ServerRunner {
                     return Ok(Check::Missing);
                 };
                 let pw = self.admin_password(false)?;
-                Ok(match media::Jellyfin::new(&ip).token(&pw) {
-                    Ok(Some(_)) => correct("ready".into()),
+                let j = media::Jellyfin::new(&ip);
+                Ok(match j.token(&pw) {
+                    // Ready means: admin logs in, is an administrator, anonymous is refused.
+                    Ok(Some(t)) if j.admin_only(&t).unwrap_or(false) => correct("ready".into()),
                     _ => Check::Missing,
                 })
             })(),
@@ -1039,9 +1046,26 @@ impl ServerRunner {
                     .find(|(_, kind, _)| (*which == "movies") == (*kind == "movies"))
                     .ok_or("no such media folder")?;
                 let libs = j.libraries(&token)?;
-                let Some(lib) = libs.iter().find(|l| l["Name"] == want.0) else {
-                    return Ok(Check::Missing);
+                let named: Vec<&Value> = libs.iter().filter(|l| l["Name"] == want.0).collect();
+                let lib = match named.as_slice() {
+                    [] => return Ok(Check::Missing),
+                    [l] => *l,
+                    _ => {
+                        return Ok(Check::CannotCheck(format!(
+                            "there are {} Jellyfin libraries named {}",
+                            named.len(),
+                            want.0
+                        )));
+                    }
                 };
+                if lib["CollectionType"] != json!(want.1) {
+                    return Ok(Check::Changed {
+                        field: format!("type of library {}", want.0),
+                        current: lib["CollectionType"].to_string(),
+                        wanted: want.1.to_string(),
+                        secret: false,
+                    });
+                }
                 let paths: Vec<&str> = lib["Locations"]
                     .as_array()
                     .map(|a| a.iter().filter_map(Value::as_str).collect())
@@ -1098,15 +1122,18 @@ impl ServerRunner {
                             }
                             let libs = s.get("settings/jellyfin/library")?;
                             let libs = libs.as_array().cloned().unwrap_or_default();
-                            Ok(
-                                if !libs.is_empty()
-                                    && libs.iter().all(|l| l["enabled"] == json!(true))
-                                {
-                                    correct(format!("{} libraries", libs.len()))
-                                } else {
-                                    Check::Missing
-                                },
-                            )
+                            // Every library Odiseus made in Jellyfin must be there and enabled.
+                            let wanted: Vec<&str> =
+                                self.jf_libraries().iter().map(|(n, _, _)| *n).collect();
+                            let all = wanted.iter().all(|n| {
+                                libs.iter()
+                                    .any(|l| l["name"] == json!(n) && l["enabled"] == json!(true))
+                            });
+                            Ok(if all {
+                                correct(wanted.join(","))
+                            } else {
+                                Check::Missing
+                            })
                         }
                         ["connect", target] => {
                             if !s.login(&pw, None)? {
@@ -1128,6 +1155,9 @@ impl ServerRunner {
                                 ("port", json!(port)),
                                 ("apiKey", json!(key)),
                                 ("activeDirectory", json!(dir)),
+                                ("useSsl", json!(false)),
+                                ("isDefault", json!(true)),
+                                ("is4k", json!(false)),
                             ] {
                                 if item[field] != want {
                                     return Ok(Check::Changed {
@@ -1137,6 +1167,33 @@ impl ServerRunner {
                                         secret: field == "apiKey",
                                     });
                                 }
+                            }
+                            // Ask Seerr to test the connection; it answers with the profiles,
+                            // so the chosen profile must be among them.
+                            let test = s.send(
+                                "POST",
+                                &format!("settings/{target}/test"),
+                                Some(json!({"hostname": tsvc, "port": port, "apiKey": key,
+                                            "useSsl": false, "baseUrl": ""})),
+                            );
+                            let profiles = match test {
+                                Ok(v) => v["profiles"].as_array().cloned().unwrap_or_default(),
+                                Err(e) => {
+                                    return Ok(Check::Changed {
+                                        field: format!("{target} connection test in Seerr"),
+                                        current: e,
+                                        wanted: format!("Seerr reaches {target}"),
+                                        secret: false,
+                                    });
+                                }
+                            };
+                            if !profiles.iter().any(|p| p["id"] == item["activeProfileId"]) {
+                                return Ok(Check::Changed {
+                                    field: format!("{target} in Seerr: activeProfileId"),
+                                    current: item["activeProfileId"].to_string(),
+                                    wanted: "a quality profile that exists".into(),
+                                    secret: false,
+                                });
                             }
                             Ok(correct(format!("{tsvc}:{port}")))
                         }
