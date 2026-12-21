@@ -121,22 +121,49 @@ fn snapshot(item: &Value) -> Known {
     }
 }
 
-/// Compares owned values; returns a Changed check for the first that differs.
-pub fn compare(item: &Value, wanted: &[(&str, Value)]) -> Option<Check> {
-    for (name, want) in wanted {
-        let cur = field(item, name)
-            .or_else(|| item.get(*name))
-            .cloned()
-            .unwrap_or(Value::Null);
-        if &cur != want {
-            return Some(Check::Changed {
-                field: (*name).to_owned(),
-                current: cur.to_string(),
-                wanted: want.to_string(),
-                secret: false,
-                observed: snapshot(item),
-            });
+// External values may contain credentials that the secret store has never seen.
+fn display_value(name: &str, value: &Value) -> String {
+    match (name, value) {
+        ("host" | "category" | "tvCategory" | "movieCategory", Value::String(_))
+        | ("syncLevel" | "path", Value::String(_))
+        | ("port", Value::Number(_))
+        | ("enable", Value::Bool(_)) => value.to_string(),
+        ("baseUrl" | "prowlarrUrl" | "url", Value::String(raw)) => {
+            if let Ok(url) = url::Url::parse(raw)
+                && matches!(url.scheme(), "http" | "https")
+            {
+                return format!("{}{}", url.origin().ascii_serialization(), url.path());
+            }
+            "(hidden)".into()
         }
+        _ => "(hidden)".into(),
+    }
+}
+
+/// Compare all owned fields with the recorded fingerprint before reporting drift.
+pub fn compare(item: &Value, wanted: &[(&str, Value)], recorded: Option<&str>) -> Option<Check> {
+    let current: Vec<_> = wanted
+        .iter()
+        .map(|&(name, _)| {
+            let value = field(item, name).or_else(|| item.get(name));
+            (name, value.cloned().unwrap_or(Value::Null))
+        })
+        .collect();
+    for ((name, cur), (_, want)) in current.iter().zip(wanted) {
+        if cur == want {
+            continue;
+        }
+        let field = (*name).to_owned();
+        if recorded.is_some_and(|fp| fp == fingerprint(&current)) {
+            return Some(Check::PlannedUpdate { field });
+        }
+        return Some(Check::Changed {
+            field,
+            current: display_value(name, cur),
+            wanted: display_value(name, want),
+            secret: false,
+            observed: snapshot(item),
+        });
     }
     None
 }
@@ -204,17 +231,18 @@ impl Arr {
 
     pub fn check_download_client(
         &self,
-        known_id: Option<&str>,
+        known: &Known,
         wanted: &[(&str, Value)],
     ) -> Result<Check, String> {
         let list = self.list("downloadclient")?;
-        let Some(item) = find(&list, known_id, DL_CLIENT_NAME, "QBittorrent")? else {
+        let id = known.resource_id.as_deref();
+        let Some(item) = find(&list, id, DL_CLIENT_NAME, "QBittorrent")? else {
             return Ok(Check::Missing);
         };
         let id = item["id"]
             .as_u64()
             .ok_or("download client has no valid id")?;
-        if let Some(changed) = compare(item, wanted) {
+        if let Some(changed) = compare(item, wanted, known.fingerprint.as_deref()) {
             return Ok(changed);
         }
         // The API masks the password. Only the app can test it.
@@ -259,7 +287,7 @@ impl Arr {
             return Ok(Apply::Refused(changed.into()));
         }
         // A masked password may have been fixed while the prompt was open.
-        let masked = compare(&item, wanted).is_none();
+        let masked = compare(&item, wanted, None).is_none();
         if masked && self.test_saved("downloadclient", &item)?.is_none() {
             return Ok(Apply::Refused(changed.into()));
         }
@@ -418,14 +446,35 @@ mod tests {
         let mut s = schema();
         set_field(&mut s, "host", json!("qbittorrent")).unwrap();
         let wanted = [("host", json!("qbittorrent")), ("port", json!(8080))];
-        assert!(compare(&s, &wanted).is_none());
+        assert!(compare(&s, &wanted, None).is_none());
         let wanted = [("host", json!("qbittorrent")), ("tvCategory", json!("tv"))];
-        match compare(&s, &wanted) {
+        match compare(&s, &wanted, None) {
             Some(Check::Changed { field, current, .. }) => {
                 assert_eq!(field, "tvCategory");
                 assert_eq!(current, "\"tv-sonarr\"");
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn drift_hides_unknown_fields_and_strips_credentials_from_both_urls() {
+        let item = json!({"fields": [{
+            "name": "prowlarrUrl",
+            "value": "https://user:password@server:9696/app?token=outside#private"
+        }]});
+        let target = json!("http://admin:secret@prowlarr:9696/api?key=wanted#private");
+        let check = compare(&item, &[("prowlarrUrl", target)], None);
+        let Some(Check::Changed {
+            current, wanted, ..
+        }) = check
+        else {
+            panic!("expected drift");
+        };
+        assert_eq!(current, "https://server:9696/app");
+        assert_eq!(wanted, "http://prowlarr:9696/api");
+        for field in ["username", "password", "apiKey", "other", "baseUrl"] {
+            assert_eq!(display_value(field, &json!("external-secret")), "(hidden)");
         }
     }
 
@@ -486,6 +535,26 @@ mod tests {
     }
 
     #[test]
+    fn only_a_match_on_all_recorded_fields_is_a_planned_update() {
+        let client = json!({"id": 7, "implementation": "QBittorrent", "enable": true,
+            "fields": [{"name": "host", "value": "old"}]});
+        let mut edited = client.clone();
+        edited["enable"] = json!(false);
+        let (arr, server) = api(vec![(200, json!([client])), (200, json!([edited]))]);
+        let old = [("host", json!("old")), ("enable", json!(true))];
+        let known = Known {
+            resource_id: Some("7".into()),
+            fingerprint: Some(fingerprint(&old)),
+        };
+        let wanted = [("host", json!("new")), ("enable", json!(true))];
+        let check = arr.check_download_client(&known, &wanted).unwrap();
+        assert!(matches!(check, Check::PlannedUpdate { field } if field == "host"));
+        let check = arr.check_download_client(&known, &wanted).unwrap();
+        assert!(matches!(check, Check::Changed { .. }));
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+
+    #[test]
     fn overwrite_puts_the_existing_client_by_id_and_preserves_unowned_fields() {
         let saved = json!({
             "id": 42, "name": "user renamed it", "implementation": "QBittorrent",
@@ -522,7 +591,9 @@ mod tests {
         let list = json!([saved]);
         let (arr, server) = api(vec![(200, list.clone()), (200, list), (200, json!({}))]);
         let wanted = [("enable", json!(true))];
-        let check = arr.check_download_client(None, &wanted).unwrap();
+        let check = arr
+            .check_download_client(&Known::default(), &wanted)
+            .unwrap();
         let Check::Changed { observed, .. } = check else {
             panic!("expected drift");
         };
@@ -546,7 +617,11 @@ mod tests {
         for list in [json!([]), json!([other]), duplicate, json!([edited])] {
             let (arr, server) = api(vec![(200, json!([saved])), (200, list)]);
             let wanted = [("enable", json!(true))];
-            let check = arr.check_download_client(Some("7"), &wanted).unwrap();
+            let known = Known {
+                resource_id: Some("7".into()),
+                fingerprint: None,
+            };
+            let check = arr.check_download_client(&known, &wanted).unwrap();
             let Check::Changed { observed, .. } = check else {
                 panic!("expected drift");
             };
@@ -580,7 +655,7 @@ mod tests {
     // Exercise the HTTP adapter and engine together without a Docker daemon.
     impl Runner for Arr {
         fn check(&self, _: &'static Operation, known: &Known) -> Check {
-            self.check_download_client(known.resource_id.as_deref(), &[])
+            self.check_download_client(known, &[])
                 .unwrap_or_else(Check::CannotCheck)
         }
 

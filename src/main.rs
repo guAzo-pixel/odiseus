@@ -235,6 +235,7 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
         package: Arc::clone(&pkg),
         base,
         secrets: Arc::clone(&secrets),
+        caddy_running: caddy_running.into(),
     });
     let redact = |s: &str| secrets.redact(s);
     let total = ops.len();
@@ -336,9 +337,8 @@ fn drift_choice(
             return Choice::Stop;
         }
         let mut line = String::new();
-        match input.read_line(&mut line) {
-            Ok(0) | Err(_) => return Choice::Stop,
-            Ok(_) => {}
+        if input.read_line(&mut line).is_err() || !line.ends_with('\n') {
+            return Choice::Stop;
         }
         match line.trim().to_ascii_lowercase().as_str() {
             "k" => return Choice::Keep,
@@ -491,6 +491,7 @@ fn confirm() -> bool {
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line).is_ok()
+        && line.ends_with('\n')
         && matches!(
             line.trim().to_ascii_lowercase().as_str(),
             "y" | "yes" | "s" | "si" | "sí"
@@ -625,6 +626,9 @@ mod tests {
             ("s\n", Choice::Stop),
             ("\n", Choice::Stop),
             ("", Choice::Stop),
+            ("o", Choice::Stop),
+            ("k", Choice::Stop),
+            ("o\r\n", Choice::Overwrite),
             ("yes\nk\n", Choice::Keep),
         ] {
             assert_eq!(

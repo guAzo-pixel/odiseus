@@ -28,6 +28,14 @@ const CADDY: Operation = Operation {
     find_by: "caddy.json",
     ..COMPOSE
 };
+const ENV: Operation = Operation {
+    id: "sonarr.env",
+    ..COMPOSE
+};
+const QBIT: Operation = Operation {
+    id: "qbittorrent.config",
+    ..COMPOSE
+};
 
 #[test]
 fn host_config() {
@@ -42,7 +50,8 @@ fn host_config() {
         command("getent", "echo odiseus:x:1000:1000::/:/bin/false");
         command(
             "docker",
-            r#"case "$*" in
+            r#"if [ -e docker-offline ]; then exit 1; fi
+case "$*" in
     "ps --format {{.Names}}") echo odiseus-caddy ;;
     "exec odiseus-caddy wget -qO- http://127.0.0.1:2019/config/") /bin/cat active.json ;;
     "exec -i odiseus-caddy caddy reload --config - --address 127.0.0.1:2019") /bin/cat > active.json ;;
@@ -90,6 +99,7 @@ fn exercise_host() {
         package: Arc::new(package),
         base: layout.clone(),
         secrets: Arc::new(secrets),
+        caddy_running: false.into(),
     });
     let lock = odiseus::lock::acquire(&dir.path().join("lock")).unwrap();
     let mut state = State::open(&dir.path().join("db"), &lock).unwrap();
@@ -111,6 +121,22 @@ fn exercise_host() {
         )
         .unwrap()
     };
+
+    // Switching manual mode off returns these operations to pending.
+    let qbit = layout.app_config("qbittorrent").join("qBittorrent");
+    fs::create_dir_all(&qbit).unwrap();
+    for (op, path) in [
+        (&ENV, layout.env_file("sonarr")),
+        (&QBIT, qbit.join("qBittorrent.conf")),
+    ] {
+        state.register_operations(&[op.id]).unwrap();
+        state.set_manual(op.id, true).unwrap();
+        fs::write(&path, [0xff]).unwrap();
+        state.set_manual(op.id, false).unwrap();
+        let report = run(&mut state, &[op], Choice::Stop);
+        assert!(matches!(stop_reason(&report), Stop::CannotCheck(_)));
+        assert_eq!(fs::read(path).unwrap(), [0xff]);
+    }
 
     // A pending operation must check the base before looking for the override.
     let base = layout.compose_file();
@@ -139,6 +165,26 @@ fn exercise_host() {
     assert_eq!(fs::read_to_string(&base).unwrap(), compose);
     assert!(layout.override_file().is_file());
 
+    // Manual Docker must not block creating or checking the file on a fresh host.
+    let docker = adapters::host()
+        .operations
+        .iter()
+        .find(|op| op.id == "host.docker")
+        .unwrap();
+    state.register_operations(&[docker.id]).unwrap();
+    state.set_manual(docker.id, true).unwrap();
+    let path = layout.caddy_config();
+    fs::rename("docker", "docker-offline").unwrap();
+    let report = run(&mut state, &[docker, &CADDY], Choice::Stop);
+    assert_eq!(report.outcome, Outcome::Completed);
+    assert_eq!(report.manual, [docker.id]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), caddy);
+    fs::rename("docker-offline", "docker").unwrap();
+    fs::write("docker-offline", "").unwrap();
+    let report = run(&mut state, &[docker, &CADDY], Choice::Stop);
+    assert_eq!(report.outcome, Outcome::Completed);
+    fs::remove_file("docker-offline").unwrap();
+
     // Docker reports a running Caddy, but the admin query fails. Even after
     // that stop the real start and ready steps are blocked by manual Compose.
     state.set_manual(COMPOSE.id, true).unwrap();
@@ -149,8 +195,6 @@ fn exercise_host() {
             .iter()
             .filter(|op| matches!(op.id, "host.caddy_start" | "host.caddy_ready")),
     );
-    let path = layout.caddy_config();
-    fs::write(&path, &caddy).unwrap();
     let report = run(&mut state, &plan, Choice::Stop);
     assert!(matches!(stop_reason(&report), Stop::CannotCheck(_)));
     assert_eq!(report.manual, [COMPOSE.id]);
@@ -159,6 +203,12 @@ fn exercise_host() {
     assert_eq!(report.skipped[0].dependency, COMPOSE.id);
     assert_eq!(report.skipped[1].operation, "host.caddy_ready");
     assert_eq!(report.skipped[1].dependency, "host.caddy_start");
+
+    // Losing contact with Docker does not erase the last positive observation.
+    fs::write("docker-offline", "").unwrap();
+    let report = run(&mut state, &[&CADDY], Choice::Stop);
+    assert!(matches!(stop_reason(&report), Stop::CannotCheck(_)));
+    fs::remove_file("docker-offline").unwrap();
 
     let custom = r#"{"custom":"external-secret"}"#;
     fs::write("active.json", custom).unwrap();
@@ -180,14 +230,23 @@ fn exercise_host() {
     assert_eq!(fs::read_to_string("active.json").unwrap(), caddy);
     assert_eq!(fs::read_to_string(&path).unwrap(), caddy);
 
-    // An existing mount must see the same bytes as the reload command.
-    fs::write(&path, custom).unwrap();
+    // Consent to overwrite Caddy never authorizes writing through another link.
+    let settings = layout.override_file();
+    fs::write(&settings, custom).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(&settings, &path).unwrap();
     fs::write("active.json", custom).unwrap();
-    let mounted = dir.path().join("mounted");
-    fs::hard_link(&path, &mounted).unwrap();
+    let report = run(&mut state, &[&CADDY], Choice::Overwrite);
+    assert!(matches!(stop_reason(&report), Stop::ApplyFailed(_)));
+    assert_eq!(fs::read_to_string(&settings).unwrap(), custom);
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    assert_eq!(fs::read_to_string("active.json").unwrap(), custom);
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, custom).unwrap();
     let report = run(&mut state, &[&CADDY], Choice::Overwrite);
     assert_eq!(report.outcome, Outcome::Completed);
-    assert_eq!(fs::read_to_string(mounted).unwrap(), caddy);
+    assert_eq!(fs::read_to_string(settings).unwrap(), custom);
+    assert_eq!(fs::read_to_string(&path).unwrap(), caddy);
     assert_eq!(fs::read_to_string("active.json").unwrap(), caddy);
 
     // When only live routes differ, reload without rewriting the correct file.
@@ -199,5 +258,7 @@ fn exercise_host() {
     assert_eq!(file.metadata().unwrap().modified().unwrap(), UNIX_EPOCH);
     assert_eq!(fs::read_to_string("active.json").unwrap(), caddy);
     assert_eq!(fs::read_to_string(path).unwrap(), caddy);
-    assert!(!state.dump().unwrap().contains("secret"));
+    let dump = state.dump().unwrap();
+    assert!(!dump.contains("external-secret"));
+    assert!(!dump.contains("custom-secret"));
 }

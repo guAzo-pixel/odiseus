@@ -23,7 +23,8 @@ restore Odiseus's version (decision 0012). Manual mode applies to one operation.
   and Sonarr/Radarr download clients (PUT the existing item by recorded id, falling
   back to its unique Odiseus marker). Never POST a replacement for a missing client.
   Other operations say "not supported yet, keep or stop". Failure or interruption
-  does not grant consent on the next run. Never write `compose.override.yaml`.
+  does not grant consent on the next run. Create or recreate `compose.override.yaml`
+  only when it is missing. Never modify an existing override.
 - R5: A migration preserves existing records and adds `changed` and `manual` states.
   Register the entire plan as pending before running it. `status` lists recorded
   operations and their last known states, highlighting changed, manual and failed;

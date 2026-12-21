@@ -5,9 +5,10 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Seek, Write, read_to_string};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, chown};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::adapters::Operation;
@@ -55,39 +56,47 @@ pub struct ServerRunner {
     /// Layout without ids; ids are read from the `odiseus` user when needed.
     pub base: Layout,
     pub secrets: Arc<SecretStore>,
+    /// Last successful observation, starting with the preflight Docker inspection.
+    pub caddy_running: AtomicBool,
+}
+
+fn inspect(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot inspect {}: {e}", path.display())),
+    }
 }
 
 /// Creates `dir` if missing, with `mode` and owner. Never touches an existing folder.
-fn make_dir(dir: &Path, mode: u32, owner: Option<(u32, u32)>) -> Result<bool, String> {
-    if fs::symlink_metadata(dir).is_ok() {
-        return Ok(false);
-    }
+fn make_dir(dir: &Path, mode: u32, owner: Option<(u32, u32)>) -> Result<(), String> {
     // Create each missing level ourselves, so parents get the same owner and mode.
-    let mut missing: Vec<&Path> = dir
-        .ancestors()
-        .take_while(|p| fs::symlink_metadata(p).is_err())
-        .collect();
-    missing.reverse();
-    for d in missing {
+    let mut missing = Vec::new();
+    for path in dir.ancestors() {
+        if inspect(path)?.is_some() {
+            break;
+        }
+        missing.push(path);
+    }
+    for d in missing.into_iter().rev() {
         fs::create_dir(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
         fs::set_permissions(d, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
         if let Some((u, g)) = owner {
             chown(d, Some(u), Some(g)).map_err(|e| e.to_string())?;
         }
     }
-    Ok(true)
+    Ok(())
 }
 
-/// Is `path` a real folder? `Ok(false)` if missing; an error if it is a link or a file.
-fn real_dir(path: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(path) {
-        Err(_) => Ok(false),
-        Ok(m) if m.file_type().is_symlink() => {
-            Err(format!("{} is a symbolic link", path.display()))
-        }
-        Ok(m) if !m.is_dir() => Err(format!("{} is not a folder", path.display())),
-        Ok(_) => Ok(true),
-    }
+/// Return a finding only if the expected folder is missing or unsafe.
+fn check_dir(path: &Path) -> Result<Option<Check>, String> {
+    let why = match inspect(path)? {
+        None => return Ok(Some(Check::Missing)),
+        Some(m) if m.is_symlink() => format!("{} is a symbolic link", path.display()),
+        Some(m) if !m.is_dir() => format!("{} is not a folder", path.display()),
+        Some(_) => return Ok(None),
+    };
+    Ok(Some(unsafe_path(why)))
 }
 
 fn unsafe_path(why: String) -> Check {
@@ -100,31 +109,38 @@ fn unsafe_path(why: String) -> Check {
     }
 }
 
-/// Writes a file atomically with `mode`.
-fn write_file(path: &Path, text: &str, mode: u32, owner: Option<(u32, u32)>) -> Result<(), String> {
-    let tmp = path.with_extension("odiseus-tmp");
-    let _ = fs::remove_file(&tmp);
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&tmp)
-        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    write_and_sync(&mut f, text)?;
-    drop(f);
+/// NamedTempFile creates a random sibling exclusively and cleans it up on error.
+fn stage_file(path: &Path, text: &str, mode: u32) -> Result<tempfile::NamedTempFile, String> {
+    let dir = path.parent().ok_or("missing parent directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    tmp.as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|e| e.to_string())?;
+    write_and_sync(tmp.as_file_mut(), text)?;
+    Ok(tmp)
+}
+
+fn create_private_file(path: &Path, text: &str, owner: Option<(u32, u32)>) -> Result<(), String> {
+    let tmp = stage_file(path, text, 0o600)?;
     if let Some((u, g)) = owner {
-        chown(&tmp, Some(u), Some(g)).map_err(|e| e.to_string())?;
+        fchown(tmp.as_file(), Some(u), Some(g)).map_err(|e| e.to_string())?;
     }
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    tmp.persist_noclobber(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn replace_file(path: &Path, text: &str, mode: u32) -> Result<(), String> {
+    stage_file(path, text, mode)?
+        .persist(path)
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 fn config_exists(path: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() => Ok(true),
-        Ok(_) => Err(format!("{} is not a regular file", path.display())),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("cannot inspect {}: {e}", path.display())),
+    match inspect(path)? {
+        Some(m) if m.is_file() => Ok(true),
+        Some(_) => Err(format!("{} is not a regular file", path.display())),
+        None => Ok(false),
     }
 }
 
@@ -277,8 +293,11 @@ fn write_caddy_config(
             // Only the running config differs. The caller still needs to reload it.
             return Ok(Apply::Ok);
         }
-        // Docker bind-mounts this inode. Truncate only the file we just read and
-        // verified, never a replacement opened by name after the check.
+        // Docker bind-mounts this inode. Never truncate another file through a link.
+        if file.metadata().map_err(|e| e.to_string())?.nlink() > 1 {
+            return Ok(Apply::Refused("caddy.json has multiple hard links".into()));
+        }
+        replace_file(&path.with_file_name("caddy.json.bak"), &text, 0o600)?;
         file.rewind()
             .and_then(|()| file.set_len(0))
             .map_err(|e| e.to_string())?;
@@ -296,7 +315,7 @@ fn apply_compose(l: &Layout, wanted: &str, observed: Option<&Known>) -> Result<A
             create_config(&path, wanted)?;
         }
         Check::Changed { observed: now, .. } if observed == Some(&now) => {
-            write_file(&path, wanted, 0o644, None)?;
+            replace_file(&path, wanted, 0o644)?;
         }
         _ => {
             let reason = "compose.yaml changed since the check";
@@ -428,15 +447,17 @@ impl ServerRunner {
         ))
     }
 
-    /// Only a successful query showing no running container permits a file-only check.
-    fn caddy_active_config() -> Result<Option<Value>, String> {
+    /// Docker may be manual. A failed query must not forget a running Caddy.
+    fn caddy_active_config(&self) -> Result<Option<Value>, String> {
         let name = compose::container(compose::CADDY);
-        let running = system::run("docker", &["ps", "--format", "{{.Names}}"], None, secs(10))
-            .map_err(|e| e.to_string())?;
-        if !running.ok() {
-            return Err("cannot check whether Caddy is running".into());
+        let ps = system::run("docker", &["ps", "--format", "{{.Names}}"], None, secs(10));
+        if let Ok(output) = ps
+            && output.ok()
+        {
+            let running = output.stdout.lines().any(|line| line == name);
+            self.caddy_running.store(running, Ordering::Relaxed);
         }
-        if !running.stdout.lines().any(|line| line == name) {
+        if !self.caddy_running.load(Ordering::Relaxed) {
             return Ok(None);
         }
         let output = system::run(
@@ -556,14 +577,12 @@ impl ServerRunner {
                 let mut all = vec![l.root.clone(), l.apps(), l.state(), l.secrets()];
                 all.extend(self.data_dirs(l));
                 for d in &all {
-                    match real_dir(d) {
-                        Err(e) => return Ok(unsafe_path(e)),
-                        Ok(false) => return Ok(Check::Missing),
-                        Ok(true) => {}
+                    if let Some(check) = check_dir(d)? {
+                        return Ok(check);
                     }
                 }
                 // The disk check (installer R5) needs the recorded device.
-                if !l.state().join("data-root-device").is_file() {
+                if read_config(&l.state().join("data-root-device"), false)?.is_none() {
                     return Ok(Check::Missing);
                 }
                 Ok(correct("layout".into()))
@@ -576,7 +595,7 @@ impl ServerRunner {
                 &self.base.caddy_config(),
                 &compose::caddy_config(&self.package),
                 known,
-                Self::caddy_active_config()?.as_ref(),
+                self.caddy_active_config()?.as_ref(),
             ),
             "host.caddy_start" => {
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
@@ -675,11 +694,9 @@ impl ServerRunner {
                 match what {
                     "folders" => {
                         let dir = self.base.app_config(&service);
-                        match real_dir(&dir) {
-                            Err(e) => Ok(unsafe_path(e)),
-                            Ok(false) => Ok(Check::Missing),
-                            Ok(true) => {
-                                use std::os::unix::fs::MetadataExt;
+                        match check_dir(&dir)? {
+                            Some(check) => Ok(check),
+                            None => {
                                 let m = fs::metadata(&dir).map_err(|e| e.to_string())?;
                                 let ids = odiseus_ids();
                                 if m.mode() & 0o077 != 0 {
@@ -706,13 +723,10 @@ impl ServerRunner {
                     }
                     "env" => {
                         let path = self.base.env_file(&service);
-                        let Ok(cur) = fs::read_to_string(&path) else {
+                        let Some((_, cur)) = read_config(&path, false)? else {
                             return Ok(Check::Missing);
                         };
-                        let wanted = match self.env_text(&service, &app, false) {
-                            Ok(w) => w,
-                            Err(e) => return Ok(Check::CannotCheck(e)),
-                        };
+                        let wanted = self.env_text(&service, &app, false)?;
                         Ok(if cur == wanted {
                             correct(compose::fingerprint(&self.secrets.redact(&cur)))
                         } else {
@@ -726,14 +740,11 @@ impl ServerRunner {
                         })
                     }
                     "config" if app == "qbittorrent" => {
-                        let l = &self.base;
-                        let Ok(conf) = fs::read_to_string(self.qbit_conf_path(l, &service)) else {
+                        let path = self.qbit_conf_path(&self.base, &service);
+                        let Some((_, conf)) = read_config(&path, false)? else {
                             return Ok(Check::Missing);
                         };
-                        let pw = match self.admin_password(false) {
-                            Ok(p) => p,
-                            Err(e) => return Ok(Check::CannotCheck(e)),
-                        };
+                        let pw = self.admin_password(false)?;
                         Ok(match qbit::first_difference(&conf, &pw) {
                             None => correct("qbittorrent config".into()),
                             Some((field, current, wanted)) => Check::Changed {
@@ -888,10 +899,9 @@ impl ServerRunner {
                 }
                 // Remember which disk holds the data (installer R5).
                 let dev_file = l.state().join("data-root-device");
-                if !dev_file.exists() {
-                    use std::os::unix::fs::MetadataExt;
+                if !config_exists(&dev_file)? {
                     let dev = fs::metadata(&l.data_root).map_err(|e| e.to_string())?.dev();
-                    write_file(&dev_file, &dev.to_string(), 0o600, None)?;
+                    create_private_file(&dev_file, &dev.to_string(), None)?;
                 }
                 Ok(Apply::Ok)
             }
@@ -905,7 +915,7 @@ impl ServerRunner {
                 make_dir(&l.caddy_dir(), 0o755, None)?;
                 make_dir(&l.caddy_dir().join("data"), 0o700, ids)?;
                 make_dir(&l.caddy_dir().join("config"), 0o700, ids)?;
-                let active = Self::caddy_active_config()?;
+                let active = self.caddy_active_config()?;
                 let path = l.caddy_config();
                 let wanted = compose::caddy_config(&self.package);
                 let result = write_caddy_config(&path, &wanted, active.as_ref(), observed)?;
@@ -970,10 +980,9 @@ impl ServerRunner {
                         Ok(Apply::Ok)
                     }
                     "env" => {
-                        write_file(
+                        create_private_file(
                             &l.env_file(&service),
                             &self.env_text(&service, &app, true)?,
-                            0o600,
                             None,
                         )?;
                         Ok(Apply::Ok)
@@ -991,7 +1000,7 @@ impl ServerRunner {
                             .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut salt))
                             .map_err(|e| e.to_string())?;
                         let hash = qbit::hash_password(&self.admin_password(true)?, &salt);
-                        write_file(&path, &qbit::initial_config(&hash), 0o600, ids)?;
+                        create_private_file(&path, &qbit::initial_config(&hash), ids)?;
                         if was_running {
                             let o = self.compose(&l, &["start", &service], secs(120));
                             if !o.is_ok_and(|o| o.ok()) {
@@ -1157,9 +1166,7 @@ impl ServerRunner {
                         },
                     )
                 }
-                "download_client" => {
-                    arr.check_download_client(known.resource_id.as_deref(), &self.dl_wanted(app)?)
-                }
+                "download_client" => arr.check_download_client(known, &self.dl_wanted(app)?),
                 _ => {
                     let target_app = op.id.rsplit('.').next().unwrap_or_default();
                     let wanted = self.app_wanted(target_app)?;
@@ -1174,7 +1181,8 @@ impl ServerRunner {
                         Ok(None) => return Ok(Check::Missing),
                         Ok(Some(i)) => i,
                     };
-                    if let Some(changed) = servarr::compare(item, &wanted) {
+                    let recorded = known.fingerprint.as_deref();
+                    if let Some(changed) = servarr::compare(item, &wanted, recorded) {
                         return Ok(changed);
                     }
                     // The API key is masked: let Prowlarr test the connection.
@@ -1818,7 +1826,7 @@ impl Runner for ServerRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::os::unix::fs::symlink;
 
     fn layout() -> (tempfile::TempDir, Layout) {
         let dir = tempfile::tempdir().unwrap();
@@ -1861,14 +1869,21 @@ mod tests {
         assert_eq!(check(), Check::Incomplete);
         ensure_override(&l).unwrap();
         assert!(matches!(check(), Check::Correct { .. }));
+        fs::remove_file(l.override_file()).unwrap();
+        assert_eq!(check(), Check::Incomplete);
+        ensure_override(&l).unwrap();
+        assert!(l.override_file().is_file());
         assert_eq!(fs::metadata(&path).unwrap().ino(), original.ino());
         fs::write(l.override_file(), "user settings").unwrap();
+        let unrelated = path.with_extension("odiseus-tmp");
+        fs::write(&unrelated, "user file").unwrap();
         fs::write(&path, "custom").unwrap();
         let Check::Changed { observed, .. } = check() else {
             panic!("expected drift");
         };
         let apply = apply_compose(&l, "wanted", Some(&observed)).unwrap();
         assert_eq!(apply, Apply::Ok);
+        assert_eq!(fs::read_to_string(unrelated).unwrap(), "user file");
         let settings = fs::read_to_string(l.override_file()).unwrap();
         assert_eq!(settings, "user settings");
     }
@@ -1894,8 +1909,7 @@ mod tests {
         let (_dir, l) = layout();
         let path = l.caddy_config();
         create_config(&path, r#"{"old":true}"#).unwrap();
-        let mounted = l.caddy_dir().join("mounted");
-        fs::hard_link(&path, &mounted).unwrap();
+        let mounted = fs::File::open(&path).unwrap();
         let active = json!({"old": true});
         let check = check_config(&path, "{}", &Known::default(), Some(&active)).unwrap();
         let Check::Changed { observed, .. } = check else {
@@ -1903,9 +1917,27 @@ mod tests {
         };
         let apply = write_caddy_config(&path, "{}", Some(&active), Some(&observed)).unwrap();
         assert_eq!(apply, Apply::Ok);
-        assert_eq!(fs::read_to_string(mounted).unwrap(), "{}");
+        assert_eq!(read_to_string(mounted).unwrap(), "{}");
+        let backup = l.caddy_dir().join("caddy.json.bak");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), r#"{"old":true}"#);
+        assert_eq!(fs::metadata(backup).unwrap().mode() & 0o777, 0o600);
         let check = check_config(&path, "{}", &Known::default(), Some(&active)).unwrap();
         assert!(matches!(check, Check::Changed { .. }));
+    }
+
+    #[test]
+    fn failed_backup_leaves_caddy_intact_and_removes_the_temporary_file() {
+        let (_dir, l) = layout();
+        let path = l.caddy_config();
+        fs::write(&path, "custom").unwrap();
+        fs::create_dir(l.caddy_dir().join("caddy.json.bak")).unwrap();
+        let check = check_config(&path, "{}", &Known::default(), None).unwrap();
+        let Check::Changed { observed, .. } = check else {
+            panic!("expected drift");
+        };
+        assert!(write_caddy_config(&path, "{}", None, Some(&observed)).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "custom");
+        assert_eq!(fs::read_dir(l.caddy_dir()).unwrap().count(), 2);
     }
 
     #[test]
