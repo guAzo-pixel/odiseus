@@ -23,6 +23,8 @@ pub struct Known {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
     Missing,
+    /// The owned resource is correct, but a companion file needs creating.
+    Incomplete,
     /// Every owned field has the wanted value. The fingerprint must not contain
     /// secret values (hash them); it is stored, after redaction, in the state.
     Correct {
@@ -36,6 +38,8 @@ pub enum Check {
         wanted: String,
         /// The values are secrets and must never be shown.
         secret: bool,
+        /// Identity and fingerprint at check time, only for this overwrite attempt.
+        observed: Known,
     },
     /// The field differs from what Odiseus wants but equals the old fingerprint:
     /// a newer Odiseus wants something else. Applied by updates (#9).
@@ -49,6 +53,8 @@ pub enum Check {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Apply {
     Ok,
+    /// A precondition failed before writing. A different resource cannot count as success.
+    Refused(String),
     /// Failed or unknown: the change may or may not have happened.
     Failed(String),
     /// The change may have happened, but the app's container could not be started
@@ -66,10 +72,40 @@ pub trait Runner: Send + Sync + 'static {
     /// `op.needs_stopped` tells the runner to stop the container first and start it
     /// after (R9).
     fn apply(&self, op: &'static Operation) -> Apply;
+    /// Complete a correct resource without creating or replacing the resource itself.
+    fn complete(&self, _op: &'static Operation) -> Apply {
+        Apply::Refused("cannot complete this operation".into())
+    }
+    /// Overwrite is opt-in per operation and is never the ordinary create path.
+    fn supports_overwrite(&self, _op: &'static Operation) -> bool {
+        false
+    }
+    fn overwrite(&self, _op: &'static Operation, _observed: &Known) -> Apply {
+        Apply::Failed(OVERWRITE_UNSUPPORTED.into())
+    }
     /// Time limits for one operation, when they differ from the run's defaults.
     fn timing(&self, _op: &'static Operation) -> Option<Timing> {
         None
     }
+}
+
+pub const OVERWRITE_UNSUPPORTED: &str = "overwrite not supported yet, keep or stop";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Keep,
+    Overwrite,
+    Stop,
+}
+
+/// Only redacted data reaches the caller that asks for consent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drift {
+    pub operation: &'static str,
+    pub field: String,
+    pub current: String,
+    pub wanted: String,
+    pub overwrite_supported: bool,
 }
 
 /// Time limits and pauses (R7).
@@ -117,6 +153,19 @@ pub enum Outcome {
     Interrupted { operation: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    pub operation: String,
+    pub dependency: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunReport {
+    pub outcome: Outcome,
+    pub manual: Vec<String>,
+    pub skipped: Vec<Skipped>,
+}
+
 /// Runs `f` with a time limit. On timeout returns the thread still running.
 fn timed<T: Send + 'static>(
     limit: Duration,
@@ -140,6 +189,7 @@ struct Engine<'a> {
     state: &'a mut State,
     defaults: Timing,
     redact: &'a dyn Fn(&str) -> String,
+    choose: &'a mut dyn FnMut(&Drift) -> Choice,
     /// Applies that outlived their limit. Waited for before the run ends, so nothing
     /// keeps changing apps after the lock is released.
     stragglers: Vec<JoinHandle<()>>,
@@ -194,9 +244,13 @@ impl Engine<'_> {
         }
     }
 
-    fn apply(&mut self, op: &'static Operation) -> Result<Apply, ()> {
+    fn apply(
+        &mut self,
+        op: &'static Operation,
+        action: impl FnOnce(&dyn Runner) -> Apply + Send + 'static,
+    ) -> Result<Apply, ()> {
         let runner = Arc::clone(&self.runner);
-        match timed(self.timing(op).apply, move || runner.apply(op)) {
+        match timed(self.timing(op).apply, move || action(runner.as_ref())) {
             Ok(a) => Ok(a),
             Err(handle) => {
                 self.stragglers.push(handle);
@@ -213,9 +267,13 @@ impl Engine<'_> {
             .chars()
             .take(1000)
             .collect();
-        let keep = match self.state.operation(op.id)?.map(|r| r.state) {
-            Some(s @ (OpState::Done | OpState::Applying)) => s,
-            _ => OpState::Failed,
+        let keep = if matches!(reason, Stop::Changed { .. }) {
+            OpState::Changed
+        } else {
+            match self.state.operation(op.id)?.map(|r| r.state) {
+                Some(s @ (OpState::Done | OpState::Applying | OpState::Changed)) => s,
+                _ => OpState::Failed,
+            }
         };
         self.state
             .set_operation(op.id, keep, None, None, Some(&message))?;
@@ -226,7 +284,12 @@ impl Engine<'_> {
     }
 
     /// Turns a final check into the operation's result.
-    fn finish(&mut self, op: &'static Operation, c: Check) -> Result<Option<Outcome>, StateError> {
+    fn finish(
+        &mut self,
+        op: &'static Operation,
+        c: Check,
+        ask: bool,
+    ) -> Result<Option<Outcome>, StateError> {
         match c {
             Check::Correct {
                 resource_id,
@@ -247,36 +310,110 @@ impl Engine<'_> {
                 current,
                 wanted,
                 secret,
+                observed,
             } => {
                 let (current, wanted) = if secret {
                     ("<secret>".to_owned(), "<secret>".to_owned())
                 } else {
                     ((self.redact)(&current), (self.redact)(&wanted))
                 };
-                self.stop(
+                let drift = Drift {
+                    operation: op.id,
+                    field: (self.redact)(&field),
+                    current,
+                    wanted,
+                    overwrite_supported: self.runner.supports_overwrite(op),
+                };
+                let stopped = self.stop(
                     op,
                     Stop::Changed {
-                        field,
-                        current,
-                        wanted,
+                        field: drift.field.clone(),
+                        current: drift.current.clone(),
+                        wanted: drift.wanted.clone(),
                     },
-                )
-                .map(Some)
+                )?;
+                match if ask {
+                    (self.choose)(&drift)
+                } else {
+                    Choice::Stop
+                } {
+                    Choice::Keep => {
+                        self.state.set_manual(op.id, true)?;
+                        Ok(None)
+                    }
+                    Choice::Overwrite if drift.overwrite_supported => self.overwrite(op, observed),
+                    Choice::Overwrite => self
+                        .stop(op, Stop::ApplyFailed(OVERWRITE_UNSUPPORTED.into()))
+                        .map(Some),
+                    Choice::Stop => Ok(Some(stopped)),
+                }
             }
             Check::PlannedUpdate { field } => {
+                let field = (self.redact)(&field);
                 self.stop(op, Stop::PlannedUpdate { field }).map(Some)
             }
             Check::CannotCheck(r) => {
                 let r = (self.redact)(&r);
                 self.stop(op, Stop::CannotCheck(r)).map(Some)
             }
-            Check::Missing => self
+            Check::Missing | Check::Incomplete => self
                 .stop(
                     op,
                     Stop::ApplyFailed("applied, but the change cannot be found".into()),
                 )
                 .map(Some),
         }
+    }
+
+    /// Consent authorizes one attempt only. Keep `changed` until verified: a crash
+    /// must not turn an overwrite into an ordinary create on the next run.
+    fn overwrite(
+        &mut self,
+        op: &'static Operation,
+        observed: Known,
+    ) -> Result<Option<Outcome>, StateError> {
+        let known = Known {
+            resource_id: observed.resource_id.clone(),
+            fingerprint: None,
+        };
+        let failure = match self.apply(op, move |r| r.overwrite(op, &observed)) {
+            Ok(Apply::Refused(e)) => {
+                return self
+                    .stop(op, Stop::ApplyFailed((self.redact)(&e)))
+                    .map(Some);
+            }
+            Ok(Apply::Interrupted) => {
+                return Ok(Some(Outcome::Interrupted {
+                    operation: op.id.into(),
+                }));
+            }
+            Ok(Apply::RestartFailed(e)) => {
+                let e = (self.redact)(&e);
+                return self
+                    .stop(
+                        op,
+                        Stop::ApplyFailed(format!("the container did not start again: {e}")),
+                    )
+                    .map(Some);
+            }
+            Ok(Apply::Ok) => None,
+            Ok(Apply::Failed(e)) => Some((self.redact)(&e)),
+            Err(()) => Some("overwriting did not finish in time".into()),
+        };
+        let after = self.settle(op, &known);
+        if let Check::Correct { resource_id, .. } = &after
+            && known.resource_id.is_some()
+            && resource_id != &known.resource_id
+        {
+            let reason = Stop::ApplyFailed("the resource changed during overwrite".into());
+            return self.stop(op, reason).map(Some);
+        }
+        if !matches!(after, Check::Correct { .. })
+            && let Some(e) = failure
+        {
+            return self.stop(op, Stop::ApplyFailed(e)).map(Some);
+        }
+        self.finish(op, after, false)
     }
 
     fn run_operation(&mut self, op: &'static Operation) -> Result<Option<Outcome>, StateError> {
@@ -292,33 +429,39 @@ impl Engine<'_> {
             // Cut while applying last time: it may still appear (R6).
             c = self.settle(op, &known);
         }
-        if c == Check::Missing && was == Some(OpState::Done) {
+        if c == Check::Missing && matches!(was, Some(OpState::Done | OpState::Changed)) {
             // Odiseus made it and it is gone: the user removed or renamed it (R2).
-            return self
-                .stop(
-                    op,
-                    Stop::Changed {
-                        field: "(the whole resource)".into(),
-                        current: "not found".into(),
-                        wanted: format!("present ({})", op.find_by),
-                    },
-                )
-                .map(Some);
+            c = Check::Changed {
+                field: "(the whole resource)".into(),
+                current: "not found".into(),
+                wanted: format!("present ({})", op.find_by),
+                secret: false,
+                observed: Known::default(),
+            };
         }
-        if c != Check::Missing {
-            return self.finish(op, c);
+        if !matches!(c, Check::Missing | Check::Incomplete) {
+            return self.finish(op, c, true);
         }
 
-        // Missing: apply. Apply again only after a prompt failure and a settle window
-        // that saw nothing, never after a timeout (the first apply may still be running).
+        // Completing a companion must not demote a done resource to applying:
+        // after a crash that would authorize recreating a deleted resource.
+        let incomplete = c == Check::Incomplete;
         for attempt in 0..2 {
-            self.state
-                .set_operation(op.id, OpState::Applying, None, None, None)?;
-            match self.apply(op) {
+            if !incomplete {
+                self.state
+                    .set_operation(op.id, OpState::Applying, None, None, None)?;
+            }
+            match self.apply(op, move |r| {
+                if incomplete {
+                    r.complete(op)
+                } else {
+                    r.apply(op)
+                }
+            }) {
                 Err(()) => {
                     let after = self.settle(op, &known);
                     if after != Check::Missing {
-                        return self.finish(op, after);
+                        return self.finish(op, after, true);
                     }
                     return self
                         .stop(
@@ -332,6 +475,11 @@ impl Engine<'_> {
                         operation: op.id.to_owned(),
                     }));
                 }
+                Ok(Apply::Refused(e)) => {
+                    return self
+                        .stop(op, Stop::ApplyFailed((self.redact)(&e)))
+                        .map(Some);
+                }
                 Ok(Apply::RestartFailed(e)) => {
                     let e = (self.redact)(&e);
                     return self
@@ -343,12 +491,12 @@ impl Engine<'_> {
                 }
                 Ok(Apply::Ok) => {
                     let after = self.settle(op, &known);
-                    return self.finish(op, after);
+                    return self.finish(op, after, true);
                 }
                 Ok(Apply::Failed(e)) => {
                     let after = self.settle(op, &known);
                     if after != Check::Missing {
-                        return self.finish(op, after);
+                        return self.finish(op, after, true);
                     }
                     if attempt == 1 {
                         let e = (self.redact)(&e);
@@ -358,6 +506,67 @@ impl Engine<'_> {
             }
         }
         unreachable!("the loop always returns")
+    }
+
+    fn run_plan(&mut self, plan: &[&'static Operation]) -> Result<RunReport, StateError> {
+        let included: HashSet<&str> = plan.iter().map(|op| op.id).collect();
+        let mut done = HashSet::new();
+        let mut blocked = HashSet::new();
+        let mut manual = Vec::new();
+        let mut skipped = Vec::new();
+        let mut outcome = Outcome::Completed;
+        for op in plan {
+            if self
+                .state
+                .operation(op.id)?
+                .is_some_and(|r| r.state == OpState::Manual)
+            {
+                blocked.insert(op.id);
+                manual.push(op.id.into());
+                continue;
+            }
+            let dependencies: Vec<&str> = op
+                .depends_on
+                .iter()
+                .chain(op.after.iter().filter(|d| included.contains(**d)))
+                .copied()
+                .collect();
+            if let Some(d) = dependencies.iter().find(|d| blocked.contains(**d)) {
+                blocked.insert(op.id);
+                skipped.push(Skipped {
+                    operation: op.id.into(),
+                    dependency: (*d).into(),
+                });
+                continue;
+            }
+            // After a stop, keep following manual dependencies for the report only.
+            if outcome != Outcome::Completed {
+                continue;
+            }
+            if let Some(d) = dependencies.iter().find(|d| !done.contains(**d)) {
+                outcome = self.stop(op, Stop::DependencyNotDone((*d).into()))?;
+                continue;
+            }
+            if let Some(o) = self.run_operation(op)? {
+                outcome = o;
+                continue;
+            }
+            if self
+                .state
+                .operation(op.id)?
+                .is_some_and(|r| r.state == OpState::Manual)
+            {
+                blocked.insert(op.id);
+                manual.push(op.id.into());
+            } else {
+                done.insert(op.id);
+            }
+        }
+        Ok(RunReport {
+            outcome,
+            manual,
+            skipped,
+        })
     }
 }
 
@@ -371,43 +580,36 @@ pub fn run(
     timing: Timing,
     redact: &dyn Fn(&str) -> String,
 ) -> Result<Outcome, StateError> {
+    run_with_choices(plan, runner, state, timing, redact, &mut |_| Choice::Stop).map(|r| r.outcome)
+}
+
+/// Runs a plan with explicit drift decisions. Non-interactive callers must choose Stop.
+pub fn run_with_choices(
+    plan: &[&'static Operation],
+    runner: Arc<dyn Runner>,
+    state: &mut State,
+    timing: Timing,
+    redact: &dyn Fn(&str) -> String,
+    choose: &mut dyn FnMut(&Drift) -> Choice,
+) -> Result<RunReport, StateError> {
+    state.register_operations(&plan.iter().map(|op| op.id).collect::<Vec<_>>())?;
     let run_id = state.start_run("install")?;
     let mut engine = Engine {
         runner,
         state,
         defaults: timing,
         redact,
+        choose,
         stragglers: Vec::new(),
     };
-    let mut done: HashSet<&str> = HashSet::new();
-    let mut outcome = Outcome::Completed;
-    for op in plan {
-        if let Some(d) = op.depends_on.iter().find(|d| !done.contains(*d)) {
-            outcome = engine.stop(op, Stop::DependencyNotDone((*d).to_owned()))?;
-            break;
-        }
-        match engine.run_operation(op) {
-            Ok(None) => {
-                done.insert(op.id);
-            }
-            Ok(Some(o)) => {
-                outcome = o;
-                break;
-            }
-            Err(e) => {
-                for h in engine.stragglers.drain(..) {
-                    let _ = h.join();
-                }
-                return Err(e);
-            }
-        }
-    }
+    let result = engine.run_plan(plan);
     for h in engine.stragglers.drain(..) {
         let _ = h.join();
     }
-    if !matches!(outcome, Outcome::Interrupted { .. }) {
-        let result = redact(&format!("{outcome:?}"));
+    let report = result?;
+    if !matches!(report.outcome, Outcome::Interrupted { .. }) {
+        let result = redact(&format!("{report:?}"));
         engine.state.end_run(run_id, &result)?;
     }
-    Ok(outcome)
+    Ok(report)
 }

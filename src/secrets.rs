@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 /// `open` flag: fail instead of following a symbolic link (Linux value).
-const O_NOFOLLOW: i32 = 0o400000;
+pub(crate) const O_NOFOLLOW: i32 = 0o400000;
 /// Error number `open` gives for a link refused by `O_NOFOLLOW`.
 const ELOOP: i32 = 40;
 
@@ -154,18 +154,10 @@ impl SecretStore {
     /// Writes durably: temporary file created with mode 600, flushed, renamed, folder flushed.
     fn write(&self, name: &str, value: &str) -> Result<(), SecretError> {
         let path = self.path(name)?;
-        let tmp = self.dir.join(format!(".{name}.tmp"));
-        let _ = fs::remove_file(&tmp);
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(io)?;
-        f.write_all(value.as_bytes()).map_err(io)?;
-        f.sync_all().map_err(io)?;
-        drop(f);
-        fs::rename(&tmp, &path).map_err(io)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.dir).map_err(io)?;
+        tmp.write_all(value.as_bytes()).map_err(io)?;
+        tmp.as_file().sync_all().map_err(io)?;
+        tmp.persist_noclobber(path).map_err(|e| io(e.error))?;
         File::open(&self.dir)
             .and_then(|d| d.sync_all())
             .map_err(io)?;
@@ -243,9 +235,12 @@ mod tests {
     #[test]
     fn leftover_temporary_file_keeps_old_value() {
         let (_d, s) = store();
+        let tmp = s.dir.join(".k.tmp");
+        fs::write(&tmp, "unrelated").unwrap();
         let a = s.get_or_create("k").unwrap();
+        assert_eq!(fs::read_to_string(&tmp).unwrap(), "unrelated");
         // A crash after writing the temporary file but before the rename.
-        fs::write(s.dir.join(".k.tmp"), "half").unwrap();
+        fs::write(tmp, "half").unwrap();
         assert_eq!(s.get("k").unwrap(), a);
     }
 

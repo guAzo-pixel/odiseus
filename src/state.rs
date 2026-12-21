@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::lock::RunLock;
 
 /// Current schema version. Each entry of `MIGRATIONS` moves the schema up by one.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const MIGRATIONS: &[&str] = &[
     // 1: first schema.
@@ -41,6 +41,27 @@ const MIGRATIONS: &[&str] = &[
         ended_at   INTEGER,
         result     TEXT
      );",
+    // 2: drift and manual mode. Rebuild to extend SQLite's state CHECK constraint.
+    "CREATE TABLE operations_v2 (
+        id          TEXT PRIMARY KEY,
+        state       TEXT NOT NULL CHECK (state IN
+                    ('pending', 'applying', 'done', 'failed', 'changed', 'manual')),
+        resource_id TEXT,
+        fingerprint TEXT,
+        last_error  TEXT,
+        changed_at  INTEGER NOT NULL,
+        manual_from TEXT
+     );
+     INSERT INTO operations_v2 (id, state, resource_id, fingerprint, last_error, changed_at)
+        SELECT id, state, resource_id, fingerprint, last_error, changed_at FROM operations;
+     DROP TABLE operations;
+     ALTER TABLE operations_v2 RENAME TO operations;",
+    // 3: v1 recorded drift only in last_error. Also fix databases already on v2,
+    // including the state that a manual operation will return to.
+    "UPDATE operations SET state = 'changed'
+        WHERE state <> 'manual' AND last_error GLOB 'Changed*';
+     UPDATE operations SET manual_from = 'changed'
+        WHERE state = 'manual' AND last_error GLOB 'Changed*';",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,15 +70,19 @@ pub enum OpState {
     Applying,
     Done,
     Failed,
+    Changed,
+    Manual,
 }
 
 impl OpState {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             OpState::Pending => "pending",
             OpState::Applying => "applying",
             OpState::Done => "done",
             OpState::Failed => "failed",
+            OpState::Changed => "changed",
+            OpState::Manual => "manual",
         }
     }
     fn parse(s: &str) -> OpState {
@@ -65,6 +90,8 @@ impl OpState {
             "applying" => OpState::Applying,
             "done" => OpState::Done,
             "failed" => OpState::Failed,
+            "changed" => OpState::Changed,
+            "manual" => OpState::Manual,
             _ => OpState::Pending,
         }
     }
@@ -83,6 +110,7 @@ pub struct OpRecord {
 pub enum StateError {
     /// The database was written by a newer Odiseus.
     TooNew(i64),
+    UnknownOperation(String),
     /// A service name is already used by another app.
     NameClash {
         service: String,
@@ -95,6 +123,9 @@ pub enum StateError {
 impl std::fmt::Display for StateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            StateError::UnknownOperation(id) => {
+                write!(f, "unknown operation `{id}`; see odiseus status")
+            }
             StateError::TooNew(v) => write!(
                 f,
                 "the state was written by a newer Odiseus (schema {v}, this one knows {SCHEMA_VERSION})"
@@ -260,7 +291,64 @@ impl State {
             .optional()?)
     }
 
-    /// Sets an operation's state. `None` fields keep their stored value.
+    /// All recorded operations, including steps not yet attempted, in stable order.
+    pub fn operations(&self) -> Result<Vec<(String, OpRecord)>, StateError> {
+        let mut st = self.db.prepare(
+            "SELECT id, state, resource_id, fingerprint, last_error FROM operations ORDER BY id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                OpRecord {
+                    state: OpState::parse(&r.get::<_, String>(1)?),
+                    resource_id: r.get(2)?,
+                    fingerprint: r.get(3)?,
+                    last_error: r.get(4)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Remember the whole plan without changing any existing operation.
+    pub fn register_operations(&mut self, ids: &[&str]) -> Result<(), StateError> {
+        let tx = self.db.transaction()?;
+        for id in ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO operations (id, state, changed_at) VALUES (?1, 'pending', ?2)",
+                params![id, now()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Switch ownership without losing the previous state or resource identity.
+    pub fn set_manual(&mut self, id: &str, enabled: bool) -> Result<(), StateError> {
+        let record = self
+            .operation(id)?
+            .ok_or_else(|| StateError::UnknownOperation(id.into()))?;
+        if (record.state == OpState::Manual) == enabled {
+            return Ok(());
+        }
+        if enabled {
+            self.db.execute(
+                "UPDATE operations SET manual_from = state, state = 'manual', changed_at = ?2
+                 WHERE id = ?1",
+                params![id, now()],
+            )?;
+        } else {
+            self.db.execute(
+                "UPDATE operations SET state = COALESCE(manual_from, 'pending'),
+                 manual_from = NULL, changed_at = ?2 WHERE id = ?1",
+                params![id, now()],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Sets an operation's state. Absent identity fields keep their stored value;
+    /// an absent error clears it. Use `set_manual` to switch ownership.
     pub fn set_operation(
         &mut self,
         id: &str,
@@ -372,6 +460,131 @@ mod tests {
             open_at(&path).err(),
             Some(StateError::TooNew(SCHEMA_VERSION + 1))
         );
+    }
+
+    #[test]
+    fn migration_preserves_v1_data_and_manual_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("odiseus.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        db.execute_batch(
+            "INSERT INTO services VALUES ('sonarr', 'sonarr', 'image');
+             INSERT INTO packages VALUES ('multimedia', '0.1.0');
+             INSERT INTO package_services VALUES ('multimedia', 'sonarr');
+             INSERT INTO runs VALUES (1, 'install', 10, 20, 'stopped');
+             INSERT INTO operations VALUES ('a', 'done', '42', 'fp', NULL, 123);
+             INSERT INTO operations VALUES ('b', 'applying', NULL, NULL, 'uncertain', 124);
+             INSERT INTO operations VALUES ('c', 'failed', NULL, NULL, 'failed', 125);
+             INSERT INTO operations VALUES ('d', 'pending', NULL, NULL, NULL, 126);",
+        )
+        .unwrap();
+        let before = State { db }.dump().unwrap();
+        let mut s = open_at(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        // The only new column is NULL for every existing operation.
+        assert_eq!(s.dump().unwrap().replace(" Null \n", " \n"), before);
+        let record = s.operation("a").unwrap().unwrap();
+        s.set_manual("a", true).unwrap();
+        s.set_manual("a", true).unwrap();
+        drop(s);
+        let mut s = open_at(&path).unwrap();
+        assert_eq!(s.operation("a").unwrap().unwrap().state, OpState::Manual);
+        s.set_manual("a", false).unwrap();
+        assert_eq!(s.operation("a").unwrap().unwrap(), record);
+        assert_eq!(s.users_of("sonarr").unwrap(), ["multimedia"]);
+    }
+
+    #[test]
+    fn migration_turns_v1_drift_into_changed_without_losing_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("odiseus.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        for state in ["applying", "failed", "done"] {
+            db.execute(
+                "INSERT INTO operations VALUES (?1, ?1, '42', 'fp', 'Changed { field: old }', 123)",
+                [state],
+            )
+            .unwrap();
+        }
+        drop(db);
+        let s = open_at(&path).unwrap();
+        for id in ["applying", "failed", "done"] {
+            let record = s.operation(id).unwrap().unwrap();
+            assert_eq!(record.state, OpState::Changed);
+            assert_eq!(record.resource_id.as_deref(), Some("42"));
+            assert_eq!(record.fingerprint.as_deref(), Some("fp"));
+            let error = record.last_error.unwrap();
+            assert_eq!(error, "Changed { field: old }");
+        }
+    }
+
+    #[test]
+    fn migration_keeps_v2_manual_drift_protected_when_manual_mode_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("odiseus.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.execute_batch(MIGRATIONS[1]).unwrap();
+        db.pragma_update(None, "user_version", 2).unwrap();
+        db.execute_batch(
+            "INSERT INTO operations VALUES
+                ('a', 'manual', '42', 'fp', 'Changed { field: old }', 123, 'applying'),
+                ('b', 'manual', NULL, NULL, 'uncertain', 124, 'applying');",
+        )
+        .unwrap();
+        drop(db);
+
+        let mut s = open_at(&path).unwrap();
+        for id in ["a", "b"] {
+            assert_eq!(s.operation(id).unwrap().unwrap().state, OpState::Manual);
+            s.set_manual(id, false).unwrap();
+        }
+        let record = s.operation("a").unwrap().unwrap();
+        assert_eq!(record.state, OpState::Changed);
+        assert_eq!(record.resource_id.as_deref(), Some("42"));
+        assert_eq!(record.fingerprint.as_deref(), Some("fp"));
+        assert_eq!(s.operation("b").unwrap().unwrap().state, OpState::Applying);
+    }
+
+    #[test]
+    fn manual_toggle_preserves_each_previous_state_and_rejects_unknown_ids() {
+        let (_d, mut s) = fresh();
+        for state in [
+            OpState::Pending,
+            OpState::Applying,
+            OpState::Done,
+            OpState::Changed,
+            OpState::Failed,
+        ] {
+            s.set_operation("a", state, Some("42"), Some("fp"), Some("reason"))
+                .unwrap();
+            let record = s.operation("a").unwrap().unwrap();
+            s.set_manual("a", true).unwrap();
+            s.set_manual("a", true).unwrap();
+            s.register_operations(&["a", "b"]).unwrap();
+            assert_eq!(s.operation("a").unwrap().unwrap().state, OpState::Manual);
+            s.set_manual("a", false).unwrap();
+            s.set_manual("a", false).unwrap();
+            assert_eq!(s.operation("a").unwrap().unwrap(), record);
+        }
+        assert_eq!(
+            s.operations()
+                .unwrap()
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        for enabled in [true, false] {
+            assert_eq!(
+                s.set_manual("unknown", enabled),
+                Err(StateError::UnknownOperation("unknown".into()))
+            );
+        }
     }
 
     #[test]

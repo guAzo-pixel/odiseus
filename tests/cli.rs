@@ -74,3 +74,20 @@ fn extra_files_in_package_folder_are_rejected() {
 fn unknown_command_exits_two() {
     assert_eq!(odiseus(&["frobnicate"]).status.code(), Some(2));
 }
+
+#[test]
+fn malformed_manual_and_status_commands_exit_two() {
+    for args in [
+        vec!["manual"],
+        vec!["manual", "host.compose_file"],
+        vec!["manual", "host.compose_file", "yes"],
+        vec!["manual", "host.compose_file", "on", "extra"],
+        vec!["status", "extra"],
+    ] {
+        let out = odiseus(&args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains("odiseus status"));
+        assert!(err.contains("odiseus manual <operation-id> on|off"));
+    }
+}
