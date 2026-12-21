@@ -4,7 +4,7 @@
 //! containers and waiting until each app answers. Connections come in PR B.
 
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Seek, Write, read_to_string};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -110,8 +110,7 @@ fn write_file(path: &Path, text: &str, mode: u32, owner: Option<(u32, u32)>) -> 
         .mode(mode)
         .open(&tmp)
         .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
+    write_and_sync(&mut f, text)?;
     drop(f);
     if let Some((u, g)) = owner {
         chown(&tmp, Some(u), Some(g)).map_err(|e| e.to_string())?;
@@ -129,6 +128,22 @@ fn config_exists(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// Keep the handle so a Caddy overwrite can use the exact file we read.
+fn read_config(path: &Path, writable: bool) -> Result<Option<(fs::File, String)>, String> {
+    if !config_exists(path)? {
+        return Ok(None);
+    }
+    // Refuse a link even if it replaced the file after the metadata check.
+    let file = OpenOptions::new()
+        .read(true)
+        .write(writable)
+        .custom_flags(O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let text = read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(Some((file, text)))
+}
+
 /// Only an absent base file is missing. Compare it before looking for companions.
 fn check_config(
     path: &Path,
@@ -136,12 +151,36 @@ fn check_config(
     known: &Known,
     active: Option<&Value>,
 ) -> Result<Check, String> {
-    if !config_exists(path)? {
-        return Ok(Check::Missing);
-    }
-    let current =
-        fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let fp = compose::fingerprint(&current);
+    let current = read_config(path, false)?.map(|(_, text)| text);
+    compare_config(path, current.as_deref(), wanted, known, active)
+}
+
+fn compare_config(
+    path: &Path,
+    current: Option<&str>,
+    wanted: &str,
+    known: &Known,
+    active: Option<&Value>,
+) -> Result<Check, String> {
+    let Some(current) = current else {
+        let Some(active) = active else {
+            return Ok(Check::Missing);
+        };
+        // A running Caddy can outlive the file. Creating it and reloading would
+        // also replace the live routes, so bind consent to those routes.
+        let running = compose::fingerprint(&active.to_string());
+        return Ok(Check::Changed {
+            field: path.display().to_string(),
+            current: format!("file missing, running config with fingerprint {running}"),
+            wanted: format!("contents with fingerprint {}", compose::fingerprint(wanted)),
+            secret: false,
+            observed: Known {
+                resource_id: None,
+                fingerprint: Some(format!("missing:{running}")),
+            },
+        });
+    };
+    let fp = compose::fingerprint(current);
     let observed = Known {
         resource_id: None,
         fingerprint: Some(match active {
@@ -199,27 +238,62 @@ fn check_compose(l: &Layout, wanted: &str, known: &Known) -> Result<Check, Strin
     Ok(check)
 }
 
-/// Create exclusively unless replacing Caddy's single-file bind mount. In that
-/// case Docker must keep seeing the same inode when Caddy reloads.
-fn write_config(path: &Path, text: &str, in_place: bool) -> Result<(), String> {
+fn create_config(path: &Path, text: &str) -> Result<(), String> {
     let mut file = OpenOptions::new()
         .write(true)
-        .create_new(!in_place)
-        .truncate(in_place)
+        .create_new(true)
         .custom_flags(O_NOFOLLOW)
         .mode(0o644)
         .open(path)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    write_and_sync(&mut file, text)
+}
+
+fn write_and_sync(file: &mut fs::File, text: &str) -> Result<(), String> {
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|e| e.to_string())
+}
+
+fn write_caddy_config(
+    path: &Path,
+    wanted: &str,
+    active: Option<&Value>,
+    observed: Option<&Known>,
+) -> Result<Apply, String> {
+    let config = read_config(path, observed.is_some())?;
+    let current = config.as_ref().map(|(_, text)| text.as_str());
+    let check = compare_config(path, current, wanted, &Known::default(), active)?;
+    match check {
+        Check::Missing if observed.is_none_or(|o| o.fingerprint.is_none()) => {}
+        Check::Changed { observed: now, .. } if observed == Some(&now) => {}
+        _ => {
+            let reason = "Caddy config changed since the check";
+            return Ok(Apply::Refused(reason.into()));
+        }
+    }
+    if let Some((mut file, text)) = config {
+        if text == wanted {
+            // Only the running config differs. The caller still needs to reload it.
+            return Ok(Apply::Ok);
+        }
+        // Docker bind-mounts this inode. Truncate only the file we just read and
+        // verified, never a replacement opened by name after the check.
+        file.rewind()
+            .and_then(|()| file.set_len(0))
+            .map_err(|e| e.to_string())?;
+        write_and_sync(&mut file, wanted)?;
+    } else {
+        create_config(path, wanted)?;
+    }
+    Ok(Apply::Ok)
 }
 
 fn apply_compose(l: &Layout, wanted: &str, observed: Option<&Known>) -> Result<Apply, String> {
     let path = l.compose_file();
     match check_config(&path, wanted, &Known::default(), None)? {
         Check::Missing if observed.is_none_or(|o| o.fingerprint.is_none()) => {
-            write_config(&path, wanted, false)?;
+            create_config(&path, wanted)?;
         }
         Check::Changed { observed: now, .. } if observed == Some(&now) => {
             write_file(&path, wanted, 0o644, None)?;
@@ -234,10 +308,9 @@ fn apply_compose(l: &Layout, wanted: &str, observed: Option<&Known>) -> Result<A
 
 fn ensure_override(l: &Layout) -> Result<Apply, String> {
     if !config_exists(&l.override_file())? {
-        write_config(
+        create_config(
             &l.override_file(),
             "# Your own changes to the Odiseus services go here.\n# Odiseus never writes this file.\nservices: {}\n",
-            false,
         )?;
     }
     Ok(Apply::Ok)
@@ -835,33 +908,27 @@ impl ServerRunner {
                 let active = Self::caddy_active_config()?;
                 let path = l.caddy_config();
                 let wanted = compose::caddy_config(&self.package);
-                let check = check_config(&path, &wanted, &Known::default(), active.as_ref())?;
-                match check {
-                    Check::Missing if observed.is_none_or(|o| o.fingerprint.is_none()) => {
-                        write_config(&path, &wanted, false)?;
-                    }
-                    Check::Changed { observed: now, .. } if observed == Some(&now) => {
-                        write_config(&path, &wanted, true)?;
-                    }
-                    _ => {
-                        let reason = "Caddy config changed since the check";
-                        return Ok(Apply::Refused(reason.into()));
-                    }
+                let result = write_caddy_config(&path, &wanted, active.as_ref(), observed)?;
+                if result != Apply::Ok {
+                    return Ok(result);
                 }
                 if active.is_some() {
+                    // An earlier external rename or deletion may already have left
+                    // the mount pointing at an old inode. Reload the JSON we synced.
                     let o = system::run(
                         "docker",
                         &[
                             "exec",
+                            "-i",
                             &compose::container(compose::CADDY),
                             "caddy",
                             "reload",
                             "--config",
-                            "/etc/caddy/caddy.json",
+                            "-",
                             "--address",
                             "127.0.0.1:2019",
                         ],
-                        None,
+                        Some(&wanted),
                         secs(60),
                     )
                     .map_err(|e| e.to_string())?;
@@ -1768,10 +1835,11 @@ mod tests {
         let check = || check_compose(&l, "wanted", &Known::default()).unwrap();
         assert_eq!(check(), Check::Missing);
         fs::write(&path, "custom-secret").unwrap();
-        let Check::Changed { observed, current, .. } = check() else {
+        let drift = check();
+        assert!(!format!("{drift:?}").contains("custom-secret"));
+        let Check::Changed { observed, .. } = drift else {
             panic!("expected drift");
         };
-        assert!(!current.contains("custom-secret"));
         let apply = apply_compose(&l, "wanted", None).unwrap();
         assert!(matches!(apply, Apply::Refused(_)));
         assert_eq!(fs::read_to_string(&path).unwrap(), "custom-secret");
@@ -1812,12 +1880,12 @@ mod tests {
             let check = || check_config(&path, "{}", &Known::default(), None);
             fs::write(&path, [0xff]).unwrap();
             assert!(check().is_err());
-            assert!(write_config(&path, "{}", false).is_err());
+            assert!(create_config(&path, "{}").is_err());
             assert_eq!(fs::read(&path).unwrap(), [0xff]);
             fs::remove_file(&path).unwrap();
             symlink("missing", &path).unwrap();
             assert!(check().is_err());
-            assert!(write_config(&path, "{}", true).is_err());
+            assert!(create_config(&path, "{}").is_err());
         }
     }
 
@@ -1825,14 +1893,42 @@ mod tests {
     fn caddy_reload_sees_the_new_config_through_the_original_inode() {
         let (_dir, l) = layout();
         let path = l.caddy_config();
-        write_config(&path, r#"{"old":true}"#, false).unwrap();
+        create_config(&path, r#"{"old":true}"#).unwrap();
         let mounted = l.caddy_dir().join("mounted");
         fs::hard_link(&path, &mounted).unwrap();
-        write_config(&path, "{}", true).unwrap();
-        assert_eq!(fs::read_to_string(mounted).unwrap(), "{}");
         let active = json!({"old": true});
         let check = check_config(&path, "{}", &Known::default(), Some(&active)).unwrap();
+        let Check::Changed { observed, .. } = check else {
+            panic!("expected drift");
+        };
+        let apply = write_caddy_config(&path, "{}", Some(&active), Some(&observed)).unwrap();
+        assert_eq!(apply, Apply::Ok);
+        assert_eq!(fs::read_to_string(mounted).unwrap(), "{}");
+        let check = check_config(&path, "{}", &Known::default(), Some(&active)).unwrap();
         assert!(matches!(check, Check::Changed { .. }));
+    }
+
+    #[test]
+    fn caddy_consent_expires_if_live_routes_change_even_without_a_file() {
+        let (_dir, l) = layout();
+        let path = l.caddy_config();
+        let active = json!({"old": true});
+        let edited = json!({"new": true});
+        for contents in [None, Some("custom")] {
+            if let Some(text) = contents {
+                fs::write(&path, text).unwrap();
+            }
+            let check = check_config(&path, "{}", &Known::default(), Some(&active)).unwrap();
+            let Check::Changed { observed, .. } = check else {
+                panic!("expected drift");
+            };
+            let apply = write_caddy_config(&path, "{}", Some(&edited), Some(&observed)).unwrap();
+            assert!(matches!(apply, Apply::Refused(_)));
+            match contents {
+                Some(text) => assert_eq!(fs::read_to_string(&path).unwrap(), text),
+                None => assert!(!path.try_exists().unwrap()),
+            }
+        }
     }
 
     #[test]

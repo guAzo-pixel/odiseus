@@ -523,6 +523,34 @@ mod tests {
     }
 
     #[test]
+    fn migration_keeps_v2_manual_drift_protected_when_manual_mode_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("odiseus.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.execute_batch(MIGRATIONS[1]).unwrap();
+        db.pragma_update(None, "user_version", 2).unwrap();
+        db.execute_batch(
+            "INSERT INTO operations VALUES
+                ('a', 'manual', '42', 'fp', 'Changed { field: old }', 123, 'applying'),
+                ('b', 'manual', NULL, NULL, 'uncertain', 124, 'applying');",
+        )
+        .unwrap();
+        drop(db);
+
+        let mut s = open_at(&path).unwrap();
+        for id in ["a", "b"] {
+            assert_eq!(s.operation(id).unwrap().unwrap().state, OpState::Manual);
+            s.set_manual(id, false).unwrap();
+        }
+        let record = s.operation("a").unwrap().unwrap();
+        assert_eq!(record.state, OpState::Changed);
+        assert_eq!(record.resource_id.as_deref(), Some("42"));
+        assert_eq!(record.fingerprint.as_deref(), Some("fp"));
+        assert_eq!(s.operation("b").unwrap().unwrap().state, OpState::Applying);
+    }
+
+    #[test]
     fn manual_toggle_preserves_each_previous_state_and_rejects_unknown_ids() {
         let (_d, mut s) = fresh();
         for state in [

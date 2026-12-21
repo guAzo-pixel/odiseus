@@ -378,7 +378,9 @@ impl Engine<'_> {
         };
         let failure = match self.apply(op, move |r| r.overwrite(op, &observed)) {
             Ok(Apply::Refused(e)) => {
-                return self.stop(op, Stop::ApplyFailed((self.redact)(&e))).map(Some);
+                return self
+                    .stop(op, Stop::ApplyFailed((self.redact)(&e)))
+                    .map(Some);
             }
             Ok(Apply::Interrupted) => {
                 return Ok(Some(Outcome::Interrupted {
@@ -474,7 +476,9 @@ impl Engine<'_> {
                     }));
                 }
                 Ok(Apply::Refused(e)) => {
-                    return self.stop(op, Stop::ApplyFailed((self.redact)(&e))).map(Some);
+                    return self
+                        .stop(op, Stop::ApplyFailed((self.redact)(&e)))
+                        .map(Some);
                 }
                 Ok(Apply::RestartFailed(e)) => {
                     let e = (self.redact)(&e);
