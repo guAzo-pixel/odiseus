@@ -1,6 +1,6 @@
 # Names and HTTPS at home
 
-- Status: draft
+- Status: approved
 - Issue: #26
 
 ## Goal
@@ -53,4 +53,4 @@ On 2026-12-22 Marcos's PC resolved public names that point to private addresses,
 usual DNS and asking the router. The PC had a VPN on, so R8 still has to be seen from the phone.
 
 ## Open questions
-- None that block. Marcos creates the DuckDNS name.
+- None. Marcos approved it on 2026-12-22 and creates the DuckDNS name.
