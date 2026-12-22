@@ -469,9 +469,9 @@ pub struct Copies {
     pub live: PathBuf,
 }
 
-const COPY_LIMIT: Duration = Duration::from_secs(4 * 3600);
+pub(crate) const COPY_LIMIT: Duration = Duration::from_secs(4 * 3600);
 
-fn exists(path: &Path) -> Result<bool, String> {
+pub(crate) fn exists(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -480,7 +480,7 @@ fn exists(path: &Path) -> Result<bool, String> {
 }
 
 /// A real folder, not a link that would take us (and a deletion) somewhere else.
-fn real_dir(path: &Path) -> Result<bool, String> {
+pub(crate) fn real_dir(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => Ok(true),
         Ok(_) => Err(format!("{} is not a real folder", path.display())),
@@ -489,7 +489,7 @@ fn real_dir(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn make_private_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn make_private_dir(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     if real_dir(path)? {
         return Ok(());
@@ -500,11 +500,11 @@ fn make_private_dir(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot create {}: {e}", path.display()))
 }
 
-fn rename(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn rename(from: &Path, to: &Path) -> Result<(), String> {
     fs::rename(from, to).map_err(|e| format!("cannot move {}: {e}", from.display()))
 }
 
-fn command(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
+pub(crate) fn command(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
     let o = system::run(program, args, None, limit).map_err(|e| e.to_string())?;
     if o.ok() {
         Ok(o.stdout)
@@ -514,8 +514,28 @@ fn command(program: &str, args: &[&str], limit: Duration) -> Result<String, Stri
     }
 }
 
+/// Waits until no program's command line matches `pattern`.
+pub(crate) fn wait_until_gone(pattern: &str) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        let args = ["-f", "--", pattern];
+        let o = system::run("pgrep", &args, None, Duration::from_secs(10))
+            .map_err(|e| e.to_string())?;
+        match o.status {
+            1 => return Ok(()),
+            0 if Instant::now() < deadline => thread::sleep(Duration::from_secs(1)),
+            0 => {
+                return Err(
+                    "a command of the interrupted run is still going; wait and try again".into(),
+                );
+            }
+            _ => return Err("cannot see which programs are running".into()),
+        }
+    }
+}
+
 /// Everything written to this folder's filesystem reaches the disk.
-fn sync(dir: &Path) -> Result<(), String> {
+pub(crate) fn sync(dir: &Path) -> Result<(), String> {
     command(
         "sync",
         &["-f", &dir.to_string_lossy()],
@@ -907,23 +927,7 @@ impl ServerHost {
             self.layout.compose_file().display(),
             self.layout.root.display()
         );
-        let deadline = Instant::now() + Duration::from_secs(180);
-        loop {
-            let args = ["-f", "--", &pattern];
-            let o = system::run("pgrep", &args, None, Duration::from_secs(10))
-                .map_err(|e| e.to_string())?;
-            match o.status {
-                1 => return Ok(()),
-                0 if Instant::now() < deadline => thread::sleep(Duration::from_secs(1)),
-                0 => {
-                    return Err(
-                        "a command of the interrupted run is still going; wait and try again"
-                            .into(),
-                    );
-                }
-                _ => return Err("cannot see which programs are running".into()),
-            }
-        }
+        wait_until_gone(&pattern)
     }
 }
 

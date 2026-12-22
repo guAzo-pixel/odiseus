@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use odiseus::backup::{self, Containers, Places};
 use odiseus::compose::Layout;
 use odiseus::engine::{self, Choice, Drift, Outcome, Runner, Timing};
 use odiseus::server::{self, ServerRunner};
@@ -17,6 +18,8 @@ const USAGE: &str = "usage:
   odiseus package check <dir>
   odiseus install <package-dir> [--yes] [--data-root <path>]
   odiseus update <service> <package-dir> [--yes] [--data-root <path>] [--rollback]
+  odiseus backup <folder>
+  odiseus restore <file> [--yes] [--data-root <path>]
   odiseus status
   odiseus manual <operation-id> on|off
   odiseus password";
@@ -31,11 +34,9 @@ fn main() -> ExitCode {
         }
         Ok(Command::PackageCheck(dir)) => package_check(Path::new(dir)),
         Ok(Command::Install(dir, a)) => install(Path::new(dir), a),
-        Ok(Command::Update(service, dir, a)) => update_app(service, Path::new(dir), a)
-            .unwrap_or_else(|e| {
-                eprintln!("{e}");
-                ExitCode::from(1)
-            }),
+        Ok(Command::Update(service, dir, a)) => or_fail(update_app(service, Path::new(dir), a)),
+        Ok(Command::Backup(dest)) => or_fail(backup_command(Path::new(dest))),
+        Ok(Command::Restore(file, a)) => or_fail(restore_command(Path::new(file), a)),
         Ok(Command::Password) => password(),
         Ok(Command::Status) => state_command(None),
         Ok(Command::Manual(id, enabled)) => state_command(Some((id, enabled))),
@@ -46,12 +47,21 @@ fn main() -> ExitCode {
     }
 }
 
+fn or_fail(r: Result<ExitCode, String>) -> ExitCode {
+    r.unwrap_or_else(|e| {
+        eprintln!("{e}");
+        ExitCode::from(1)
+    })
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Command<'a> {
     Version,
     PackageCheck(&'a str),
     Install(&'a str, InstallArgs),
     Update(&'a str, &'a str, InstallArgs),
+    Backup(&'a str),
+    Restore(&'a str, InstallArgs),
     Password,
     Status,
     Manual(&'a str, bool),
@@ -66,6 +76,13 @@ impl<'a> Command<'a> {
                 a if a.rollback => Err("--rollback is only for update".into()),
                 a => Ok(Self::Install(dir, a)),
             },
+            ["backup", dest] if !dest.starts_with('-') => Ok(Self::Backup(dest)),
+            ["restore", file, rest @ ..] if !file.starts_with('-') => {
+                match InstallArgs::parse(rest)? {
+                    a if a.rollback => Err("--rollback is only for update".into()),
+                    a => Ok(Self::Restore(file, a)),
+                }
+            }
             ["update", service, dir, rest @ ..] if !service.starts_with('-') => {
                 Ok(Self::Update(service, dir, InstallArgs::parse(rest)?))
             }
@@ -232,7 +249,11 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    if let Err(e) = check_no_update_needed(&state, &pkg) {
+    let places = places(&base);
+    let ready = check_no_update_needed(&state, &pkg)
+        .and_then(|()| finish_interrupted(&places))
+        .and_then(|()| backup::save_package(&places, dir));
+    if let Err(e) = ready {
         eprintln!("{e}");
         return ExitCode::from(1);
     }
@@ -326,6 +347,188 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
     }
 }
 
+fn places(base: &Layout) -> Places {
+    Places {
+        root: base.root.clone(),
+    }
+}
+
+/// What an interrupted backup or restore left, before doing anything else.
+fn finish_interrupted(places: &Places) -> Result<(), String> {
+    places.check_no_cut_restore()?;
+    let places = places.clone();
+    Containers { places }.recover()
+}
+
+/// Writes one file with the apps' data, settings and passwords (backup-and-restore).
+fn backup_command(dest: &Path) -> Result<ExitCode, String> {
+    let base = Layout::standard(0, 0, &timezone());
+    let places = places(&base);
+    let db = base.state().join("odiseus.db");
+    std::fs::metadata(&db).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "nothing is installed yet".to_owned(),
+        _ => format!("cannot read state: {e}; run as root"),
+    })?;
+    let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+    let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        return Err(update::unfinished_message(&u));
+    }
+    finish_interrupted(&places)?;
+    let outdated = "run `odiseus install <package-dir>` once with the installed package first";
+    let pkg = package::check_dir(&places.package_dir()).map_err(|_| outdated.to_owned())?;
+    for s in &pkg.services {
+        let image = state.service_image(&s.name).map_err(|e| e.to_string())?;
+        if image.as_ref() != Some(&s.image) {
+            return Err(outdated.into());
+        }
+    }
+    let (uid, gid) = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
+    let date = odiseus::system::run(
+        "date",
+        &["+%Y%m%d-%H%M%S"],
+        None,
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|e| e.to_string())?;
+    let operations = state.operations().map_err(|e| e.to_string())?;
+    let about = backup::About {
+        created: date.stdout.trim().to_owned(),
+        uid,
+        gid,
+        manual: operations
+            .into_iter()
+            .filter(|(_, r)| r.state == OpState::Manual)
+            .map(|(id, _)| id)
+            .collect(),
+    };
+    let apps = Containers {
+        places: places.clone(),
+    };
+    let run = state.start_run("backup").map_err(|e| e.to_string())?;
+    let result = backup::backup(&places, &apps, dest, about, &|s| println!("{s}"));
+    let text = match &result {
+        Ok((file, _)) => format!("written {}", file.display()),
+        Err(e) => format!("failed: {e}"),
+    };
+    state.end_run(run, &text).map_err(|e| e.to_string())?;
+    let (file, not_started) = result?;
+    println!(
+        "Done: {}\nIt holds the settings and passwords of your apps and is not encrypted: keep it somewhere safe.\nYour films, series and downloads are NOT in it: copy {} yourself.",
+        file.display(),
+        base.data_root.display()
+    );
+    let device = |p: &Path| {
+        std::fs::metadata(p)
+            .ok()
+            .map(|m| std::os::unix::fs::MetadataExt::dev(&m))
+    };
+    if device(&file) == device(&base.root) {
+        println!(
+            "WARNING: the file is on the same disk as the apps. If that disk fails you lose both: copy it elsewhere."
+        );
+    }
+    if let Some(e) = not_started {
+        return Err(format!(
+            "The backup is good, but the apps did not start again: {e}"
+        ));
+    }
+    let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
+    let ops: Vec<_> = plan::plan(&pkg)
+        .into_iter()
+        .filter(|op| op.id.ends_with("ready"))
+        .collect();
+    let runner: Arc<dyn Runner> = Arc::new(ServerRunner {
+        package: Arc::new(pkg),
+        base,
+        secrets: Arc::clone(&secrets),
+        caddy_running: true.into(),
+    });
+    let patience = Some(std::time::Duration::from_secs(180));
+    update::wait_correct(&runner, &state, &ops, patience, &|s| secrets.redact(s))
+        .map_err(|e| format!("The backup is good, but not every app answers again yet: {e}"))?;
+    println!("All apps are running again.");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Brings a backup to a server without Odiseus, then runs the normal install on it.
+fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
+    let mut base = Layout::standard(0, 0, &timezone());
+    if let Some(d) = &args.data_root {
+        base.data_root = d.clone();
+    }
+    let places = places(&base);
+    let given = args.data_root.is_some();
+    let facts = preflight::gather(&base.data_root, given, None, &base.state().join("lock"));
+    let check = |ports: &[u16]| match preflight::decide(&facts, ports) {
+        p if p.is_empty() => Ok(()),
+        p => Err(format!(
+            "Odiseus cannot restore yet:\n  - {}\nNothing was put in place.",
+            p.join("\n  - ")
+        )),
+    };
+    check(&[])?;
+    println!(
+        "Odiseus will restore the apps, settings and passwords in {}.\nFilms, series and downloads are not in a backup. Copy them to {} BEFORE going on: apps can forget files they do not find.",
+        file.display(),
+        base.data_root.display()
+    );
+    if !args.yes && !confirm() {
+        println!("Nothing was changed.");
+        return Ok(ExitCode::from(1));
+    }
+    make_state_dir(&base.state())?;
+    let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+    println!("Unpacking and checking the backup.");
+    let found = backup::unpack(&places, file)?;
+    let ports: Vec<u16> = found
+        .package
+        .services
+        .iter()
+        .filter_map(|s| s.web_port)
+        .collect();
+    check(&ports)?;
+    if server::odiseus_ids().is_none() {
+        match server::create_user()? {
+            engine::Apply::Ok => {}
+            other => return Err(format!("cannot create the odiseus user: {other:?}")),
+        }
+    }
+    let ids = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
+    let ops: Vec<&str> = plan::plan(&found.package).iter().map(|o| o.id).collect();
+    // `host.*` describes the old server (R10).
+    let manual: Vec<&str> = found
+        .manifest
+        .manual
+        .iter()
+        .map(String::as_str)
+        .filter(|id| ops.contains(id) && !id.starts_with("host."))
+        .collect();
+    let kept = backup::place(&places, &found.manifest, ids, || {
+        let db = base.state().join("odiseus.db");
+        let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+        state.register_operations(&ops).map_err(|e| e.to_string())?;
+        for id in &manual {
+            state.set_manual(id, true).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })?;
+    drop(run_lock);
+    for path in kept {
+        println!(
+            "NOTE: you had edited a file that describes the old server. It is kept in {}, but not used.",
+            path.display()
+        );
+    }
+    let package = places.package_dir();
+    let mut again = format!("sudo odiseus install {}", package.display());
+    if let Some(d) = &args.data_root {
+        again += &format!(" --data-root {}", d.display());
+    }
+    println!("The files are in place. If what follows is interrupted, carry on with: {again}");
+    Ok(install(&package, InstallArgs { yes: true, ..args }))
+}
+
 /// `install` never changes the image of an installed app (update-one-app R8).
 fn check_no_update_needed(state: &State, pkg: &package::Package) -> Result<(), String> {
     if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
@@ -382,6 +585,8 @@ fn update_app(service: &str, dir: &Path, args: InstallArgs) -> Result<ExitCode, 
     let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
     let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
     let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
+    let places = places(&base);
+    finish_interrupted(&places)?;
     let unfinished = state.unfinished_update().map_err(|e| e.to_string())?;
     let (request, old) = update::prepare(&state, &pkg, service).map_err(|e| match &unfinished {
         Some(u) => update::unfinished_message(u),
@@ -416,6 +621,9 @@ fn update_app(service: &str, dir: &Path, args: InstallArgs) -> Result<ExitCode, 
     let again = "Run the same command again";
     match result {
         update::Outcome::Updated { id } => {
+            if let Err(e) = backup::save_package(&places, dir) {
+                eprintln!("WARNING: could not keep a copy of the package: {e}");
+            }
             host.say(&format!(
                 "Done: `{service}` now runs {to} and its connections work.\nThe data from before the update is in {}.",
                 copy(id, "app")
@@ -526,6 +734,11 @@ fn state_command(manual: Option<(&str, bool)>) -> ExitCode {
         } else {
             if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
                 println!("! UNFINISHED: {}", update::unfinished_message(&u));
+            }
+            if places(&base).apps_left_stopped() {
+                println!(
+                    "! STOPPED: a backup was interrupted with the apps stopped. Run it again, or `odiseus install`, to start them."
+                );
             }
             println!("Recorded operations (last known state; no live checks):");
             for (id, r) in state.operations().map_err(|e| e.to_string())? {
@@ -731,6 +944,11 @@ mod tests {
             vec!["install", "pkg", "--data-root"],
             vec!["install", "pkg", "--overwrite"],
             vec!["install", "pkg", "--rollback"],
+            vec!["backup"],
+            vec!["backup", "--yes"],
+            vec!["backup", "/a", "/b"],
+            vec!["restore"],
+            vec!["restore", "f.tar", "--rollback"],
             vec!["update", "radarr"],
             vec!["update", "--yes", "pkg"],
         ] {
