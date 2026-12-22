@@ -1,0 +1,48 @@
+#!/bin/sh
+# Installs Odiseus @VERSION@, or updates it, as /usr/local/bin/odiseus.
+# It installs no apps: `sudo odiseus install multimedia` does that, and asks first.
+# This file and the program come from the same release; the digest below ties them.
+set -eu
+
+version='@VERSION@'
+sha256='@SHA256@'
+url="${ODISEUS_URL:-https://github.com/guAzo-pixel/odiseus/releases/download/v$version}"
+
+fail() {
+    echo "Odiseus was not installed: $1" >&2
+    exit 1
+}
+
+# Everything is in a function, so that a download cut halfway runs nothing.
+main() {
+    [ "$(id -u)" = 0 ] || fail 'run it with sudo'
+    case "$(uname -s) $(uname -m)" in
+        'Linux x86_64') ;;
+        *) fail 'it needs 64-bit Linux on an Intel or AMD processor (amd64)' ;;
+    esac
+    umask 022
+    tmp=$(mktemp -d)
+    new=/usr/local/bin/.odiseus.new
+    trap 'rm -rf "$tmp" "$new"' EXIT
+    trap 'exit 1' HUP INT TERM
+
+    echo "Downloading Odiseus $version"
+    curl -fsSL "$url/odiseus-linux-amd64.tar.gz" -o "$tmp/odiseus.tar.gz" ||
+        fail 'the download failed'
+    echo "$sha256  $tmp/odiseus.tar.gz" | sha256sum -c - >/dev/null 2>&1 ||
+        fail 'the file is not the one that was released'
+    tar -xzf "$tmp/odiseus.tar.gz" -C "$tmp" --no-same-owner odiseus ||
+        fail 'the file cannot be unpacked'
+
+    # Beside the old one and then renamed: there is always a complete program.
+    install -D -o root -g root -m 755 "$tmp/odiseus" "$new" || fail 'cannot write in /usr/local/bin'
+    "$new" --version >/dev/null 2>&1 || fail 'it does not run on this system'
+    mv -f "$new" /usr/local/bin/odiseus || fail 'cannot write in /usr/local/bin'
+
+    echo "Done: $(/usr/local/bin/odiseus --version)"
+    if [ ! -e /srv/odiseus/state/odiseus.db ]; then
+        echo 'To install the multimedia apps: sudo odiseus install multimedia'
+    fi
+}
+
+main

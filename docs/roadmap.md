@@ -1,4 +1,20 @@
-# Roadmap to v0.1
+# Roadmap
+
+## v0.2: your server from the browser
+Defined in [decision 0017](decisions/0017-scope-v02.md). Same rules as below: one spec for each
+step, in this order.
+
+| # | Step | Spec | State |
+| --- | --- | --- | --- |
+| 1 | Ready download: one command, nothing to compile | [ready-download](specs/ready-download.md) | In progress |
+| 2 | Always on: Odiseus as a system service that the panel and the terminal talk to | - | Next |
+| 3 | Names and HTTPS: DuckDNS first, one's own domain too | - | - |
+| 4 | Secure entry: passkeys and recovery codes | - | - |
+| 5 | State: everything is fine, or what to look at, with a repair button | - | - |
+| 6 | Services: install, stop, start and update, showing first what will change | - | - |
+| 7 | Backups: scheduled, encrypted, and a warning when there is none | - | - |
+
+## v0.1
 
 v0.1 is defined in [decision 0010](decisions/0010-first-internal-version.md).
 Each step is a spec in `docs/specs/` and then small PRs. Order matters: each step
@@ -16,8 +32,5 @@ uses what the previous one found.
 | 8 | `odiseus doctor`: why a service does not load | [doctor](specs/doctor.md) | Done |
 
 ## Decisions still open (Marcos)
-- Local names and HTTPS after v0.1: real domain with DNS validation, plain HTTP at home,
-  or Caddy's own certificates with a guided install.
-- Remote access after v0.1: Tailscale or WireGuard.
-- Whether network admin login can be optional once a web panel exists.
-- Who reviews the technical side before releasing to other people.
+- Remote access after v0.2: Tailscale or WireGuard.
+- Who reviews the technical side before recommending it to other people.

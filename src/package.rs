@@ -650,6 +650,15 @@ fn check_operations(c: &mut Checker<'_>, services: &[Service], connections: &[(S
         }
     }
 }
+/// The `package.toml` of an official package. They travel inside the program, so that it
+/// works alone. A path is never one of them.
+pub fn official(name: &str) -> Option<&'static str> {
+    match name {
+        "multimedia" => Some(include_str!("../packages/multimedia/package.toml")),
+        _ => None,
+    }
+}
+
 /// Reads and checks a package folder: `package.toml` and nothing else (R1).
 pub fn check_dir(dir: &std::path::Path) -> Result<Package, Vec<Problem>> {
     let problem = |message: String| {

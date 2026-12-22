@@ -14,11 +14,13 @@ use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
 use odiseus::{lock, package, plan, preflight, secrets::SecretStore, state::State};
 
-const USAGE: &str = "usage:
+const USAGE: &str =
+    "<package> is `multimedia`, or a folder with a package.toml, such as ./my-package
+usage:
   odiseus --version
-  odiseus package check <dir>
-  odiseus install <package-dir> [--yes] [--data-root <path>]
-  odiseus update <service> <package-dir> [--yes] [--data-root <path>] [--rollback]
+  odiseus package check <package>
+  odiseus install <package> [--yes] [--data-root <path>]
+  odiseus update <service> <package> [--yes] [--data-root <path>] [--rollback]
   odiseus backup <folder>
   odiseus restore <file> [--yes] [--data-root <path>]
   odiseus status
@@ -34,9 +36,11 @@ fn main() -> ExitCode {
             println!("{}", odiseus::version_line());
             ExitCode::SUCCESS
         }
-        Ok(Command::PackageCheck(dir)) => package_check(Path::new(dir)),
-        Ok(Command::Install(dir, a)) => install(Path::new(dir), a),
-        Ok(Command::Update(service, dir, a)) => or_fail(update_app(service, Path::new(dir), a)),
+        Ok(Command::PackageCheck(p)) => with_package(p, package_check),
+        Ok(Command::Install(p, a)) => with_package(p, |dir| install(dir, a)),
+        Ok(Command::Update(service, p, a)) => {
+            with_package(p, |dir| or_fail(update_app(service, dir, a)))
+        }
         Ok(Command::Backup(dest)) => or_fail(backup_command(Path::new(dest))),
         Ok(Command::Restore(file, a)) => or_fail(restore_command(Path::new(file), a)),
         Ok(Command::Doctor(service)) => or_fail(doctor_command(service)),
@@ -46,6 +50,25 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("{e}\n{USAGE}");
             ExitCode::from(2)
+        }
+    }
+}
+
+/// Runs `action` with the folder of the package: an official one, which is inside this
+/// program, or a path.
+fn with_package(name: &str, action: impl FnOnce(&Path) -> ExitCode) -> ExitCode {
+    let Some(text) = package::official(name) else {
+        return action(Path::new(name));
+    };
+    let dir = tempfile::tempdir().and_then(|d| {
+        std::fs::write(d.path().join("package.toml"), text)?;
+        Ok(d)
+    });
+    match dir {
+        Ok(d) => action(d.path()),
+        Err(e) => {
+            eprintln!("cannot write a temporary folder: {e}");
+            ExitCode::from(1)
         }
     }
 }
@@ -432,7 +455,7 @@ fn backup_command(dest: &Path) -> Result<ExitCode, String> {
         return Err(update::unfinished_message(&u));
     }
     finish_interrupted(&places)?;
-    let outdated = "run `odiseus install <package-dir>` once with the installed package first";
+    let outdated = "run `odiseus install <package>` once with the installed package first";
     let pkg = package::check_dir(&places.package_dir()).map_err(|_| outdated.to_owned())?;
     for s in &pkg.services {
         let image = state.service_image(&s.name).map_err(|e| e.to_string())?;
@@ -664,7 +687,7 @@ fn check_no_update_needed(state: &State, pkg: &package::Package) -> Result<(), S
             && image != s.image
         {
             return Err(format!(
-                "`{0}` is installed as {1} and this package has {2}. To change it: odiseus update {0} <package-dir>",
+                "`{0}` is installed as {1} and this package has {2}. To change it: odiseus update {0} <package>",
                 s.name,
                 update::short_image(&image),
                 update::short_image(&s.image)
@@ -855,7 +878,7 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
     };
     let package_dir = places.package_dir();
     let pkg = package::check_dir(&package_dir).map_err(|_| {
-        "run `odiseus install <package-dir>` once with the installed package first (and the same `--data-root`, if you used it)".to_owned()
+        "run `odiseus install <package>` once with the installed package first (and the same `--data-root`, if you used it)".to_owned()
     })?;
     if let Some(s) = service
         && !pkg.services.iter().any(|p| p.name == s)

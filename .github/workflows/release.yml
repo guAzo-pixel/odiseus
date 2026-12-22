@@ -1,0 +1,42 @@
+name: Release
+
+# Publishes a version when its tag (v1.2.3) is pushed.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  release:
+    # Older than the servers it is for, so that its system library is old enough.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is in main
+        run: git merge-base --is-ancestor HEAD origin/main
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: |
+          version=$(sh scripts/build-release.sh | tail -n 1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Cargo.toml says $version"; exit 1; }
+      - name: Test the installer
+        run: sh scripts/test-install.sh
+      - name: Sign where and from what it was built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "Odiseus $GITHUB_REF_NAME" --notes-file docs/releases/$GITHUB_REF_NAME.md

@@ -91,3 +91,23 @@ fn malformed_manual_and_status_commands_exit_two() {
         assert!(err.contains("odiseus manual <operation-id> on|off"));
     }
 }
+
+/// The program must work with no other file beside it.
+#[test]
+fn the_official_package_is_inside_the_program() {
+    let empty = temp_dir("alone");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_odiseus"))
+            .args(args)
+            .current_dir(&empty)
+            .output()
+            .expect("run odiseus")
+    };
+    let out = run(&["package", "check", "multimedia"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("multimedia 0.2.0: ok"));
+    // A path is a folder, also with that name, and an unknown name is not a package.
+    for path in ["./multimedia", "other"] {
+        assert_eq!(run(&["package", "check", path]).status.code(), Some(1));
+    }
+}
