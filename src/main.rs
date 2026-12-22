@@ -26,7 +26,8 @@ usage:
   odiseus status
   odiseus doctor [service]
   odiseus manual <operation-id> on|off
-  odiseus password";
+  odiseus password
+  odiseus service install";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,6 +44,11 @@ fn main() -> ExitCode {
         Ok(Command::Restore(file, a)) => or_fail(restore_command(Path::new(file), a)),
         Ok(Command::Doctor(service)) => or_fail(doctor_command(service)),
         Ok(Command::Password) => password(),
+        Ok(Command::ServiceInstall) => {
+            or_fail(odiseus::service::install().map(|()| ExitCode::SUCCESS))
+        }
+        Ok(Command::Serve) => or_fail(odiseus::service::serve().map(|()| ExitCode::SUCCESS)),
+        Ok(Command::Job(id)) => or_fail(run_job(id)),
         Ok(Command::Status) => state_command(None),
         Ok(Command::Manual(id, enabled)) => state_command(Some((id, enabled))),
         Err(e) => {
@@ -50,6 +56,11 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn run_job(id: u64) -> Result<ExitCode, String> {
+    use odiseus::service::{JOBS, PROGRAM, run_job};
+    run_job(Path::new(JOBS), id, Path::new(PROGRAM)).map(|()| ExitCode::SUCCESS)
 }
 
 fn or_fail(r: Result<ExitCode, String>) -> ExitCode {
@@ -69,6 +80,10 @@ enum Command<'a> {
     Restore(&'a str, InstallArgs),
     Doctor(Option<&'a str>),
     Password,
+    ServiceInstall,
+    /// For systemd, not for people: the service, and one of its jobs.
+    Serve,
+    Job(u64),
     Status,
     Manual(&'a str, bool),
 }
@@ -95,6 +110,9 @@ impl<'a> Command<'a> {
             ["doctor"] => Ok(Self::Doctor(None)),
             ["doctor", service] if !service.starts_with('-') => Ok(Self::Doctor(Some(service))),
             ["password"] => Ok(Self::Password),
+            ["service", "install"] => Ok(Self::ServiceInstall),
+            ["serve"] => Ok(Self::Serve),
+            ["job", id] => id.parse().map(Self::Job).map_err(|_| "not a job".into()),
             ["status"] => Ok(Self::Status),
             ["manual", id, "on"] if !id.is_empty() => Ok(Self::Manual(id, true)),
             ["manual", id, "off"] if !id.is_empty() => Ok(Self::Manual(id, false)),

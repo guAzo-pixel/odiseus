@@ -10,6 +10,7 @@ command updates Odiseus.
 ## Requirements
 - R1 `curl -fsSL https://github.com/guAzo-pixel/odiseus/releases/latest/download/install.sh | sudo sh`
   leaves the program in `/usr/local/bin/odiseus`. It installs no apps and no other packages.
+  It also starts the service of step 2.
 - R2 **The right file or nothing.** The script knows the digest of the program of its own
   release. With another file, a failed download or a script cut halfway, nothing changes.
 - R3 Replacing an old version is one rename: there is always a complete program.

@@ -39,6 +39,9 @@ main() {
     "$new" --version >/dev/null 2>&1 || fail 'it does not run on this system'
     mv -fT "$new" /usr/local/bin/odiseus || fail 'cannot write in /usr/local/bin'
 
+    /usr/local/bin/odiseus service install ||
+        fail 'the program is in place, but its service did not start'
+
     echo "Done: Odiseus $version"
     if [ ! -e /srv/odiseus/state/odiseus.db ]; then
         echo 'To install the multimedia apps: sudo odiseus install multimedia'

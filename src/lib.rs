@@ -14,6 +14,7 @@ pub mod qbit;
 pub mod secrets;
 pub mod servarr;
 pub mod server;
+pub mod service;
 pub mod state;
 pub mod system;
 pub mod update;
