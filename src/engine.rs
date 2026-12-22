@@ -232,18 +232,17 @@ impl Engine<'_> {
     fn settle(&self, op: &'static Operation, known: &Known) -> Check {
         let t = self.timing(op);
         let deadline = Instant::now() + t.settle;
-        let mut unsure = None;
         loop {
-            match self.check_once(op, known) {
-                Check::Missing => {}
-                Check::CannotCheck(r) => unsure = Some(r),
+            // Only the last look counts: a clear answer replaces an earlier failure to ask.
+            let last = match self.check_once(op, known) {
+                Check::Missing => Check::Missing,
+                Check::CannotCheck(r) => {
+                    Check::CannotCheck(format!("could not confirm the result: {r}"))
+                }
                 other => return other,
-            }
+            };
             if Instant::now() >= deadline {
-                return match unsure {
-                    Some(r) => Check::CannotCheck(format!("could not confirm the result: {r}")),
-                    None => Check::Missing,
-                };
+                return last;
             }
             thread::sleep(t.pause);
         }

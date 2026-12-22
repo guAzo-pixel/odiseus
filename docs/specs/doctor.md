@@ -38,5 +38,8 @@ only suspects, and what to do next.
   stopped and a cut backup: each names the right cause. The command it
   gives was checked to repair the stopped app, Caddy, the port and Docker.
 
+- [x] Lab, after the review: a paused app, an app stopped behind a manual `compose.yaml`, media on
+  another disk, that disk not mounted, and a read-only state folder.
+
 ## Open questions
 - None.

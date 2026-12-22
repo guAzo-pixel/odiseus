@@ -511,6 +511,9 @@ fn just_started(status: &str) -> bool {
     let Some(up) = status.strip_prefix("Up ") else {
         return false;
     };
+    if up.contains("(Paused)") {
+        return false;
+    }
     let mut words = up.split_whitespace();
     let (n, unit) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
     up.starts_with("Less than a second")
@@ -780,6 +783,7 @@ mod tests {
             assert!(just_started(s), "{s}");
         }
         for s in [
+            "Up 9 seconds (Paused)",
             "Up 5 minutes",
             "Up 3 hours",
             "Up 2 days",
