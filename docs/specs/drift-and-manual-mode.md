@@ -34,7 +34,8 @@ restore Odiseus's version (decision 0012). Manual mode applies to one operation.
   restores the previous state; the next install checks again and asks on drift.
 
 - R7: A container, Docker or an app that is merely stopped is not an edit. `install` starts
-  it again without asking. A container with another image or settings is still drift.
+  it again without asking, and makes a deleted container again. One with another image or
+  settings is still drift, running or stopped. Docker is started, never reinstalled.
 
 ## Out of scope
 - Service-wide switches, live health checks, updates (#9), and additional overwrite

@@ -39,6 +39,8 @@ pub struct Facts {
 }
 
 pub const MIN_FREE: u64 = 10 * 1024 * 1024 * 1024;
+/// To start or repair what is already installed.
+pub const MIN_FREE_INSTALLED: u64 = 1024 * 1024 * 1024;
 pub const MIN_COMPOSE: (u32, u32) = (2, 20);
 
 /// Every reason not to go ahead, each with what to do. Empty means go.
@@ -93,10 +95,16 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
             "The data folder {root} is not on the disk Odiseus installed to. Is the disk mounted?"
         ));
     }
-    if f.free_bytes < MIN_FREE {
+    let min_free = if f.device_recorded.is_some() {
+        MIN_FREE_INSTALLED
+    } else {
+        MIN_FREE
+    };
+    if f.free_bytes < min_free {
         p.push(format!(
-            "Only {} GB free for {root}; Odiseus needs at least 10 GB.",
-            f.free_bytes / 1024 / 1024 / 1024
+            "Only {} GB free for {root}; Odiseus needs at least {} GB.",
+            f.free_bytes / 1024 / 1024 / 1024,
+            min_free / 1024 / 1024 / 1024
         ));
     }
     if f.docker_installed {
@@ -161,7 +169,7 @@ fn existing_ancestor(path: &Path) -> PathBuf {
     p
 }
 
-fn free_bytes(path: &Path) -> u64 {
+pub fn free_bytes(path: &Path) -> u64 {
     let dir = existing_ancestor(path);
     let Ok(o) = system::run(
         "df",
@@ -334,5 +342,16 @@ mod tests {
             Some((2, 20))
         );
         assert_eq!(parse_compose_version("garbage"), None);
+    }
+
+    #[test]
+    fn an_installed_server_needs_less_space_to_be_repaired() {
+        let mut f = good();
+        f.free_bytes = 5 * 1024 * 1024 * 1024;
+        assert!(!decide(&f, &[]).is_empty());
+        (f.device_now, f.device_recorded) = (Some(1), Some(1));
+        assert!(decide(&f, &[]).is_empty());
+        f.free_bytes = 1024;
+        assert!(decide(&f, &[])[0].contains("at least 1 GB"));
     }
 }

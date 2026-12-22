@@ -13,7 +13,9 @@ use crate::system;
 use crate::update::explain;
 
 /// Below this, databases start to fail.
-const LOW_SPACE: u64 = 1 << 30;
+const LOW_SPACE: u64 = crate::preflight::MIN_FREE_INSTALLED;
+
+const NOT_RUNNING: &str = "not running";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -31,6 +33,27 @@ pub struct Line {
     pub what: String,
     pub id: String,
     pub status: Status,
+    /// `install` skips this operation, because this one, which it needs, is manual.
+    pub held_by: Option<String>,
+}
+
+/// The first manual operation that keeps `install` from running `op`.
+fn held_by(
+    plan: &[&'static Operation],
+    records: &BTreeMap<String, OpRecord>,
+    op: &'static Operation,
+) -> Option<String> {
+    let mut needs: BTreeSet<&str> = BTreeSet::from([op.id]);
+    for o in plan.iter().rev() {
+        if needs.contains(o.id) {
+            needs.extend(o.depends_on.iter().chain(o.after));
+        }
+    }
+    let manual = |id: &str| records.get(id).is_some_and(|r| r.state == OpState::Manual);
+    plan.iter()
+        .map(|o| o.id)
+        .find(|id| needs.contains(id) && manual(id))
+        .map(str::to_owned)
 }
 
 /// What was seen besides the operations' own checks.
@@ -43,8 +66,17 @@ pub struct Facts {
     pub out_of_memory: BTreeSet<String>,
     /// Known messages found in each container's log.
     pub log_messages: BTreeMap<String, Vec<&'static str>>,
-    /// Programs other than Docker on ports that Caddy needs.
+    /// False when Docker did not list its containers: then nothing is known about them.
+    pub containers_listed: bool,
+    /// Programs other than our Caddy on ports that Caddy needs.
     pub ports_taken: BTreeMap<u16, String>,
+}
+
+impl Facts {
+    pub fn caddy_runs(&self) -> bool {
+        let caddy = self.containers.get(&compose::container(compose::CADDY));
+        caddy.is_some_and(|s| s.starts_with("Up"))
+    }
 }
 
 /// Without these, looking further says nothing.
@@ -134,7 +166,7 @@ pub fn check(
                 && needed(n.id)
                 && lines
                     .iter()
-                    .any(|l| l.id == n.id && matches!(l.status, Status::Wrong(_)))
+                    .any(|l| l.id == n.id && matches!(l.status, Status::Wrong(_) | Status::Manual))
         });
         let status = if record.is_some_and(|r| r.state == OpState::Manual) {
             Status::Manual
@@ -155,9 +187,9 @@ pub fn check(
                 Err(_) if missing && op.id == "host.docker" => {
                     Status::Wrong("does not answer".into())
                 }
-                Err(_) if missing && is_container(op.id) => Status::Wrong("not running".into()),
+                Err(_) if missing && is_container(op.id) => Status::Wrong(NOT_RUNNING.into()),
                 Err(_) if missing && op.id.ends_with(".ready") => {
-                    Status::Wrong("the app does not answer".into())
+                    Status::Wrong("the app does not answer, or refuses Odiseus's password".into())
                 }
                 Err(why) => Status::Wrong(redact(&why)),
             }
@@ -167,6 +199,7 @@ pub fn check(
             about,
             what,
             id: op.id.to_owned(),
+            held_by: held_by(plan, records, op),
             status,
         });
     }
@@ -188,8 +221,7 @@ pub fn through_caddy(
             Some(Status::Blocked(by)) => by.clone(),
             _ => id.to_owned(),
         };
-        let not_right =
-            |s: Option<&Status>| matches!(s, Some(Status::Wrong(_) | Status::Blocked(_)));
+        let not_right = |s: Option<&Status>| matches!(s, Some(s) if *s != Status::Right);
         let status = if not_right(of("host.caddy_start".into())) {
             Status::Blocked(first_cause("host.caddy_start"))
         } else if not_right(Some(ready)) {
@@ -201,6 +233,7 @@ pub fn through_caddy(
             about: service.clone(),
             what: format!("opens on port {port}"),
             id: format!("{service}.port"),
+            held_by: None,
             status,
         });
     }
@@ -252,6 +285,7 @@ pub fn look_at_containers(facts: &mut Facts) {
     let Some(o) = run(&["ps", "-a", "--filter", filter, "--format", format]) else {
         return;
     };
+    facts.containers_listed = true;
     for (name, status) in o.stdout.lines().filter_map(|l| l.split_once('\t')) {
         facts.containers.insert(name.into(), status.into());
         let memory = run(&["inspect", "-f", "{{.State.OOMKilled}}", name]);
@@ -321,6 +355,10 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
         to_do.push(remedy.clone());
     }
     for (port, program) in &facts.ports_taken {
+        let program = match program.as_str() {
+            "docker-proxy" => "another Docker container (find it with `sudo docker ps`)",
+            other => other,
+        };
         r.checked.push(format!(
             "PROBLEM  port {port} is used by {program}, not by Caddy"
         ));
@@ -369,7 +407,7 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
                     if let Some(name) = name {
                         r.guesses.extend(guesses(facts, about, &name));
                     }
-                    to_do.push(repair_text(repair));
+                    to_do.push(remedy(facts, l, repair));
                 }
             }
         }
@@ -396,6 +434,38 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
         }
     }
     r
+}
+
+/// What really helps: `install` does nothing for an app that is up but silent, nor for
+/// what depends on a manual operation.
+fn remedy(facts: &Facts, l: &Line, repair: &str) -> String {
+    let container = if l.id.ends_with(".port") {
+        Some(compose::container(compose::CADDY))
+    } else {
+        container_of(l)
+    };
+    let status = container
+        .as_ref()
+        .and_then(|n| Some((n, facts.containers.get(n)?)));
+    let again = "then run `odiseus doctor` again";
+    match status {
+        Some((n, s)) if s.starts_with("Up") && s.contains("(Paused)") => {
+            return format!("sudo docker unpause {n}   ({again})");
+        }
+        Some((n, s)) if s.starts_with("Up") && !is_container(&l.id) => {
+            return format!("sudo docker restart {n}   ({again})");
+        }
+        _ => {}
+    }
+    match (&l.held_by, status) {
+        (Some(_), Some((n, _))) if l.status == Status::Wrong(NOT_RUNNING.into()) => {
+            format!("sudo docker start {n}   ({again})")
+        }
+        (Some(m), _) => format!(
+            "`{m}` is manual, so `install` leaves this alone. Repair it yourself, or give it back with `sudo odiseus manual {m} off` and then: {repair}"
+        ),
+        (None, _) => repair_text(repair),
+    }
 }
 
 fn repair_text(repair: &str) -> String {
@@ -453,11 +523,12 @@ fn just_started(status: &str) -> bool {
 pub fn taken(
     package: &Package,
     in_use: &BTreeMap<u16, String>,
-    caddy_is_running: bool,
+    facts: &Facts,
 ) -> BTreeMap<u16, String> {
+    let unknown = !facts.containers_listed || facts.caddy_runs();
     compose::web_ports(package)
         .into_iter()
-        .filter(|_| !caddy_is_running)
+        .filter(|_| !unknown)
         .filter_map(|(_, p)| Some((p, in_use.get(&p)?.clone())))
         .collect()
 }
@@ -598,6 +669,53 @@ mod tests {
         let r = report(&Facts::default(), &lines, "fix");
         assert_eq!(r.problems, 0);
         assert!(r.checked.iter().any(|l| l.starts_with("manual")));
+    }
+
+    #[test]
+    fn what_the_user_manages_is_not_judged_and_gets_advice_that_works() {
+        // The user has the app's container: its silence is not a problem.
+        let silent = || vec![("radarr.ready", Check::Missing)];
+        let lines = look(silent(), &["radarr.start"], None);
+        assert_eq!(report(&Facts::default(), &lines, "fix").problems, 0);
+
+        // `install` would skip an app behind a manual compose.yaml.
+        let stopped = vec![("radarr.start", Check::Missing)];
+        let lines = look(stopped, &["host.compose_file"], None);
+        let mut facts = Facts::default();
+        let none = report(&facts, &lines, "fix");
+        assert!(none.to_do[0].contains("manual host.compose_file off"));
+        let name = String::from("odiseus-radarr");
+        facts
+            .containers
+            .insert(name.clone(), "Exited (1) 1 hour ago".into());
+        let r = report(&facts, &lines, "fix");
+        assert!(r.to_do[0].starts_with("sudo docker start odiseus-radarr"));
+
+        // Nor does it restart one that is up.
+        for (status, command) in [
+            ("Up 2 hours", "restart"),
+            ("Up 2 hours (Paused)", "unpause"),
+        ] {
+            facts.containers.insert(name.clone(), status.into());
+            let r = report(&facts, &look(silent(), &[], None), "fix");
+            assert_eq!(r.to_do.len(), 1);
+            assert!(r.to_do[0].starts_with(&format!("sudo docker {command} {name}")));
+        }
+    }
+
+    #[test]
+    fn ports_are_only_judged_when_docker_listed_its_containers() {
+        let in_use = BTreeMap::from([(7878, "docker-proxy".to_string())]);
+        let mut facts = Facts::default();
+        assert!(taken(&package(), &in_use, &facts).is_empty());
+        facts.containers_listed = true;
+        facts.ports_taken = taken(&package(), &in_use, &facts);
+        let r = report(&facts, &[], "fix");
+        assert!(r.to_do[0].contains("another Docker container"), "{r:?}");
+        facts
+            .containers
+            .insert("odiseus-caddy".into(), "Up 2 hours".into());
+        assert!(taken(&package(), &in_use, &facts).is_empty());
     }
 
     #[test]

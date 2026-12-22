@@ -8,7 +8,7 @@
 only suspects, and what to do next.
 
 ## Requirements
-- R1 **Reads only.** It never repairs, restarts or writes settings. `odiseus doctor <service>`
+- R1 **Reads only.** It never repairs, restarts or writes settings. (It takes the run lock.) `odiseus doctor <service>`
   looks only at that app and what it needs.
 - R2 **Facts and guesses apart.** "Checked" holds only what was seen. "Probable cause" names
   the fact behind each guess and says it is one. "What to do" gives the next command.
@@ -18,7 +18,9 @@ only suspects, and what to do next.
 - R4 For a container that is down or silent, show Docker's status and look for known
   messages in its last log lines. Name the message; never print a log line, because it can
   hold secrets.
-- R5 Operations in manual mode are the user's: they are listed, not judged.
+- R5 Operations in manual mode are the user's: they are listed, not judged, and neither is
+  what needs them. The advice must work: `install` leaves alone what depends on them, and
+  does not restart an app that is up but silent.
 - R6 If everything is right, say what cannot be seen from the server: the other device and
   the network between them.
 - R7 Exit code 0 when no problem was found, 1 when there is one or it could not look.

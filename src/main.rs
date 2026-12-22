@@ -824,7 +824,7 @@ fn drift_choice(
 
 /// Explains why an app does not load. Reads only (spec: doctor).
 fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
-    let base = Layout::standard(0, 0, &timezone());
+    let (base, _) = layout(None)?;
     let places = places(&base);
     let db = base.state().join("odiseus.db");
     std::fs::metadata(&db).map_err(|e| match e.kind() {
@@ -832,8 +832,22 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
         _ => format!("cannot read state: {e}; run as root"),
     })?;
     places.check_no_cut_restore()?;
-    let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-    let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    let opened = lock::acquire(&base.state().join("lock")).and_then(|l| {
+        let state = State::open(&db, &l).map_err(|e| lock::LockError::Io(e.to_string()))?;
+        Ok((l, state))
+    });
+    let (_run_lock, state) = match opened {
+        Ok(o) => o,
+        Err(e @ lock::LockError::Busy(_)) => return Err(e.to_string()),
+        Err(lock::LockError::Io(e)) => {
+            let folder = base.state().display().to_string();
+            let free = preflight::free_bytes(&base.state()) >> 20;
+            println!(
+                "Checked:\n  PROBLEM  Odiseus cannot use its own folder {folder}: {e}\n  {free} MB free there\n\nProbable cause (a guess, not checked):\n  the disk is full, or it went read-only because it is failing\n\nWhat to do:\n  free some space, or look for disk errors with `sudo dmesg`, then run `odiseus doctor` again"
+            );
+            return Ok(ExitCode::from(1));
+        }
+    };
     let package_dir = places.package_dir();
     let pkg = package::check_dir(&package_dir).map_err(|_| {
         "run `odiseus install <package-dir>` once with the installed package first".to_owned()
@@ -864,6 +878,14 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
     facts
         .first
         .extend(doctor::low_space(seen.free_bytes, &data));
+    let own_device = std::fs::metadata(&base.root)
+        .ok()
+        .map(|m| std::os::unix::fs::MetadataExt::dev(&m));
+    if own_device != seen.device_now {
+        let root = base.root.display().to_string();
+        let free = preflight::free_bytes(&base.root);
+        facts.first.extend(doctor::low_space(free, &root));
+    }
     if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
         facts.first.push((
             format!("the update of `{}` did not finish", u.service),
@@ -878,13 +900,14 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
         ));
     }
     doctor::look_at_containers(&mut facts);
-    let caddy = facts
-        .containers
-        .get(&odiseus::compose::container("caddy"))
-        .is_some_and(|s| s.starts_with("Up"));
-    facts.ports_taken = doctor::taken(&pkg, &seen.ports_in_use, caddy);
+    let caddy = facts.caddy_runs();
+    facts.ports_taken = doctor::taken(&pkg, &seen.ports_in_use, &facts);
 
-    let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
+    // Opened without creating it: a missing folder is a fact to report.
+    let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| {
+        format!("PROBLEM  the folder with the apps' passwords cannot be read: {e}\nBring back {} from a backup; `install` would not know the old passwords.", base.secrets().display())
+    })?;
+    let secrets = Arc::new(secrets);
     let ports = odiseus::compose::web_ports(&pkg);
     let plan = plan::plan(&pkg);
     let records = state

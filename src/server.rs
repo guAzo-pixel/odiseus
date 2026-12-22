@@ -543,6 +543,12 @@ impl ServerRunner {
 
     /// Image and config label of the running container, if it runs.
     fn running(&self, service: &str) -> Option<(String, String)> {
+        self.container(service)
+            .and_then(|(runs, image, label)| runs.then_some((image, label)))
+    }
+
+    /// Does it run, its image and its config label, if the container exists.
+    fn container(&self, service: &str) -> Option<(bool, String, String)> {
         let o = system::run(
             "docker",
             &[
@@ -559,11 +565,9 @@ impl ServerRunner {
             return None;
         }
         let mut it = o.stdout.split_whitespace();
-        if it.next() != Some("true") {
-            return None;
-        }
+        let runs = it.next() == Some("true");
         let image = it.next()?.to_owned();
-        Some((image, it.next().unwrap_or_default().to_owned()))
+        Some((runs, image, it.next().unwrap_or_default().to_owned()))
     }
 
     fn agent() -> ureq::Agent {
@@ -665,9 +669,12 @@ impl ServerRunner {
             "host.caddy_start" => {
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
                 let label = compose::fingerprint(&compose::caddy_block(&self.package, &l));
-                Ok(match self.running(compose::CADDY) {
+                Ok(match self.container(compose::CADDY) {
                     None => Check::Missing,
-                    Some((img, lab)) if img == compose::CADDY_IMAGE && lab == label => {
+                    Some((runs, img, lab)) if img == compose::CADDY_IMAGE && lab == label => {
+                        if !runs {
+                            return Ok(Check::Missing);
+                        }
                         // The override file could change ports or network and keep the label:
                         // compare what Docker actually publishes.
                         let mut want = serde_json::Map::new();
@@ -690,7 +697,7 @@ impl ServerRunner {
                             correct(label)
                         }
                     }
-                    Some((img, lab)) => Check::Changed {
+                    Some((_, img, lab)) => Check::Changed {
                         field: "Caddy container".into(),
                         current: format!("{img} {lab}"),
                         wanted: format!("{} {label}", compose::CADDY_IMAGE),
@@ -805,9 +812,13 @@ impl ServerRunner {
                             .find(|s| s.name == service)
                             .ok_or("unknown service")?;
                         let label = compose::service_fingerprint(svc, &l);
-                        Ok(match self.running(&service) {
+                        // Stopped is not an edit; stopped with other settings still is.
+                        Ok(match self.container(&service) {
                             None => Check::Missing,
-                            Some((img, lab)) if img == svc.image && lab == label => {
+                            Some((runs, img, lab)) if img == svc.image && lab == label => {
+                                if !runs {
+                                    return Ok(Check::Missing);
+                                }
                                 let (ports, _) = self.published(&service)?;
                                 let none = ports.is_null()
                                     || ports.as_object().is_some_and(|m| m.is_empty());
@@ -823,14 +834,14 @@ impl ServerRunner {
                                     }
                                 }
                             }
-                            Some((img, _)) if img != svc.image => Check::Changed {
+                            Some((_, img, _)) if img != svc.image => Check::Changed {
                                 field: "image".into(),
                                 current: img,
                                 wanted: svc.image.clone(),
                                 secret: false,
                                 observed: Known::default(),
                             },
-                            Some((_, lab)) => Check::Changed {
+                            Some((_, _, lab)) => Check::Changed {
                                 field: "container settings (odiseus.config label)".into(),
                                 current: lab,
                                 wanted: label,
@@ -869,12 +880,22 @@ impl ServerRunner {
                         ))
                     }
                 };
-                // Installed but stopped: starting it is enough.
-                let start = ["enable", "--now", "docker"];
+                // Installed but stopped: start it, and never let apt touch it.
                 if system::run("docker", &["compose", "version"], None, secs(20))
                     .is_ok_and(|o| o.ok())
-                    && system::run("systemctl", &start, None, secs(120)).is_ok_and(|o| o.ok())
                 {
+                    // Once Odiseus is installed, whether it starts at boot is the user's.
+                    let ours = config_exists(&self.base.state().join("data-root-device"))?;
+                    let how: &[&str] = if ours {
+                        &["start", "docker"]
+                    } else {
+                        &["enable", "--now", "docker"]
+                    };
+                    env_ok(
+                        system::run("systemctl", how, None, secs(120))
+                            .map_err(|e| e.to_string())?,
+                        "starting Docker",
+                    )?;
                     return Ok(Apply::Ok);
                 }
                 // A server installed from an ISO often keeps a `cdrom:` package source that no

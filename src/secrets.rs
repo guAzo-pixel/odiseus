@@ -79,6 +79,21 @@ impl SecretStore {
         })
     }
 
+    /// Like `open`, but creates and changes nothing, for reading only.
+    pub fn open_existing(dir: &Path, owner_uid: u32) -> Result<Self, SecretError> {
+        let meta = fs::symlink_metadata(dir).map_err(io)?;
+        if !meta.is_dir() || meta.uid() != owner_uid {
+            return Err(SecretError::Unsafe(format!(
+                "{} is not a folder of uid {owner_uid}",
+                dir.display()
+            )));
+        }
+        Ok(Self {
+            dir: dir.to_owned(),
+            owner_uid,
+        })
+    }
+
     fn path(&self, name: &str) -> Result<PathBuf, SecretError> {
         let ok = !name.is_empty()
             && name
