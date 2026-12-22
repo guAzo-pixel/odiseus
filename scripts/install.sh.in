@@ -37,9 +37,9 @@ main() {
     # Beside the old one and then renamed: there is always a complete program.
     install -D -o root -g root -m 755 "$tmp/odiseus" "$new" || fail 'cannot write in /usr/local/bin'
     "$new" --version >/dev/null 2>&1 || fail 'it does not run on this system'
-    mv -f "$new" /usr/local/bin/odiseus || fail 'cannot write in /usr/local/bin'
+    mv -fT "$new" /usr/local/bin/odiseus || fail 'cannot write in /usr/local/bin'
 
-    echo "Done: $(/usr/local/bin/odiseus --version)"
+    echo "Done: Odiseus $version"
     if [ ! -e /srv/odiseus/state/odiseus.db ]; then
         echo 'To install the multimedia apps: sudo odiseus install multimedia'
     fi

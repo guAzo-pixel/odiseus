@@ -11,7 +11,7 @@ step, in this order.
 | 3 | Names and HTTPS: DuckDNS first, one's own domain too | - | - |
 | 4 | Secure entry: passkeys and recovery codes | - | - |
 | 5 | State: everything is fine, or what to look at, with a repair button | - | - |
-| 6 | Services: install, stop, start and update, showing first what will change | - | - |
+| 6 | Services: install, stop, start and update, showing first what will change. Also updates that touch several apps | - | - |
 | 7 | Backups: scheduled, encrypted, and a warning when there is none | - | - |
 
 ## v0.1

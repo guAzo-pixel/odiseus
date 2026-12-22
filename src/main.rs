@@ -36,11 +36,9 @@ fn main() -> ExitCode {
             println!("{}", odiseus::version_line());
             ExitCode::SUCCESS
         }
-        Ok(Command::PackageCheck(p)) => with_package(p, package_check),
-        Ok(Command::Install(p, a)) => with_package(p, |dir| install(dir, a)),
-        Ok(Command::Update(service, p, a)) => {
-            with_package(p, |dir| or_fail(update_app(service, dir, a)))
-        }
+        Ok(Command::PackageCheck(p)) => package_check(p),
+        Ok(Command::Install(p, a)) => install(p, a),
+        Ok(Command::Update(service, p, a)) => or_fail(update_app(service, p, a)),
         Ok(Command::Backup(dest)) => or_fail(backup_command(Path::new(dest))),
         Ok(Command::Restore(file, a)) => or_fail(restore_command(Path::new(file), a)),
         Ok(Command::Doctor(service)) => or_fail(doctor_command(service)),
@@ -50,25 +48,6 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("{e}\n{USAGE}");
             ExitCode::from(2)
-        }
-    }
-}
-
-/// Runs `action` with the folder of the package: an official one, which is inside this
-/// program, or a path.
-fn with_package(name: &str, action: impl FnOnce(&Path) -> ExitCode) -> ExitCode {
-    let Some(text) = package::official(name) else {
-        return action(Path::new(name));
-    };
-    let dir = tempfile::tempdir().and_then(|d| {
-        std::fs::write(d.path().join("package.toml"), text)?;
-        Ok(d)
-    });
-    match dir {
-        Ok(d) => action(d.path()),
-        Err(e) => {
-            eprintln!("cannot write a temporary folder: {e}");
-            ExitCode::from(1)
         }
     }
 }
@@ -124,9 +103,9 @@ impl<'a> Command<'a> {
     }
 }
 
-fn package_check(dir: &Path) -> ExitCode {
-    match package::check_dir(dir) {
-        Ok(p) => {
+fn package_check(name: &str) -> ExitCode {
+    match package::read(name) {
+        Ok((p, _)) => {
             println!(
                 "{} {}: ok ({} services, {} connections)",
                 p.name,
@@ -138,7 +117,7 @@ fn package_check(dir: &Path) -> ExitCode {
         }
         Err(problems) => {
             for p in &problems {
-                eprintln!("{}: {p}", dir.display());
+                eprintln!("{name}: {p}");
             }
             eprintln!("{} problem(s) found", problems.len());
             ExitCode::from(1)
@@ -172,12 +151,12 @@ impl InstallArgs {
     }
 }
 
-fn install(dir: &Path, args: InstallArgs) -> ExitCode {
-    let pkg = match package::check_dir(dir) {
+fn install(name: &str, args: InstallArgs) -> ExitCode {
+    let (pkg, pkg_text) = match package::read(name) {
         Ok(p) => p,
         Err(problems) => {
             for p in &problems {
-                eprintln!("{}: {p}", dir.display());
+                eprintln!("{name}: {p}");
             }
             return ExitCode::from(1);
         }
@@ -287,7 +266,7 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
     let places = places(&base);
     let ready = check_no_update_needed(&state, &pkg)
         .and_then(|()| finish_interrupted(&places))
-        .and_then(|()| backup::save_package(&places, dir))
+        .and_then(|()| backup::save_package(&places.package_dir(), &pkg_text))
         .and_then(|()| {
             // So that later commands find it without being told again.
             let file = base.state().join("data-root");
@@ -674,7 +653,10 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         again += &format!(" --data-root {}", d.display());
     }
     println!("The files are in place. If what follows is interrupted, carry on with: {again}");
-    Ok(install(&package, InstallArgs { yes: true, ..args }))
+    Ok(install(
+        &package.to_string_lossy(),
+        InstallArgs { yes: true, ..args },
+    ))
 }
 
 /// `install` never changes the image of an installed app (update-one-app R8).
@@ -698,12 +680,9 @@ fn check_no_update_needed(state: &State, pkg: &package::Package) -> Result<(), S
 }
 
 /// Updates one app, or finishes an update that was cut (spec: update-one-app).
-fn update_app(service: &str, dir: &Path, args: InstallArgs) -> Result<ExitCode, String> {
-    let pkg = package::check_dir(dir).map_err(|problems| {
-        let lines: Vec<String> = problems
-            .iter()
-            .map(|p| format!("{}: {p}", dir.display()))
-            .collect();
+fn update_app(service: &str, name: &str, args: InstallArgs) -> Result<ExitCode, String> {
+    let (mut pkg, mut pkg_text) = package::read(name).map_err(|problems| {
+        let lines: Vec<String> = problems.iter().map(|p| format!("{name}: {p}")).collect();
         lines.join("\n")
     })?;
     let (base, given) = layout(args.data_root.as_ref())?;
@@ -733,6 +712,13 @@ fn update_app(service: &str, dir: &Path, args: InstallArgs) -> Result<ExitCode, 
     let places = places(&base);
     finish_interrupted(&places)?;
     let unfinished = state.unfinished_update().map_err(|e| e.to_string())?;
+    // Finish with the package it began with: this program may carry a newer one by now.
+    if let Some(u) = unfinished.as_ref().filter(|u| u.service == service)
+        && let Ok((p, text)) = package::read_dir(&places.update_package_dir())
+        && (&p.name, p.version.to_string()) == (&u.package, u.package_version.clone())
+    {
+        (pkg, pkg_text) = (p, text);
+    }
     let (request, old) = update::prepare(&state, &pkg, service).map_err(|e| match &unfinished {
         Some(u) => update::unfinished_message(u),
         None => format!("{e}\nNothing was changed."),
@@ -755,6 +741,10 @@ fn update_app(service: &str, dir: &Path, args: InstallArgs) -> Result<ExitCode, 
         println!("Nothing was changed.");
         return Ok(ExitCode::from(1));
     }
+    if unfinished.is_none() {
+        backup::save_package(&places.update_package_dir(), &pkg_text)
+            .map_err(|e| format!("cannot keep a copy of the package: {e}\nNothing was changed."))?;
+    }
     let host = ServerHost::new(request.clone(), old, pkg, base, Arc::clone(&secrets))?;
     let command = format!("update {service}");
     let run = state.start_run(&command).map_err(|e| e.to_string())?;
@@ -766,7 +756,7 @@ fn update_app(service: &str, dir: &Path, args: InstallArgs) -> Result<ExitCode, 
     let again = "Run the same command again";
     match result {
         update::Outcome::Updated { id } => {
-            if let Err(e) = backup::save_package(&places, dir) {
+            if let Err(e) = backup::save_package(&places.package_dir(), &pkg_text) {
                 eprintln!("WARNING: could not keep a copy of the package: {e}");
             }
             host.say(&format!(
