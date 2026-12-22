@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use odiseus::package::{self, Package};
-use odiseus::state::{OpState, Stage, State};
+use odiseus::state::{OpState, Stage, State, Update};
 use odiseus::update::{Host, Outcome, Request, Verified, Version, prepare, run};
 
 /// An app whose data remembers which version wrote it last.
@@ -103,7 +103,7 @@ impl Host for Fake {
             fingerprint: format!("{version:?}"),
         }])
     }
-    fn before_resuming(&self, _state: &State) -> Result<(), String> {
+    fn before_resuming(&self, _state: &State, _update: &Update) -> Result<(), String> {
         match self.leftovers.get() {
             true => Err("still going".into()),
             false => Ok(()),
@@ -499,6 +499,16 @@ fn prepare_refuses_everything_else() {
         f.default = format!("other/{}", f.default);
     }
     refused(&s, &moved, "radarr", "moves the media folders");
+    // The path still exists in the package, but for another role.
+    let mut swapped = new.clone();
+    for f in &mut swapped.folders {
+        f.default = match f.role.as_str() {
+            "media.tv" => "media/movies".into(),
+            "media.movies" => "media/tv".into(),
+            _ => f.default.clone(),
+        };
+    }
+    refused(&s, &swapped, "radarr", "moves the media folders");
     // A connection the installed package did not have.
     let (_d2, mut s2) = {
         let dir = tempfile::tempdir().unwrap();

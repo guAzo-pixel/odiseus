@@ -56,8 +56,8 @@ pub trait Host {
         patience: Option<Duration>,
     ) -> Result<Vec<Verified>, String>;
     /// Before touching an interrupted update: wait for what the killed run left going,
-    /// and respect manual mode.
-    fn before_resuming(&self, state: &State) -> Result<(), String>;
+    /// respect manual mode, and once the copy is recorded as made, make sure it is there.
+    fn before_resuming(&self, state: &State, update: &Update) -> Result<(), String>;
     /// Is the app's data where the copy will be taken from, and is there room?
     fn check_copy(&self) -> Result<(), String>;
     fn pull(&self) -> Result<(), String>;
@@ -109,7 +109,7 @@ pub fn run(
             return Ok(Outcome::NotStarted(unfinished_message(&u)));
         }
         host.say("Continuing the update that was interrupted.");
-        if let Err(reason) = host.before_resuming(state) {
+        if let Err(reason) = host.before_resuming(state, &u) {
             return Ok(Outcome::Unfinished { id: u.id, reason });
         }
         return match u.stage {
@@ -326,16 +326,17 @@ pub fn prepare(
             ));
         }
         // A root folder's fingerprint is its path.
-        let same = |p: &String| {
-            let paths = package.folders.iter();
-            paths
-                .map(|f| format!("/data/{}", f.default.trim_end_matches('/')))
-                .any(|f| f == *p)
-        };
-        if id.ends_with(".root_folder") && record.fingerprint.is_some_and(|p| !same(&p)) {
-            return Err(
-                "this package moves the media folders; updating that is not supported yet".into(),
-            );
+        if let Some(app) = id.strip_suffix(".root_folder")
+            && let Some(path) = record.fingerprint
+        {
+            let role = ServerRunner::root_role(app);
+            let mut folders = package.folders.iter().filter(|f| f.role == role);
+            if !folders.any(|f| path == format!("/data/{}", f.default.trim_end_matches('/'))) {
+                return Err(
+                    "this package moves the media folders; updating that is not supported yet"
+                        .into(),
+                );
+            }
         }
     }
     for op in plan {
@@ -478,6 +479,27 @@ fn exists(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// A real folder, not a link that would take us (and a deletion) somewhere else.
+fn real_dir(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => Ok(true),
+        Ok(_) => Err(format!("{} is not a real folder", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("cannot inspect {}: {e}", path.display())),
+    }
+}
+
+fn make_private_dir(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    if real_dir(path)? {
+        return Ok(());
+    }
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .map_err(|e| format!("cannot create {}: {e}", path.display()))
+}
+
 fn rename(from: &Path, to: &Path) -> Result<(), String> {
     fs::rename(from, to).map_err(|e| format!("cannot move {}: {e}", from.display()))
 }
@@ -532,19 +554,41 @@ impl Copies {
     }
 
     pub fn backup(&self, id: i64) -> Result<(), String> {
+        make_private_dir(&self.root)?;
         let dir = self.dir(id);
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        make_private_dir(&dir)?;
+        self.clear_partial(&dir)?;
         // From an earlier try: the app may have run since, so copy again.
         let copy = dir.join("app");
         if exists(&copy)? {
             fs::remove_dir_all(&copy).map_err(|e| e.to_string())?;
         }
+        self.check_space()?;
         self.copy(&self.live, &dir, "app")
+    }
+
+    /// Unfinished copies of a killed run. Its `cp` must be over.
+    fn clear_partial(&self, dir: &Path) -> Result<(), String> {
+        for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if entry.file_name().to_string_lossy().starts_with("partial-") {
+                fs::remove_dir_all(entry.path()).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The copy of an update that already passed the copying stage.
+    pub fn check_present(&self, id: i64) -> Result<(), String> {
+        let copy = self.dir(id).join("app");
+        if real_dir(&self.root)? && real_dir(&self.dir(id))? && real_dir(&copy)? {
+            Ok(())
+        } else {
+            Err(format!(
+                "the copy {} is missing. Is its disk mounted?",
+                copy.display()
+            ))
+        }
     }
 
     /// Can be cut anywhere and run again: `restored` is a complete copy not yet in
@@ -552,9 +596,8 @@ impl Copies {
     pub fn restore(&self, id: i64) -> Result<(), String> {
         let dir = self.dir(id);
         let (copy, restored, failed) = (dir.join("app"), dir.join("restored"), dir.join("failed"));
-        if !exists(&copy)? {
-            return Err(format!("the copy {} is missing", copy.display()));
-        }
+        self.check_present(id)?;
+        self.clear_partial(&dir)?;
         if !exists(&failed)? {
             if !exists(&restored)? {
                 self.copy(&copy, &dir, "restored")?;
@@ -575,7 +618,7 @@ impl Copies {
     pub fn forget(&self, ids: &[i64]) -> Result<(), String> {
         for id in ids {
             let dir = self.dir(*id);
-            if !exists(&dir)? {
+            if !real_dir(&self.root)? || !real_dir(&dir)? {
                 continue;
             }
             let error = |e: std::io::Error| format!("{}: {e}", dir.display());
@@ -594,7 +637,8 @@ impl Copies {
 
     /// Room for the copy, for restoring it, and 2 GB for the new version.
     pub fn check_space(&self) -> Result<(), String> {
-        let state = self.root.parent().ok_or("no state folder")?;
+        make_private_dir(&self.root)?;
+        let state = &self.root;
         let dev = |p: &Path| fs::metadata(p).map(|m| m.dev()).map_err(|e| e.to_string());
         if dev(&self.live)? != dev(state)? {
             return Err(format!(
@@ -632,17 +676,28 @@ impl Copies {
     }
 }
 
-/// Image and data folder a service would start with, from `docker compose config`, which
-/// includes the user's override. The text holds secrets: never show it.
-fn effective(config: &str, service: &str, mount: &str) -> Option<(String, String)> {
+/// What a service would start with, from `docker compose config`, which includes the
+/// user's override. The text holds secrets: never show it.
+#[derive(Debug, PartialEq, Eq)]
+struct Effective {
+    image: String,
+    /// The folder with the app's data.
+    source: String,
+    /// It publishes ports or leaves Odiseus's network (decision 0013).
+    exposed: bool,
+}
+
+fn effective(config: &str, service: &str, mount: &str) -> Option<Effective> {
     let v: serde_json::Value = serde_json::from_str(config).ok()?;
     let s = &v["services"][service];
     let volumes = s["volumes"].as_array()?;
     let volume = volumes.iter().find(|v| v["target"] == mount)?;
-    Some((
-        s["image"].as_str()?.to_owned(),
-        volume["source"].as_str()?.to_owned(),
-    ))
+    let ports = s["ports"].as_array().is_some_and(|p| !p.is_empty());
+    Some(Effective {
+        image: s["image"].as_str()?.to_owned(),
+        source: volume["source"].as_str()?.to_owned(),
+        exposed: ports || !s["network_mode"].is_null(),
+    })
 }
 
 /// The real steps, on this server.
@@ -745,20 +800,26 @@ impl ServerHost {
             return Err("Docker Compose does not accept compose.yaml with your override".into());
         }
         let mount = compose::config_mount(&self.app);
-        let (image, source) = effective(&o.stdout, &self.request.service, mount)
+        let found = effective(&o.stdout, &self.request.service, mount)
             .ok_or_else(|| format!("compose.override.yaml changes how {mount} is mounted"))?;
         let wanted = match version {
             Version::Old => &self.request.old_image,
             Version::New => &self.request.new_image,
         };
-        if image != *wanted {
+        if found.exposed {
+            return Err(format!(
+                "compose.override.yaml publishes ports of `{}` or changes its network; only Caddy may publish ports",
+                self.request.service
+            ));
+        }
+        if found.image != *wanted {
             return Err(format!(
                 "the compose files say {}, not {}",
-                short_image(&image),
+                short_image(&found.image),
                 short_image(wanted)
             ));
         }
-        if Path::new(&source) != self.copies.live {
+        if Path::new(&found.source) != self.copies.live {
             return Err(format!(
                 "compose.override.yaml moves this app's data out of {}; Odiseus would copy the wrong folder",
                 self.copies.live.display()
@@ -793,8 +854,9 @@ impl ServerHost {
         }
     }
 
-    fn try_restore(&self, id: i64) -> Result<(), String> {
-        // Without its container, nothing can start the new version on the restored data.
+    /// Without its container, nothing can start the app on data being copied: not a
+    /// restart policy, nor Docker coming back. `start` makes the container again.
+    fn remove_container(&self) -> Result<(), String> {
         let service = &self.request.service;
         let o = self.old.compose(
             &self.layout,
@@ -812,7 +874,7 @@ impl ServerHost {
         if left.lines().any(|l| l == compose::container(service)) {
             return Err("the app's container is still there".into());
         }
-        self.copies.restore(id)
+        Ok(())
     }
 
     fn try_stop(&self) -> Result<(), String> {
@@ -837,10 +899,14 @@ impl ServerHost {
         Ok(())
     }
 
-    /// `docker compose` commands of a killed Odiseus keep going, and could start or stop
-    /// the app behind our back. Wait until there are none.
+    /// `docker compose` and `cp` commands of a killed Odiseus keep going, and could start
+    /// or stop the app, or fill the disk, behind our back. Wait until there are none.
     fn wait_for_leftovers(&self) -> Result<(), String> {
-        let pattern = format!("-p odiseus -f {}", self.layout.compose_file().display());
+        let pattern = format!(
+            "-p odiseus -f {}|cp -a --reflink=auto -- {}/",
+            self.layout.compose_file().display(),
+            self.layout.root.display()
+        );
         let deadline = Instant::now() + Duration::from_secs(180);
         loop {
             let args = ["-f", "--", &pattern];
@@ -851,7 +917,7 @@ impl ServerHost {
                 0 if Instant::now() < deadline => thread::sleep(Duration::from_secs(1)),
                 0 => {
                     return Err(
-                        "a Docker command of the interrupted run is still going; wait and try again"
+                        "a command of the interrupted run is still going; wait and try again"
                             .into(),
                     );
                 }
@@ -875,8 +941,11 @@ impl Host for ServerHost {
         wait_correct(&runner, state, &ops, patience, &|s| secrets.redact(s))
     }
 
-    fn before_resuming(&self, state: &State) -> Result<(), String> {
+    fn before_resuming(&self, state: &State, update: &Update) -> Result<(), String> {
         self.operations(state, Version::Old)?;
+        if update.stage != Stage::Copying {
+            self.copies.check_present(update.id)?;
+        }
         self.wait_for_leftovers()
     }
 
@@ -907,11 +976,17 @@ impl Host for ServerHost {
     }
 
     fn backup(&self, id: i64) -> Result<(), String> {
-        self.clean(self.copies.backup(id))
+        self.clean(
+            self.remove_container()
+                .and_then(|()| self.copies.backup(id)),
+        )
     }
 
     fn restore(&self, id: i64) -> Result<(), String> {
-        self.clean(self.try_restore(id))
+        self.clean(
+            self.remove_container()
+                .and_then(|()| self.copies.restore(id)),
+        )
     }
 
     fn write_compose(&self, version: Version) -> Result<(), String> {
@@ -1080,6 +1155,7 @@ mod tests {
                 fs::rename(&c.live, dir.join("failed")).unwrap();
             }
             c.restore(1).unwrap();
+            assert!(!dir.join("partial-x").exists());
             assert_eq!(db(&c.live), "old", "cut {cut}");
             assert_eq!(db(&dir.join("failed")), "migrated", "cut {cut}");
         }
@@ -1090,6 +1166,20 @@ mod tests {
         let (_d, c) = copies();
         assert!(c.restore(1).unwrap_err().contains("missing"));
         assert_eq!(db(&c.live), "old");
+    }
+
+    #[test]
+    fn links_in_place_of_our_folders_are_refused_and_never_followed() {
+        let (d, c) = copies();
+        let media = d.path().join("media");
+        fs::create_dir_all(media.join("films")).unwrap();
+        c.backup(2).unwrap();
+        std::os::unix::fs::symlink(&media, c.dir(1)).unwrap();
+        assert!(c.forget(&[1]).is_err());
+        assert!(c.backup(1).is_err());
+        assert!(c.check_present(1).is_err());
+        assert!(media.join("films").is_dir());
+        c.check_present(2).unwrap();
     }
 
     #[test]
@@ -1114,8 +1204,19 @@ mod tests {
         let own = r#"{"type":"bind","source":"/mine","target":"/config"}"#;
         assert_eq!(
             effective(&config(&format!("{data},{own}")), "radarr", "/config"),
-            Some(("r:2".into(), "/mine".into()))
+            Some(Effective {
+                image: "r:2".into(),
+                source: "/mine".into(),
+                exposed: false,
+            })
         );
+        for extra in [
+            r#""ports":[{"target":7878,"published":"17878"}]"#,
+            r#""network_mode":"host""#,
+        ] {
+            let text = config(own).replace(r#""image""#, &format!(r#"{extra},"image""#));
+            assert!(effective(&text, "radarr", "/config").unwrap().exposed);
+        }
         assert_eq!(effective(&config(data), "radarr", "/config"), None);
         assert_eq!(effective(&config(own), "sonarr", "/config"), None);
         assert_eq!(effective("not json", "radarr", "/config"), None);

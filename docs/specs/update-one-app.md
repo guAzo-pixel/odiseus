@@ -20,7 +20,7 @@ not work, the app goes back to how it was, on its own.
 - R3 **Little downtime.** Download the new image while the app still runs. A failed
   download changes nothing.
 - R4 **Copy first.** Refuse if `compose.override.yaml` moves the app's data out of its
-  config folder: the copy would not be the app's data. Stop the app and copy its whole config folder to
+  config folder (the copy would not be the app's data) or publishes its ports. Stop the app and copy its whole config folder to
   `/srv/odiseus/state/updates/<service>-<n>/app` (root only). The new version never starts
   before the copy is complete and on disk. Check the free space before stopping.
 - R5 **Prove it.** After starting the new version, repeat the checks of R2 with the new
@@ -33,8 +33,8 @@ not work, the app goes back to how it was, on its own.
   again continues: a cut while copying copies again; a cut after that finishes the update;
   a cut while going back finishes going back. Docker may still be finishing what a killed
   run asked for: wait for it first. A resumed update that fails its checks does **not** go
-  back on its own, because the app may have been in use since: it stops, and `--rollback`
-  goes back.
+  back on its own if the new version had started before the cut, because the app may have
+  been in use since: it stops, and `--rollback` goes back.
 - R8 **No mixing.** While an update is unfinished, `install` and other updates refuse and
   name it; `status` shows it. `install` with a package whose images differ from the
   installed ones refuses and points to `update`.
@@ -49,6 +49,8 @@ not work, the app goes back to how it was, on its own.
 - Undoing a successful update (the copy is kept, but there is no command yet).
 - Caddy, Docker and Odiseus itself.
 - Extra volumes added in `compose.override.yaml`: they are not in the copy.
+- Noticing that a package only moves the downloads folder: refused only when the new
+  folder does not exist.
 
 ## Acceptance criteria
 - [x] R1, R2: tests for each refusal; nothing is stopped.

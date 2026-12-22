@@ -1093,7 +1093,7 @@ impl ServerRunner {
             .map(|f| format!("/data/{}", f.default.trim_end_matches('/')))
     }
 
-    fn root_role(app: &str) -> &'static str {
+    pub(crate) fn root_role(app: &str) -> &'static str {
         if app == "sonarr" {
             "media.tv"
         } else {
