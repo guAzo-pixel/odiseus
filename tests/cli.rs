@@ -41,7 +41,7 @@ fn official_package_exits_zero() {
     assert!(
         String::from_utf8(out.stdout)
             .unwrap()
-            .contains("multimedia 0.1.0: ok")
+            .contains("multimedia 0.2.0: ok")
     );
 }
 

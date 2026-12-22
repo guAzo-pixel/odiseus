@@ -6,9 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::lock::RunLock;
+use crate::update::{Request, Verified};
 
 /// Current schema version. Each entry of `MIGRATIONS` moves the schema up by one.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const MIGRATIONS: &[&str] = &[
     // 1: first schema.
@@ -62,6 +63,22 @@ const MIGRATIONS: &[&str] = &[
         WHERE state <> 'manual' AND last_error GLOB 'Changed*';
      UPDATE operations SET manual_from = 'changed'
         WHERE state = 'manual' AND last_error GLOB 'Changed*';",
+    // 4: updates of one app (#9). At most one is unfinished. AUTOINCREMENT, because ids
+    // name folders with copies and must never be used twice.
+    "CREATE TABLE updates (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        service         TEXT NOT NULL REFERENCES services(name),
+        package         TEXT NOT NULL REFERENCES packages(name),
+        package_version TEXT NOT NULL,
+        old_image       TEXT NOT NULL,
+        new_image       TEXT NOT NULL,
+        stage           TEXT NOT NULL CHECK (stage IN ('copying', 'switching', 'rolling_back',
+                        'updated', 'rolled_back', 'cancelled')),
+        error           TEXT,
+        started_at      INTEGER NOT NULL,
+        ended_at        INTEGER
+     );
+     CREATE UNIQUE INDEX one_unfinished_update ON updates ((1)) WHERE ended_at IS NULL;",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +112,39 @@ impl OpState {
             _ => OpState::Pending,
         }
     }
+}
+
+/// Where an unfinished update is. Recorded before the stage begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// The new version has never started.
+    Copying,
+    /// The copy is complete; the new version may have started.
+    Switching,
+    RollingBack,
+}
+
+impl Stage {
+    fn as_str(self) -> &'static str {
+        match self {
+            Stage::Copying => "copying",
+            Stage::Switching => "switching",
+            Stage::RollingBack => "rolling_back",
+        }
+    }
+}
+
+/// An unfinished update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    pub id: i64,
+    pub service: String,
+    pub package: String,
+    pub package_version: String,
+    pub old_image: String,
+    pub new_image: String,
+    pub stage: Stage,
+    pub error: Option<String>,
 }
 
 /// What the state remembers about one operation.
@@ -378,6 +428,165 @@ impl State {
         Ok(())
     }
 
+    pub fn package_version(&self, name: &str) -> Result<Option<String>, StateError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT version FROM packages WHERE name = ?1",
+                params![name],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn service_image(&self, name: &str) -> Result<Option<String>, StateError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT image FROM services WHERE name = ?1",
+                params![name],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn unfinished_update(&self) -> Result<Option<Update>, StateError> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT id, service, package, package_version, old_image, new_image, stage, error
+                 FROM updates WHERE ended_at IS NULL",
+                [],
+                |r| {
+                    let stage: String = r.get(6)?;
+                    Ok((
+                        stage.clone(),
+                        Update {
+                            id: r.get(0)?,
+                            service: r.get(1)?,
+                            package: r.get(2)?,
+                            package_version: r.get(3)?,
+                            old_image: r.get(4)?,
+                            new_image: r.get(5)?,
+                            stage: match stage.as_str() {
+                                "copying" => Stage::Copying,
+                                "switching" => Stage::Switching,
+                                _ => Stage::RollingBack,
+                            },
+                            error: r.get(7)?,
+                        },
+                    ))
+                },
+            )
+            .optional()?;
+        match row {
+            Some((s, u)) if s != u.stage.as_str() => {
+                Err(StateError::Db(format!("unfinished update in stage {s}")))
+            }
+            row => Ok(row.map(|(_, u)| u)),
+        }
+    }
+
+    pub fn begin_update(&mut self, r: &Request) -> Result<i64, StateError> {
+        self.db.execute(
+            "INSERT INTO updates
+                (service, package, package_version, old_image, new_image, stage, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'copying', ?6)",
+            params![
+                r.service,
+                r.package,
+                r.package_version,
+                r.old_image,
+                r.new_image,
+                now()
+            ],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// Changes exactly one unfinished update, or fails.
+    fn change_update(&self, changed: usize, id: i64) -> Result<(), StateError> {
+        match changed {
+            1 => Ok(()),
+            _ => Err(StateError::Db(format!("update {id} is not in progress"))),
+        }
+    }
+
+    pub fn set_update_stage(
+        &mut self,
+        id: i64,
+        stage: Stage,
+        error: Option<&str>,
+    ) -> Result<(), StateError> {
+        let n = self.db.execute(
+            "UPDATE updates SET stage = ?2, error = ?3 WHERE id = ?1 AND ended_at IS NULL",
+            params![id, stage.as_str(), error],
+        )?;
+        self.change_update(n, id)
+    }
+
+    /// Ends an update that left the old version in place.
+    pub fn end_update(&mut self, id: i64, result: &str, error: &str) -> Result<(), StateError> {
+        let n = self.db.execute(
+            "UPDATE updates SET stage = ?2, error = ?3, ended_at = ?4
+             WHERE id = ?1 AND ended_at IS NULL",
+            params![id, result, error, now()],
+        )?;
+        self.change_update(n, id)
+    }
+
+    /// The new version is accepted: image, package version, fingerprints and the end of
+    /// the update are recorded together or not at all.
+    pub fn finish_update(&mut self, id: i64, verified: &[Verified]) -> Result<(), StateError> {
+        let tx = self.db.transaction()?;
+        let (service, package, version, image): (String, String, String, String) = tx.query_row(
+            "SELECT service, package, package_version, new_image FROM updates
+             WHERE id = ?1 AND ended_at IS NULL",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        tx.execute(
+            "UPDATE services SET image = ?2 WHERE name = ?1",
+            params![service, image],
+        )?;
+        tx.execute(
+            "UPDATE packages SET version = ?2 WHERE name = ?1",
+            params![package, version],
+        )?;
+        for v in verified {
+            tx.execute(
+                "UPDATE operations SET state = 'done', fingerprint = ?2,
+                    resource_id = COALESCE(?3, resource_id), last_error = NULL, changed_at = ?4
+                 WHERE id = ?1 AND state <> 'manual'",
+                params![v.operation, v.fingerprint, v.resource_id, now()],
+            )?;
+        }
+        tx.execute(
+            "UPDATE updates SET stage = 'updated', error = NULL, ended_at = ?2 WHERE id = ?1",
+            params![id, now()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_service(&self, id: i64) -> Result<String, StateError> {
+        Ok(self.db.query_row(
+            "SELECT service FROM updates WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Finished updates of a service before `id`: their copies can go.
+    pub fn earlier_updates(&self, service: &str, id: i64) -> Result<Vec<i64>, StateError> {
+        let mut st = self.db.prepare(
+            "SELECT id FROM updates
+             WHERE service = ?1 AND id < ?2 AND ended_at IS NOT NULL ORDER BY id",
+        )?;
+        let rows = st.query_map(params![service, id], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn start_run(&mut self, command: &str) -> Result<i64, StateError> {
         self.db.execute(
             "INSERT INTO runs (command, started_at) VALUES (?1, ?2)",
@@ -403,7 +612,11 @@ impl State {
             "package_services",
             "operations",
             "runs",
+            "updates",
         ] {
+            if table == "updates" && self.schema_version()? < 4 {
+                continue;
+            }
             let mut st = self.db.prepare(&format!("SELECT * FROM {table}"))?;
             let n = st.column_count();
             let mut rows = st.query([])?;
@@ -660,6 +873,59 @@ mod tests {
             s.db.query_row("SELECT COUNT(*) FROM packages", [], |r| r.get(0))
                 .unwrap();
         assert_eq!(packages, 1);
+    }
+
+    fn request() -> Request {
+        Request {
+            service: "sonarr".into(),
+            package: "multimedia".into(),
+            package_version: "0.2.0".into(),
+            old_image: "old".into(),
+            new_image: "new".into(),
+        }
+    }
+
+    #[test]
+    fn finishing_an_update_records_everything_or_nothing() {
+        let (_d, mut s) = fresh();
+        s.add_service_use("multimedia", "0.1.0", "sonarr", "sonarr", "old")
+            .unwrap();
+        s.set_operation("sonarr.start", OpState::Done, Some("7"), Some("a"), None)
+            .unwrap();
+        let id = s.begin_update(&request()).unwrap();
+        assert!(s.begin_update(&request()).is_err(), "one at a time");
+        s.set_update_stage(id, Stage::Switching, None).unwrap();
+        let verified = [Verified {
+            operation: "sonarr.start",
+            resource_id: None,
+            fingerprint: "b".into(),
+        }];
+        s.db.execute_batch(
+            "CREATE TRIGGER boom BEFORE UPDATE ON updates
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+        assert!(s.finish_update(id, &verified).is_err());
+        assert_eq!(s.service_image("sonarr").unwrap().unwrap(), "old");
+        assert_eq!(s.package_version("multimedia").unwrap().unwrap(), "0.1.0");
+        let op = |s: &State| s.operation("sonarr.start").unwrap().unwrap();
+        assert_eq!(op(&s).fingerprint.unwrap(), "a");
+        assert_eq!(
+            s.unfinished_update().unwrap().unwrap().stage,
+            Stage::Switching
+        );
+
+        s.db.execute_batch("DROP TRIGGER boom").unwrap();
+        s.finish_update(id, &verified).unwrap();
+        assert_eq!(s.service_image("sonarr").unwrap().unwrap(), "new");
+        assert_eq!(s.package_version("multimedia").unwrap().unwrap(), "0.2.0");
+        assert_eq!(op(&s).fingerprint.unwrap(), "b");
+        assert_eq!(op(&s).resource_id.unwrap(), "7");
+        assert_eq!(s.unfinished_update().unwrap(), None);
+        assert!(s.set_update_stage(id, Stage::RollingBack, None).is_err());
+        assert!(s.end_update(id, "rolled_back", "late").is_err());
+        let next = s.begin_update(&request()).unwrap();
+        assert_eq!(s.earlier_updates("sonarr", next).unwrap(), [id]);
     }
 
     #[test]

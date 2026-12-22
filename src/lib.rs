@@ -14,6 +14,7 @@ pub mod servarr;
 pub mod server;
 pub mod state;
 pub mod system;
+pub mod update;
 
 // Response bodies and even status text can echo credentials unknown to Odiseus.
 fn http_error(e: ureq::Error) -> String {

@@ -1,6 +1,6 @@
 # Drift detection and manual mode
 
-- Status: draft
+- Status: implemented
 - Issue: #8
 
 ## Goal

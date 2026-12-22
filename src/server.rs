@@ -136,6 +136,20 @@ fn replace_file(path: &Path, text: &str, mode: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes `wanted` over a file Odiseus made, only if it still has one of `ours`.
+pub(crate) fn swap_file(path: &Path, ours: &[String], wanted: &str) -> Result<(), String> {
+    let current = read_config(path, false)?.map(|(_, text)| text);
+    match current {
+        Some(text) if text == wanted => Ok(()),
+        Some(text) if ours.contains(&text) => replace_file(path, wanted, 0o644),
+        Some(_) => Err(format!(
+            "{} was changed during the update; put it back first",
+            path.display()
+        )),
+        None => Err(format!("{} is missing", path.display())),
+    }
+}
+
 fn config_exists(path: &Path) -> Result<bool, String> {
     match inspect(path)? {
         Some(m) if m.is_file() => Ok(true),
@@ -355,7 +369,7 @@ impl ServerRunner {
     }
 
     /// Runs `docker compose` on Odiseus's project with extra arguments.
-    fn compose(
+    pub(crate) fn compose(
         &self,
         l: &Layout,
         extra: &[&str],
@@ -1857,6 +1871,21 @@ mod tests {
         let apply = apply_compose(&l, "wanted", Some(&observed)).unwrap();
         assert!(matches!(apply, Apply::Refused(_)));
         assert_eq!(fs::read_to_string(&path).unwrap(), "edited again");
+    }
+
+    #[test]
+    fn an_update_only_replaces_a_compose_file_it_knows() {
+        let (_dir, l) = layout();
+        let path = l.compose_file();
+        let ours = ["old".to_owned(), "new".to_owned()];
+        assert!(swap_file(&path, &ours, "new").is_err());
+        fs::write(&path, "old").unwrap();
+        swap_file(&path, &ours, "new").unwrap();
+        swap_file(&path, &ours, "new").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        fs::write(&path, "mine").unwrap();
+        assert!(swap_file(&path, &ours, "old").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
     }
 
     #[test]
