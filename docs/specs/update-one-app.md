@@ -1,6 +1,6 @@
 # Update one app
 
-- Status: draft
+- Status: implemented
 - Issue: #9
 
 ## Goal
@@ -19,7 +19,8 @@ not work, the app goes back to how it was, on its own.
   manual operations and what depends on them are left out of the checks.
 - R3 **Little downtime.** Download the new image while the app still runs. A failed
   download changes nothing.
-- R4 **Copy first.** Stop the app and copy its whole config folder to
+- R4 **Copy first.** Refuse if `compose.override.yaml` moves the app's data out of its
+  config folder: the copy would not be the app's data. Stop the app and copy its whole config folder to
   `/srv/odiseus/state/updates/<service>-<n>/app` (root only). The new version never starts
   before the copy is complete and on disk. Check the free space before stopping.
 - R5 **Prove it.** After starting the new version, repeat the checks of R2 with the new
@@ -38,7 +39,8 @@ not work, the app goes back to how it was, on its own.
   name it; `status` shows it. `install` with a package whose images differ from the
   installed ones refuses and points to `update`.
 - R9 **Tidy.** After a successful update, keep its copy and delete the copies of earlier
-  updates of the same service.
+  updates of the same service. Data left by a version that was taken back is kept: people
+  may have used that version, and their work may be nowhere else.
 - R10 Never touch media, downloads, `compose.override.yaml` or a `compose.yaml` changed by
   someone else.
 
@@ -49,14 +51,14 @@ not work, the app goes back to how it was, on its own.
 - Extra volumes added in `compose.override.yaml`: they are not in the copy.
 
 ## Acceptance criteria
-- [ ] R1, R2: tests for each refusal; nothing is stopped.
-- [ ] R3 to R7: a test double fails and is cut at every step; the new version never starts
+- [x] R1, R2: tests for each refusal; nothing is stopped.
+- [x] R3 to R7: a test double fails and is cut at every step; the new version never starts
   without a complete copy, and running again always ends updated or restored.
-- [ ] R4, R6: tests on real folders: copy, restore, and restore cut halfway.
-- [ ] R5, R8: state tests: migration, one transaction, a single unfinished update.
-- [ ] Lab: update Radarr with a movie added; the movie, settings and all steps are kept.
-- [ ] Lab: an image that never answers; Radarr comes back with its data.
-- [ ] Lab: kill Odiseus after the switch and run the command again.
+- [x] R4, R6: tests on real folders: copy, restore, and restore cut halfway.
+- [x] R5, R8: state tests: migration, one transaction, a single unfinished update.
+- [x] Lab: update Radarr with a movie added; the movie, settings and all steps are kept.
+- [x] Lab: an image that never answers; Radarr comes back with its data.
+- [x] Lab: kill Odiseus after the switch and run the command again.
 
 ## Open questions
 - None blocking.

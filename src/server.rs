@@ -138,10 +138,17 @@ fn replace_file(path: &Path, text: &str, mode: u32) -> Result<(), String> {
 
 /// Writes `wanted` over a file Odiseus made, only if it still has one of `ours`.
 pub(crate) fn swap_file(path: &Path, ours: &[String], wanted: &str) -> Result<(), String> {
+    // Write the new text first, so nothing slow happens between looking and replacing.
+    let staged = stage_file(path, wanted, 0o644)?;
     let current = read_config(path, false)?.map(|(_, text)| text);
     match current {
         Some(text) if text == wanted => Ok(()),
-        Some(text) if ours.contains(&text) => replace_file(path, wanted, 0o644),
+        Some(text) if ours.contains(&text) => {
+            staged.persist(path).map_err(|e| e.to_string())?;
+            let dir = path.parent().ok_or("missing parent directory")?;
+            let dir = fs::File::open(dir).map_err(|e| e.to_string())?;
+            dir.sync_all().map_err(|e| e.to_string())
+        }
         Some(_) => Err(format!(
             "{} was changed during the update; put it back first",
             path.display()

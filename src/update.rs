@@ -55,8 +55,11 @@ pub trait Host {
         version: Version,
         patience: Option<Duration>,
     ) -> Result<Vec<Verified>, String>;
-    /// Is there room for the copies?
-    fn check_space(&self) -> Result<(), String>;
+    /// Before touching an interrupted update: wait for what the killed run left going,
+    /// and respect manual mode.
+    fn before_resuming(&self, state: &State) -> Result<(), String>;
+    /// Is the app's data where the copy will be taken from, and is there room?
+    fn check_copy(&self) -> Result<(), String>;
     fn pull(&self) -> Result<(), String>;
     /// Returns Ok only when the container is known not to be running.
     fn stop(&self) -> Result<(), String>;
@@ -65,8 +68,10 @@ pub trait Host {
     /// Puts the copy back, keeping the data that was there.
     fn restore(&self, id: i64) -> Result<(), String>;
     fn write_compose(&self, version: Version) -> Result<(), String>;
-    fn start(&self) -> Result<(), String>;
-    /// Deletes the copies of these earlier, finished updates.
+    /// Refuses unless what would start is `version` on the app's own data.
+    fn start(&self, version: Version) -> Result<(), String>;
+    /// Deletes the copies of these earlier, finished updates, but not data that a user
+    /// may have only there.
     fn forget(&self, ids: &[i64]) -> Result<(), String>;
     fn say(&self, what: &str);
 }
@@ -104,6 +109,9 @@ pub fn run(
             return Ok(Outcome::NotStarted(unfinished_message(&u)));
         }
         host.say("Continuing the update that was interrupted.");
+        if let Err(reason) = host.before_resuming(state) {
+            return Ok(Outcome::Unfinished { id: u.id, reason });
+        }
         return match u.stage {
             // The new version never started: going back is only starting the old one.
             Stage::Copying if rollback => cancel(host, state, u.id, "asked to go back".into()),
@@ -126,7 +134,7 @@ pub fn run(
     if let Err(e) = host.verify(state, Version::Old, Some(BEFORE)) {
         return Ok(Outcome::NotStarted(e));
     }
-    if let Err(e) = host.check_space() {
+    if let Err(e) = host.check_copy() {
         return Ok(Outcome::NotStarted(e));
     }
     host.say("Downloading the new version. The app keeps running.");
@@ -167,7 +175,7 @@ fn cancel(
     // again. Wait for it with a stop of our own; if that fails, starting is still right.
     let _ = host.stop();
     let result = host
-        .start()
+        .start(Version::Old)
         .and_then(|()| host.verify(state, Version::Old, None));
     if let Err(e) = result {
         let reason = format!("{reason}; and the app does not work again yet: {e}");
@@ -186,7 +194,7 @@ fn switch(
     host.say("Starting the new version and checking it. This can take some minutes.");
     let result = host
         .write_compose(Version::New)
-        .and_then(|()| host.start())
+        .and_then(|()| host.start(Version::New))
         .and_then(|()| host.verify(state, Version::New, None));
     match result {
         Ok(verified) => {
@@ -216,7 +224,7 @@ fn go_back(
         .stop()
         .and_then(|()| host.restore(id))
         .and_then(|()| host.write_compose(Version::Old))
-        .and_then(|()| host.start())
+        .and_then(|()| host.start(Version::Old))
         .and_then(|()| host.verify(state, Version::Old, None));
     match result {
         Ok(_) => {
@@ -310,7 +318,27 @@ pub fn prepare(
             short_image(&old.image)
         ));
     }
-    for op in crate::plan::plan(package) {
+    let plan = crate::plan::plan(package);
+    for (id, record) in state.operations().map_err(db)? {
+        if !plan.iter().any(|op| op.id == id) {
+            return Err(format!(
+                "this package drops a step the installed one has ({id}); updating that is not supported yet"
+            ));
+        }
+        // A root folder's fingerprint is its path.
+        let same = |p: &String| {
+            let paths = package.folders.iter();
+            paths
+                .map(|f| format!("/data/{}", f.default.trim_end_matches('/')))
+                .any(|f| f == *p)
+        };
+        if id.ends_with(".root_folder") && record.fingerprint.is_some_and(|p| !same(&p)) {
+            return Err(
+                "this package moves the media folders; updating that is not supported yet".into(),
+            );
+        }
+    }
+    for op in plan {
         if state.operation(op.id).map_err(db)?.is_none() {
             return Err(format!(
                 "this package adds a step the installed one does not have ({}); updating that is not supported yet",
@@ -542,17 +570,29 @@ impl Copies {
         sync(&self.live)
     }
 
+    /// Deletes the copies of these updates. `failed` stays: a version that people used
+    /// before going back may have left work that is nowhere else.
     pub fn forget(&self, ids: &[i64]) -> Result<(), String> {
         for id in ids {
             let dir = self.dir(*id);
-            if exists(&dir)? {
-                fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            if !exists(&dir)? {
+                continue;
+            }
+            let error = |e: std::io::Error| format!("{}: {e}", dir.display());
+            for entry in fs::read_dir(&dir).map_err(error)? {
+                let entry = entry.map_err(error)?;
+                if entry.file_name() != "failed" {
+                    fs::remove_dir_all(entry.path()).map_err(error)?;
+                }
+            }
+            if !exists(&dir.join("failed"))? {
+                fs::remove_dir(&dir).map_err(error)?;
             }
         }
         Ok(())
     }
 
-    /// Room for the copy, for restoring it, and some more for the new version.
+    /// Room for the copy, for restoring it, and 2 GB for the new version.
     pub fn check_space(&self) -> Result<(), String> {
         let state = self.root.parent().ok_or("no state folder")?;
         let dev = |p: &Path| fs::metadata(p).map(|m| m.dev()).map_err(|e| e.to_string());
@@ -579,7 +619,7 @@ impl Copies {
             minute,
         )?)
         .ok_or("cannot measure the free space")?;
-        let need = used.saturating_mul(2).saturating_add(1 << 30);
+        let need = used.saturating_mul(2).saturating_add(2 << 30);
         if free < need {
             let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
             return Err(format!(
@@ -590,6 +630,19 @@ impl Copies {
         }
         Ok(())
     }
+}
+
+/// Image and data folder a service would start with, from `docker compose config`, which
+/// includes the user's override. The text holds secrets: never show it.
+fn effective(config: &str, service: &str, mount: &str) -> Option<(String, String)> {
+    let v: serde_json::Value = serde_json::from_str(config).ok()?;
+    let s = &v["services"][service];
+    let volumes = s["volumes"].as_array()?;
+    let volume = volumes.iter().find(|v| v["target"] == mount)?;
+    Some((
+        s["image"].as_str()?.to_owned(),
+        volume["source"].as_str()?.to_owned(),
+    ))
 }
 
 /// The real steps, on this server.
@@ -658,16 +711,17 @@ impl ServerHost {
     fn compose_text(&self, version: Version) -> String {
         compose::generate(&self.runner(version).package, &self.layout)
     }
-}
 
-impl Host for ServerHost {
-    fn verify(
+    /// Error text from programs can carry secrets.
+    fn clean<T>(&self, r: Result<T, String>) -> Result<T, String> {
+        r.map_err(|e| self.old.secrets.redact(&e))
+    }
+
+    fn operations(
         &self,
         state: &State,
         version: Version,
-        patience: Option<Duration>,
-    ) -> Result<Vec<Verified>, String> {
-        let runner = self.runner(version);
+    ) -> Result<Vec<&'static Operation>, String> {
         let manual = state
             .operations()
             .map_err(|e| e.to_string())?
@@ -675,31 +729,93 @@ impl Host for ServerHost {
             .filter(|(_, r)| r.state == OpState::Manual)
             .map(|(id, _)| id)
             .collect();
-        let ops = relevant(&crate::plan::plan(&runner.package), &self.app, &manual)?;
-        let secrets = Arc::clone(&runner.secrets);
-        let runner: Arc<dyn Runner> = runner.clone();
-        wait_correct(&runner, state, &ops, patience, &|s| secrets.redact(s))
+        let plan = crate::plan::plan(&self.runner(version).package);
+        relevant(&plan, &self.app, &manual)
     }
 
-    fn check_space(&self) -> Result<(), String> {
-        self.copies.check_space()
-    }
-
-    fn pull(&self) -> Result<(), String> {
-        // Pinned by digest: a local image is the right one, even with the registry down.
-        let local = ["image", "inspect", "-f", "{{.Id}}", &self.request.new_image];
-        if command("docker", &local, Duration::from_secs(30)).is_ok() {
-            return Ok(());
+    /// The compose files, with the user's override, must give this version on the folder
+    /// we copy. Otherwise the copy would not be the app's data.
+    fn check_effective(&self, version: Version) -> Result<(), String> {
+        let o = self.old.compose(
+            &self.layout,
+            &["config", "--format", "json"],
+            Duration::from_secs(60),
+        )?;
+        if !o.ok() {
+            return Err("Docker Compose does not accept compose.yaml with your override".into());
         }
-        command(
-            "docker",
-            &["pull", "-q", &self.request.new_image],
-            Duration::from_secs(1800),
-        )
-        .map(drop)
+        let mount = compose::config_mount(&self.app);
+        let (image, source) = effective(&o.stdout, &self.request.service, mount)
+            .ok_or_else(|| format!("compose.override.yaml changes how {mount} is mounted"))?;
+        let wanted = match version {
+            Version::Old => &self.request.old_image,
+            Version::New => &self.request.new_image,
+        };
+        if image != *wanted {
+            return Err(format!(
+                "the compose files say {}, not {}",
+                short_image(&image),
+                short_image(wanted)
+            ));
+        }
+        if Path::new(&source) != self.copies.live {
+            return Err(format!(
+                "compose.override.yaml moves this app's data out of {}; Odiseus would copy the wrong folder",
+                self.copies.live.display()
+            ));
+        }
+        Ok(())
     }
 
-    fn stop(&self) -> Result<(), String> {
+    /// The running container must use that folder too: the override may be newer than it.
+    fn check_mounted(&self) -> Result<(), String> {
+        let mounts = command(
+            "docker",
+            &[
+                "inspect",
+                "-f",
+                "{{json .Mounts}}",
+                &compose::container(&self.request.service),
+            ],
+            Duration::from_secs(30),
+        )?;
+        let mounts: serde_json::Value = serde_json::from_str(&mounts).map_err(|e| e.to_string())?;
+        let mount = compose::config_mount(&self.app);
+        let live = self.copies.live.to_string_lossy();
+        let ok = mounts.as_array().is_some_and(|m| {
+            m.iter()
+                .any(|m| m["Destination"] == mount && m["Source"] == *live)
+        });
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("the running app does not keep its data in {live}"))
+        }
+    }
+
+    fn try_restore(&self, id: i64) -> Result<(), String> {
+        // Without its container, nothing can start the new version on the restored data.
+        let service = &self.request.service;
+        let o = self.old.compose(
+            &self.layout,
+            &["rm", "-f", service],
+            Duration::from_secs(60),
+        )?;
+        if !o.ok() {
+            return Err(format!("cannot remove the container: {}", o.stderr.trim()));
+        }
+        let left = command(
+            "docker",
+            &["ps", "-a", "--format", "{{.Names}}"],
+            Duration::from_secs(30),
+        )?;
+        if left.lines().any(|l| l == compose::container(service)) {
+            return Err("the app's container is still there".into());
+        }
+        self.copies.restore(id)
+    }
+
+    fn try_stop(&self) -> Result<(), String> {
         let o = self.old.compose(
             &self.layout,
             &["stop", "-t", "120", &self.request.service],
@@ -721,12 +837,81 @@ impl Host for ServerHost {
         Ok(())
     }
 
+    /// `docker compose` commands of a killed Odiseus keep going, and could start or stop
+    /// the app behind our back. Wait until there are none.
+    fn wait_for_leftovers(&self) -> Result<(), String> {
+        let pattern = format!("-p odiseus -f {}", self.layout.compose_file().display());
+        let deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            let args = ["-f", "--", &pattern];
+            let o = system::run("pgrep", &args, None, Duration::from_secs(10))
+                .map_err(|e| e.to_string())?;
+            match o.status {
+                1 => return Ok(()),
+                0 if Instant::now() < deadline => thread::sleep(Duration::from_secs(1)),
+                0 => {
+                    return Err(
+                        "a Docker command of the interrupted run is still going; wait and try again"
+                            .into(),
+                    );
+                }
+                _ => return Err("cannot see which programs are running".into()),
+            }
+        }
+    }
+}
+
+impl Host for ServerHost {
+    fn verify(
+        &self,
+        state: &State,
+        version: Version,
+        patience: Option<Duration>,
+    ) -> Result<Vec<Verified>, String> {
+        let runner = self.runner(version);
+        let ops = self.operations(state, version)?;
+        let secrets = Arc::clone(&runner.secrets);
+        let runner: Arc<dyn Runner> = runner.clone();
+        wait_correct(&runner, state, &ops, patience, &|s| secrets.redact(s))
+    }
+
+    fn before_resuming(&self, state: &State) -> Result<(), String> {
+        self.operations(state, Version::Old)?;
+        self.wait_for_leftovers()
+    }
+
+    fn check_copy(&self) -> Result<(), String> {
+        self.clean(
+            self.check_effective(Version::Old)
+                .and_then(|()| self.check_mounted())
+                .and_then(|()| self.copies.check_space()),
+        )
+    }
+
+    fn pull(&self) -> Result<(), String> {
+        // Pinned by digest: a local image is the right one, even with the registry down.
+        let local = ["image", "inspect", "-f", "{{.Id}}", &self.request.new_image];
+        if command("docker", &local, Duration::from_secs(30)).is_ok() {
+            return Ok(());
+        }
+        self.clean(command(
+            "docker",
+            &["pull", "-q", &self.request.new_image],
+            Duration::from_secs(1800),
+        ))
+        .map(drop)
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        self.clean(self.try_stop())
+    }
+
     fn backup(&self, id: i64) -> Result<(), String> {
-        self.copies.backup(id)
+        self.clean(self.copies.backup(id))
     }
 
     fn restore(&self, id: i64) -> Result<(), String> {
-        self.copies.restore(id)
+        self.clean(self.try_restore(id))
     }
 
     fn write_compose(&self, version: Version) -> Result<(), String> {
@@ -738,7 +923,8 @@ impl Host for ServerHost {
         server::swap_file(&self.layout.compose_file(), &texts, wanted)
     }
 
-    fn start(&self) -> Result<(), String> {
+    fn start(&self, version: Version) -> Result<(), String> {
+        self.clean(self.check_effective(version))?;
         let o = self.old.compose(
             &self.layout,
             &[
@@ -904,6 +1090,35 @@ mod tests {
         let (_d, c) = copies();
         assert!(c.restore(1).unwrap_err().contains("missing"));
         assert_eq!(db(&c.live), "old");
+    }
+
+    #[test]
+    fn data_left_by_a_version_people_used_is_never_deleted() {
+        let (_d, c) = copies();
+        c.backup(1).unwrap();
+        fs::write(c.live.join("radarr.db"), "a film added since").unwrap();
+        c.restore(1).unwrap();
+        c.backup(2).unwrap();
+        c.forget(&[1]).unwrap();
+        assert_eq!(db(&c.dir(1).join("failed")), "a film added since");
+        assert!(!c.dir(1).join("app").exists());
+        c.forget(&[1]).unwrap();
+    }
+
+    #[test]
+    fn effective_config_shows_an_override_that_moves_the_data() {
+        let config = |volumes: &str| {
+            format!(r#"{{"services":{{"radarr":{{"image":"r:2","volumes":[{volumes}]}}}}}}"#)
+        };
+        let data = r#"{"type":"bind","source":"/d","target":"/data"}"#;
+        let own = r#"{"type":"bind","source":"/mine","target":"/config"}"#;
+        assert_eq!(
+            effective(&config(&format!("{data},{own}")), "radarr", "/config"),
+            Some(("r:2".into(), "/mine".into()))
+        );
+        assert_eq!(effective(&config(data), "radarr", "/config"), None);
+        assert_eq!(effective(&config(own), "sonarr", "/config"), None);
+        assert_eq!(effective("not json", "radarr", "/config"), None);
     }
 
     #[test]

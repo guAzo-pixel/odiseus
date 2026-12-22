@@ -364,7 +364,10 @@ fn update_app(service: &str, dir: &Path, args: InstallArgs) -> Result<ExitCode, 
         .ok()
         .and_then(|s| s.trim().parse().ok());
     let given = args.data_root.is_some();
-    let facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
+    let mut facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
+    // The minimum for an install must not block finishing an update that was cut. The
+    // update measures the space it needs before it begins.
+    facts.free_bytes = u64::MAX;
     let problems = preflight::decide(&facts, &[]);
     if !problems.is_empty() {
         return Err(format!(

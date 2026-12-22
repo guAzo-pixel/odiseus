@@ -18,6 +18,8 @@ struct Fake {
     die_after: Option<u32>,
     /// The new version starts but its checks never pass.
     new_is_broken: Cell<bool>,
+    /// A Docker command of the killed run is still going.
+    leftovers: Cell<bool>,
     log: RefCell<Vec<String>>,
     running: Cell<Option<Version>>,
     compose: Cell<Version>,
@@ -35,6 +37,7 @@ impl Fake {
             die_before: None,
             die_after: None,
             new_is_broken: Cell::new(false),
+            leftovers: Cell::new(false),
             log: RefCell::default(),
             running: Cell::new(Some(Version::Old)),
             compose: Cell::new(Version::Old),
@@ -100,7 +103,13 @@ impl Host for Fake {
             fingerprint: format!("{version:?}"),
         }])
     }
-    fn check_space(&self) -> Result<(), String> {
+    fn before_resuming(&self, _state: &State) -> Result<(), String> {
+        match self.leftovers.get() {
+            true => Err("still going".into()),
+            false => Ok(()),
+        }
+    }
+    fn check_copy(&self) -> Result<(), String> {
         self.step("space", || Ok(()))
     }
     fn pull(&self) -> Result<(), String> {
@@ -139,8 +148,11 @@ impl Host for Fake {
             Ok(())
         })
     }
-    fn start(&self) -> Result<(), String> {
+    fn start(&self, version: Version) -> Result<(), String> {
         self.step("start", || {
+            if self.compose.get() != version {
+                return Err("the compose files say another version".into());
+            }
             self.running.set(Some(self.compose.get()));
             if self.compose.get() == Version::New {
                 assert!(self.copy.borrow().is_some(), "started without a copy");
@@ -361,6 +373,38 @@ fn rollback_while_copying_only_starts_the_old_app() {
 }
 
 #[test]
+fn nothing_is_touched_while_the_killed_run_still_acts() {
+    let (_d, mut s) = state();
+    let mut f = Fake::new();
+    f.die_after = Some(7);
+    assert_eq!(go(&f, &mut s, false), None);
+    f.healthy();
+    f.leftovers.set(true);
+    for rollback in [false, true] {
+        let outcome = go(&f, &mut s, rollback);
+        assert!(matches!(outcome, Some(Outcome::Unfinished { .. })));
+    }
+    assert!(f.log.borrow().is_empty());
+    f.leftovers.set(false);
+    let outcome = go(&f, &mut s, false);
+    assert!(matches!(outcome, Some(Outcome::Updated { .. })));
+}
+
+#[test]
+fn cancelling_never_starts_a_version_written_by_someone_else() {
+    let (_d, mut s) = state();
+    let mut f = Fake::new();
+    f.die_after = Some(4);
+    assert_eq!(go(&f, &mut s, false), None);
+    f.healthy();
+    f.compose.set(Version::New);
+    let outcome = go(&f, &mut s, true);
+    assert!(matches!(outcome, Some(Outcome::Unfinished { .. })));
+    assert_eq!(f.running.get(), None);
+    assert_eq!(*f.data.borrow(), "old data");
+}
+
+#[test]
 fn another_update_or_a_lone_rollback_is_refused() {
     let (_d, mut s) = state();
     let mut f = Fake::new();
@@ -439,6 +483,22 @@ fn prepare_refuses_everything_else() {
     let mut other = new.clone();
     other.name = "books".into();
     refused(&s, &other, "radarr", "not installed");
+    let mut dropped = new.clone();
+    dropped.connections.retain(|c| c.0 != "bazarr");
+    refused(&s, &dropped, "radarr", "drops a step");
+    s.set_operation(
+        "sonarr.root_folder",
+        OpState::Done,
+        None,
+        Some("/data/media/tv"),
+        None,
+    )
+    .unwrap();
+    let mut moved = new.clone();
+    for f in &mut moved.folders {
+        f.default = format!("other/{}", f.default);
+    }
+    refused(&s, &moved, "radarr", "moves the media folders");
     // A connection the installed package did not have.
     let (_d2, mut s2) = {
         let dir = tempfile::tempdir().unwrap();
