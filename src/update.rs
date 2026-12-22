@@ -469,9 +469,9 @@ pub struct Copies {
     pub live: PathBuf,
 }
 
-const COPY_LIMIT: Duration = Duration::from_secs(4 * 3600);
+pub(crate) const COPY_LIMIT: Duration = Duration::from_secs(4 * 3600);
 
-fn exists(path: &Path) -> Result<bool, String> {
+pub(crate) fn exists(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -480,7 +480,7 @@ fn exists(path: &Path) -> Result<bool, String> {
 }
 
 /// A real folder, not a link that would take us (and a deletion) somewhere else.
-fn real_dir(path: &Path) -> Result<bool, String> {
+pub(crate) fn real_dir(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => Ok(true),
         Ok(_) => Err(format!("{} is not a real folder", path.display())),
@@ -489,7 +489,7 @@ fn real_dir(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn make_private_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn make_private_dir(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     if real_dir(path)? {
         return Ok(());
@@ -500,11 +500,11 @@ fn make_private_dir(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot create {}: {e}", path.display()))
 }
 
-fn rename(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn rename(from: &Path, to: &Path) -> Result<(), String> {
     fs::rename(from, to).map_err(|e| format!("cannot move {}: {e}", from.display()))
 }
 
-fn command(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
+pub(crate) fn command(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
     let o = system::run(program, args, None, limit).map_err(|e| e.to_string())?;
     if o.ok() {
         Ok(o.stdout)
@@ -514,8 +514,28 @@ fn command(program: &str, args: &[&str], limit: Duration) -> Result<String, Stri
     }
 }
 
+/// Waits until no program's command line matches `pattern`.
+pub(crate) fn wait_until_gone(pattern: &str) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        let args = ["-f", "--", pattern];
+        let o = system::run("pgrep", &args, None, Duration::from_secs(10))
+            .map_err(|e| e.to_string())?;
+        match o.status {
+            1 => return Ok(()),
+            0 if Instant::now() < deadline => thread::sleep(Duration::from_secs(1)),
+            0 => {
+                return Err(
+                    "a command of the interrupted run is still going; wait and try again".into(),
+                );
+            }
+            _ => return Err("cannot see which programs are running".into()),
+        }
+    }
+}
+
 /// Everything written to this folder's filesystem reaches the disk.
-fn sync(dir: &Path) -> Result<(), String> {
+pub(crate) fn sync(dir: &Path) -> Result<(), String> {
     command(
         "sync",
         &["-f", &dir.to_string_lossy()],
@@ -687,17 +707,74 @@ struct Effective {
     exposed: bool,
 }
 
+fn is_inside(target: &serde_json::Value, mount: &str) -> bool {
+    target
+        .as_str()
+        .and_then(|t| t.strip_prefix(mount))
+        .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
+}
+
 fn effective(config: &str, service: &str, mount: &str) -> Option<Effective> {
     let v: serde_json::Value = serde_json::from_str(config).ok()?;
     let s = &v["services"][service];
     let volumes = s["volumes"].as_array()?;
     let volume = volumes.iter().find(|v| v["target"] == mount)?;
+    // Data mounted deeper would not be in the folder.
+    if volumes.iter().any(|v| is_inside(&v["target"], mount)) {
+        return None;
+    }
     let ports = s["ports"].as_array().is_some_and(|p| !p.is_empty());
     Some(Effective {
         image: s["image"].as_str()?.to_owned(),
         source: volume["source"].as_str()?.to_owned(),
         exposed: ports || !s["network_mode"].is_null(),
     })
+}
+
+fn check_mounted(service: &str, app: &str, live: &Path) -> Result<(), String> {
+    let format = "{{json .Mounts}}";
+    let args = ["inspect", "-f", format, &compose::container(service)];
+    let mounts = command("docker", &args, Duration::from_secs(30))?;
+    let mounts: serde_json::Value = serde_json::from_str(&mounts).map_err(|e| e.to_string())?;
+    let mount = compose::config_mount(app);
+    let live = live.to_string_lossy();
+    let ok = mounts.as_array().is_some_and(|m| {
+        m.iter()
+            .any(|m| m["Destination"] == mount && m["Source"] == *live)
+            && !m.iter().any(|m| is_inside(&m["Destination"], mount))
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("`{service}` does not keep its data in {live}"))
+    }
+}
+
+/// Every app must keep its data in the folder that a backup copies, both by the compose
+/// files with the user's override and in the containers there are (`existing`).
+pub fn check_data_folders(runner: &ServerRunner, existing: &[String]) -> Result<(), String> {
+    let layout = runner.layout().ok_or("the odiseus user does not exist")?;
+    let args = ["config", "--format", "json"];
+    let o = runner.compose(&layout, &args, Duration::from_secs(60))?;
+    if !o.ok() {
+        return Err("Docker Compose does not accept compose.yaml with your override".into());
+    }
+    for s in &runner.package.services {
+        let live = layout.apps().join(&s.name);
+        let mount = compose::config_mount(&s.app);
+        let found = effective(&o.stdout, &s.name, mount);
+        if found.is_none_or(|f| Path::new(&f.source) != live) {
+            return Err(format!(
+                "compose.override.yaml keeps data of `{}` out of {}; the backup would not have it",
+                s.name,
+                live.display()
+            ));
+        }
+        if existing.contains(&compose::container(&s.name)) {
+            check_mounted(&s.name, &s.app, &live)?;
+        }
+    }
+    Ok(())
 }
 
 /// The real steps, on this server.
@@ -830,28 +907,7 @@ impl ServerHost {
 
     /// The running container must use that folder too: the override may be newer than it.
     fn check_mounted(&self) -> Result<(), String> {
-        let mounts = command(
-            "docker",
-            &[
-                "inspect",
-                "-f",
-                "{{json .Mounts}}",
-                &compose::container(&self.request.service),
-            ],
-            Duration::from_secs(30),
-        )?;
-        let mounts: serde_json::Value = serde_json::from_str(&mounts).map_err(|e| e.to_string())?;
-        let mount = compose::config_mount(&self.app);
-        let live = self.copies.live.to_string_lossy();
-        let ok = mounts.as_array().is_some_and(|m| {
-            m.iter()
-                .any(|m| m["Destination"] == mount && m["Source"] == *live)
-        });
-        if ok {
-            Ok(())
-        } else {
-            Err(format!("the running app does not keep its data in {live}"))
-        }
+        check_mounted(&self.request.service, &self.app, &self.copies.live)
     }
 
     /// Without its container, nothing can start the app on data being copied: not a
@@ -907,23 +963,7 @@ impl ServerHost {
             self.layout.compose_file().display(),
             self.layout.root.display()
         );
-        let deadline = Instant::now() + Duration::from_secs(180);
-        loop {
-            let args = ["-f", "--", &pattern];
-            let o = system::run("pgrep", &args, None, Duration::from_secs(10))
-                .map_err(|e| e.to_string())?;
-            match o.status {
-                1 => return Ok(()),
-                0 if Instant::now() < deadline => thread::sleep(Duration::from_secs(1)),
-                0 => {
-                    return Err(
-                        "a command of the interrupted run is still going; wait and try again"
-                            .into(),
-                    );
-                }
-                _ => return Err("cannot see which programs are running".into()),
-            }
-        }
+        wait_until_gone(&pattern)
     }
 }
 
@@ -1216,6 +1256,15 @@ mod tests {
         ] {
             let text = config(own).replace(r#""image""#, &format!(r#"{extra},"image""#));
             assert!(effective(&text, "radarr", "/config").unwrap().exposed);
+        }
+        for (deeper, inside) in [("/config/metadata", true), ("/config2", false)] {
+            let text = config(own).replacen(
+                r#""volumes":["#,
+                &format!(r#""volumes":[{{"target":"{deeper}","source":"/big"}},"#),
+                1,
+            );
+            assert!(text.contains(deeper));
+            assert_eq!(effective(&text, "radarr", "/config").is_none(), inside);
         }
         assert_eq!(effective(&config(data), "radarr", "/config"), None);
         assert_eq!(effective(&config(own), "sonarr", "/config"), None);

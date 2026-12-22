@@ -47,6 +47,24 @@ pub fn odiseus_ids() -> Option<(u32, u32)> {
     Some((f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?))
 }
 
+/// Makes the `odiseus` system user.
+pub fn create_user() -> Result<Apply, String> {
+    let args = [
+        "--system",
+        "--user-group",
+        "--no-create-home",
+        "--shell",
+        "/usr/sbin/nologin",
+        USER,
+    ];
+    let o = system::run("useradd", &args, None, secs(30)).map_err(|e| e.to_string())?;
+    Ok(if o.ok() {
+        Apply::Ok
+    } else {
+        Apply::Failed(o.stderr.trim().to_owned())
+    })
+}
+
 fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
@@ -357,7 +375,7 @@ fn ensure_override(l: &Layout) -> Result<Apply, String> {
 }
 
 impl ServerRunner {
-    fn layout(&self) -> Option<Layout> {
+    pub(crate) fn layout(&self) -> Option<Layout> {
         let (uid, gid) = odiseus_ids()?;
         Some(Layout {
             uid,
@@ -887,27 +905,7 @@ impl ServerRunner {
                 )?;
                 Ok(Apply::Ok)
             }
-            "host.user" => {
-                let o = system::run(
-                    "useradd",
-                    &[
-                        "--system",
-                        "--user-group",
-                        "--no-create-home",
-                        "--shell",
-                        "/usr/sbin/nologin",
-                        USER,
-                    ],
-                    None,
-                    secs(30),
-                )
-                .map_err(|e| e.to_string())?;
-                if o.ok() {
-                    Ok(Apply::Ok)
-                } else {
-                    Ok(Apply::Failed(o.stderr.trim().to_owned()))
-                }
-            }
+            "host.user" => create_user(),
             "host.layout" => {
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
                 let ids = Some((l.uid, l.gid));

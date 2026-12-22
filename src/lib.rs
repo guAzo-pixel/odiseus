@@ -1,6 +1,7 @@
 //! Odiseus: simple, secure home server management.
 
 pub mod adapters;
+pub mod backup;
 pub mod compose;
 pub mod engine;
 pub mod lock;
