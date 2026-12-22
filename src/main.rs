@@ -913,7 +913,7 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
         // Our own Caddy has them if this is a repetition.
         let args = ["port", &caddy, &format!("{port}/tcp")];
         let ours = odiseus::system::run("docker", &args, None, std::time::Duration::from_secs(15))
-            .is_ok_and(|o| o.ok() && o.stdout.contains(&format!(":{port}")));
+            .is_ok_and(|o| o.ok() && o.stdout.lines().any(|l| l.ends_with(&format!(":{port}"))));
         if !ours {
             return Err(format!(
                 "port {port} is used by {program}, and HTTPS needs it. Nothing was changed."
@@ -953,7 +953,9 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
     if let Err(e) = names::point(&token, &domain, address) {
         match before {
             Some(n) => names::save(&base.state(), &n)?,
-            None => names::forget(&base.state())?,
+            None if e == names::REFUSED => names::forget(&base.state())?,
+            // It may have been done without us hearing of it: `name off` can undo it.
+            None => {}
         }
         return Err(e);
     }
@@ -1026,6 +1028,9 @@ fn name_off() -> Result<ExitCode, String> {
     if code == ExitCode::SUCCESS {
         // Last, so that until here the same command carries on.
         let _lock = for_name(&base)?;
+        if names::read(&base.state())?.is_some_and(|n| n.stage != names::Stage::Leaving) {
+            return Err("the name was set again meanwhile, so it stays".into());
+        }
         names::forget(&base.state())?;
         println!("The apps no longer open by name, only by IP and port.");
     }
@@ -1060,6 +1065,9 @@ fn name_care() -> Result<ExitCode, String> {
     let Some(mut name) = names::read(&base.state())? else {
         return Ok(ExitCode::SUCCESS);
     };
+    if !names::needs_care(&base, &name, address, names::now()) {
+        return Ok(ExitCode::SUCCESS);
+    }
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
     (base.uid, base.gid) = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
     names::care(&base, &secrets, &mut name, address)?;

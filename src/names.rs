@@ -24,6 +24,7 @@ const ACCOUNT: &str = "acme.account";
 const RETRY_AFTER: u64 = 6 * 3600;
 /// For all the certificates of one visit.
 const PATIENCE: Duration = Duration::from_secs(600);
+pub const REFUSED: &str = "DuckDNS refused: the name or the token is not right";
 const NO_ACCOUNT: &str = "accountDoesNotExist";
 
 /// Where the name is between not being there and being there. Each command repeated
@@ -167,8 +168,9 @@ pub fn home_address() -> Result<Ipv4Addr, String> {
     let (ip, device) = private_source(&out.stdout)?;
     // 1: a network card, by cable or Wi-Fi. A VPN's address is private too, but nobody at
     // home reaches it.
-    let kind = fs::read_to_string(format!("/sys/class/net/{device}/type")).unwrap_or_default();
-    if kind.trim() != "1" {
+    let card = Path::new("/sys/class/net").join(&device);
+    let kind = fs::read_to_string(card.join("type")).unwrap_or_default();
+    if kind.trim() != "1" || card.join("tun_flags").exists() {
         return Err(format!(
             "this server goes out through {device}, which looks like a VPN, so its address at home is not known. Turn the VPN off and try again"
         ));
@@ -218,7 +220,7 @@ impl DuckDns<'_> {
         if answer.trim_start().starts_with("OK") {
             Ok(())
         } else {
-            Err("DuckDNS refused: the name or the token is not right".into())
+            Err(REFUSED.into())
         }
     }
 }
@@ -262,7 +264,7 @@ fn is_for(pem: &str, identifier: &str, now: i64) -> bool {
         Some(san.value.general_names.contains(&wanted))
     };
     names(pem.as_bytes()) == Some(true)
-        && validity(pem.as_bytes()).is_some_and(|(_, until)| until > now)
+        && validity(pem.as_bytes()).is_some_and(|(from, until)| from <= now && now < until)
 }
 
 /// With a third of its life left, or none.
