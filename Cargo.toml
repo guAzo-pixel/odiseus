@@ -20,4 +20,4 @@ tempfile = "3"
 toml = "0"
 url = "2"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
-tokio = { version = "1.55.0", default-features = false, features = ["rt", "net"] }
+tokio = { version = "1.55.0", default-features = false, features = ["rt", "net", "time"] }

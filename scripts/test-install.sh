@@ -39,9 +39,9 @@ if curl -s --unix-socket /run/odiseus/odiseus.sock http://odiseus/v1/health; the
     echo 'answers without root'
     exit 1
 fi
-ask --json '{"do":"doctor"}' http://odiseus/v1/jobs
+id=$(ask --json '{"do":"doctor"}' http://odiseus/v1/jobs | sed 's/^{"id":\([0-9]*\),.*/\1/')
 n=0
-until ask http://odiseus/v1/jobs | grep -q '"state":"\(done\|failed\)"'; do
+until ask "http://odiseus/v1/jobs/$id" | grep -q '"state":"\(done\|failed\)"'; do
     n=$((n + 1))
     [ "$n" -lt 60 ] || { echo 'the job does not end'; exit 1; }
     sleep 1

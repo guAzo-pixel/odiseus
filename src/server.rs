@@ -1071,18 +1071,12 @@ impl ServerRunner {
                         if o.ok() {
                             Ok(Apply::Ok)
                         } else {
-                            let logs = system::run(
-                                "docker",
-                                &["logs", "--tail", "15", &compose::container(&service)],
-                                None,
-                                secs(20),
-                            )
-                            .map(|l| l.stdout + &l.stderr)
-                            .unwrap_or_default();
+                            // Not the app's own log: it can hold passwords Odiseus does
+                            // not know, and this text is kept.
                             Ok(Apply::Failed(self.secrets.redact(&format!(
-                                "{} did not start: {}\n{logs}",
-                                service,
-                                o.stderr.trim()
+                                "{service} did not start: {}\n`sudo docker logs --tail 50 {}` shows what the app says",
+                                o.stderr.trim(),
+                                compose::container(&service)
                             ))))
                         }
                     }

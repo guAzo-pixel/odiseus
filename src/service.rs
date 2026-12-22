@@ -30,6 +30,8 @@ pub const JOBS: &str = "/var/lib/odiseus/jobs";
 const UNIT: &str = "/usr/local/lib/systemd/system/odiseus.service";
 const UNIT_TEXT: &str = include_str!("odiseus.service");
 const KEPT_JOBS: usize = 20;
+/// The code of a job whose program never ran, as shells say it.
+const NOT_RUN: i32 = 127;
 /// The end of a job's output that the API returns.
 const OUTPUT_LIMIT: u64 = 256 * 1024;
 
@@ -110,6 +112,7 @@ struct Begun {
 
 #[derive(Serialize, Deserialize)]
 struct Ended {
+    /// None: a signal killed it.
     code: Option<i32>,
     ended: u64,
 }
@@ -146,7 +149,23 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
         .sync_all()
         .map_err(|e| failed(e.to_string()))?;
     tmp.persist(path).map_err(|e| failed(e.to_string()))?;
-    Ok(())
+    sync_dir(dir)
+}
+
+/// So that the names in it survive a power cut too.
+fn sync_dir(dir: &Path) -> Result<(), String> {
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Whoever creates the output decides: the worker, that the job runs; `begin`, that it
+/// never will.
+fn claim(job: &Path) -> std::io::Result<File> {
+    File::options()
+        .write(true)
+        .create_new(true)
+        .open(job.join("output"))
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
@@ -184,8 +203,9 @@ impl Jobs {
         let begun: Begun = read_json(&dir.join("job.json"))?;
         let ended: Option<Ended> = read_json(&dir.join("result.json"));
         let state = match &ended {
-            Some(e) if e.code == Some(0) => JobState::Done,
-            Some(_) => JobState::Failed,
+            Some(Ended { code: Some(0), .. }) => JobState::Done,
+            Some(Ended { code: Some(_), .. }) => JobState::Failed,
+            Some(_) => JobState::Interrupted,
             None if last && busy => JobState::Running,
             None => JobState::Interrupted,
         };
@@ -241,11 +261,9 @@ impl Jobs {
         fs::create_dir_all(&self.dir).map_err(failed)?;
         let ids = self.ids();
         let id = ids.last().map_or(1, |n| n + 1);
-        for old in ids.iter().rev().skip(KEPT_JOBS - 1) {
-            let _ = fs::remove_dir_all(self.dir.join(old.to_string()));
-        }
         let dir = self.dir.join(id.to_string());
         fs::create_dir(&dir).map_err(failed)?;
+        sync_dir(&self.dir).map_err(Refused::Failed)?;
         let begun = Begun {
             order,
             started: now(),
@@ -261,10 +279,20 @@ impl Jobs {
             }
             Ok(())
         });
-        if let Err(e) = launched {
-            // Without its order, a run that still comes late finds nothing to do.
-            let _ = fs::remove_dir_all(&dir);
+        // It may still begin late, so forbid it; if it began meanwhile, it is just running.
+        if let Err(e) = launched
+            && let Ok(mut output) = claim(&dir)
+        {
+            let _ = writeln!(output, "{e}");
+            let ended = Ended {
+                code: Some(NOT_RUN),
+                ended: now(),
+            };
+            let _ = write_json(&dir.join("result.json"), &ended);
             return Err(Refused::Failed(e));
+        }
+        for old in ids.iter().rev().skip(KEPT_JOBS - 1) {
+            let _ = fs::remove_dir_all(self.dir.join(old.to_string()));
         }
         self.read_all()
             .into_iter()
@@ -277,14 +305,20 @@ impl Jobs {
 pub fn run_job(jobs: &Path, id: u64, program: &Path) -> Result<(), String> {
     let dir = jobs.join(id.to_string());
     // Before `output`, which says that the job began.
-    let _lock = lock::acquire(&running_lock(jobs)).map_err(|e| e.to_string())?;
+    // The job before may be a moment from exiting, and reading the list touches the lock.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let _lock = loop {
+        match lock::acquire(&running_lock(jobs)) {
+            Err(lock::LockError::Busy(_)) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => break other.map_err(|e| e.to_string())?,
+        }
+    };
     let begun: Begun = read_json(&dir.join("job.json")).ok_or("there is no such job")?;
     let args = begun.order.args()?;
-    let output = File::options()
-        .write(true)
-        .create_new(true)
-        .open(dir.join("output"))
-        .map_err(|e| format!("job {id} cannot run: {e}"))?;
+    let output = claim(&dir).map_err(|e| format!("job {id} cannot run: {e}"))?;
+    sync_dir(&dir)?;
     let errors = output.try_clone().map_err(|e| e.to_string())?;
     let mut said = output.try_clone().map_err(|e| e.to_string())?;
     let status = Command::new(program)
@@ -296,10 +330,11 @@ pub fn run_job(jobs: &Path, id: u64, program: &Path) -> Result<(), String> {
     let code = status.map_or_else(
         |e| {
             let _ = writeln!(said, "cannot run {}: {e}", program.display());
-            None
+            Some(NOT_RUN)
         },
         |s| s.code(),
     );
+    let _ = said.sync_all();
     let ended = Ended { code, ended: now() };
     write_json(&dir.join("result.json"), &ended)
 }
@@ -311,7 +346,7 @@ fn launch_with_systemd(id: u64) -> Result<(), String> {
         &[
             "--quiet",
             "--collect",
-            "--unit=odiseus-job",
+            &format!("--unit=odiseus-job-{id}"),
             "--description=Odiseus job",
             "--property=Type=exec",
             "--setenv=HOME=/root",
@@ -387,7 +422,8 @@ async fn begin(State(jobs): State<Arc<Jobs>>, Json(order): Json<Order>) -> Respo
 fn listen(socket: &Path, jobs: Jobs) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("{}: {e}", socket.display());
     let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
+        .enable_all()
+        .max_blocking_threads(8)
         .build()
         .map_err(failed)?;
     runtime.block_on(async {
@@ -585,11 +621,22 @@ mod tests {
     }
 
     #[test]
-    fn a_job_that_does_not_start_leaves_nothing() {
+    fn a_job_that_does_not_start_never_runs() {
         let d = tempfile::tempdir().unwrap();
         let j = Jobs::new(d.path().join("jobs"), Box::new(|_| Err("no".into())));
         assert_eq!(j.begin(Order::Doctor {}), Err(Refused::Failed("no".into())));
-        assert_eq!(j.list(), []);
+        // Said and kept, and one that comes late does not run.
+        assert_eq!(j.get(1).unwrap().0.state, JobState::Failed);
+        assert_eq!(j.get(1).unwrap().1, "no\n");
+        assert!(run_job(&d.path().join("jobs"), 1, Path::new("/bin/true")).is_err());
+    }
+
+    #[test]
+    fn a_program_killed_by_a_signal_is_interrupted() {
+        let d = tempfile::tempdir().unwrap();
+        let j = jobs(d.path(), "kill -9 $$");
+        let id = j.begin(Order::Doctor {}).unwrap().id;
+        assert_eq!(wait(&j, id).0.state, JobState::Interrupted);
     }
 
     #[test]

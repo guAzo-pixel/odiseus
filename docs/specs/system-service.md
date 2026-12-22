@@ -14,8 +14,10 @@ job does not depend on a terminal or a browser staying open.
 - R2 **No network.** The service answers only on `/run/odiseus/odiseus.sock`, which only root can
   open. The panel (steps 3 and 4) will be the only way in from the network, with login.
 - R3 **Few orders.** It accepts `install`, `update`, `backup` and `doctor`, with official packages
-  only, and refuses anything else. It never returns passwords.
-- R4 **A job is the same command as in the terminal**, run apart by systemd (`odiseus-job`). It
+  only, and refuses anything else. One exception: an update that was cut is finished with the
+  package root began it with in the terminal. Passwords have no order that returns them, and the
+  output is the one of the terminal, with Odiseus's own secrets removed.
+- R4 **A job is the same command as in the terminal**, run apart by systemd (`odiseus-job-<id>`). It
   goes on if the service stops, fails or is updated. A terminal and a job cannot change the
   server at the same time: the lock is the same.
 - R5 One job at a time. Asking for another answers which one is running. Each job says what was
@@ -23,7 +25,10 @@ job does not depend on a terminal or a browser staying open.
   20 are kept.
 - R6 **The terminal does not need the service.** If the service is broken, every command still
   works.
-- R7 The service itself has no privileges beyond talking to systemd.
+- R7 The service runs as root with systemd's limits: no network, no capabilities, and the system
+  read-only. That contains mistakes. It is not a wall against an attacker who takes control of
+  it: whoever can ask systemd or Docker for things controls the server. The real protection is
+  R2 and R3, and the login of step 4.
 
 ## API
 | Request | Answer |
