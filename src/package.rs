@@ -650,8 +650,30 @@ fn check_operations(c: &mut Checker<'_>, services: &[Service], connections: &[(S
         }
     }
 }
-/// Reads and checks a package folder: `package.toml` and nothing else (R1).
+
+/// The `package.toml` of an official package. They travel inside the program, so that it
+/// works alone. A path is never one of them.
+pub fn official(name: &str) -> Option<&'static str> {
+    match name {
+        "multimedia" => Some(include_str!("../packages/multimedia/package.toml")),
+        _ => None,
+    }
+}
+
+/// Reads and checks a package, by official name or by folder. Also returns its text.
+pub fn read(name: &str) -> Result<(Package, String), Vec<Problem>> {
+    match official(name) {
+        Some(text) => Ok((check(text)?, text.to_owned())),
+        None => read_dir(std::path::Path::new(name)),
+    }
+}
+
 pub fn check_dir(dir: &std::path::Path) -> Result<Package, Vec<Problem>> {
+    read_dir(dir).map(|(package, _)| package)
+}
+
+/// Reads and checks a package folder: `package.toml` and nothing else (R1).
+pub fn read_dir(dir: &std::path::Path) -> Result<(Package, String), Vec<Problem>> {
     let problem = |message: String| {
         vec![Problem {
             line: None,
@@ -672,7 +694,7 @@ pub fn check_dir(dir: &std::path::Path) -> Result<Package, Vec<Problem>> {
         .map_err(|e| problem(format!("cannot read package.toml: {e}")))?;
     let result = check(&text);
     if others.is_empty() {
-        return result;
+        return result.map(|package| (package, text));
     }
     others.sort();
     let mut problems = result.err().unwrap_or_default();

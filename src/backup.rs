@@ -94,6 +94,10 @@ impl Places {
     pub fn package_dir(&self) -> PathBuf {
         self.state().join("package")
     }
+    /// Copy of the package an update began with, to finish it or to go back.
+    pub fn update_package_dir(&self) -> PathBuf {
+        self.state().join("update-package")
+    }
     fn unpacked(&self) -> PathBuf {
         self.state().join("restore")
     }
@@ -255,17 +259,15 @@ impl Apps for Containers {
     }
 }
 
-/// Keeps the package that is installed, for `backup`.
-pub fn save_package(places: &Places, from: &Path) -> Result<(), String> {
-    let text = fs::read(from.join("package.toml")).map_err(|e| e.to_string())?;
-    let dir = places.package_dir();
-    make_private_dir(&dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
-    std::io::Write::write_all(&mut tmp, &text).map_err(|e| e.to_string())?;
+/// Keeps a package in `dir`, one of the folders of `Places`, for later commands.
+pub fn save_package(dir: &Path, text: &str) -> Result<(), String> {
+    make_private_dir(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut tmp, text.as_bytes()).map_err(|e| e.to_string())?;
     tmp.as_file().sync_all().map_err(|e| e.to_string())?;
     tmp.persist(dir.join("package.toml"))
         .map_err(|e| e.to_string())?;
-    Ok(())
+    sync(dir)
 }
 
 fn text(p: &Path) -> String {
@@ -852,7 +854,7 @@ mod tests {
         fs::write(p.apps().join("compose.override.yaml"), "mine").unwrap();
         fs::write(p.secrets().join("admin.password"), "s3cret").unwrap();
         fs::write(p.state().join("odiseus.db"), "db").unwrap();
-        save_package(&p, Path::new("packages/multimedia")).unwrap();
+        save_package(&p.package_dir(), package::official("multimedia").unwrap()).unwrap();
         p
     }
 

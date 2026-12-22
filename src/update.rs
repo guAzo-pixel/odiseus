@@ -147,7 +147,7 @@ pub fn run(
 
 pub fn unfinished_message(u: &Update) -> String {
     format!(
-        "the update of `{}` to {} (package version {}) did not finish. Run `odiseus update {} <package-dir>` again with that package first.",
+        "the update of `{}` to {} (package version {}) did not finish. Run `odiseus update {} <package>` again first: it carries on with the package it began with.",
         u.service,
         short_image(&u.new_image),
         u.package_version,

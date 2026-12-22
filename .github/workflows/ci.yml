@@ -28,3 +28,5 @@ jobs:
         run: cargo test
       - name: Check official packages
         run: cargo run --quiet -- package check packages/multimedia
+      - name: Build and install as a release does
+        run: sh scripts/build-release.sh && sh scripts/test-install.sh
