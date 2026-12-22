@@ -7,7 +7,6 @@ use std::time::Duration;
 use crate::adapters::{HOST, Operation};
 use crate::compose;
 use crate::engine::{Check, Known, Runner, Timing, timed};
-use crate::package::Package;
 use crate::state::{OpRecord, OpState};
 use crate::system;
 use crate::update::explain;
@@ -561,21 +560,22 @@ fn just_started(status: &str) -> bool {
 
 /// Ports that Caddy needs and another program has.
 pub fn taken(
-    package: &Package,
+    ports: Vec<u16>,
     in_use: &BTreeMap<u16, String>,
     facts: &Facts,
 ) -> BTreeMap<u16, String> {
     let unknown = !facts.containers_listed || facts.caddy_runs();
-    compose::web_ports(package)
+    ports
         .into_iter()
         .filter(|_| !unknown)
-        .filter_map(|(_, p)| Some((p, in_use.get(&p)?.clone())))
+        .filter_map(|p| Some((p, in_use.get(&p)?.clone())))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::package::Package;
     use std::path::Path;
 
     /// Everything is right except `wrong`.
@@ -799,15 +799,15 @@ mod tests {
     fn ports_are_only_judged_when_docker_listed_its_containers() {
         let in_use = BTreeMap::from([(7878, "docker-proxy".to_string())]);
         let mut facts = Facts::default();
-        assert!(taken(&package(), &in_use, &facts).is_empty());
+        assert!(taken(compose::published_ports(&package(), None), &in_use, &facts).is_empty());
         facts.containers_listed = true;
-        facts.ports_taken = taken(&package(), &in_use, &facts);
+        facts.ports_taken = taken(compose::published_ports(&package(), None), &in_use, &facts);
         let r = report(&facts, &[], "fix");
         assert!(r.to_do[0].contains("another Docker container"), "{r:?}");
         facts
             .containers
             .insert("odiseus-caddy".into(), "Up 2 hours".into());
-        assert!(taken(&package(), &in_use, &facts).is_empty());
+        assert!(taken(compose::published_ports(&package(), None), &in_use, &facts).is_empty());
     }
 
     #[test]

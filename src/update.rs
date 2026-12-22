@@ -405,7 +405,7 @@ pub(crate) fn explain(check: Check) -> Result<(Option<String>, String), String> 
         } => return Ok((resource_id, fingerprint)),
         Check::Missing => "not found or not answering".into(),
         Check::Incomplete => "incomplete; run `odiseus install` first".into(),
-        Check::PlannedUpdate { field } => {
+        Check::PlannedUpdate { field, .. } => {
             format!("this package or this Odiseus also changes {field}")
         }
         Check::Changed {

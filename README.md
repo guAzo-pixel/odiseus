@@ -6,6 +6,17 @@ Odiseus is a tool to install and manage a home server on Ubuntu Server, simply a
 > updates an app, backs up and restores, and explains what is wrong. It is tested on virtual
 > machines only, and has no web panel, HTTPS or local names yet: see the [roadmap](docs/roadmap.md).
 
+## Try it
+On a spare or virtual machine with Ubuntu Server 26.04 (amd64) and 10 GB free:
+
+```sh
+curl -fsSL https://github.com/guAzo-pixel/odiseus/releases/latest/download/install.sh | sudo sh
+sudo odiseus install multimedia
+```
+
+The first command adds the `odiseus` program and starts its service; repeat it to update Odiseus.
+The second one says what it will do and asks first.
+
 ## What makes it different
 - **Truly free.** AGPL-3.0, no paid tiers, no app limits.
 - **Connected packages.** Install a whole package (for example, a media server with

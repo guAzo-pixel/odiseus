@@ -155,7 +155,10 @@ pub fn compare(item: &Value, wanted: &[(&str, Value)], recorded: Option<&str>) -
         }
         let field = (*name).to_owned();
         if recorded.is_some_and(|fp| fp == fingerprint(&current)) {
-            return Some(Check::PlannedUpdate { field });
+            return Some(Check::PlannedUpdate {
+                field,
+                observed: Known::default(),
+            });
         }
         return Some(Check::Changed {
             field,
@@ -548,7 +551,7 @@ mod tests {
         };
         let wanted = [("host", json!("new")), ("enable", json!(true))];
         let check = arr.check_download_client(&known, &wanted).unwrap();
-        assert!(matches!(check, Check::PlannedUpdate { field } if field == "host"));
+        assert!(matches!(check, Check::PlannedUpdate { field, .. } if field == "host"));
         let check = arr.check_download_client(&known, &wanted).unwrap();
         assert!(matches!(check, Check::Changed { .. }));
         assert_eq!(server.join().unwrap().len(), 2);

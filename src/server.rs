@@ -244,10 +244,15 @@ fn compare_config(
         }),
     };
     if current != wanted {
-        if known.fingerprint.as_deref() == Some(fp.as_str()) {
+        // Ours in the file, and nothing else running than what the file says.
+        let ours = known.fingerprint.as_deref() == Some(fp.as_str());
+        if ours
+            && active.is_none_or(|a| serde_json::from_str(current).is_ok_and(|c: Value| c == *a))
+        {
             let name = path.file_name().unwrap_or_default();
             return Ok(Check::PlannedUpdate {
                 field: name.to_string_lossy().into_owned(),
+                observed,
             });
         }
         return Ok(Check::Changed {
@@ -662,7 +667,7 @@ impl ServerRunner {
             }
             "host.caddy_config" => check_config(
                 &self.base.caddy_config(),
-                &compose::caddy_config(&self.package),
+                &compose::caddy_config(&self.package, self.base.domain.as_deref()),
                 known,
                 self.caddy_active_config()?.as_ref(),
             ),
@@ -678,7 +683,8 @@ impl ServerRunner {
                         // The override file could change ports or network and keep the label:
                         // compare what Docker actually publishes.
                         let mut want = serde_json::Map::new();
-                        for (_, p) in compose::web_ports(&self.package) {
+                        let domain = l.domain.as_deref();
+                        for p in compose::published_ports(&self.package, domain) {
                             want.insert(
                                 format!("{p}/tcp"),
                                 json!([{"HostIp": "0.0.0.0", "HostPort": p.to_string()}]),
@@ -695,6 +701,12 @@ impl ServerRunner {
                             }
                         } else {
                             correct(label)
+                        }
+                    }
+                    Some((_, _, lab)) if known.fingerprint.as_deref() == Some(&lab) => {
+                        Check::PlannedUpdate {
+                            field: "Caddy container".into(),
+                            observed: known.clone(),
                         }
                     }
                     Some((_, img, lab)) => Check::Changed {
@@ -968,7 +980,7 @@ impl ServerRunner {
                 make_dir(&l.caddy_dir().join("config"), 0o700, ids)?;
                 let active = self.caddy_active_config()?;
                 let path = l.caddy_config();
-                let wanted = compose::caddy_config(&self.package);
+                let wanted = compose::caddy_config(&self.package, self.base.domain.as_deref());
                 let result = write_caddy_config(&path, &wanted, active.as_ref(), observed)?;
                 if result != Apply::Ok {
                     return Ok(result);
@@ -1827,8 +1839,17 @@ impl Runner for ServerRunner {
         )
     }
 
+    fn moves_forward(&self, op: &'static Operation) -> bool {
+        matches!(
+            op.id,
+            "host.compose_file" | "host.caddy_config" | "host.caddy_start"
+        )
+    }
+
     fn overwrite(&self, op: &'static Operation, observed: &Known) -> Apply {
         let result = (|| match op.id {
+            // Only forward: `supports_overwrite` never offers it to a person.
+            "host.caddy_start" => self.apply_inner(op, None),
             "host.compose_file" | "host.caddy_config" => self.apply_inner(op, Some(observed)),
             "sonarr.download_client.qbittorrent" | "radarr.download_client.qbittorrent" => {
                 let (service, app) = self.service_of(op).ok_or("unknown service")?;

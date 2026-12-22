@@ -14,6 +14,8 @@ pub struct Layout {
     pub uid: u32,
     pub gid: u32,
     pub tz: String,
+    /// The name of this server, such as `myhouse.duckdns.org` (names-and-https).
+    pub domain: Option<String>,
 }
 
 impl Layout {
@@ -25,6 +27,7 @@ impl Layout {
             uid,
             gid,
             tz: tz.to_owned(),
+            domain: None,
         }
     }
     pub fn apps(&self) -> PathBuf {
@@ -190,7 +193,14 @@ pub fn web_ports(package: &Package) -> Vec<(String, u16)> {
         .collect()
 }
 
-/// Caddy's settings: IPv4 only, one published port per app.
+/// Every port Caddy publishes: one per app, and the ones of HTTPS if there is a name.
+pub fn published_ports(package: &Package, domain: Option<&str>) -> Vec<u16> {
+    let web = web_ports(package).into_iter().map(|(_, p)| p);
+    let https = domain.map(|_| [80, 443]).into_iter().flatten();
+    web.chain(https).collect()
+}
+
+/// Caddy's settings: IPv4 only.
 pub fn caddy_block(package: &Package, layout: &Layout) -> String {
     let mut y = String::new();
     y.push_str(&format!("    container_name: {}\n", q(&container(CADDY))));
@@ -211,7 +221,7 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
     );
     y.push_str("    tmpfs: [\"/tmp\"]\n");
     y.push_str("    ports:\n");
-    for (_, port) in web_ports(package) {
+    for port in published_ports(package, layout.domain.as_deref()) {
         y.push_str(&format!(
             "      - {}\n",
             q(&format!("0.0.0.0:{port}:{port}"))
@@ -239,10 +249,11 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
     y
 }
 
-/// Caddy's JSON config: one HTTP server per app, proxying to it by service name.
+/// Caddy's JSON config: one HTTP server per app, proxying to it by service name. With a
+/// name, also HTTPS for all of them, and HTTP only to go there.
 /// The admin API listens on localhost inside the Caddy container only (decision 0013).
-pub fn caddy_config(package: &Package) -> String {
-    let servers: serde_json::Map<String, serde_json::Value> = web_ports(package)
+pub fn caddy_config(package: &Package, domain: Option<&str>) -> String {
+    let mut servers: serde_json::Map<String, serde_json::Value> = web_ports(package)
         .into_iter()
         .map(|(svc, port)| {
             (
@@ -258,11 +269,81 @@ pub fn caddy_config(package: &Package) -> String {
             )
         })
         .collect();
+    let mut apps = serde_json::Map::new();
+    if let Some(domain) = domain {
+        let mut routes: Vec<serde_json::Value> = web_ports(package)
+            .into_iter()
+            .map(|(svc, _)| {
+                serde_json::json!({
+                    "match": [{"host": [format!("{svc}.{domain}")]}],
+                    "handle": servers[&svc]["routes"][0]["handle"],
+                    "terminal": true
+                })
+            })
+            .collect();
+        routes.push(serde_json::json!({
+            "match": [{"host": [domain]}],
+            "handle": [{
+                "handler": "static_response",
+                "headers": {"Content-Type": ["text/html; charset=utf-8"]},
+                "body": index_page(package, domain)
+            }],
+            "terminal": true
+        }));
+        // Caddy answers an empty 200 to what no route takes.
+        routes.push(serde_json::json!({
+            "handle": [{"handler": "static_response", "status_code": 404}]
+        }));
+        servers.insert(
+            "https".into(),
+            serde_json::json!({
+                "listen": [":443"],
+                "automatic_https": {"disable": true},
+                "tls_connection_policies": [{}],
+                "routes": routes
+            }),
+        );
+        servers.insert(
+            "to_https".into(),
+            serde_json::json!({
+                "listen": [":80"],
+                "automatic_https": {"disable": true},
+                "routes": [{
+                    "match": [{"host": [domain, format!("*.{domain}")]}],
+                    "handle": [{
+                        "handler": "static_response",
+                        "status_code": 308,
+                        "headers": {"Location": ["https://{http.request.host}{http.request.uri}"]}
+                    }]
+                }]
+            }),
+        );
+        let files: Vec<_> = crate::names::caddy_files(domain)
+            .into_iter()
+            .map(|f| serde_json::json!({"certificate": f, "key": f}))
+            .collect();
+        apps.insert(
+            "tls".into(),
+            serde_json::json!({"certificates": {"load_files": files}}),
+        );
+    }
+    apps.insert("http".into(), serde_json::json!({"servers": servers}));
     let cfg = serde_json::json!({
         "admin": {"listen": "localhost:2019"},
-        "apps": {"http": {"servers": servers}}
+        "apps": apps
     });
     serde_json::to_string_pretty(&cfg).expect("json") + "\n"
+}
+
+/// The page of the name itself, until the panel is there. Service names need no escaping.
+fn index_page(package: &Package, domain: &str) -> String {
+    let links: String = web_ports(package)
+        .iter()
+        .map(|(s, _)| format!("<li><a href=\"https://{s}.{domain}\">{s}</a></li>"))
+        .collect();
+    format!(
+        "<!doctype html><meta name=viewport content=\"width=device-width\"><title>Odiseus</title><h1>Odiseus</h1><ul>{links}</ul>"
+    )
 }
 
 /// The port the app listens on inside its container.
@@ -354,7 +435,7 @@ mod caddy_tests {
     fn caddy_config_proxies_every_app_and_keeps_admin_local() {
         let pkg =
             crate::package::check(include_str!("../packages/multimedia/package.toml")).unwrap();
-        let cfg: serde_json::Value = serde_json::from_str(&caddy_config(&pkg)).unwrap();
+        let cfg: serde_json::Value = serde_json::from_str(&caddy_config(&pkg, None)).unwrap();
         assert_eq!(cfg["admin"]["listen"], "localhost:2019");
         let servers = cfg["apps"]["http"]["servers"].as_object().unwrap();
         assert_eq!(servers.len(), 7);
@@ -363,6 +444,29 @@ mod caddy_tests {
             servers["jellyfin"]["routes"][0]["handle"][0]["upstreams"][0]["dial"],
             "jellyfin:8096"
         );
-        assert_eq!(caddy_config(&pkg), caddy_config(&pkg));
+        assert_eq!(caddy_config(&pkg, None), caddy_config(&pkg, None));
+    }
+
+    #[test]
+    fn a_name_adds_https_and_keeps_the_rest() {
+        let pkg =
+            crate::package::check(include_str!("../packages/multimedia/package.toml")).unwrap();
+        let read =
+            |d| -> serde_json::Value { serde_json::from_str(&caddy_config(&pkg, d)).unwrap() };
+        let (without, with) = (read(None), read(Some("h.duckdns.org")));
+        let servers = &with["apps"]["http"]["servers"];
+        for (name, server) in without["apps"]["http"]["servers"].as_object().unwrap() {
+            assert_eq!(&servers[name], server);
+        }
+        let first = &servers["https"]["routes"][0];
+        assert_eq!(first["match"][0]["host"][0], "jellyfin.h.duckdns.org");
+        assert_eq!(first["handle"], servers["jellyfin"]["routes"][0]["handle"]);
+        assert_eq!(servers["to_https"]["listen"][0], ":80");
+        assert!(without["apps"].get("tls").is_none());
+
+        let mut l = Layout::standard(997, 997, "UTC");
+        assert!(!caddy_block(&pkg, &l).contains(":443\""));
+        l.domain = Some("h.duckdns.org".into());
+        assert!(caddy_block(&pkg, &l).contains("\"0.0.0.0:443:443\""));
     }
 }

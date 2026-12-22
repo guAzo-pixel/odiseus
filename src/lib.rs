@@ -7,6 +7,7 @@ pub mod doctor;
 pub mod engine;
 pub mod lock;
 pub mod media;
+pub mod names;
 pub mod package;
 pub mod plan;
 pub mod preflight;

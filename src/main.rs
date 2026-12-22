@@ -6,13 +6,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use odiseus::backup::{self, Containers, Places};
-use odiseus::compose::Layout;
+use odiseus::compose::{self, Layout};
 use odiseus::doctor;
 use odiseus::engine::{self, Choice, Drift, Outcome, Runner, Timing};
 use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
-use odiseus::{lock, package, plan, preflight, secrets::SecretStore, state::State};
+use odiseus::{lock, names, package, plan, preflight, secrets::SecretStore, state::State};
 
 const USAGE: &str =
     "<package> is `multimedia`, or a folder with a package.toml, such as ./my-package
@@ -27,6 +27,8 @@ usage:
   odiseus doctor [service]
   odiseus manual <operation-id> on|off
   odiseus password
+  odiseus name set <name>.duckdns.org
+  odiseus name off
   odiseus service install";
 
 fn main() -> ExitCode {
@@ -47,6 +49,9 @@ fn main() -> ExitCode {
         Ok(Command::ServiceInstall) => {
             or_fail(odiseus::service::install().map(|()| ExitCode::SUCCESS))
         }
+        Ok(Command::NameSet(name)) => or_fail(name_set(name)),
+        Ok(Command::NameOff) => or_fail(name_off()),
+        Ok(Command::NameCare) => or_fail(name_care()),
         Ok(Command::Serve) => or_fail(odiseus::service::serve().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Job(id)) => or_fail(run_job(id)),
         Ok(Command::Status) => state_command(None),
@@ -81,6 +86,10 @@ enum Command<'a> {
     Doctor(Option<&'a str>),
     Password,
     ServiceInstall,
+    NameSet(&'a str),
+    NameOff,
+    /// For the timer: corrects the address and renews the certificates.
+    NameCare,
     /// For systemd, not for people: the service, and one of its jobs.
     Serve,
     Job(u64),
@@ -111,6 +120,9 @@ impl<'a> Command<'a> {
             ["doctor", service] if !service.starts_with('-') => Ok(Self::Doctor(Some(service))),
             ["password"] => Ok(Self::Password),
             ["service", "install"] => Ok(Self::ServiceInstall),
+            ["name", "set", name] if !name.starts_with('-') => Ok(Self::NameSet(name)),
+            ["name", "off"] => Ok(Self::NameOff),
+            ["name", "care"] => Ok(Self::NameCare),
             ["serve"] => Ok(Self::Serve),
             ["job", id] => id.parse().map(Self::Job).map_err(|_| "not a job".into()),
             ["status"] => Ok(Self::Status),
@@ -147,6 +159,8 @@ fn package_check(name: &str) -> ExitCode {
 struct InstallArgs {
     yes: bool,
     data_root: Option<PathBuf>,
+    /// Only from inside: part of another command, which says what it does itself.
+    quiet: bool,
     /// Only for `update`: go back from an unfinished one.
     rollback: bool,
 }
@@ -204,10 +218,8 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         std::time::Duration::from_secs(15),
     )
     .is_ok_and(|o| o.stdout.trim() == "true");
-    let ports: Vec<u16> = pkg
-        .services
-        .iter()
-        .filter_map(|s| s.web_port)
+    let ports: Vec<u16> = compose::published_ports(&pkg, base.domain.as_deref())
+        .into_iter()
         .filter(|p| {
             !(caddy_running
                 && facts
@@ -227,29 +239,31 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     }
 
     // What will happen (installer R3).
-    println!(
-        "Odiseus will install {} {} on this server:",
-        pkg.name, pkg.version
-    );
-    if !facts.docker_installed {
-        println!("  - install Docker and its Compose plugin from Ubuntu");
+    if !args.quiet {
+        println!(
+            "Odiseus will install {} {} on this server:",
+            pkg.name, pkg.version
+        );
+        if !facts.docker_installed {
+            println!("  - install Docker and its Compose plugin from Ubuntu");
+        }
+        println!(
+            "  - create the system user `{}` and the folders under /srv/odiseus",
+            server::USER
+        );
+        println!(
+            "  - keep media and downloads in {}",
+            base.data_root.display()
+        );
+        println!(
+            "  - start {}",
+            pkg.services
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
-    println!(
-        "  - create the system user `{}` and the folders under /srv/odiseus",
-        server::USER
-    );
-    println!(
-        "  - keep media and downloads in {}",
-        base.data_root.display()
-    );
-    println!(
-        "  - start {}",
-        pkg.services
-            .iter()
-            .map(|s| s.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
     if !args.yes && !confirm() {
         println!("Nothing was changed.");
         return ExitCode::from(1);
@@ -319,9 +333,11 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     });
     let redact = |s: &str| secrets.redact(s);
     let total = ops.len();
-    println!(
-        "Running {total} steps. This can take a while the first time (images are downloaded)."
-    );
+    if !args.quiet {
+        println!(
+            "Running {total} steps. This can take a while the first time (images are downloaded)."
+        );
+    }
     let interactive = can_prompt_drift(
         args.yes,
         std::io::stdin().is_terminal(),
@@ -364,7 +380,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 println!(
                     "Finished with manual operations; skipped steps were not checked or applied."
                 );
-            } else {
+            } else if !args.quiet {
                 println!("Done: all {total} steps are in place.");
                 finish_message(&pkg, &secrets);
             }
@@ -411,6 +427,10 @@ fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
     let other = chosen.as_ref().is_some_and(|c| *c != base.data_root);
     if let Some(c) = chosen {
         base.data_root = c;
+    }
+    // Without permission to read it, the command fails later and says so.
+    if std::fs::read_dir(base.state()).is_ok() {
+        base.domain = names::read(&base.state())?.map(|n| n.domain);
     }
     Ok((base, other))
 }
@@ -805,6 +825,186 @@ fn update_app(service: &str, name: &str, args: InstallArgs) -> Result<ExitCode, 
     Ok(ExitCode::from(1))
 }
 
+/// What doctor says about the name. Each with its remedy.
+fn name_trouble(base: &Layout, name: &names::Name) -> Vec<(String, String)> {
+    let domain = &name.domain;
+    let again =
+        format!("it is tried again by itself; to do it now: sudo odiseus name set {domain}");
+    let mut found = Vec::new();
+    if let Some(p) = &name.problem {
+        found.push((format!("the name {domain}: {p}"), again.clone()));
+    }
+    match names::days_left(base, domain) {
+        None => found.push((format!("a certificate of {domain} is missing"), again)),
+        Some(d) if d < 14 => found.push((
+            format!("the certificate of {domain} ends in {d} days and was not renewed"),
+            again,
+        )),
+        Some(_) => {}
+    }
+    found
+}
+
+/// What `name` needs to know about this server, and the lock.
+fn for_name(base: &Layout) -> Result<lock::RunLock, String> {
+    if !base.state().join(preflight::INSTALLED).exists() {
+        return Err(
+            "install the apps first (`sudo odiseus install multimedia`), or run this as root"
+                .into(),
+        );
+    }
+    places(base).check_no_cut_restore()?;
+    lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())
+}
+
+/// Gives the server a name with HTTPS (spec: names-and-https). Repeating it carries on.
+fn name_set(text: &str) -> Result<ExitCode, String> {
+    let domain = names::domain(text)?;
+    let (mut base, _) = layout(None)?;
+    let run_lock = for_name(&base)?;
+    let address = names::home_address()?;
+    if base.domain.is_none() {
+        let used = preflight::gather(&base.data_root, false, None, &base.state().join("lock"));
+        for port in [80, 443] {
+            if let Some(program) = used.ports_in_use.get(&port) {
+                return Err(format!(
+                    "port {port} is used by {program}, and HTTPS needs it. Nothing was changed."
+                ));
+            }
+        }
+    }
+    let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
+    println!(
+        "Odiseus will point {domain} to {address}, an address that only works at home, and get a\ncertificate from Let's Encrypt, whose terms you accept: https://letsencrypt.org/repository/\nThe name and that address are public. No port is opened to the internet."
+    );
+    let saved = secrets.get(names::TOKEN).ok();
+    let hint = match saved {
+        Some(_) => " (Enter keeps the saved one)",
+        None => "",
+    };
+    let typed = if std::io::stdin().is_terminal() {
+        rpassword::prompt_password(format!(
+            "Token of duckdns.org, it will not be shown{hint}: "
+        ))
+    } else {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map(|_| line)
+    }
+    .map_err(|e| e.to_string())?;
+    let token = match (typed.trim(), saved) {
+        ("", Some(saved)) => saved,
+        (typed, _) if names::is_token(typed) => typed.to_owned(),
+        _ => return Err("that is not a token of duckdns.org. Nothing was changed.".into()),
+    };
+    // Only a token that works takes the place of the one before.
+    names::point(&token, &domain, address)?;
+    secrets
+        .replace(names::TOKEN, &token)
+        .map_err(|e| e.to_string())?;
+    println!("{domain} points to {address}.");
+
+    (base.uid, base.gid) = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
+    let renewed = names::certify(&base, &secrets, &domain).map_err(|e| secrets.redact(&e))?;
+    names::save(
+        &base.state(),
+        &names::Name {
+            domain: domain.clone(),
+            address: Some(address),
+            problem: None,
+            not_before: 0,
+        },
+    )?;
+    drop(run_lock);
+    println!("Opening the names in Caddy.");
+    if apply_name(&base)? != ExitCode::SUCCESS {
+        return Err(format!(
+            "The name is ready, but the apps are not. When the above is solved, run `sudo odiseus name set {domain}` again."
+        ));
+    }
+    if renewed {
+        names::reload_caddy()?;
+    }
+
+    let pkg = package::check_dir(&places(&base).package_dir())
+        .map_err(|_| "the installed package cannot be read")?;
+    let mut wrong = 0;
+    println!();
+    for (service, _) in compose::web_ports(&pkg) {
+        match names::opens(&service, &domain) {
+            Ok(()) => println!("  https://{service}.{domain}"),
+            Err(e) => {
+                wrong += 1;
+                println!("  PROBLEM  https://{service}.{domain}: {e}");
+            }
+        }
+    }
+    println!(
+        "\nThe addresses with IP and port still work, without encryption, for when there is no internet."
+    );
+    if let Err(e) = names::resolves(&domain, address) {
+        println!("NOTE: {e}");
+    }
+    Ok(ExitCode::from(u8::from(wrong > 0)))
+}
+
+fn name_off() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let run_lock = for_name(&base)?;
+    let Some(domain) = base.domain.clone() else {
+        println!("This server has no name.");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
+    if let Err(e) = names::unpoint(&secrets, &domain) {
+        println!("NOTE: {domain} still points here: {e}");
+    }
+    names::forget(&base.state())?;
+    drop(run_lock);
+    let code = apply_name(&base)?;
+    if code == ExitCode::SUCCESS {
+        println!("The apps no longer open by name, only by IP and port.");
+    }
+    Ok(code)
+}
+
+/// Brings the generated files and Caddy to the name there is now, or to none.
+fn apply_name(base: &Layout) -> Result<ExitCode, String> {
+    let package = places(base).package_dir();
+    let yes = InstallArgs {
+        yes: true,
+        quiet: true,
+        ..InstallArgs::default()
+    };
+    Ok(install(&package.to_string_lossy(), yes))
+}
+
+/// Looks without the lock, which others need; takes it only to do something.
+fn name_care() -> Result<ExitCode, String> {
+    let (mut base, _) = layout(None)?;
+    let Some(name) = names::read(&base.state())? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let address = names::home_address().ok();
+    if !names::needs_care(&base, &name, address, names::now()) {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Ok(_lock) = for_name(&base) else {
+        return Ok(ExitCode::SUCCESS); // Something else is running: next time.
+    };
+    // Read again: it may have changed before the lock.
+    let Some(name) = names::read(&base.state())? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
+    (base.uid, base.gid) = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
+    let after = names::care(&base, &secrets, &name, address);
+    names::save(&base.state(), &after)?;
+    match after.problem {
+        Some(e) => Err(e),
+        None => Ok(ExitCode::SUCCESS),
+    }
+}
+
 fn can_prompt_drift(yes: bool, input_terminal: bool, output_terminal: bool) -> bool {
     !yes && input_terminal && output_terminal
 }
@@ -928,6 +1128,9 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
             update::unfinished_message(&u),
         ));
     }
+    if let Some(n) = names::read(&base.state())? {
+        facts.first.extend(name_trouble(&base, &n));
+    }
     let repair = format!("sudo odiseus install {}", package_dir.display());
     if places.apps_left_stopped() {
         facts.first.push((
@@ -937,7 +1140,11 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
     }
     doctor::look_at_containers(&mut facts);
     let caddy = facts.caddy_runs();
-    facts.ports_taken = doctor::taken(&pkg, &seen.ports_in_use, &facts);
+    facts.ports_taken = doctor::taken(
+        compose::published_ports(&pkg, base.domain.as_deref()),
+        &seen.ports_in_use,
+        &facts,
+    );
 
     // Opened without creating it: a missing folder is a fact to report.
     let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| {
@@ -1197,6 +1404,7 @@ mod tests {
                 InstallArgs {
                     yes: true,
                     data_root: Some(PathBuf::from("/data")),
+                    quiet: false,
                     rollback: false,
                 }
             ))
