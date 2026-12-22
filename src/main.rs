@@ -290,6 +290,7 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
 
     let ops = plan::plan(&pkg);
     let pkg = Arc::new(pkg);
+    let installed = base.state().join(preflight::INSTALLED);
     let runner: Arc<dyn Runner> = Arc::new(ServerRunner {
         package: Arc::clone(&pkg),
         base,
@@ -336,6 +337,9 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
     }
     match result.map(|r| r.outcome) {
         Ok(Outcome::Completed) => {
+            if let Err(e) = std::fs::write(&installed, "") {
+                eprintln!("NOTE: {}: {e}", installed.display());
+            }
             if partial {
                 println!(
                     "Finished with manual operations; skipped steps were not checked or applied."
@@ -839,6 +843,7 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
     let (_run_lock, state) = match opened {
         Ok(o) => o,
         Err(e @ lock::LockError::Busy(_)) => return Err(e.to_string()),
+        Err(lock::LockError::Io(e)) if !doctor::is_disk_trouble(&e) => return Err(e),
         Err(lock::LockError::Io(e)) => {
             let folder = base.state().display().to_string();
             let free = preflight::free_bytes(&base.state()) >> 20;
@@ -850,7 +855,7 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
     };
     let package_dir = places.package_dir();
     let pkg = package::check_dir(&package_dir).map_err(|_| {
-        "run `odiseus install <package-dir>` once with the installed package first".to_owned()
+        "run `odiseus install <package-dir>` once with the installed package first (and the same `--data-root`, if you used it)".to_owned()
     })?;
     if let Some(s) = service
         && !pkg.services.iter().any(|p| p.name == s)

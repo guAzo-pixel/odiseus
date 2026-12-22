@@ -35,6 +35,8 @@ pub struct Line {
     pub status: Status,
     /// `install` skips this operation, because this one, which it needs, is manual.
     pub held_by: Option<String>,
+    /// It was changed, and `install` can only keep the change or stop.
+    pub cannot_overwrite: bool,
 }
 
 /// The first manual operation that keeps `install` from running `op`.
@@ -168,6 +170,7 @@ pub fn check(
                     .iter()
                     .any(|l| l.id == n.id && matches!(l.status, Status::Wrong(_) | Status::Manual))
         });
+        let mut cannot_overwrite = false;
         let status = if record.is_some_and(|r| r.state == OpState::Manual) {
             Status::Manual
         } else if let Some(b) = broken {
@@ -182,6 +185,8 @@ pub fn check(
             let found = timed(limit, move || r.check(op, &known))
                 .unwrap_or_else(|_| Check::CannotCheck("the check did not answer in time".into()));
             let missing = found == Check::Missing;
+            cannot_overwrite =
+                matches!(found, Check::Changed { .. }) && !runner.supports_overwrite(op);
             match explain(found) {
                 Ok(_) => Status::Right,
                 Err(_) if missing && op.id == "host.docker" => {
@@ -200,6 +205,7 @@ pub fn check(
             what,
             id: op.id.to_owned(),
             held_by: held_by(plan, records, op),
+            cannot_overwrite,
             status,
         });
     }
@@ -234,6 +240,7 @@ pub fn through_caddy(
             what: format!("opens on port {port}"),
             id: format!("{service}.port"),
             held_by: None,
+            cannot_overwrite: false,
             status,
         });
     }
@@ -323,6 +330,14 @@ fn container_of(l: &Line) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Does this error come from a disk that is full, read-only or failing?
+pub fn is_disk_trouble(error: &str) -> bool {
+    let error = error.to_lowercase();
+    ["full", "no space", "read-only", "readonly", "i/o error"]
+        .iter()
+        .any(|m| error.contains(m))
 }
 
 pub fn low_space(free: u64, folder: &str) -> Option<(String, String)> {
@@ -453,7 +468,25 @@ fn remedy(facts: &Facts, l: &Line, repair: &str) -> String {
             return format!("sudo docker unpause {n}   ({again})");
         }
         Some((n, s)) if s.starts_with("Up") && !is_container(&l.id) => {
-            return format!("sudo docker restart {n}   ({again})");
+            let mut text = format!("sudo docker restart {n}   ({again})");
+            if l.id.ends_with(".ready") {
+                text += &format!(
+                    ". If nothing changes, its password may be another one: put back in the app the one that `sudo odiseus password` shows, or keep yours with `sudo odiseus manual {} on`",
+                    l.id
+                );
+            }
+            return text;
+        }
+        Some((n, s)) if s.starts_with("Restarting") => {
+            return format!(
+                "sudo docker logs --tail 50 {n}   (says why it cannot start; correct that, {again})"
+            );
+        }
+        // Its data is in a folder outside the container.
+        Some((n, _)) if l.cannot_overwrite && l.held_by.is_none() => {
+            return format!(
+                "if you did not change that container on purpose: sudo docker rm -f {n}   (its data stays), then: {repair}"
+            );
         }
         _ => {}
     }
@@ -463,6 +496,10 @@ fn remedy(facts: &Facts, l: &Line, repair: &str) -> String {
         }
         (Some(m), _) => format!(
             "`{m}` is manual, so `install` leaves this alone. Repair it yourself, or give it back with `sudo odiseus manual {m} off` and then: {repair}"
+        ),
+        (None, _) if l.cannot_overwrite => format!(
+            "put `{0}` back as it was in the app, or keep your change with `sudo odiseus manual {0} on`",
+            l.id
         ),
         (None, _) => repair_text(repair),
     }
@@ -704,6 +741,58 @@ mod tests {
             assert_eq!(r.to_do.len(), 1);
             assert!(r.to_do[0].starts_with(&format!("sudo docker {command} {name}")));
         }
+    }
+
+    #[test]
+    fn advice_for_what_install_cannot_repair() {
+        let changed = || Check::Changed {
+            field: "image".into(),
+            current: "a".into(),
+            wanted: "b".into(),
+            secret: false,
+            observed: Known::default(),
+        };
+        let advice = |id: &'static str, found: Check, status: &str| {
+            let mut facts = Facts::default();
+            facts
+                .containers
+                .insert("odiseus-radarr".into(), status.into());
+            report(&facts, &look(vec![(id, found)], &[], None), "fix").to_do
+        };
+        let has = |to_do: Vec<String>, text: &str| {
+            assert_eq!(to_do.len(), 1, "{to_do:?}");
+            assert!(to_do[0].contains(text), "{to_do:?}");
+        };
+        has(
+            advice(
+                "radarr.ready",
+                Check::Missing,
+                "Restarting (1) 3 seconds ago",
+            ),
+            "docker logs --tail 50 odiseus-radarr",
+        );
+        for status in ["Up 2 hours", "Exited (0) 1 hour ago"] {
+            has(
+                advice("radarr.start", changed(), status),
+                "docker rm -f odiseus-radarr",
+            );
+        }
+        has(
+            advice("radarr.ready", Check::Missing, "Up 2 hours"),
+            "manual radarr.ready on",
+        );
+        has(
+            advice("radarr.root_folder", changed(), "Up 2 hours"),
+            "manual radarr.root_folder on",
+        );
+    }
+
+    #[test]
+    fn only_disk_errors_are_blamed_on_the_disk() {
+        assert!(is_disk_trouble("database or disk is full"));
+        assert!(is_disk_trouble("Read-only file system (os error 30)"));
+        assert!(!is_disk_trouble("the state was written by a newer Odiseus"));
+        assert!(!is_disk_trouble("database disk image is malformed"));
     }
 
     #[test]

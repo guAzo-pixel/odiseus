@@ -126,7 +126,11 @@ impl Jellyfin {
                 .get(&format!("{}/System/Info/Public", self.base))
                 .call(),
         )?;
-        Ok(v["StartupWizardCompleted"].as_bool() == Some(true))
+        // While it starts, a temporary server always answers `startupWizardCompleted: false`,
+        // with a small `s`. Only the real one knows.
+        v["StartupWizardCompleted"]
+            .as_bool()
+            .ok_or_else(|| "Jellyfin is still starting".into())
     }
 
     /// The first-run wizard, as the spike found it. `GET /Startup/User` must come
@@ -357,6 +361,24 @@ mod tests {
             seen
         });
         (base, seen)
+    }
+
+    #[test]
+    fn a_starting_jellyfin_is_not_one_without_its_first_setup() {
+        let (base, _seen) = serve(&[
+            (200, r#"{"startupWizardCompleted":false}"#),
+            (503, "loading"),
+            (200, r#"{"StartupWizardCompleted":false}"#),
+            (200, r#"{"StartupWizardCompleted":true}"#),
+        ]);
+        let j = Jellyfin {
+            base,
+            agent: agent(5),
+        };
+        assert!(j.wizard_done().is_err());
+        assert!(j.wizard_done().is_err());
+        assert_eq!(j.wizard_done(), Ok(false));
+        assert_eq!(j.wizard_done(), Ok(true));
     }
 
     #[test]

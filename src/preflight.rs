@@ -31,6 +31,8 @@ pub struct Facts {
     /// The data root's device id now, and the one recorded at first install.
     pub device_now: Option<u64>,
     pub device_recorded: Option<u64>,
+    /// An install finished here once.
+    pub installed: bool,
     /// `docker compose version` output, if Docker is installed.
     pub docker_installed: bool,
     pub compose_version: Option<(u32, u32)>,
@@ -41,6 +43,8 @@ pub struct Facts {
 pub const MIN_FREE: u64 = 10 * 1024 * 1024 * 1024;
 /// To start or repair what is already installed.
 pub const MIN_FREE_INSTALLED: u64 = 1024 * 1024 * 1024;
+/// File in the state folder that says that an install finished here once.
+pub const INSTALLED: &str = "installed";
 pub const MIN_COMPOSE: (u32, u32) = (2, 20);
 
 /// Every reason not to go ahead, each with what to do. Empty means go.
@@ -95,7 +99,7 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
             "The data folder {root} is not on the disk Odiseus installed to. Is the disk mounted?"
         ));
     }
-    let min_free = if f.device_recorded.is_some() {
+    let min_free = if f.installed {
         MIN_FREE_INSTALLED
     } else {
         MIN_FREE
@@ -232,6 +236,7 @@ pub fn gather(
         free_bytes: free_bytes(data_root),
         device_now: std::fs::metadata(data_root).ok().map(|m| m.dev()),
         device_recorded,
+        installed: lock_path.with_file_name(INSTALLED).exists(),
         docker_installed: !matches!(compose, Err(system::RunError::NotFound(_))),
         compose_version: compose
             .ok()
@@ -260,6 +265,7 @@ mod tests {
             free_bytes: 100 * 1024 * 1024 * 1024,
             device_now: None,
             device_recorded: None,
+            installed: false,
             docker_installed: false,
             compose_version: None,
             lock_busy: false,
@@ -349,7 +355,10 @@ mod tests {
         let mut f = good();
         f.free_bytes = 5 * 1024 * 1024 * 1024;
         assert!(!decide(&f, &[]).is_empty());
+        // Cut before the images were downloaded: it still needs the room.
         (f.device_now, f.device_recorded) = (Some(1), Some(1));
+        assert!(!decide(&f, &[]).is_empty());
+        f.installed = true;
         assert!(decide(&f, &[]).is_empty());
         f.free_bytes = 1024;
         assert!(decide(&f, &[])[0].contains("at least 1 GB"));

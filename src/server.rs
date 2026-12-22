@@ -881,9 +881,11 @@ impl ServerRunner {
                     }
                 };
                 // Installed but stopped: start it, and never let apt touch it.
-                if system::run("docker", &["compose", "version"], None, secs(20))
-                    .is_ok_and(|o| o.ok())
-                {
+                let absent = matches!(
+                    system::run("docker", &["--version"], None, secs(20)),
+                    Err(system::RunError::NotFound(_))
+                );
+                if !absent {
                     // Once Odiseus is installed, whether it starts at boot is the user's.
                     let ours = config_exists(&self.base.state().join("data-root-device"))?;
                     let how: &[&str] = if ours {
@@ -1859,6 +1861,8 @@ impl Runner for ServerRunner {
             Some(Timing {
                 apply: secs(960),
                 settle: secs(600),
+                // It may have been started a moment ago.
+                retry_for: secs(300),
                 pause: secs(3),
                 ..base
             })
