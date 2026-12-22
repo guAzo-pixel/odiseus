@@ -375,7 +375,7 @@ fn ensure_override(l: &Layout) -> Result<Apply, String> {
 }
 
 impl ServerRunner {
-    fn layout(&self) -> Option<Layout> {
+    pub(crate) fn layout(&self) -> Option<Layout> {
         let (uid, gid) = odiseus_ids()?;
         Some(Layout {
             uid,

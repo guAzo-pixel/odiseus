@@ -159,6 +159,10 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
         base.data_root = d.clone();
     }
 
+    if let Err(e) = start_apps_left_stopped(&base) {
+        eprintln!("{e}");
+        return ExitCode::from(1);
+    }
     // Preflight: reads only (installer R1, R2).
     let recorded = std::fs::read_to_string(base.state().join("data-root-device"))
         .ok()
@@ -356,8 +360,17 @@ fn places(base: &Layout) -> Places {
 /// What an interrupted backup or restore left, before doing anything else.
 fn finish_interrupted(places: &Places) -> Result<(), String> {
     places.check_no_cut_restore()?;
-    let places = places.clone();
-    Containers { places }.recover()
+    Containers::new(places.clone()).recover()
+}
+
+/// The same, before checks that could fail for other reasons and leave the apps stopped.
+fn start_apps_left_stopped(base: &Layout) -> Result<(), String> {
+    let places = places(base);
+    if !places.apps_left_stopped() {
+        return Ok(());
+    }
+    let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+    finish_interrupted(&places)
 }
 
 /// Writes one file with the apps' data, settings and passwords (backup-and-restore).
@@ -392,6 +405,23 @@ fn backup_command(dest: &Path) -> Result<ExitCode, String> {
     )
     .map_err(|e| e.to_string())?;
     let operations = state.operations().map_err(|e| e.to_string())?;
+    let mut edited = Vec::new();
+    for (id, path) in [
+        ("host.compose_file", base.compose_file()),
+        ("host.caddy_config", base.caddy_config()),
+    ] {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        // What Odiseus wrote last. Caddy's also has the fingerprint of its live config.
+        let ours = operations
+            .iter()
+            .find(|(op, _)| op == id)
+            .and_then(|(_, r)| r.fingerprint.as_deref()?.split(':').next());
+        if ours != Some(odiseus::compose::fingerprint(&text).as_str()) {
+            edited.push(id.to_owned());
+        }
+    }
     let about = backup::About {
         created: date.stdout.trim().to_owned(),
         uid,
@@ -401,10 +431,20 @@ fn backup_command(dest: &Path) -> Result<ExitCode, String> {
             .filter(|(_, r)| r.state == OpState::Manual)
             .map(|(id, _)| id)
             .collect(),
+        edited,
     };
-    let apps = Containers {
-        places: places.clone(),
+    let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
+    let pkg = Arc::new(pkg);
+    let runner = ServerRunner {
+        package: Arc::clone(&pkg),
+        base: base.clone(),
+        secrets: Arc::clone(&secrets),
+        caddy_running: true.into(),
     };
+    let apps = Containers::new(places.clone());
+    update::check_data_folders(&runner, &apps.all()?)
+        .map_err(|e| format!("{e}\nNothing was changed."))?;
+    let running = apps.running()?;
     let run = state.start_run("backup").map_err(|e| e.to_string())?;
     let result = backup::backup(&places, &apps, dest, about, &|s| println!("{s}"));
     let text = match &result {
@@ -433,21 +473,22 @@ fn backup_command(dest: &Path) -> Result<ExitCode, String> {
             "The backup is good, but the apps did not start again: {e}"
         ));
     }
-    let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
+    // Only what was running: the rest was stopped by the user.
+    // Caddy's check asks every app through it, so it needs them all.
+    let up = |service: &str| running.contains(&odiseus::compose::container(service));
+    let all_up = up("caddy") && pkg.services.iter().all(|s| up(&s.name));
     let ops: Vec<_> = plan::plan(&pkg)
         .into_iter()
-        .filter(|op| op.id.ends_with("ready"))
+        .filter(|op| match op.id {
+            "host.caddy_ready" => all_up,
+            id => id.strip_suffix(".ready").is_some_and(up),
+        })
         .collect();
-    let runner: Arc<dyn Runner> = Arc::new(ServerRunner {
-        package: Arc::new(pkg),
-        base,
-        secrets: Arc::clone(&secrets),
-        caddy_running: true.into(),
-    });
+    let runner: Arc<dyn Runner> = Arc::new(runner);
     let patience = Some(std::time::Duration::from_secs(180));
     update::wait_correct(&runner, &state, &ops, patience, &|s| secrets.redact(s))
         .map_err(|e| format!("The backup is good, but not every app answers again yet: {e}"))?;
-    println!("All apps are running again.");
+    println!("The apps are running again.");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -504,6 +545,11 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         .map(String::as_str)
         .filter(|id| ops.contains(id) && !id.starts_with("host."))
         .collect();
+    for id in &found.manifest.manual {
+        if !ops.contains(&id.as_str()) {
+            println!("NOTE: `{id}` was manual, but this Odiseus does not have that step.");
+        }
+    }
     let kept = backup::place(&places, &found.manifest, ids, || {
         let db = base.state().join("odiseus.db");
         let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
@@ -562,6 +608,7 @@ fn update_app(service: &str, dir: &Path, args: InstallArgs) -> Result<ExitCode, 
     if let Some(d) = &args.data_root {
         base.data_root = d.clone();
     }
+    start_apps_left_stopped(&base)?;
     // The same rules as an install: root, this Ubuntu, the right data disk, no other run.
     let recorded = std::fs::read_to_string(base.state().join("data-root-device"))
         .ok()

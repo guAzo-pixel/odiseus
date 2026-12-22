@@ -720,6 +720,51 @@ fn effective(config: &str, service: &str, mount: &str) -> Option<Effective> {
     })
 }
 
+fn check_mounted(service: &str, app: &str, live: &Path) -> Result<(), String> {
+    let format = "{{json .Mounts}}";
+    let args = ["inspect", "-f", format, &compose::container(service)];
+    let mounts = command("docker", &args, Duration::from_secs(30))?;
+    let mounts: serde_json::Value = serde_json::from_str(&mounts).map_err(|e| e.to_string())?;
+    let mount = compose::config_mount(app);
+    let live = live.to_string_lossy();
+    let ok = mounts.as_array().is_some_and(|m| {
+        m.iter()
+            .any(|m| m["Destination"] == mount && m["Source"] == *live)
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("`{service}` does not keep its data in {live}"))
+    }
+}
+
+/// Every app must keep its data in the folder that a backup copies, both by the compose
+/// files with the user's override and in the containers there are (`existing`).
+pub fn check_data_folders(runner: &ServerRunner, existing: &[String]) -> Result<(), String> {
+    let layout = runner.layout().ok_or("the odiseus user does not exist")?;
+    let args = ["config", "--format", "json"];
+    let o = runner.compose(&layout, &args, Duration::from_secs(60))?;
+    if !o.ok() {
+        return Err("Docker Compose does not accept compose.yaml with your override".into());
+    }
+    for s in &runner.package.services {
+        let live = layout.apps().join(&s.name);
+        let mount = compose::config_mount(&s.app);
+        let found = effective(&o.stdout, &s.name, mount);
+        if found.is_none_or(|f| Path::new(&f.source) != live) {
+            return Err(format!(
+                "compose.override.yaml moves the data of `{}` out of {}; the backup would not have it",
+                s.name,
+                live.display()
+            ));
+        }
+        if existing.contains(&compose::container(&s.name)) {
+            check_mounted(&s.name, &s.app, &live)?;
+        }
+    }
+    Ok(())
+}
+
 /// The real steps, on this server.
 pub struct ServerHost {
     old: Arc<ServerRunner>,
@@ -850,28 +895,7 @@ impl ServerHost {
 
     /// The running container must use that folder too: the override may be newer than it.
     fn check_mounted(&self) -> Result<(), String> {
-        let mounts = command(
-            "docker",
-            &[
-                "inspect",
-                "-f",
-                "{{json .Mounts}}",
-                &compose::container(&self.request.service),
-            ],
-            Duration::from_secs(30),
-        )?;
-        let mounts: serde_json::Value = serde_json::from_str(&mounts).map_err(|e| e.to_string())?;
-        let mount = compose::config_mount(&self.app);
-        let live = self.copies.live.to_string_lossy();
-        let ok = mounts.as_array().is_some_and(|m| {
-            m.iter()
-                .any(|m| m["Destination"] == mount && m["Source"] == *live)
-        });
-        if ok {
-            Ok(())
-        } else {
-            Err(format!("the running app does not keep its data in {live}"))
-        }
+        check_mounted(&self.request.service, &self.app, &self.copies.live)
     }
 
     /// Without its container, nothing can start the app on data being copied: not a

@@ -15,11 +15,12 @@ same login, same settings, same connections.
 - R2 **Consistent.** Apps keep databases open, so stop them, copy the folders beside, and
   start again the ones that were running. Build the file afterwards, with the apps running.
   The apps start again even if the copy fails. If Odiseus is killed meanwhile, the next
-  `backup`, `install` or `update` starts them first.
+  `backup`, `install` or `update` starts them first. Discard the copy if any app ran
+  meanwhile. Refuse first if an override keeps an app's data in another folder.
 - R3 **Complete or absent.** The file gets its final name only when it is complete, on disk
   and compared with what was copied. An existing file is never replaced.
 - R4 **It holds passwords.** The file is readable only by root, and the command says it is
-  not encrypted. Warn when it is on the same disk as the apps.
+  not encrypted. Warn when the disk cannot keep files private (FAT, exFAT). Warn when it is on the same disk as the apps.
 - R5 Refuse to back up while an update is unfinished or before anything is installed.
 - R6 **Restore only where there is nothing.** Refuse if this server already has Odiseus apps,
   secrets or state. An existing data folder is fine and is not touched.
@@ -30,8 +31,8 @@ same login, same settings, same connections.
   adopts what is there instead of creating it, and every step is checked. If it is cut, the
   same install continues; if the placing is cut, `restore` starts again.
 - R10 Manual operations stay manual. The exception is `host.*`: they describe the old
-  server, so Odiseus manages them again; an edited `compose.yaml` is kept as
-  `compose.yaml.from-backup` and reported.
+  server, so Odiseus manages them again. A `compose.yaml` or `caddy.json` edited by hand,
+  in manual mode or not, is kept beside as `<name>.from-backup-<date>` and reported.
 
 ## Out of scope
 - Scheduled backups, keeping only the last few, encryption, and remote destinations.

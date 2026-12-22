@@ -3,10 +3,11 @@
 //!
 //! Inside the file: `manifest.json`, `package/package.toml`, `apps/` and `secrets/`.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, lchown};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, lchown};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -31,7 +32,9 @@ pub struct Manifest {
     pub gid: u32,
     /// Operations in manual mode.
     pub manual: Vec<String>,
-    /// Digest of every path, file and link in `PARTS`.
+    /// Generated files that a person had edited: operation ids.
+    pub edited: Vec<String>,
+    /// Digest of this manifest (with this field empty) and of everything in `PARTS`.
     pub digest: String,
 }
 
@@ -39,7 +42,8 @@ pub struct Manifest {
 pub trait Apps {
     /// Stops every running app and Caddy, remembering which ones first.
     fn stop(&self) -> Result<(), String>;
-    fn none_running(&self) -> Result<(), String>;
+    /// No app is running now, nor has run since `stop`.
+    fn none_ran(&self) -> Result<(), String>;
     /// Starts the ones `stop` remembered, also from a killed run.
     fn start(&self) -> Result<(), String>;
 }
@@ -95,29 +99,54 @@ impl Places {
 
 /// The real apps: every container of Odiseus's Compose project.
 pub struct Containers {
-    pub places: Places,
+    places: Places,
+    /// Every container and when it last started, as `stop` left them.
+    at_rest: RefCell<Vec<String>>,
 }
 
 const MINUTES: Duration = Duration::from_secs(600);
 
 impl Containers {
-    fn running(&self) -> Result<Vec<String>, String> {
+    pub fn new(places: Places) -> Self {
+        Self {
+            places,
+            at_rest: RefCell::default(),
+        }
+    }
+
+    fn list(&self, all: bool) -> Result<Vec<String>, String> {
         let filter = "label=com.docker.compose.project=odiseus";
-        let args = ["ps", "--filter", filter, "--format", "{{.Names}}"];
+        let mut args = vec!["ps", "--filter", filter, "--format", "{{.Names}}"];
+        if all {
+            args.push("-a");
+        }
         let out = command("docker", &args, Duration::from_secs(30))?;
         Ok(out.lines().map(str::to_owned).collect())
     }
 
-    fn remembered(&self) -> Result<Vec<String>, String> {
-        let file = self.places.stopped();
-        if !exists(&file)? {
-            return Ok(Vec::new());
-        }
-        let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
-        Ok(text.lines().map(str::to_owned).collect())
+    pub fn running(&self) -> Result<Vec<String>, String> {
+        self.list(false)
     }
 
-    /// Finishes what a killed backup left: call it before any other command.
+    pub fn all(&self) -> Result<Vec<String>, String> {
+        self.list(true)
+    }
+
+    fn starts(&self) -> Result<Vec<String>, String> {
+        let names = self.list(true)?;
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let format = "{{.Id}} {{.State.StartedAt}}";
+        let mut args = vec!["inspect", "--type", "container", "-f", format];
+        args.extend(names.iter().map(String::as_str));
+        let out = command("docker", &args, Duration::from_secs(30))?;
+        let mut lines: Vec<String> = out.lines().map(str::to_owned).collect();
+        lines.sort();
+        Ok(lines)
+    }
+
+    /// Finishes what a killed backup left: call it before anything else.
     pub fn recover(&self) -> Result<(), String> {
         if !self.places.apps_left_stopped() {
             return Ok(());
@@ -131,35 +160,55 @@ impl Containers {
 impl Apps for Containers {
     fn stop(&self) -> Result<(), String> {
         let names = self.running()?;
-        if names.is_empty() {
-            return Ok(());
-        }
-        let file = self.places.stopped();
-        fs::write(&file, names.join("\n")).map_err(|e| e.to_string())?;
-        sync(&self.places.state())?;
-        let mut args = vec!["stop", "-t", "120"];
-        args.extend(names.iter().map(String::as_str));
-        command("docker", &args, MINUTES).map(drop)
-    }
-
-    fn none_running(&self) -> Result<(), String> {
-        match self.running()?.first() {
-            Some(name) => Err(format!("{name} started during the copy")),
-            None => Ok(()),
-        }
-    }
-
-    fn start(&self) -> Result<(), String> {
-        let names = self.remembered()?;
         if !names.is_empty() {
-            let mut args = vec!["start"];
+            let mut tmp =
+                tempfile::NamedTempFile::new_in(self.places.state()).map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut tmp, names.join("\n").as_bytes())
+                .map_err(|e| e.to_string())?;
+            tmp.persist(self.places.stopped())
+                .map_err(|e| e.to_string())?;
+            sync(&self.places.state())?;
+            let mut args = vec!["stop", "-t", "120"];
             args.extend(names.iter().map(String::as_str));
             command("docker", &args, MINUTES)?;
         }
-        match fs::remove_file(self.places.stopped()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
+        *self.at_rest.borrow_mut() = self.starts()?;
+        Ok(())
+    }
+
+    fn none_ran(&self) -> Result<(), String> {
+        if let Some(name) = self.running()?.first() {
+            return Err(format!("{name} started during the copy"));
         }
+        // Docker coming back can start one, and something else stop it again.
+        if self.starts()? != *self.at_rest.borrow() {
+            return Err("an app ran during the copy".into());
+        }
+        Ok(())
+    }
+
+    fn start(&self) -> Result<(), String> {
+        let file = self.places.stopped();
+        if !exists(&file)? {
+            return Ok(());
+        }
+        let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        // One that no longer exists is made again by `install`.
+        let all = self.list(true)?;
+        let names: Vec<&str> = text
+            .lines()
+            .filter(|n| all.iter().any(|a| a == n))
+            .collect();
+        if !names.is_empty() {
+            let mut args = vec!["start"];
+            args.extend(&names);
+            command("docker", &args, MINUTES)?;
+            let running = self.running()?;
+            if let Some(n) = names.iter().find(|n| !running.iter().any(|r| r == *n)) {
+                return Err(format!("{n} does not stay running"));
+            }
+        }
+        fs::remove_file(&file).map_err(|e| e.to_string())
     }
 }
 
@@ -180,13 +229,17 @@ fn text(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// Digest of a tree: names, kinds, link targets and contents, in a fixed order.
-fn digest(root: &Path) -> Result<String, String> {
+/// Digest of the manifest and the tree: names, kinds, owners, modes, link targets and
+/// contents, in a fixed order.
+fn digest(root: &Path, manifest: &Manifest) -> Result<String, String> {
     fn walk(path: &Path, name: &[u8], h: &mut Sha256) -> Result<(), String> {
         let bad = |e: std::io::Error| format!("cannot read {}: {e}", path.display());
         let m = fs::symlink_metadata(path).map_err(bad)?;
         let mut entry = |kind: &[u8], data: &[u8]| {
             h.update(kind);
+            for n in [m.uid(), m.gid(), m.mode()] {
+                h.update(n.to_le_bytes());
+            }
             for part in [name, data] {
                 h.update((part.len() as u64).to_le_bytes());
                 h.update(part);
@@ -220,17 +273,63 @@ fn digest(root: &Path) -> Result<String, String> {
                 child.extend(c.as_bytes());
                 walk(&path.join(&c), &child, h)?;
             }
-        } else if m.file_type().is_block_device() || m.file_type().is_char_device() {
-            return Err(format!("{} is a device", path.display()));
+        } else {
+            return Err(format!("{} is not a file or a folder", path.display()));
         }
-        // Sockets and pipes hold no data.
         Ok(())
     }
     let mut h = Sha256::new();
+    let bare = Manifest {
+        digest: String::new(),
+        ..manifest.clone()
+    };
+    h.update(serde_json::to_vec(&bare).map_err(|e| e.to_string())?);
     for part in PARTS {
         walk(&root.join(part), part.as_bytes(), &mut h)?;
     }
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Our own folders must be what they seem, because Odiseus writes there as root. Links
+/// deeper inside an app's folder are the app's business and nothing here follows them.
+fn check_no_links(apps: &Path, secrets: &Path, package: &Path) -> Result<(), String> {
+    for dir in [apps, secrets, package, &apps.join("caddy")] {
+        if !real_dir(dir)? {
+            continue;
+        }
+        for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if entry.file_type().map_err(|e| e.to_string())?.is_symlink() {
+                return Err(format!(
+                    "{} is a link, and Odiseus cannot back up or restore that",
+                    entry.path().display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Sockets and pipes hold no data: leave them out. Refuses what a restore would refuse.
+fn tidy(path: &Path, remove: bool) -> Result<(), String> {
+    use std::os::unix::fs::FileTypeExt;
+    let bad = |e: std::io::Error| format!("{}: {e}", path.display());
+    let m = fs::symlink_metadata(path).map_err(bad)?;
+    if m.is_dir() {
+        for entry in fs::read_dir(path).map_err(bad)? {
+            tidy(&entry.map_err(bad)?.path(), remove)?;
+        }
+    } else if remove && (m.file_type().is_socket() || m.file_type().is_fifo()) {
+        fs::remove_file(path).map_err(bad)?;
+    } else if !m.is_file() && !m.is_symlink() {
+        return Err(format!("{} is not a file or a folder", path.display()));
+    } else if m.is_file() && m.mode() & 0o6000 != 0 {
+        return Err(format!(
+            "{} is a program that runs as another user; remove it",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn size_and_free(what: &[&Path], on: &Path) -> Result<(u64, u64), String> {
@@ -268,6 +367,7 @@ pub struct About {
     pub uid: u32,
     pub gid: u32,
     pub manual: Vec<String>,
+    pub edited: Vec<String>,
 }
 
 /// Writes `<dest>/odiseus-backup-<created>.tar` and returns its path.
@@ -287,6 +387,7 @@ pub fn backup(
     if inside.iter().any(|d| dest.starts_with(d)) {
         return Err("choose a folder outside Odiseus's own folders".into());
     }
+    check_no_links(&places.apps(), &places.secrets(), &places.package_dir())?;
     let file = dest.join(format!("odiseus-backup-{}.tar", about.created));
     if exists(&file)? {
         return Err(format!("{} already exists", file.display()));
@@ -325,27 +426,32 @@ pub fn backup(
             ];
             command("cp", &args, COPY_LIMIT)?;
         }
-        apps.none_running()
+        apps.none_ran()
     });
     say("Starting the apps again.");
     let started = apps.start();
-    if let Err(e) = copied {
-        return Err(match started {
-            Ok(()) => e,
-            Err(s) => format!("{e}; and the apps did not start again: {s}"),
-        });
+    if let Err(e) = &started {
+        say(&format!(
+            "WARNING: the apps did not start again: {e}. `odiseus install` tries again."
+        ));
     }
+    copied?;
 
     say("Writing the file and checking it.");
-    let manifest = Manifest {
+    for part in PARTS {
+        tidy(&to.join(part), true)?;
+    }
+    let mut manifest = Manifest {
         format: FORMAT,
         odiseus: env!("CARGO_PKG_VERSION").into(),
         created: about.created,
         uid: about.uid,
         gid: about.gid,
         manual: about.manual,
-        digest: digest(to)?,
+        edited: about.edited,
+        digest: String::new(),
     };
+    manifest.digest = digest(to, &manifest)?;
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
     fs::write(to.join("manifest.json"), json + "\n").map_err(|e| e.to_string())?;
     // Created with mode 600; deleted on any failure below.
@@ -354,7 +460,16 @@ pub fn backup(
         .suffix(".partial")
         .tempfile_in(&dest)
         .map_err(|e| format!("cannot write in {}: {e}", dest.display()))?;
-    let (tar, from) = (text(partial.path()), text(to));
+    let mine = partial.as_file().metadata().map_err(|e| e.to_string())?;
+    if mine.uid() != own_uid()? || mine.mode() & 0o077 != 0 {
+        say(&format!(
+            "WARNING: {} cannot keep files private (a USB stick with a Windows format, for example). Other users of this server may be able to read the passwords in the backup.",
+            dest.display()
+        ));
+    }
+    // Through our own open file: whoever controls `dest` can change what its name means.
+    let open = std::os::fd::AsRawFd::as_raw_fd(partial.as_file());
+    let (tar, from) = (format!("/proc/{}/fd/{open}", std::process::id()), text(to));
     let mut args = vec!["--numeric-owner", "-C", &from, "-cf", &tar, "manifest.json"];
     args.extend(PARTS);
     command("tar", &args, COPY_LIMIT)?;
@@ -364,14 +479,29 @@ pub fn backup(
     partial
         .persist_noclobber(&file)
         .map_err(|e| format!("cannot write {}: {}", file.display(), e.error))?;
+    let now = fs::symlink_metadata(&file).map_err(|e| e.to_string())?;
+    if (now.dev(), now.ino()) != (mine.dev(), mine.ino()) {
+        return Err(format!(
+            "something replaced the backup in {} while it was written; use a folder only root can change",
+            dest.display()
+        ));
+    }
     sync(&dest)?;
     Ok((file, started.err()))
 }
 
+fn own_uid() -> Result<u32, String> {
+    Ok(fs::metadata("/proc/self").map_err(|e| e.to_string())?.uid())
+}
+
 /// Is there anything here that a restore would replace?
 fn check_empty(places: &Places) -> Result<(), String> {
-    for (dir, name) in [(places.apps(), "apps"), (places.secrets(), "secrets")] {
-        if exists(&dir)? {
+    for (dir, name) in [
+        (places.apps(), "apps"),
+        (places.secrets(), "secrets"),
+        (places.package_dir(), "files"),
+    ] {
+        if real_dir(&dir)? {
             let mut entries = fs::read_dir(&dir).map_err(|e| e.to_string())?;
             if entries.next().is_some() {
                 return Err(format!(
@@ -397,6 +527,12 @@ pub struct Unpacked {
     pub package: Package,
 }
 
+/// Which folder this is, whatever its name: it survives a rename.
+fn identity(dir: &Path) -> Result<String, String> {
+    let m = fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(format!("{}:{}", m.dev(), m.ino()))
+}
+
 /// Unpacks `file` beside and verifies it (R6, R7). `state` must exist.
 pub fn unpack(places: &Places, file: &Path) -> Result<Unpacked, String> {
     if exists(&places.placing())? {
@@ -413,13 +549,17 @@ pub fn unpack(places: &Places, file: &Path) -> Result<Unpacked, String> {
                 fs::remove_file(&file).map_err(|e| e.to_string())?;
             }
         }
+        // Only the very folders that restore was moving; anything else is not ours.
+        let ours = fs::read_to_string(places.placing()).map_err(|e| e.to_string())?;
         for dir in [places.apps(), places.secrets(), places.package_dir()] {
-            if real_dir(&dir)? {
+            if real_dir(&dir)? && ours.lines().any(|l| identity(&dir).is_ok_and(|i| i == l)) {
                 fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
             }
         }
         sync(&places.root)?;
+        check_empty(places)?;
         fs::remove_file(places.placing()).map_err(|e| e.to_string())?;
+        sync(&places.state())?;
     }
     check_empty(places)?;
     if !fs::metadata(file).is_ok_and(|m| m.is_file()) {
@@ -466,7 +606,11 @@ fn verify(file: &Path, to: &Path) -> Result<Unpacked, String> {
     if let Some(name) = extra {
         return Err(not_ours(format!("unexpected `{name}`")));
     }
-    if digest(to)? != manifest.digest {
+    check_no_links(&to.join("apps"), &to.join("secrets"), &to.join("package")).map_err(not_ours)?;
+    for part in PARTS {
+        tidy(&to.join(part), false).map_err(not_ours)?;
+    }
+    if digest(to, &manifest)? != manifest.digest {
         return Err(not_ours("its contents are damaged".into()));
     }
     let package = package::check_dir(&to.join("package")).map_err(|problems| {
@@ -522,8 +666,16 @@ pub fn place(
         if !exists(&generated)? {
             continue;
         }
-        if manifest.manual.iter().any(|m| m == id) {
-            let aside = format!("{name}.from-backup");
+        if manifest
+            .manual
+            .iter()
+            .chain(&manifest.edited)
+            .any(|m| m == id)
+        {
+            let aside = format!("{name}.from-backup-{}", manifest.created);
+            if exists(&apps.join(&aside))? {
+                return Err(format!("{aside} is already in the backup"));
+            }
             rename(&generated, &apps.join(&aside))?;
             kept.push(places.apps().join(aside));
         } else {
@@ -532,7 +684,18 @@ pub fn place(
     }
     check_empty(places)?;
     sync(&from)?;
-    fs::write(places.placing(), "").map_err(|e| e.to_string())?;
+    let ours: Vec<String> = PARTS
+        .iter()
+        .map(|p| identity(&from.join(p)))
+        .collect::<Result<_, _>>()?;
+    // Complete or absent: a half-written list would not recognise our own folders.
+    let mut marker = tempfile::NamedTempFile::new_in(places.state()).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut marker, ours.join("\n").as_bytes())
+        .map_err(|e| e.to_string())?;
+    marker.as_file().sync_all().map_err(|e| e.to_string())?;
+    marker
+        .persist(places.placing())
+        .map_err(|e| e.to_string())?;
     sync(&places.state())?;
     for (name, to) in [
         ("secrets", places.secrets()),
@@ -545,6 +708,7 @@ pub fn place(
     record()?;
     sync(&places.root)?;
     fs::remove_file(places.placing()).map_err(|e| e.to_string())?;
+    sync(&places.state())?;
     let _ = fs::remove_dir_all(&from);
     Ok(kept)
 }
@@ -552,12 +716,13 @@ pub fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
 
     #[derive(Default)]
     struct Fake {
         running: Cell<bool>,
         fail_stop: bool,
+        fail_start: bool,
         wakes_up: bool,
         log: RefCell<Vec<&'static str>>,
     }
@@ -571,7 +736,7 @@ mod tests {
             self.running.set(self.wakes_up);
             Ok(())
         }
-        fn none_running(&self) -> Result<(), String> {
+        fn none_ran(&self) -> Result<(), String> {
             match self.running.get() {
                 true => Err("an app started during the copy".into()),
                 false => Ok(()),
@@ -579,6 +744,9 @@ mod tests {
         }
         fn start(&self) -> Result<(), String> {
             self.log.borrow_mut().push("start");
+            if self.fail_start {
+                return Err("will not start".into());
+            }
             self.running.set(true);
             Ok(())
         }
@@ -614,6 +782,7 @@ mod tests {
             uid: m.uid(),
             gid: m.gid(),
             manual: manual.iter().map(|s| s.to_string()).collect(),
+            edited: Vec::new(),
         }
     }
 
@@ -673,34 +842,113 @@ mod tests {
     }
 
     #[test]
-    fn an_edited_compose_file_is_kept_aside() {
-        let d = tempfile::tempdir().unwrap();
-        let (_, file) = make(d.path(), &["host.compose_file"]);
-        let new = server(&d.path().join("new"));
-        let u = unpack(&new, &file).unwrap();
-        let m = &u.manifest;
-        let kept = place(&new, m, (m.uid, m.gid), || Ok(())).unwrap();
-        assert_eq!(kept.len(), 1);
-        assert_eq!(fs::read_to_string(&kept[0]).unwrap(), "generated");
-        assert!(!new.apps().join("compose.yaml").exists());
+    fn files_edited_by_hand_are_kept_aside_in_manual_mode_or_not() {
+        for (manual, edited) in [(true, false), (false, true)] {
+            let d = tempfile::tempdir().unwrap();
+            let p = installed(&d.path().join("old"));
+            fs::write(p.apps().join("compose.yaml"), "my own").unwrap();
+            let ids = |yes| {
+                if yes {
+                    vec!["host.compose_file".to_owned()]
+                } else {
+                    vec![]
+                }
+            };
+            let about = About {
+                manual: ids(manual),
+                edited: ids(edited),
+                ..about(&[])
+            };
+            let (file, _) = backup(&p, &Fake::default(), d.path(), about, &|_| {}).unwrap();
+            let new = server(&d.path().join("new"));
+            let u = unpack(&new, &file).unwrap();
+            let m = &u.manifest;
+            let kept = place(&new, m, (m.uid, m.gid), || Ok(())).unwrap();
+            assert_eq!(kept.len(), 1);
+            assert_eq!(fs::read_to_string(&kept[0]).unwrap(), "my own");
+            assert!(!new.apps().join("compose.yaml").exists());
+        }
     }
 
     #[test]
     fn a_failed_copy_starts_the_apps_and_leaves_no_file() {
-        for (fail_stop, wakes_up) in [(true, false), (false, true)] {
+        for (case, message) in [
+            ("stop", "will not stop"),
+            ("wakes", "started during"),
+            ("cp", "cp failed"),
+            ("start", "cp failed"),
+        ] {
             let d = tempfile::tempdir().unwrap();
             let p = installed(d.path());
             let out = d.path().join("usb");
             fs::create_dir_all(&out).unwrap();
+            if case == "cp" || case == "start" {
+                fs::remove_dir_all(p.package_dir()).unwrap();
+            }
             let apps = Fake {
-                fail_stop,
-                wakes_up,
+                fail_stop: case == "stop",
+                fail_start: case == "start",
+                wakes_up: case == "wakes",
                 ..Fake::default()
             };
-            assert!(backup(&p, &apps, &out, about(&[]), &|_| {}).is_err());
+            let said = RefCell::new(String::new());
+            let e = backup(&p, &apps, &out, about(&[]), &|s| *said.borrow_mut() += s).unwrap_err();
+            assert!(e.contains(message), "{e}");
             assert_eq!(*apps.log.borrow(), ["stop", "start"]);
             assert!(names(&out).is_empty());
+            let warned = said.borrow().contains("did not start again");
+            assert_eq!(warned, case == "start");
         }
+    }
+
+    #[test]
+    fn links_in_place_of_our_folders_are_refused_before_stopping() {
+        let d = tempfile::tempdir().unwrap();
+        let p = installed(&d.path().join("old"));
+        let away = d.path().join("away");
+        rename(&p.apps().join("radarr"), &away).unwrap();
+        std::os::unix::fs::symlink(&away, p.apps().join("radarr")).unwrap();
+        let apps = Fake::default();
+        assert!(backup(&p, &apps, d.path(), about(&[]), &|_| {}).is_err());
+        assert!(apps.log.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_crafted_file_cannot_reach_outside() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, file) = make(d.path(), &[]);
+        let victim = d.path().join("victim");
+        fs::create_dir(&victim).unwrap();
+        fs::write(victim.join("caddy.json"), "precious").unwrap();
+        for case in ["link", "setuid", "pipe"] {
+            let t = d.path().join(case);
+            fs::create_dir(&t).unwrap();
+            command("tar", &["-C", &text(&t), "-xpf", &text(&file)], COPY_LIMIT).unwrap();
+            match case {
+                "link" => std::os::unix::fs::symlink(&victim, t.join("apps/caddy")).unwrap(),
+                "setuid" => {
+                    let f = t.join("apps/radarr/radarr.db");
+                    fs::set_permissions(f, fs::Permissions::from_mode(0o4755)).unwrap()
+                }
+                _ => drop(command("mkfifo", &[&text(&t.join("apps/p"))], COPY_LIMIT).unwrap()),
+            }
+            let json = fs::read_to_string(t.join("manifest.json")).unwrap();
+            let mut m: Manifest = serde_json::from_str(&json).unwrap();
+            // As careful as an attacker would be.
+            m.digest = digest(&t, &m).unwrap_or_default();
+            fs::write(t.join("manifest.json"), serde_json::to_string(&m).unwrap()).unwrap();
+            let bad = d.path().join(format!("{case}.tar"));
+            let mut args = vec!["-C".to_owned(), text(&t), "-cf".into(), text(&bad)];
+            args.push("manifest.json".into());
+            args.extend(PARTS.map(str::to_owned));
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            command("tar", &args, COPY_LIMIT).unwrap();
+            let new = server(&d.path().join(format!("new-{case}")));
+            let e = unpack(&new, &bad).unwrap_err();
+            assert!(!e.contains("damaged"), "refused for its contents: {e}");
+            assert_eq!(names(&new.root), ["state"]);
+        }
+        assert!(victim.join("caddy.json").exists());
     }
 
     #[test]
@@ -738,18 +986,46 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (_, file) = make(d.path(), &[]);
         let new = server(&d.path().join("new"));
-        unpack(&new, &file).unwrap();
-        fs::write(new.placing(), "").unwrap();
-        rename(&new.unpacked().join("secrets"), &new.secrets()).unwrap();
-        fs::write(new.state().join("odiseus.db"), "half").unwrap();
-        assert!(new.check_no_cut_restore().is_err());
         let u = unpack(&new, &file).unwrap();
-        assert!(!new.secrets().exists());
-        assert!(!new.state().join("odiseus.db").exists());
+        let m = &u.manifest;
+        let db = new.state().join("odiseus.db");
+        let cut = || {
+            fs::write(&db, "half").unwrap();
+            Err("cut".into())
+        };
+        assert!(place(&new, m, (m.uid, m.gid), cut).is_err());
+        assert!(new.check_no_cut_restore().is_err());
+
+        // Something else is now where the apps were: not ours to delete.
+        let moved = d.path().join("moved");
+        rename(&new.apps(), &moved).unwrap();
+        fs::create_dir(new.apps()).unwrap();
+        fs::write(new.apps().join("real"), "data").unwrap();
+        assert!(unpack(&new, &file).unwrap_err().contains("already has"));
+        assert!(new.apps().join("real").exists());
+        assert!(new.check_no_cut_restore().is_err());
+        fs::remove_dir_all(new.apps()).unwrap();
+        rename(&moved, &new.apps()).unwrap();
+
+        let u = unpack(&new, &file).unwrap();
+        assert!(!new.secrets().exists() && !new.apps().exists() && !db.exists());
         let m = &u.manifest;
         place(&new, m, (m.uid, m.gid), || Ok(())).unwrap();
         assert!(new.secrets().join("admin.password").exists());
         new.check_no_cut_restore().unwrap();
+    }
+
+    #[test]
+    fn a_restore_leaves_an_unexpected_package_folder_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, file) = make(d.path(), &[]);
+        let new = server(&d.path().join("new"));
+        fs::create_dir(new.package_dir()).unwrap();
+        fs::write(new.package_dir().join("x"), "mine").unwrap();
+        for _ in 0..2 {
+            assert!(unpack(&new, &file).is_err());
+            assert!(new.package_dir().join("x").exists());
+        }
     }
 
     #[test]
@@ -758,16 +1034,35 @@ mod tests {
         for p in PARTS {
             fs::create_dir(d.path().join(p)).unwrap();
         }
-        let mut seen = vec![digest(d.path()).unwrap()];
+        let manifest = Manifest {
+            format: FORMAT,
+            odiseus: "0".into(),
+            created: "now".into(),
+            uid: 1,
+            gid: 1,
+            manual: vec!["radarr.login".into()],
+            edited: vec![],
+            digest: String::new(),
+        };
+        let mut seen = vec![digest(d.path(), &manifest).unwrap()];
+        for change in [
+            |m: &mut Manifest| m.manual[0] = "Radarr.login".into(),
+            |m: &mut Manifest| m.uid = 2,
+        ] {
+            let mut m = manifest.clone();
+            change(&mut m);
+            seen.push(digest(d.path(), &m).unwrap());
+        }
         let apps = d.path().join("apps");
         let mut step = |f: &dyn Fn()| {
             f();
-            let now = digest(d.path()).unwrap();
+            let now = digest(d.path(), &manifest).unwrap();
             assert!(!seen.contains(&now));
             seen.push(now);
         };
         step(&|| fs::write(apps.join("a"), "1").unwrap());
         step(&|| fs::write(apps.join("a"), "2").unwrap());
+        step(&|| fs::set_permissions(apps.join("a"), fs::Permissions::from_mode(0o600)).unwrap());
         step(&|| fs::rename(apps.join("a"), apps.join("b")).unwrap());
         step(&|| fs::create_dir(apps.join("c")).unwrap());
         step(&|| std::os::unix::fs::symlink("b", apps.join("l")).unwrap());
