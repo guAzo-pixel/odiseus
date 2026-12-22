@@ -1,0 +1,673 @@
+//! Explains why an app does not load (spec: doctor). Reads only.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::adapters::{HOST, Operation};
+use crate::compose;
+use crate::engine::{Check, Known, Runner, Timing, timed};
+use crate::package::Package;
+use crate::state::{OpRecord, OpState};
+use crate::system;
+use crate::update::explain;
+
+/// Below this, databases start to fail.
+const LOW_SPACE: u64 = 1 << 30;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    Right,
+    Manual,
+    Wrong(String),
+    /// Not looked at: this operation, which it needs, is not right.
+    Blocked(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    /// The app, `caddy` or `host`.
+    pub about: String,
+    pub what: String,
+    pub id: String,
+    pub status: Status,
+}
+
+/// What was seen besides the operations' own checks.
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    /// Things that explain everything else, most important first, each with its remedy.
+    pub first: Vec<(String, String)>,
+    /// Docker's status text by container name, such as `Exited (137) 2 minutes ago`.
+    pub containers: BTreeMap<String, String>,
+    pub out_of_memory: BTreeSet<String>,
+    /// Known messages found in each container's log.
+    pub log_messages: BTreeMap<String, Vec<&'static str>>,
+    /// Programs other than Docker on ports that Caddy needs.
+    pub ports_taken: BTreeMap<u16, String>,
+}
+
+/// Without these, looking further says nothing.
+fn needed(id: &str) -> bool {
+    matches!(
+        id,
+        "host.docker" | "host.user" | "host.layout" | "host.caddy_start"
+    ) || id.ends_with(".start")
+        || id.ends_with(".ready")
+}
+
+fn is_container(id: &str) -> bool {
+    id == "host.caddy_start" || id.ends_with(".start")
+}
+
+/// `ops` and everything they depend on, in plan order.
+fn with_dependencies(
+    plan: &[&'static Operation],
+    wanted: impl Fn(&Operation) -> bool,
+) -> Vec<&'static Operation> {
+    let mut ids: BTreeSet<&str> = BTreeSet::new();
+    // Dependencies come earlier in a plan, so one pass from the end finds them all.
+    for op in plan.iter().rev() {
+        if wanted(op) || ids.contains(op.id) {
+            ids.insert(op.id);
+            ids.extend(op.depends_on);
+        }
+    }
+    plan.iter()
+        .copied()
+        .filter(|o| ids.contains(o.id))
+        .collect()
+}
+
+fn describe(id: &str) -> (String, String) {
+    let (about, rest) = id.split_once('.').unwrap_or((HOST, id));
+    let about = if rest.starts_with("caddy_") {
+        compose::CADDY
+    } else {
+        about
+    };
+    let what = match rest {
+        "docker" => "Docker".into(),
+        "user" => "the odiseus user".into(),
+        "layout" => "Odiseus's folders".into(),
+        "compose_file" => "compose.yaml".into(),
+        "caddy_config" => "settings file".into(),
+        "caddy_start" => "container".into(),
+        "folders" => "settings folder".into(),
+        "env" => "secrets file".into(),
+        "config" => "settings file".into(),
+        "start" => "container".into(),
+        "ready" => "answers".into(),
+        "login" => "login".into(),
+        "root_folder" => "media folder".into(),
+        "first_run" | "initialize" => "first setup".into(),
+        r if r.starts_with("librar") => "libraries".into(),
+        r => match r.split_once('.') {
+            Some((_, to)) => format!("connection to {to}"),
+            None => r.replace('_', " "),
+        },
+    };
+    (about.to_owned(), what)
+}
+
+/// Checks the operations of `service`, or all of them, each once.
+pub fn check(
+    runner: &Arc<dyn Runner>,
+    records: &BTreeMap<String, OpRecord>,
+    plan: &[&'static Operation],
+    service: Option<&str>,
+    redact: &dyn Fn(&str) -> String,
+) -> Vec<Line> {
+    let ops = with_dependencies(plan, |o| {
+        service.is_none_or(|s| o.id.split('.').next() == Some(s) || o.id == "host.caddy_start")
+    });
+    let mut lines: Vec<Line> = Vec::new();
+    for op in ops {
+        // Seen app by app instead, by `through_caddy`.
+        if op.id == "host.caddy_ready" {
+            continue;
+        }
+        let record = records.get(op.id);
+        let needs = with_dependencies(plan, |o| o.id == op.id);
+        let broken = needs.iter().find(|n| {
+            n.id != op.id
+                && needed(n.id)
+                && lines
+                    .iter()
+                    .any(|l| l.id == n.id && matches!(l.status, Status::Wrong(_)))
+        });
+        let status = if record.is_some_and(|r| r.state == OpState::Manual) {
+            Status::Manual
+        } else if let Some(b) = broken {
+            Status::Blocked(b.id.to_owned())
+        } else {
+            let known = Known {
+                resource_id: record.and_then(|r| r.resource_id.clone()),
+                fingerprint: record.and_then(|r| r.fingerprint.clone()),
+            };
+            let limit = runner.timing(op).unwrap_or(Timing::default()).check;
+            let r = Arc::clone(runner);
+            let found = timed(limit, move || r.check(op, &known))
+                .unwrap_or_else(|_| Check::CannotCheck("the check did not answer in time".into()));
+            let missing = found == Check::Missing;
+            match explain(found) {
+                Ok(_) => Status::Right,
+                Err(_) if missing && op.id == "host.docker" => {
+                    Status::Wrong("does not answer".into())
+                }
+                Err(_) if missing && is_container(op.id) => Status::Wrong("not running".into()),
+                Err(_) if missing && op.id.ends_with(".ready") => {
+                    Status::Wrong("the app does not answer".into())
+                }
+                Err(why) => Status::Wrong(redact(&why)),
+            }
+        };
+        let (about, what) = describe(op.id);
+        lines.push(Line {
+            about,
+            what,
+            id: op.id.to_owned(),
+            status,
+        });
+    }
+    lines
+}
+
+/// Adds, for each app checked, whether it opens through Caddy as a browser would.
+pub fn through_caddy(
+    lines: &mut Vec<Line>,
+    ports: &[(String, u16)],
+    ask: &dyn Fn(&str, u16) -> Result<(), String>,
+) {
+    for (service, port) in ports {
+        let of = |id: String| lines.iter().find(|l| l.id == id).map(|l| &l.status);
+        let Some(ready) = of(format!("{service}.ready")) else {
+            continue;
+        };
+        let first_cause = |id: &str| match of(id.to_owned()) {
+            Some(Status::Blocked(by)) => by.clone(),
+            _ => id.to_owned(),
+        };
+        let not_right =
+            |s: Option<&Status>| matches!(s, Some(Status::Wrong(_) | Status::Blocked(_)));
+        let status = if not_right(of("host.caddy_start".into())) {
+            Status::Blocked(first_cause("host.caddy_start"))
+        } else if not_right(Some(ready)) {
+            Status::Blocked(first_cause(&format!("{service}.ready")))
+        } else {
+            ask(service, *port).map_or_else(Status::Wrong, |()| Status::Right)
+        };
+        lines.push(Line {
+            about: service.clone(),
+            what: format!("opens on port {port}"),
+            id: format!("{service}.port"),
+            status,
+        });
+    }
+}
+
+const MESSAGES: [(&str, &str); 6] = [
+    ("no space left on device", "the disk is full"),
+    (
+        "disk image is malformed",
+        "its database is damaged; a backup or an update's copy may have a good one",
+    ),
+    (
+        "database is locked",
+        "something else is using its database, or the disk is very slow",
+    ),
+    (
+        "permission denied",
+        "it cannot read or write one of its folders",
+    ),
+    (
+        "read-only file system",
+        "the disk went read-only, often because it is failing",
+    ),
+    (
+        "address already in use",
+        "another program has the port it needs",
+    ),
+];
+
+/// The known messages in a log. The log itself can hold secrets and goes nowhere else.
+fn messages_in(log: &str) -> Vec<&'static str> {
+    let log = log.to_lowercase();
+    MESSAGES
+        .iter()
+        .map(|(m, _)| *m)
+        .filter(|m| log.contains(m))
+        .collect()
+}
+
+/// Reads what Docker says about our containers.
+pub fn look_at_containers(facts: &mut Facts) {
+    let run = |args: &[&str]| {
+        system::run("docker", args, None, Duration::from_secs(20))
+            .ok()
+            .filter(|o| o.ok())
+    };
+    let filter = "label=com.docker.compose.project=odiseus";
+    let format = "{{.Names}}\t{{.Status}}";
+    let Some(o) = run(&["ps", "-a", "--filter", filter, "--format", format]) else {
+        return;
+    };
+    for (name, status) in o.stdout.lines().filter_map(|l| l.split_once('\t')) {
+        facts.containers.insert(name.into(), status.into());
+        let memory = run(&["inspect", "-f", "{{.State.OOMKilled}}", name]);
+        if memory.is_some_and(|o| o.stdout.trim() == "true") {
+            facts.out_of_memory.insert(name.into());
+        }
+    }
+}
+
+/// Reads the logs of the apps that are down or silent.
+pub fn look_at_logs(facts: &mut Facts, lines: &[Line]) {
+    for l in lines {
+        let Some(name) = container_of(l) else {
+            continue;
+        };
+        if !facts.containers.contains_key(&name) {
+            continue;
+        }
+        let args = ["logs", "--tail", "200", &name];
+        if let Ok(o) = system::run("docker", &args, None, Duration::from_secs(20)) {
+            let found = messages_in(&format!("{}\n{}", o.stdout, o.stderr));
+            facts.log_messages.insert(name, found);
+        }
+    }
+}
+
+/// The container behind a problem with a container or its answer.
+fn container_of(l: &Line) -> Option<String> {
+    let wrong = matches!(l.status, Status::Wrong(_));
+    match l.id.as_str() {
+        _ if !wrong => None,
+        "host.caddy_start" => Some(compose::container(compose::CADDY)),
+        id if id.ends_with(".start") || id.ends_with(".ready") => {
+            Some(compose::container(&l.about))
+        }
+        _ => None,
+    }
+}
+
+pub fn low_space(free: u64, folder: &str) -> Option<(String, String)> {
+    (free < LOW_SPACE).then(|| {
+        (
+            format!("only {} MB free for {folder}", free >> 20),
+            "free some space on that disk, then run `odiseus doctor` again".into(),
+        )
+    })
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub checked: Vec<String>,
+    pub guesses: Vec<String>,
+    pub to_do: Vec<String>,
+    pub problems: usize,
+}
+
+/// Puts facts and guesses in their own places (R2). `repair` is the install command.
+pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
+    let mut r = Report {
+        problems: facts.first.len() + facts.ports_taken.len(),
+        ..Report::default()
+    };
+    let first_cause = r.problems > 0;
+    let mut to_do: Vec<String> = Vec::new();
+    for (fact, remedy) in &facts.first {
+        r.checked.push(format!("PROBLEM  {fact}"));
+        to_do.push(remedy.clone());
+    }
+    for (port, program) in &facts.ports_taken {
+        r.checked.push(format!(
+            "PROBLEM  port {port} is used by {program}, not by Caddy"
+        ));
+        to_do.push(format!(
+            "stop {program} or move it to another port, then: {repair}"
+        ));
+    }
+    let mut abouts: Vec<&str> = Vec::new();
+    for l in lines {
+        if !abouts.contains(&l.about.as_str()) {
+            abouts.push(&l.about);
+        }
+    }
+    for about in abouts {
+        let of: Vec<&Line> = lines.iter().filter(|l| l.about == about).collect();
+        let right = of.iter().filter(|l| l.status == Status::Right).count();
+        if right == of.len() {
+            r.checked.push(format!("ok       {about}: {right} checks"));
+            continue;
+        }
+        if right > 0 {
+            r.checked
+                .push(format!("ok       {about}: {right} of {} checks", of.len()));
+        }
+        let mut blocked: Vec<(&String, usize)> = Vec::new();
+        for l in of {
+            match &l.status {
+                Status::Right => {}
+                Status::Manual => r
+                    .checked
+                    .push(format!("manual   {about}: {} (left to you)", l.what)),
+                Status::Blocked(by) => match blocked.iter_mut().find(|(b, _)| *b == by) {
+                    Some((_, n)) => *n += 1,
+                    None => blocked.push((by, 1)),
+                },
+                Status::Wrong(why) => {
+                    r.problems += 1;
+                    let name = container_of(l);
+                    let docker = name
+                        .as_ref()
+                        .and_then(|n| facts.containers.get(n))
+                        .map(|s| format!(" (Docker says: {s})"))
+                        .unwrap_or_default();
+                    r.checked
+                        .push(format!("PROBLEM  {about}: {}: {why}{docker}", l.what));
+                    if let Some(name) = name {
+                        r.guesses.extend(guesses(facts, about, &name));
+                    }
+                    to_do.push(repair_text(repair));
+                }
+            }
+        }
+        for (by, n) in blocked {
+            let (a, w) = describe(by);
+            r.checked.push(format!(
+                "-        {about}: {n} not checked, because of {a}: {w}"
+            ));
+        }
+    }
+    if r.problems == 0 {
+        r.guesses.push(
+            "if an app does not open on another device, the cause is outside this server: that device, its network, or an address that changed".into(),
+        );
+        to_do.push("open the address from a device on the same network, without a VPN".into());
+    }
+    // The first causes come first: repairing before them would not help.
+    if first_cause {
+        to_do.retain(|t| *t != repair_text(repair));
+    }
+    for t in to_do {
+        if !r.to_do.contains(&t) {
+            r.to_do.push(t);
+        }
+    }
+    r
+}
+
+fn repair_text(repair: &str) -> String {
+    format!(
+        "{repair}   (starts or completes what is missing, and asks before changing anything you edited)"
+    )
+}
+
+fn guesses(facts: &Facts, about: &str, name: &str) -> Vec<String> {
+    let mut g = Vec::new();
+    if facts.out_of_memory.contains(name) {
+        g.push(format!(
+            "{about}: this server ran out of memory (Docker says it was killed for that)"
+        ));
+    }
+    for m in facts.log_messages.get(name).into_iter().flatten() {
+        let (_, means) = MESSAGES
+            .iter()
+            .find(|(k, _)| k == m)
+            .expect("known message");
+        g.push(format!("{about}: {means} (its log says \"{m}\")"));
+    }
+    let status = facts.containers.get(name).map(String::as_str);
+    match status {
+        None => {}
+        // A cause found first explains it better.
+        Some(_) if !facts.first.is_empty() || !facts.ports_taken.is_empty() => {}
+        Some(s) if s.starts_with("Exited (0)") || s.starts_with("Exited (143)") => g.push(format!(
+            "{about}: someone or something stopped it; it does not look like a failure (it ended with a normal code)"
+        )),
+        Some(s) if s.starts_with("Restarting") => g.push(format!(
+            "{about}: it fails every time it starts (Docker keeps restarting it)"
+        )),
+        Some(s) if just_started(s) => g.push(format!(
+            "{about}: it may still be starting (Docker says: {s}); wait a few minutes and look again"
+        )),
+        _ => {}
+    }
+    g
+}
+
+fn just_started(status: &str) -> bool {
+    let Some(up) = status.strip_prefix("Up ") else {
+        return false;
+    };
+    let mut words = up.split_whitespace();
+    let (n, unit) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    up.starts_with("Less than a second")
+        || up.starts_with("About a minute")
+        || unit.starts_with("second")
+        || (unit.starts_with("minute") && n.parse::<u32>().is_ok_and(|n| n < 5))
+}
+
+/// Ports that Caddy needs and another program has.
+pub fn taken(
+    package: &Package,
+    in_use: &BTreeMap<u16, String>,
+    caddy_is_running: bool,
+) -> BTreeMap<u16, String> {
+    compose::web_ports(package)
+        .into_iter()
+        .filter(|_| !caddy_is_running)
+        .filter_map(|(_, p)| Some((p, in_use.get(&p)?.clone())))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// Everything is right except `wrong`.
+    struct Double {
+        wrong: Vec<(&'static str, Check)>,
+    }
+
+    impl Runner for Double {
+        fn check(&self, op: &'static Operation, _: &Known) -> Check {
+            match self.wrong.iter().find(|(id, _)| *id == op.id) {
+                Some((_, c)) => c.clone(),
+                None => Check::Correct {
+                    resource_id: None,
+                    fingerprint: "f".into(),
+                },
+            }
+        }
+        fn apply(&self, op: &'static Operation) -> crate::engine::Apply {
+            panic!("doctor must not apply {}", op.id)
+        }
+    }
+
+    fn package() -> Package {
+        crate::package::check_dir(Path::new("packages/multimedia")).unwrap()
+    }
+
+    fn look(
+        wrong: Vec<(&'static str, Check)>,
+        manual: &[&str],
+        service: Option<&str>,
+    ) -> Vec<Line> {
+        let runner: Arc<dyn Runner> = Arc::new(Double { wrong });
+        let records = manual
+            .iter()
+            .map(|id| {
+                let r = OpRecord {
+                    state: OpState::Manual,
+                    resource_id: None,
+                    fingerprint: None,
+                    last_error: None,
+                };
+                (id.to_string(), r)
+            })
+            .collect();
+        let p = package();
+        let plan = crate::plan::plan(&p);
+        let redact = |s: &str| s.replace("s3cret", "<secret>");
+        let mut lines = check(&runner, &records, &plan, service, &redact);
+        let ports = compose::web_ports(&p);
+        through_caddy(&mut lines, &ports, &|_, _| Ok(()));
+        lines
+    }
+
+    fn wrong(lines: &[Line]) -> Vec<&str> {
+        lines
+            .iter()
+            .filter(|l| matches!(l.status, Status::Wrong(_)))
+            .map(|l| l.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_healthy_server_has_no_problems() {
+        let lines = look(vec![], &[], None);
+        let r = report(&Facts::default(), &lines, "fix");
+        assert_eq!(r.problems, 0);
+        assert!(r.checked.iter().all(|l| l.starts_with("ok")), "{r:?}");
+        assert!(r.guesses[0].contains("outside this server"));
+    }
+
+    #[test]
+    fn one_stopped_app_is_one_problem_and_blocks_what_needs_it() {
+        let lines = look(vec![("radarr.start", Check::Missing)], &[], None);
+        assert_eq!(wrong(&lines), ["radarr.start"]);
+        let status = |id: &str| &lines.iter().find(|l| l.id == id).unwrap().status;
+        let by_radarr = Status::Blocked("radarr.start".into());
+        assert_eq!(status("radarr.ready"), &by_radarr);
+        assert_eq!(status("prowlarr.application.radarr"), &by_radarr);
+        assert_eq!(status("radarr.port"), &by_radarr);
+        assert_eq!(status("sonarr.port"), &Status::Right);
+
+        let mut facts = Facts::default();
+        let silent = report(&facts, &lines, "fix");
+        assert!(silent.guesses.is_empty(), "no guess without its fact");
+        facts
+            .containers
+            .insert("odiseus-radarr".into(), "Exited (0) 2 minutes ago".into());
+        let r = report(&facts, &lines, "fix");
+        assert_eq!((r.problems, r.guesses.len(), r.to_do.len()), (1, 1, 1));
+        assert!(r.checked.iter().any(|l| l.contains("Exited (0)")));
+    }
+
+    #[test]
+    fn without_docker_there_is_a_single_cause() {
+        let lines = look(vec![("host.docker", Check::Missing)], &[], None);
+        assert_eq!(wrong(&lines), ["host.docker"]);
+        let start = lines.iter().find(|l| l.id == "radarr.start").unwrap();
+        assert_eq!(start.status, Status::Blocked("host.docker".into()));
+        let r = report(&Facts::default(), &lines, "fix");
+        let blocked = r.checked.iter().filter(|l| l.starts_with('-'));
+        assert_eq!(blocked.count(), 9, "one line for each app: {r:?}");
+    }
+
+    #[test]
+    fn an_edited_file_does_not_hide_the_apps() {
+        let changed = Check::Changed {
+            field: "compose.yaml".into(),
+            current: "a".into(),
+            wanted: "b".into(),
+            secret: false,
+            observed: Known::default(),
+        };
+        let lines = look(
+            vec![
+                ("host.compose_file", changed),
+                ("radarr.ready", Check::Missing),
+            ],
+            &[],
+            None,
+        );
+        assert_eq!(wrong(&lines), ["host.compose_file", "radarr.ready"]);
+    }
+
+    #[test]
+    fn manual_operations_are_not_problems() {
+        let lines = look(
+            vec![("radarr.login", Check::Missing)],
+            &["radarr.login"],
+            None,
+        );
+        let r = report(&Facts::default(), &lines, "fix");
+        assert_eq!(r.problems, 0);
+        assert!(r.checked.iter().any(|l| l.starts_with("manual")));
+    }
+
+    #[test]
+    fn one_app_looks_only_at_what_it_needs() {
+        let lines = look(vec![("bazarr.ready", Check::Missing)], &[], Some("radarr"));
+        assert!(wrong(&lines).is_empty());
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.about == "bazarr" || l.about == "jellyfin")
+        );
+        assert!(lines.iter().any(|l| l.id == "radarr.port"));
+        assert!(lines.iter().any(|l| l.id == "qbittorrent.ready"));
+    }
+
+    #[test]
+    fn secrets_never_reach_the_report() {
+        let changed = Check::Changed {
+            field: "apiKey".into(),
+            current: "s3cret".into(),
+            wanted: "other".into(),
+            secret: true,
+            observed: Known::default(),
+        };
+        let cannot = Check::CannotCheck("refused s3cret".into());
+        let lines = look(
+            vec![("radarr.login", changed), ("sonarr.ready", cannot)],
+            &[],
+            None,
+        );
+        let mut facts = Facts::default();
+        let log = "key=s3cret\nSystem.IO: No space left on device";
+        facts
+            .log_messages
+            .insert("odiseus-sonarr".into(), messages_in(log));
+        let r = report(&facts, &lines, "fix");
+        assert_eq!(r.problems, 2);
+        assert!(r.guesses[0].contains("disk is full"));
+        assert!(!format!("{r:?}").contains("s3cret"));
+    }
+
+    #[test]
+    fn a_first_cause_comes_before_repairing() {
+        let mut facts = Facts::default();
+        facts.first.extend(low_space(5 << 20, "/srv/odiseus/data"));
+        assert_eq!(low_space(LOW_SPACE, "/x"), None);
+        let lines = look(vec![("radarr.ready", Check::Missing)], &[], None);
+        let r = report(&facts, &lines, "fix");
+        assert!(r.checked[0].contains("5 MB free"));
+        assert_eq!(r.to_do.len(), 1);
+        assert!(r.to_do[0].contains("free some space"));
+    }
+
+    #[test]
+    fn knows_when_a_container_has_just_started() {
+        for s in [
+            "Up 15 seconds",
+            "Up About a minute",
+            "Up 4 minutes",
+            "Up Less than a second",
+        ] {
+            assert!(just_started(s), "{s}");
+        }
+        for s in [
+            "Up 5 minutes",
+            "Up 3 hours",
+            "Up 2 days",
+            "Exited (1) 3 seconds ago",
+        ] {
+            assert!(!just_started(s), "{s}");
+        }
+    }
+}

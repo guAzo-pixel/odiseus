@@ -396,6 +396,33 @@ pub fn relevant(
     Ok(ops)
 }
 
+/// The id and fingerprint of a correct check, or in words what is not right. Not redacted.
+pub(crate) fn explain(check: Check) -> Result<(Option<String>, String), String> {
+    Err(match check {
+        Check::Correct {
+            resource_id,
+            fingerprint,
+        } => return Ok((resource_id, fingerprint)),
+        Check::Missing => "not found or not answering".into(),
+        Check::Incomplete => "incomplete; run `odiseus install` first".into(),
+        Check::PlannedUpdate { field } => {
+            format!("this package or this Odiseus also changes {field}")
+        }
+        Check::Changed {
+            field,
+            secret: true,
+            ..
+        } => format!("{field} was changed"),
+        Check::Changed {
+            field,
+            current,
+            wanted,
+            ..
+        } => format!("{field} is {current}, expected {wanted}"),
+        Check::CannotCheck(e) => e,
+    })
+}
+
 /// Checks `ops` in order until each is correct or its time is over. Reads only.
 pub fn wait_correct(
     runner: &Arc<dyn Runner>,
@@ -417,11 +444,8 @@ pub fn wait_correct(
             let (r, k) = (Arc::clone(runner), known.clone());
             let check = timed(t.check, move || r.check(op, &k))
                 .unwrap_or_else(|_| Check::CannotCheck("the check did not answer in time".into()));
-            let why = match check {
-                Check::Correct {
-                    resource_id,
-                    fingerprint,
-                } => {
+            let why = match explain(check) {
+                Ok((resource_id, fingerprint)) => {
                     verified.push(Verified {
                         operation: op.id,
                         resource_id,
@@ -429,25 +453,7 @@ pub fn wait_correct(
                     });
                     break;
                 }
-                Check::Missing => "not found or not answering".into(),
-                Check::Incomplete => "incomplete; run `odiseus install` first".into(),
-                Check::PlannedUpdate { field } => {
-                    format!("this package or this Odiseus also changes {field}")
-                }
-                Check::Changed {
-                    field,
-                    current,
-                    wanted,
-                    secret,
-                    ..
-                } => {
-                    if secret {
-                        format!("{field} was changed")
-                    } else {
-                        format!("{field} is {current}, expected {wanted}")
-                    }
-                }
-                Check::CannotCheck(e) => e,
+                Err(why) => why,
             };
             if Instant::now() >= deadline {
                 return Err(redact(&format!("`{}` is not right: {why}", op.id)));

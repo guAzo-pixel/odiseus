@@ -375,6 +375,32 @@ fn ensure_override(l: &Layout) -> Result<Apply, String> {
 }
 
 impl ServerRunner {
+    /// The HTTP status of an anonymous visit through Caddy, and whether it lands on the
+    /// app's login (or on Jellyfin's web client, which asks for it).
+    pub fn through_caddy(&self, service: &str, port: u16) -> Option<(u16, bool)> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(secs(3))
+            .timeout(secs(10))
+            .redirects(0)
+            .build();
+        let resp = match agent.get(&format!("http://127.0.0.1:{port}/")).call() {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(_) => return None,
+        };
+        let status = resp.status();
+        let location = resp.header("Location").unwrap_or_default();
+        let services = &self.package.services;
+        let app = services.iter().find(|s| s.name == service);
+        let right = match app.map(|s| s.app.as_str()).unwrap_or_default() {
+            "sonarr" | "radarr" | "prowlarr" | "seerr" => {
+                (300..400).contains(&status) && location.contains("/login")
+            }
+            "jellyfin" => (300..400).contains(&status) && location.contains("web"),
+            _ => status == 200,
+        };
+        Some((status, right))
+    }
+
     pub(crate) fn layout(&self) -> Option<Layout> {
         let (uid, gid) = odiseus_ids()?;
         Some(Layout {
@@ -674,36 +700,11 @@ impl ServerRunner {
                 })
             }
             "host.caddy_ready" => {
-                let agent = ureq::AgentBuilder::new()
-                    .timeout_connect(secs(3))
-                    .timeout(secs(10))
-                    .redirects(0)
-                    .build();
                 for (svc, port) in compose::web_ports(&self.package) {
-                    let app = self
-                        .package
-                        .services
-                        .iter()
-                        .find(|s| s.name == svc)
-                        .map(|s| s.app.clone())
-                        .unwrap_or_default();
-                    let resp = match agent.get(&format!("http://127.0.0.1:{port}/")).call() {
-                        Ok(r) => r,
-                        Err(ureq::Error::Status(_, r)) => r,
-                        Err(_) => return Ok(Check::Missing),
+                    let Some((status, right)) = self.through_caddy(&svc, port) else {
+                        return Ok(Check::Missing);
                     };
-                    let status = resp.status();
-                    let location = resp.header("Location").unwrap_or_default().to_owned();
-                    // Through Caddy, an anonymous visit must land on the app's login
-                    // (or on Jellyfin's web client, which asks for it).
-                    let ok = match app.as_str() {
-                        "sonarr" | "radarr" | "prowlarr" | "seerr" => {
-                            (300..400).contains(&status) && location.contains("/login")
-                        }
-                        "jellyfin" => (300..400).contains(&status) && location.contains("web"),
-                        _ => status == 200,
-                    };
-                    if !ok {
+                    if !right {
                         return Ok(if status == 502 || status == 503 {
                             Check::Missing
                         } else {
@@ -868,6 +869,14 @@ impl ServerRunner {
                         ))
                     }
                 };
+                // Installed but stopped: starting it is enough.
+                let start = ["enable", "--now", "docker"];
+                if system::run("docker", &["compose", "version"], None, secs(20))
+                    .is_ok_and(|o| o.ok())
+                    && system::run("systemctl", &start, None, secs(120)).is_ok_and(|o| o.ok())
+                {
+                    return Ok(Apply::Ok);
+                }
                 // A server installed from an ISO often keeps a `cdrom:` package source that no
                 // longer works, which makes `apt-get update` fail as a whole. The other
                 // sources are still refreshed, so carry on and only fail if Docker cannot be
@@ -1781,6 +1790,14 @@ impl Runner for ServerRunner {
     fn complete(&self, op: &'static Operation) -> Apply {
         debug_assert_eq!(op.id, "host.compose_file");
         ensure_override(&self.base).unwrap_or_else(Apply::Failed)
+    }
+
+    fn only_runs(&self, op: &'static Operation) -> bool {
+        matches!(
+            op.id,
+            "host.docker" | "host.caddy_start" | "host.caddy_ready"
+        ) || op.id.ends_with(".start")
+            || op.id.ends_with(".ready")
     }
 
     fn supports_overwrite(&self, op: &'static Operation) -> bool {

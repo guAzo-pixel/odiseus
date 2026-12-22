@@ -76,6 +76,11 @@ pub trait Runner: Send + Sync + 'static {
     fn complete(&self, _op: &'static Operation) -> Apply {
         Apply::Refused("cannot complete this operation".into())
     }
+    /// It is something that runs, not a setting: when it stopped, starting it again
+    /// undoes nobody's work, so no consent is needed.
+    fn only_runs(&self, _op: &'static Operation) -> bool {
+        false
+    }
     /// Overwrite is opt-in per operation and is never the ordinary create path.
     fn supports_overwrite(&self, _op: &'static Operation) -> bool {
         false
@@ -429,7 +434,10 @@ impl Engine<'_> {
             // Cut while applying last time: it may still appear (R6).
             c = self.settle(op, &known);
         }
-        if c == Check::Missing && matches!(was, Some(OpState::Done | OpState::Changed)) {
+        if c == Check::Missing
+            && matches!(was, Some(OpState::Done | OpState::Changed))
+            && !self.runner.only_runs(op)
+        {
             // Odiseus made it and it is gone: the user removed or renamed it (R2).
             c = Check::Changed {
                 field: "(the whole resource)".into(),
