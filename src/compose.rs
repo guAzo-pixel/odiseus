@@ -295,7 +295,8 @@ pub fn caddy_config(package: &Package, domain: Option<&str>) -> String {
             "handle": [{"handler": "static_response", "status_code": 404}]
         }));
         servers.insert(
-            "https".into(),
+            // No app can have a name with `_`.
+            "by_name".into(),
             serde_json::json!({
                 "listen": [":443"],
                 "automatic_https": {"disable": true},
@@ -315,6 +316,8 @@ pub fn caddy_config(package: &Package, domain: Option<&str>) -> String {
                         "status_code": 308,
                         "headers": {"Location": ["https://{http.request.host}{http.request.uri}"]}
                     }]
+                }, {
+                    "handle": [{"handler": "static_response", "status_code": 404}]
                 }]
             }),
         );
@@ -458,7 +461,7 @@ mod caddy_tests {
         for (name, server) in without["apps"]["http"]["servers"].as_object().unwrap() {
             assert_eq!(&servers[name], server);
         }
-        let first = &servers["https"]["routes"][0];
+        let first = &servers["by_name"]["routes"][0];
         assert_eq!(first["match"][0]["host"][0], "jellyfin.h.duckdns.org");
         assert_eq!(first["handle"], servers["jellyfin"]["routes"][0]["handle"]);
         assert_eq!(servers["to_https"]["listen"][0], ":80");

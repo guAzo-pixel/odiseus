@@ -26,16 +26,50 @@ const RETRY_AFTER: u64 = 6 * 3600;
 const PATIENCE: Duration = Duration::from_secs(600);
 const NO_ACCOUNT: &str = "accountDoesNotExist";
 
+/// Where the name is between not being there and being there. Each command repeated
+/// carries on from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    /// Pointed here, perhaps, but the apps do not open by it yet.
+    Getting,
+    Open,
+    /// `name off` began.
+    Leaving,
+}
+
 /// What Odiseus remembers about the name. It exists only when there is one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Name {
     pub domain: String,
+    pub stage: Stage,
     /// The address the name was last given.
     pub address: Option<Ipv4Addr>,
     /// Why the last visit to DuckDNS or Let's Encrypt failed.
     pub problem: Option<String>,
     /// Unix seconds. Before then, the certificate is not asked for again.
     pub not_before: u64,
+    /// The files may be newer than what Caddy uses.
+    pub reload: bool,
+}
+
+impl Name {
+    pub fn new(domain: &str) -> Self {
+        Name {
+            domain: domain.to_owned(),
+            stage: Stage::Getting,
+            address: None,
+            problem: None,
+            not_before: 0,
+            reload: false,
+        }
+    }
+}
+
+/// The name the apps open by, if any.
+pub fn open_domain(state: &Path) -> Result<Option<String>, String> {
+    let name = read(state)?.filter(|n| n.stage == Stage::Open);
+    Ok(name.map(|n| n.domain))
 }
 
 /// The outside services. The lab replaces them with local ones.
@@ -130,17 +164,25 @@ pub fn home_address() -> Result<Ipv4Addr, String> {
         Duration::from_secs(5),
     )
     .map_err(|e| e.to_string())?;
-    private_source(&out.stdout)
+    let (ip, device) = private_source(&out.stdout)?;
+    // 1: a network card, by cable or Wi-Fi. A VPN's address is private too, but nobody at
+    // home reaches it.
+    let kind = fs::read_to_string(format!("/sys/class/net/{device}/type")).unwrap_or_default();
+    if kind.trim() != "1" {
+        return Err(format!(
+            "this server goes out through {device}, which looks like a VPN, so its address at home is not known. Turn the VPN off and try again"
+        ));
+    }
+    Ok(ip)
 }
 
-fn private_source(route: &str) -> Result<Ipv4Addr, String> {
-    let mut words = route.split_whitespace().skip_while(|w| *w != "src");
-    let ip: Ipv4Addr = words
-        .nth(1)
-        .and_then(|w| w.parse().ok())
-        .ok_or("this server has no address on a network")?;
+fn private_source(route: &str) -> Result<(Ipv4Addr, String), String> {
+    let after = |key: &str| route.split_whitespace().skip_while(|w| *w != key).nth(1);
+    let none = "this server has no address on a network";
+    let ip: Ipv4Addr = after("src").and_then(|w| w.parse().ok()).ok_or(none)?;
+    let device = after("dev").ok_or(none)?;
     if ip.is_private() {
-        Ok(ip)
+        Ok((ip, device.to_owned()))
     } else {
         Err(format!(
             "{ip} is not an address of a home network, so the name will not point to it"
@@ -210,6 +252,19 @@ fn validity(pem: &[u8]) -> Option<(i64, i64)> {
     Some((v.not_before.timestamp(), v.not_after.timestamp()))
 }
 
+/// Is it what was asked for? What is in place is not replaced by anything else.
+fn is_for(pem: &str, identifier: &str, now: i64) -> bool {
+    let names = |pem: &[u8]| -> Option<bool> {
+        let (_, block) = x509_parser::pem::parse_x509_pem(pem).ok()?;
+        let cert = block.parse_x509().ok()?;
+        let san = cert.subject_alternative_name().ok()??;
+        let wanted = x509_parser::extensions::GeneralName::DNSName(identifier);
+        Some(san.value.general_names.contains(&wanted))
+    };
+    names(pem.as_bytes()) == Some(true)
+        && validity(pem.as_bytes()).is_some_and(|(_, until)| until > now)
+}
+
 /// With a third of its life left, or none.
 fn due((from, until): (i64, i64), now: i64) -> bool {
     now >= until - (until - from) / 3
@@ -265,24 +320,48 @@ fn duck<'a>(out: &'a Outside, domain: &'a str, token: &'a str) -> DuckDns<'a> {
     }
 }
 
-/// Gets the certificates that are missing or near their end. Says if there was any.
+/// Gets the certificates that are missing or near their end, if any. Each step is written
+/// down before it is taken, so a cut neither forgets to tell Caddy nor asks again too soon.
 /// `layout` has the ids of the user that runs Caddy.
-pub fn certify(layout: &Layout, secrets: &SecretStore, domain: &str) -> Result<bool, String> {
-    let wanted = wanted(layout, domain, now() as i64);
+pub fn renew(layout: &Layout, secrets: &SecretStore, name: &mut Name) -> Result<(), String> {
+    let wanted = wanted(layout, &name.domain, now() as i64);
     if wanted.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
+    name.reload = true;
+    name.not_before = now() + RETRY_AFTER;
+    save(&layout.state(), name)?;
+    certify(layout, secrets, &name.domain, &wanted).map_err(|e| secrets.redact(&e))?;
+    name.not_before = 0;
+    save(&layout.state(), name)
+}
+
+/// Tells Caddy about new certificates, if it was not told yet.
+pub fn tell_caddy(layout: &Layout, name: &mut Name) -> Result<(), String> {
+    if !name.reload {
+        return Ok(());
+    }
+    reload_caddy()?;
+    name.reload = false;
+    save(&layout.state(), name)
+}
+
+fn certify(
+    layout: &Layout,
+    secrets: &SecretStore,
+    domain: &str,
+    wanted: &[String],
+) -> Result<(), String> {
     let out = Outside::from_env();
     let token = secrets.get(TOKEN).map_err(|e| e.to_string())?;
     let duck = duck(&out, domain, &token);
     let dir = certs_dir(layout);
     let ids = (layout.uid, layout.gid);
-    if !dir.exists() {
-        fs::create_dir(&dir)
-            .and_then(|()| fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)))
-            .and_then(|()| std::os::unix::fs::chown(&dir, Some(ids.0), Some(ids.1)))
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
+    // Every time: an earlier run may have been cut in the middle of this.
+    fs::create_dir_all(&dir)
+        .and_then(|()| fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)))
+        .and_then(|()| std::os::unix::fs::chown(&dir, Some(ids.0), Some(ids.1)))
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -302,9 +381,15 @@ pub fn certify(layout: &Layout, secrets: &SecretStore, domain: &str) -> Result<b
                 fresh = true;
                 pem = certificate(&account, &duck, identifier, wait).await;
             }
-            put(&dir.join(cert_file(identifier)), &pem?, Some(ids))?;
+            let pem = pem?;
+            if !is_for(&pem, identifier, now() as i64) {
+                return Err(format!(
+                    "Let's Encrypt gave a certificate that is not for {identifier}"
+                ));
+            }
+            put(&dir.join(cert_file(identifier)), &pem, Some(ids))?;
         }
-        Ok(true)
+        Ok(())
     };
     // The library waits forever for an authority that does not answer.
     let result = runtime.block_on(async {
@@ -324,8 +409,13 @@ fn acme(e: instant_acme::Error) -> String {
 /// The account of this server, or a new one if there is none or `saved` is false.
 async fn account(out: &Outside, secrets: &SecretStore, saved: bool) -> Result<Account, String> {
     let builder = Account::builder().map_err(acme)?;
+    // An account is only good at the authority that gave it.
+    let here = |text: &str| {
+        serde_json::from_str::<serde_json::Value>(text)
+            .is_ok_and(|v| v["directory"].as_str().is_none_or(|d| d == out.acme))
+    };
     match secrets.get(ACCOUNT) {
-        Ok(text) if saved => {
+        Ok(text) if saved && here(&text) => {
             let saved: AccountCredentials = serde_json::from_str(&text)
                 .map_err(|_| format!("the secret {ACCOUNT} cannot be read"))?;
             builder.from_credentials(saved).await.map_err(acme)
@@ -388,24 +478,35 @@ async fn certificate(
     Ok(format!("{}\n{key}", chain.trim_end()))
 }
 
-/// Makes a running Caddy read the certificates again; its config does not change.
-pub fn reload_caddy() -> Result<(), String> {
+/// Makes a running Caddy read the certificates again. It gets back the config that it is
+/// using, so nobody's changes to it are lost.
+fn reload_caddy() -> Result<(), String> {
     let caddy = container(CADDY);
+    let failed = || "Caddy did not read the new certificate".to_owned();
+    let run = |args: &[&str], input: Option<&str>| {
+        system::run("docker", args, input, Duration::from_secs(60))
+            .ok()
+            .filter(|o| o.ok())
+            .ok_or_else(failed)
+    };
+    let url = "http://127.0.0.1:2019/config/";
+    let live = run(&["exec", &caddy, "wget", "-qO-", url], None)?.stdout;
+    if !serde_json::from_str::<serde_json::Value>(&live).is_ok_and(|v| v.is_object()) {
+        return Err(failed());
+    }
     let args = [
         "exec",
+        "-i",
         &caddy,
         "caddy",
         "reload",
         "--force",
         "--config",
-        "/etc/caddy/caddy.json",
+        "-",
         "--address",
         "127.0.0.1:2019",
     ];
-    match system::run("docker", &args, None, Duration::from_secs(60)) {
-        Ok(o) if o.ok() => Ok(()),
-        _ => Err("Caddy did not read the new certificate".into()),
-    }
+    run(&args, Some(&live)).map(|_| ())
 }
 
 /// Does this server find its own name (R8)?
@@ -415,7 +516,7 @@ pub fn resolves(domain: &str, address: Ipv4Addr) -> Result<(), String> {
         .to_socket_addrs()
         .map(|a| a.map(|a| a.ip()).collect())
         .unwrap_or_default();
-    if found.iter().any(|ip| *ip == address) {
+    if !found.is_empty() && found.iter().all(|ip| *ip == address) {
         return Ok(());
     }
     Err(format!(
@@ -433,7 +534,8 @@ pub fn opens(service: &str, domain: &str) -> Result<(), String> {
         .build();
     match agent.get(&format!("https://{service}.{domain}/")).call() {
         Ok(_) => Ok(()),
-        Err(ureq::Error::Status(code, _)) if code < 500 && code != 404 => Ok(()),
+        // qBittorrent asks for the login so.
+        Err(ureq::Error::Status(401, _)) => Ok(()),
         Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
         Err(ureq::Error::Transport(t)) => Err(t.kind().to_string()),
     }
@@ -441,44 +543,43 @@ pub fn opens(service: &str, domain: &str) -> Result<(), String> {
 
 /// Is there something to do? Looks only at this server.
 pub fn needs_care(layout: &Layout, name: &Name, address: Option<Ipv4Addr>, now: u64) -> bool {
+    if name.stage != Stage::Open {
+        return false; // Whoever began repeats the command; doctor says so.
+    }
     let moved = address.is_some() && address != name.address;
-    moved || (now >= name.not_before && !wanted(layout, &name.domain, now as i64).is_empty())
+    moved
+        || name.reload
+        || (now >= name.not_before && !wanted(layout, &name.domain, now as i64).is_empty())
 }
 
-/// What the timer does when `needs_care`: the address first, then the certificates.
-/// Returns what to remember.
+/// What the timer does when `needs_care`. All of it is tried, and what failed is kept in
+/// `problem`.
 pub fn care(
     layout: &Layout,
     secrets: &SecretStore,
-    name: &Name,
+    name: &mut Name,
     address: Option<Ipv4Addr>,
-) -> Name {
-    let mut after = Name {
-        problem: None,
-        ..name.clone()
-    };
+) -> Result<(), String> {
+    let before = name.problem.take();
+    let mut problem = None;
     if let Some(ip) = address.filter(|ip| Some(*ip) != name.address) {
         let pointed = secrets
             .get(TOKEN)
             .map_err(|e| e.to_string())
             .and_then(|token| point(&token, &name.domain, ip));
         match pointed {
-            Ok(()) => after.address = Some(ip),
-            Err(e) => after.problem = Some(e),
+            Ok(()) => name.address = Some(ip),
+            Err(e) => problem = Some(e),
         }
     }
     if now() >= name.not_before {
-        let result = certify(layout, secrets, &name.domain)
-            .and_then(|new| if new { reload_caddy() } else { Ok(()) });
-        if let Err(e) = result {
-            after.problem = Some(secrets.redact(&e));
-            after.not_before = now() + RETRY_AFTER;
-        }
+        problem = renew(layout, secrets, name).err().or(problem);
     } else {
         // It was left for later: it still is a problem.
-        after.problem = after.problem.or(name.problem.clone());
+        problem = problem.or(before);
     }
-    after
+    name.problem = tell_caddy(layout, name).err().or(problem);
+    save(&layout.state(), name)
 }
 
 #[cfg(test)]
@@ -516,7 +617,7 @@ mod tests {
             |ip: &str| private_source(&format!("1.1.1.1 via 10.0.2.2 dev eth0 src {ip} uid 0"));
         assert_eq!(
             from("192.168.1.20").unwrap(),
-            Ipv4Addr::new(192, 168, 1, 20)
+            (Ipv4Addr::new(192, 168, 1, 20), "eth0".to_owned())
         );
         for bad in ["8.8.8.8", "100.64.0.3", "127.0.0.1", "x"] {
             assert!(from(bad).is_err(), "{bad}");
@@ -545,10 +646,9 @@ mod tests {
         let l = layout(d.path());
         let ip = Some(Ipv4Addr::new(192, 168, 1, 20));
         let mut name = Name {
-            domain: "h.duckdns.org".into(),
+            stage: Stage::Open,
             address: ip,
-            problem: None,
-            not_before: 0,
+            ..Name::new("h.duckdns.org")
         };
         // No certificate yet, unless it failed a moment ago.
         assert!(needs_care(&l, &name, ip, 100));
@@ -562,19 +662,23 @@ mod tests {
         ));
         // Without network there is nothing to say to DuckDNS.
         assert!(!needs_care(&l, &name, None, 100));
+        // A certificate that Caddy was not told about does not wait.
+        name.reload = true;
+        assert!(needs_care(&l, &name, ip, 100));
+        name.stage = Stage::Getting;
+        assert!(!needs_care(&l, &name, ip, 100));
     }
 
     #[test]
     fn the_name_is_remembered_until_forgotten() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(read(d.path()), Ok(None));
-        let name = Name {
-            domain: "h.duckdns.org".into(),
-            address: None,
-            problem: Some("x".into()),
-            not_before: 3,
-        };
+        let mut name = Name::new("h.duckdns.org");
         save(d.path(), &name).unwrap();
+        assert_eq!(open_domain(d.path()), Ok(None));
+        name.stage = Stage::Open;
+        save(d.path(), &name).unwrap();
+        assert_eq!(open_domain(d.path()), Ok(Some("h.duckdns.org".into())));
         assert_eq!(read(d.path()), Ok(Some(name)));
         fs::write(file(d.path()), "{").unwrap();
         assert!(read(d.path()).is_err());

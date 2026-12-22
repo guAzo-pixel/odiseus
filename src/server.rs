@@ -244,11 +244,7 @@ fn compare_config(
         }),
     };
     if current != wanted {
-        // Ours in the file, and nothing else running than what the file says.
-        let ours = known.fingerprint.as_deref() == Some(fp.as_str());
-        if ours
-            && active.is_none_or(|a| serde_json::from_str(current).is_ok_and(|c: Value| c == *a))
-        {
+        if left_by_us(path, current, wanted, known, active) {
             let name = path.file_name().unwrap_or_default();
             return Ok(Check::PlannedUpdate {
                 field: name.to_string_lossy().into_owned(),
@@ -266,6 +262,12 @@ fn compare_config(
     if let Some(active) = active {
         let want: Value = serde_json::from_str(wanted).map_err(|e| e.to_string())?;
         if active != &want {
+            if left_by_us(path, current, wanted, known, Some(active)) {
+                return Ok(Check::PlannedUpdate {
+                    field: "Caddy's running config".into(),
+                    observed,
+                });
+            }
             return Ok(Check::Changed {
                 field: "Caddy's running config".into(),
                 current: format!("fingerprint {}", compose::fingerprint(&active.to_string())),
@@ -279,6 +281,31 @@ fn compare_config(
         resource_id: None,
         fingerprint: fp,
     })
+}
+
+/// Nobody but Odiseus wrote the file, and nothing else is running. Also when Odiseus was
+/// cut while it changed Caddy's config, which is written in place: what it had left is then
+/// in the copy, and the file is a beginning of what it wants, or all of it.
+fn left_by_us(
+    path: &Path,
+    current: &str,
+    wanted: &str,
+    known: &Known,
+    active: Option<&Value>,
+) -> bool {
+    let known = known.fingerprint.as_deref();
+    let is_known = |text: &str| known == Some(compose::fingerprint(text).as_str());
+    let before = if is_known(current) {
+        current.to_owned()
+    } else if wanted.starts_with(current) {
+        match fs::read_to_string(path.with_file_name("caddy.json.bak")) {
+            Ok(copy) if is_known(&copy) => copy,
+            _ => return false,
+        }
+    } else {
+        return false;
+    };
+    active.is_none_or(|a| serde_json::from_str(&before).is_ok_and(|b: Value| b == *a))
 }
 
 fn parse_active_config(output: &system::Output) -> Result<Value, String> {
@@ -341,7 +368,10 @@ fn write_caddy_config(
         if file.metadata().map_err(|e| e.to_string())?.nlink() > 1 {
             return Ok(Apply::Refused("caddy.json has multiple hard links".into()));
         }
-        replace_file(&path.with_file_name("caddy.json.bak"), &text, 0o600)?;
+        // Half of what is wanted is from a write that was cut: the copy is better than it.
+        if !wanted.starts_with(&text) {
+            replace_file(&path.with_file_name("caddy.json.bak"), &text, 0o600)?;
+        }
         file.rewind()
             .and_then(|()| file.set_len(0))
             .map_err(|e| e.to_string())?;
@@ -1992,6 +2022,46 @@ mod tests {
             symlink("missing", &path).unwrap();
             assert!(check().is_err());
             assert!(create_config(&path, "{}").is_err());
+        }
+    }
+
+    #[test]
+    fn a_cut_write_of_caddys_config_is_finished_and_an_edit_is_not_touched() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("caddy.json");
+        let (old, wanted) = ("{\"a\":1}", "{\"b\":2}");
+        fs::write(d.path().join("caddy.json.bak"), old).unwrap();
+        let known = Known {
+            resource_id: None,
+            fingerprint: Some(compose::fingerprint(old)),
+        };
+        let running: Value = serde_json::from_str(old).unwrap();
+        let check = |file: &str, active: &Value| {
+            fs::write(&path, file).unwrap();
+            check_config(&path, wanted, &known, Some(active)).unwrap()
+        };
+        // Not begun, emptied, half written, and written but not told to Caddy.
+        for file in [old, "", "{\"b\"", wanted] {
+            let c = check(file, &running);
+            assert!(matches!(c, Check::PlannedUpdate { .. }), "{file}: {c:?}");
+            let Check::PlannedUpdate { observed, .. } = c else {
+                unreachable!()
+            };
+            let done = write_caddy_config(&path, wanted, Some(&running), Some(&observed));
+            assert_eq!(done, Ok(Apply::Ok), "{file}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), wanted);
+            let copy = fs::read_to_string(d.path().join("caddy.json.bak")).unwrap();
+            assert_eq!(copy, old, "{file}");
+        }
+        // Somebody's work: in the file, or in what is running.
+        let theirs = json!({"theirs": 1});
+        for (file, active) in [
+            ("{\"mine\":1}", &running),
+            (old, &theirs),
+            (wanted, &theirs),
+        ] {
+            let c = check(file, active);
+            assert!(matches!(c, Check::Changed { .. }), "{file}: {c:?}");
         }
     }
 

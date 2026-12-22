@@ -183,6 +183,22 @@ impl InstallArgs {
     }
 }
 
+fn caddy_runs() -> bool {
+    let name = compose::container(compose::CADDY);
+    let args = ["inspect", "-f", "{{.State.Running}}", &name];
+    odiseus::system::run("docker", &args, None, std::time::Duration::from_secs(15))
+        .is_ok_and(|o| o.stdout.trim() == "true")
+}
+
+/// What was read before the lock may have changed while the person was being asked.
+fn same_name(base: &Layout) -> Result<(), String> {
+    if names::open_domain(&base.state())? == base.domain {
+        Ok(())
+    } else {
+        Err("the name of this server changed meanwhile. Run the same command again".into())
+    }
+}
+
 fn install(name: &str, args: InstallArgs) -> ExitCode {
     let (pkg, pkg_text) = match package::read(name) {
         Ok(p) => p,
@@ -211,13 +227,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         .and_then(|s| s.trim().parse().ok());
     let facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
     // Ports published by Odiseus's own Caddy, from an earlier run, are not a conflict.
-    let caddy_running = odiseus::system::run(
-        "docker",
-        &["inspect", "-f", "{{.State.Running}}", "odiseus-caddy"],
-        None,
-        std::time::Duration::from_secs(15),
-    )
-    .is_ok_and(|o| o.stdout.trim() == "true");
+    let caddy_running = caddy_runs();
     let ports: Vec<u16> = compose::published_ports(&pkg, base.domain.as_deref())
         .into_iter()
         .filter(|p| {
@@ -296,7 +306,8 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         }
     };
     let places = places(&base);
-    let ready = check_no_update_needed(&state, &pkg)
+    let ready = same_name(&base)
+        .and_then(|()| check_no_update_needed(&state, &pkg))
         .and_then(|()| finish_interrupted(&places))
         .and_then(|()| backup::save_package(&places.package_dir(), &pkg_text))
         .and_then(|()| {
@@ -430,7 +441,7 @@ fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
     }
     // Without permission to read it, the command fails later and says so.
     if std::fs::read_dir(base.state()).is_ok() {
-        base.domain = names::read(&base.state())?.map(|n| n.domain);
+        base.domain = names::open_domain(&base.state())?;
     }
     Ok((base, other))
 }
@@ -745,6 +756,7 @@ fn update_app(service: &str, name: &str, args: InstallArgs) -> Result<ExitCode, 
         return Err("nothing is installed yet; install a package first".into());
     }
     let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+    same_name(&base)?;
     let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
     let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
     let places = places(&base);
@@ -831,6 +843,17 @@ fn name_trouble(base: &Layout, name: &names::Name) -> Vec<(String, String)> {
     let again =
         format!("it is tried again by itself; to do it now: sudo odiseus name set {domain}");
     let mut found = Vec::new();
+    let unfinished = match name.stage {
+        names::Stage::Open => None,
+        names::Stage::Getting => Some(("was not finished", format!("set {domain}"))),
+        names::Stage::Leaving => Some(("was not taken away completely", "off".to_owned())),
+    };
+    if let Some((what, command)) = unfinished {
+        return vec![(
+            format!("the name {domain} {what}"),
+            format!("run: sudo odiseus name {command}"),
+        )];
+    }
     if let Some(p) = &name.problem {
         found.push((format!("the name {domain}: {p}"), again.clone()));
     }
@@ -857,20 +880,44 @@ fn for_name(base: &Layout) -> Result<lock::RunLock, String> {
     lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())
 }
 
+/// An update that was cut has to end with the files it began with.
+fn no_cut_update(base: &Layout, run_lock: &lock::RunLock) -> Result<(), String> {
+    let state =
+        State::open(&base.state().join("odiseus.db"), run_lock).map_err(|e| e.to_string())?;
+    match state.unfinished_update().map_err(|e| e.to_string())? {
+        Some(u) => Err(update::unfinished_message(&u)),
+        None => Ok(()),
+    }
+}
+
 /// Gives the server a name with HTTPS (spec: names-and-https). Repeating it carries on.
 fn name_set(text: &str) -> Result<ExitCode, String> {
     let domain = names::domain(text)?;
     let (mut base, _) = layout(None)?;
     let run_lock = for_name(&base)?;
+    no_cut_update(&base, &run_lock)?;
+    let before = names::read(&base.state())?;
+    if let Some(n) = before.as_ref().filter(|n| n.domain != domain) {
+        return Err(format!(
+            "this server is {}. To change it, first: sudo odiseus name off",
+            n.domain
+        ));
+    }
     let address = names::home_address()?;
-    if base.domain.is_none() {
-        let used = preflight::gather(&base.data_root, false, None, &base.state().join("lock"));
-        for port in [80, 443] {
-            if let Some(program) = used.ports_in_use.get(&port) {
-                return Err(format!(
-                    "port {port} is used by {program}, and HTTPS needs it. Nothing was changed."
-                ));
-            }
+    let used = preflight::gather(&base.data_root, false, None, &base.state().join("lock"));
+    let caddy = compose::container(compose::CADDY);
+    for port in [80, 443] {
+        let Some(program) = used.ports_in_use.get(&port) else {
+            continue;
+        };
+        // Our own Caddy has them if this is a repetition.
+        let args = ["port", &caddy, &format!("{port}/tcp")];
+        let ours = odiseus::system::run("docker", &args, None, std::time::Duration::from_secs(15))
+            .is_ok_and(|o| o.ok() && o.stdout.contains(&format!(":{port}")));
+        if !ours {
+            return Err(format!(
+                "port {port} is used by {program}, and HTTPS needs it. Nothing was changed."
+            ));
         }
     }
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
@@ -896,24 +943,31 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
         (typed, _) if names::is_token(typed) => typed.to_owned(),
         _ => return Err("that is not a token of duckdns.org. Nothing was changed.".into()),
     };
+    // Written down first, so that `name off` can undo it from here on.
+    let mut name = before.clone().unwrap_or(names::Name::new(&domain));
+    if name.stage == names::Stage::Leaving {
+        name.stage = names::Stage::Getting;
+    }
+    names::save(&base.state(), &name)?;
     // Only a token that works takes the place of the one before.
-    names::point(&token, &domain, address)?;
+    if let Err(e) = names::point(&token, &domain, address) {
+        match before {
+            Some(n) => names::save(&base.state(), &n)?,
+            None => names::forget(&base.state())?,
+        }
+        return Err(e);
+    }
     secrets
         .replace(names::TOKEN, &token)
         .map_err(|e| e.to_string())?;
     println!("{domain} points to {address}.");
+    name.address = Some(address);
 
     (base.uid, base.gid) = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
-    let renewed = names::certify(&base, &secrets, &domain).map_err(|e| secrets.redact(&e))?;
-    names::save(
-        &base.state(),
-        &names::Name {
-            domain: domain.clone(),
-            address: Some(address),
-            problem: None,
-            not_before: 0,
-        },
-    )?;
+    names::renew(&base, &secrets, &mut name)?;
+    name.stage = names::Stage::Open;
+    name.problem = None;
+    names::save(&base.state(), &name)?;
     drop(run_lock);
     println!("Opening the names in Caddy.");
     if apply_name(&base)? != ExitCode::SUCCESS {
@@ -921,8 +975,11 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
             "The name is ready, but the apps are not. When the above is solved, run `sudo odiseus name set {domain}` again."
         ));
     }
-    if renewed {
-        names::reload_caddy()?;
+    {
+        let _lock = for_name(&base)?;
+        if let Some(mut name) = names::read(&base.state())? {
+            names::tell_caddy(&base, &mut name)?;
+        }
     }
 
     let pkg = package::check_dir(&places(&base).package_dir())
@@ -950,18 +1007,26 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
 fn name_off() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let run_lock = for_name(&base)?;
-    let Some(domain) = base.domain.clone() else {
+    no_cut_update(&base, &run_lock)?;
+    let Some(mut name) = names::read(&base.state())? else {
         println!("This server has no name.");
         return Ok(ExitCode::SUCCESS);
     };
+    name.stage = names::Stage::Leaving;
+    names::save(&base.state(), &name)?;
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
-    if let Err(e) = names::unpoint(&secrets, &domain) {
-        println!("NOTE: {domain} still points here: {e}");
+    if let Err(e) = names::unpoint(&secrets, &name.domain) {
+        println!(
+            "NOTE: {} still points here ({e}). You can take the address away at duckdns.org.",
+            name.domain
+        );
     }
-    names::forget(&base.state())?;
     drop(run_lock);
     let code = apply_name(&base)?;
     if code == ExitCode::SUCCESS {
+        // Last, so that until here the same command carries on.
+        let _lock = for_name(&base)?;
+        names::forget(&base.state())?;
         println!("The apps no longer open by name, only by IP and port.");
     }
     Ok(code)
@@ -992,14 +1057,13 @@ fn name_care() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS); // Something else is running: next time.
     };
     // Read again: it may have changed before the lock.
-    let Some(name) = names::read(&base.state())? else {
+    let Some(mut name) = names::read(&base.state())? else {
         return Ok(ExitCode::SUCCESS);
     };
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
     (base.uid, base.gid) = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
-    let after = names::care(&base, &secrets, &name, address);
-    names::save(&base.state(), &after)?;
-    match after.problem {
+    names::care(&base, &secrets, &mut name, address)?;
+    match name.problem {
         Some(e) => Err(e),
         None => Ok(ExitCode::SUCCESS),
     }
