@@ -18,6 +18,7 @@ command updates Odiseus.
   folder.
   An update that was cut is finished, or undone, with the package it began with, even if the
   program was replaced in between.
+  For that, a tested image is never removed from the adapters.
 - R5 GitHub builds the release from a tag of `main`, after the tests, and signs where it was
   built. The tag and the version in `Cargo.toml` must match. Only the job that publishes can sign, and it runs none of our code or its
   dependencies'. A version such as `1.2.3-rc1` never becomes the latest one.
@@ -31,7 +32,8 @@ command updates Odiseus.
 ## Acceptance criteria
 - [x] R1 to R3: `scripts/test-install.sh`, also in CI: without root, a changed file, a cut at
   every line, first install and repeated install.
-- [x] R4: test, and in the lab: a server installed with only the program.
+- [x] R4: test, and in the lab: updates killed at the copy and at the switch, then finished and
+  undone while giving a newer package.
 - [ ] R1, R5 Lab: the published command on a clean Ubuntu Server 26.04.
 
 ## Open questions
