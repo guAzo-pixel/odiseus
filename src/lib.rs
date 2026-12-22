@@ -3,6 +3,7 @@
 pub mod adapters;
 pub mod backup;
 pub mod compose;
+pub mod doctor;
 pub mod engine;
 pub mod lock;
 pub mod media;

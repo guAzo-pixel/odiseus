@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use odiseus::backup::{self, Containers, Places};
 use odiseus::compose::Layout;
+use odiseus::doctor;
 use odiseus::engine::{self, Choice, Drift, Outcome, Runner, Timing};
 use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
@@ -21,6 +22,7 @@ const USAGE: &str = "usage:
   odiseus backup <folder>
   odiseus restore <file> [--yes] [--data-root <path>]
   odiseus status
+  odiseus doctor [service]
   odiseus manual <operation-id> on|off
   odiseus password";
 
@@ -37,6 +39,7 @@ fn main() -> ExitCode {
         Ok(Command::Update(service, dir, a)) => or_fail(update_app(service, Path::new(dir), a)),
         Ok(Command::Backup(dest)) => or_fail(backup_command(Path::new(dest))),
         Ok(Command::Restore(file, a)) => or_fail(restore_command(Path::new(file), a)),
+        Ok(Command::Doctor(service)) => or_fail(doctor_command(service)),
         Ok(Command::Password) => password(),
         Ok(Command::Status) => state_command(None),
         Ok(Command::Manual(id, enabled)) => state_command(Some((id, enabled))),
@@ -62,6 +65,7 @@ enum Command<'a> {
     Update(&'a str, &'a str, InstallArgs),
     Backup(&'a str),
     Restore(&'a str, InstallArgs),
+    Doctor(Option<&'a str>),
     Password,
     Status,
     Manual(&'a str, bool),
@@ -86,6 +90,8 @@ impl<'a> Command<'a> {
             ["update", service, dir, rest @ ..] if !service.starts_with('-') => {
                 Ok(Self::Update(service, dir, InstallArgs::parse(rest)?))
             }
+            ["doctor"] => Ok(Self::Doctor(None)),
+            ["doctor", service] if !service.starts_with('-') => Ok(Self::Doctor(Some(service))),
             ["password"] => Ok(Self::Password),
             ["status"] => Ok(Self::Status),
             ["manual", id, "on"] if !id.is_empty() => Ok(Self::Manual(id, true)),
@@ -284,6 +290,7 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
 
     let ops = plan::plan(&pkg);
     let pkg = Arc::new(pkg);
+    let installed = base.state().join(preflight::INSTALLED);
     let runner: Arc<dyn Runner> = Arc::new(ServerRunner {
         package: Arc::clone(&pkg),
         base,
@@ -330,6 +337,9 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
     }
     match result.map(|r| r.outcome) {
         Ok(Outcome::Completed) => {
+            if let Err(e) = std::fs::write(&installed, "") {
+                eprintln!("NOTE: {}: {e}", installed.display());
+            }
             if partial {
                 println!(
                     "Finished with manual operations; skipped steps were not checked or applied."
@@ -816,6 +826,136 @@ fn drift_choice(
     }
 }
 
+/// Explains why an app does not load. Reads only (spec: doctor).
+fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let places = places(&base);
+    let db = base.state().join("odiseus.db");
+    std::fs::metadata(&db).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "nothing is installed yet".to_owned(),
+        _ => format!("cannot read state: {e}; run as root"),
+    })?;
+    places.check_no_cut_restore()?;
+    let opened = lock::acquire(&base.state().join("lock")).and_then(|l| {
+        let state = State::open(&db, &l).map_err(|e| lock::LockError::Io(e.to_string()))?;
+        Ok((l, state))
+    });
+    let (_run_lock, state) = match opened {
+        Ok(o) => o,
+        Err(e @ lock::LockError::Busy(_)) => return Err(e.to_string()),
+        Err(lock::LockError::Io(e)) if !doctor::is_disk_trouble(&e) => return Err(e),
+        Err(lock::LockError::Io(e)) => {
+            let folder = base.state().display().to_string();
+            let free = preflight::free_bytes(&base.state()) >> 20;
+            println!(
+                "Checked:\n  PROBLEM  Odiseus cannot use its own folder {folder}: {e}\n  {free} MB free there\n\nProbable cause (a guess, not checked):\n  the disk is full, or it went read-only because it is failing\n\nWhat to do:\n  free some space, or look for disk errors with `sudo dmesg`, then run `odiseus doctor` again"
+            );
+            return Ok(ExitCode::from(1));
+        }
+    };
+    let package_dir = places.package_dir();
+    let pkg = package::check_dir(&package_dir).map_err(|_| {
+        "run `odiseus install <package-dir>` once with the installed package first (and the same `--data-root`, if you used it)".to_owned()
+    })?;
+    if let Some(s) = service
+        && !pkg.services.iter().any(|p| p.name == s)
+    {
+        let names: Vec<&str> = pkg.services.iter().map(|s| s.name.as_str()).collect();
+        return Err(format!(
+            "`{s}` is not installed. Apps: {}",
+            names.join(", ")
+        ));
+    }
+    println!("Looking, without changing anything. This can take a minute.");
+
+    let recorded = std::fs::read_to_string(base.state().join("data-root-device"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok());
+    let seen = preflight::gather(&base.data_root, false, recorded, &base.state().join("lock"));
+    let mut facts = doctor::Facts::default();
+    let data = base.data_root.display().to_string();
+    if recorded.is_some() && seen.device_now != recorded {
+        facts.first.push((
+            format!("the disk with {data} is not mounted, or it is another disk"),
+            format!("connect and mount the disk of {data}, then run `odiseus doctor` again"),
+        ));
+    }
+    facts
+        .first
+        .extend(doctor::low_space(seen.free_bytes, &data));
+    let own_device = std::fs::metadata(&base.root)
+        .ok()
+        .map(|m| std::os::unix::fs::MetadataExt::dev(&m));
+    if own_device != seen.device_now {
+        let root = base.root.display().to_string();
+        let free = preflight::free_bytes(&base.root);
+        facts.first.extend(doctor::low_space(free, &root));
+    }
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        facts.first.push((
+            format!("the update of `{}` did not finish", u.service),
+            update::unfinished_message(&u),
+        ));
+    }
+    let repair = format!("sudo odiseus install {}", package_dir.display());
+    if places.apps_left_stopped() {
+        facts.first.push((
+            "a backup was interrupted with the apps stopped".into(),
+            format!("{repair}   (it starts them again)"),
+        ));
+    }
+    doctor::look_at_containers(&mut facts);
+    let caddy = facts.caddy_runs();
+    facts.ports_taken = doctor::taken(&pkg, &seen.ports_in_use, &facts);
+
+    // Opened without creating it: a missing folder is a fact to report.
+    let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| {
+        format!("PROBLEM  the folder with the apps' passwords cannot be read: {e}\nBring back {} from a backup; `install` would not know the old passwords.", base.secrets().display())
+    })?;
+    let secrets = Arc::new(secrets);
+    let ports = odiseus::compose::web_ports(&pkg);
+    let plan = plan::plan(&pkg);
+    let records = state
+        .operations()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .collect();
+    let server = Arc::new(ServerRunner {
+        package: Arc::new(pkg),
+        base,
+        secrets: Arc::clone(&secrets),
+        caddy_running: caddy.into(),
+    });
+    let runner: Arc<dyn Runner> = Arc::clone(&server) as Arc<dyn Runner>;
+    let mut lines = doctor::check(&runner, &records, &plan, service, &|s| secrets.redact(s));
+    doctor::through_caddy(&mut lines, &ports, &|service, port| match server
+        .through_caddy(service, port)
+    {
+        Some((_, true)) => Ok(()),
+        Some((status, false)) => Err(format!("Caddy answers HTTP {status}")),
+        None => Err("no answer".into()),
+    });
+    doctor::look_at_logs(&mut facts, &lines);
+    let r = doctor::report(&facts, &lines, &repair);
+    for (title, items) in [
+        ("Checked:", &r.checked),
+        ("Probable cause (a guess, not checked):", &r.guesses),
+        ("What to do:", &r.to_do),
+    ] {
+        if !items.is_empty() {
+            println!("\n{title}");
+            for i in items {
+                println!("  {i}");
+            }
+        }
+    }
+    match r.problems {
+        0 => println!("\nNo problems found."),
+        n => println!("\n{n} problem(s) found."),
+    }
+    Ok(ExitCode::from(u8::from(r.problems > 0)))
+}
+
 /// Shows stored state only; opening an old DB can migrate it, so take the lock too.
 fn state_command(manual: Option<(&str, bool)>) -> ExitCode {
     let base = Layout::standard(0, 0, "Etc/UTC");
@@ -1056,6 +1196,8 @@ mod tests {
             vec!["install", "pkg", "--data-root"],
             vec!["install", "pkg", "--overwrite"],
             vec!["install", "pkg", "--rollback"],
+            vec!["doctor", "--fix"],
+            vec!["doctor", "radarr", "sonarr"],
             vec!["backup"],
             vec!["backup", "--yes"],
             vec!["backup", "/a", "/b"],

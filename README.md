@@ -2,8 +2,9 @@
 
 Odiseus is a tool to install and manage a home server on Ubuntu Server, simply and securely.
 
-> Status: early design. Nothing is usable yet. The first internal version (v0.1)
-> only installs the Multimedia package on one server: see the [roadmap](docs/roadmap.md).
+> Status: v0.1, a first internal version. It installs the Multimedia package on one server,
+> updates an app, backs up and restores, and explains what is wrong. It is tested on virtual
+> machines only, and has no web panel, HTTPS or local names yet: see the [roadmap](docs/roadmap.md).
 
 ## What makes it different
 - **Truly free.** AGPL-3.0, no paid tiers, no app limits.

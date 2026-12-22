@@ -126,30 +126,32 @@ impl Jellyfin {
                 .get(&format!("{}/System/Info/Public", self.base))
                 .call(),
         )?;
-        Ok(v["StartupWizardCompleted"].as_bool() == Some(true))
+        // While it starts, a temporary server always answers `startupWizardCompleted: false`,
+        // with a small `s`. Only the real one knows.
+        v["StartupWizardCompleted"]
+            .as_bool()
+            .ok_or_else(|| "Jellyfin is still starting".into())
     }
 
     /// The first-run wizard, as the spike found it. `GET /Startup/User` must come
     /// before setting the user.
     pub fn run_wizard(&self, password: &str) -> Result<(), String> {
+        self.wizard(password, Duration::from_secs(300), Duration::from_secs(3))
+    }
+
+    fn wizard(&self, password: &str, limit: Duration, pause: Duration) -> Result<(), String> {
         let b = &self.base;
-        // Jellyfin answers 503 for a while after its container starts.
-        let deadline = std::time::Instant::now() + Duration::from_secs(300);
-        while self
-            .agent
-            .get(&format!("{b}/System/Info/Public"))
-            .call()
-            .is_err()
+        // While it starts, a temporary server answers `/System/Info/Public` as if it were
+        // ready. Only the real one gives the first user, and asking changes nothing.
+        let deadline = std::time::Instant::now() + limit;
+        while let Err(e) = json_of(self.agent.get(&format!("{b}/Startup/User")).call())
+            .and_then(|v| v["Name"].as_str().map(drop).ok_or("no first user".into()))
         {
             if std::time::Instant::now() > deadline {
-                return Err("Jellyfin did not finish starting".into());
+                return Err(format!("Jellyfin did not finish starting: {e}"));
             }
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(pause);
         }
-        self.agent
-            .get(&format!("{b}/Startup/User"))
-            .call()
-            .map_err(err)?;
         self.agent
             .post(&format!("{b}/Startup/Configuration"))
             .send_json(json!({"UICulture":"es-ES","MetadataCountryCode":"ES","PreferredMetadataLanguage":"es"}))
@@ -319,5 +321,95 @@ mod tests {
         assert_eq!(bazarr_key(y).as_deref(), Some("d7772d8d1f23"));
         assert_eq!(bazarr_key("auth:\n  apikey: ''\n"), None);
         assert_eq!(bazarr_key("general:\n  x: 1\n"), None);
+    }
+
+    /// Answers each request with the next of `answers` and returns the request lines.
+    fn serve(
+        answers: &'static [(u16, &'static str)],
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in answers {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.trim().to_lowercase();
+                    if let Some(n) = line.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let n = body.len();
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 {status} X\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n{body}"
+                )
+                .unwrap();
+                seen.push(first.split(' ').take(2).collect::<Vec<_>>().join(" "));
+            }
+            seen
+        });
+        (base, seen)
+    }
+
+    #[test]
+    fn a_starting_jellyfin_is_not_one_without_its_first_setup() {
+        let (base, _seen) = serve(&[
+            (200, r#"{"startupWizardCompleted":false}"#),
+            (503, "loading"),
+            (200, r#"{"StartupWizardCompleted":false}"#),
+            (200, r#"{"StartupWizardCompleted":true}"#),
+        ]);
+        let j = Jellyfin {
+            base,
+            agent: agent(5),
+        };
+        assert!(j.wizard_done().is_err());
+        assert!(j.wizard_done().is_err());
+        assert_eq!(j.wizard_done(), Ok(false));
+        assert_eq!(j.wizard_done(), Ok(true));
+    }
+
+    #[test]
+    fn the_wizard_waits_for_the_real_jellyfin() {
+        // Its temporary server answers first: with an error, and with a page.
+        let (base, seen) = serve(&[
+            (503, ""),
+            (200, "<html>starting</html>"),
+            (200, r#"{"Name":"abc"}"#),
+            (204, ""),
+            (204, ""),
+            (204, ""),
+            (204, ""),
+        ]);
+        let j = Jellyfin {
+            base,
+            agent: agent(5),
+        };
+        j.wizard("pw", Duration::from_secs(10), Duration::from_millis(1))
+            .unwrap();
+        assert_eq!(
+            seen.join().unwrap(),
+            [
+                "GET /Startup/User",
+                "GET /Startup/User",
+                "GET /Startup/User",
+                "POST /Startup/Configuration",
+                "POST /Startup/User",
+                "POST /Startup/RemoteAccess",
+                "POST /Startup/Complete",
+            ]
+        );
     }
 }

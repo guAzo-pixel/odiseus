@@ -13,7 +13,7 @@ uses what the previous one found.
 | 5 | Drift detection and manual mode ([decision 0012](decisions/0012-ownership-contract.md)) | [drift-and-manual-mode](specs/drift-and-manual-mode.md) | Done |
 | 6 | Update one app to a newer pinned version | [update-one-app](specs/update-one-app.md) | Done |
 | 7 | Backup and restore on a second VM | [backup-and-restore](specs/backup-and-restore.md) | Done |
-| 8 | `odiseus doctor`: why a service does not load | to write | Not started |
+| 8 | `odiseus doctor`: why a service does not load | [doctor](specs/doctor.md) | Done |
 
 ## Decisions still open (Marcos)
 - Local names and HTTPS after v0.1: real domain with DNS validation, plain HTTP at home,

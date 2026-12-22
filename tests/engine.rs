@@ -92,6 +92,10 @@ impl Runner for Fake {
         })
     }
 
+    fn only_runs(&self, op: &'static Operation) -> bool {
+        op.id.ends_with(".start")
+    }
+
     fn apply(&self, op: &'static Operation) -> Apply {
         let mut a = self.0.lock().unwrap();
         if a.interrupt_before.as_deref() == Some(op.id) {
@@ -299,6 +303,20 @@ fn resource_removed_by_the_user_is_not_recreated() {
     // And it keeps refusing on the next run too.
     assert!(matches!(go(&fake, &mut s), Outcome::Stopped { .. }));
     assert_eq!(fake.with(|a| a.creations["prowlarr.application.radarr"]), 1);
+}
+
+#[test]
+fn an_app_that_stopped_is_started_again_without_asking() {
+    let (_d, mut s) = db();
+    let fake = Fake::default();
+    go(&fake, &mut s);
+    fake.with(|a| a.resources.remove("radarr.start"));
+    assert_eq!(go(&fake, &mut s), Outcome::Completed);
+    assert_eq!(fake.with(|a| a.creations["radarr.start"]), 2);
+    // Another image or settings is still a question.
+    fake.with(|a| a.resources.get_mut("radarr.start").unwrap().1 = "mine".into());
+    assert!(matches!(go(&fake, &mut s), Outcome::Stopped { .. }));
+    assert_eq!(fake.with(|a| a.creations["radarr.start"]), 2);
 }
 
 #[test]
