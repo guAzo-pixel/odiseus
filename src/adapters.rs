@@ -322,6 +322,7 @@ pub static ADAPTERS: &[Adapter] = &[
         app: "radarr",
         tested_images: &[
             "lscr.io/linuxserver/radarr:6.4.4.10685-ls319@sha256:7dfd049e79c00b16fbc29c3f5d96a9e7b9e73a23930b4c5b3c4541d60b366814",
+            "lscr.io/linuxserver/radarr:7.0.3.10918-ls331@sha256:07d984c203ea7f124d7382cf8155b3a84737f2d7877447259c9d20b69702d994",
         ],
         folders: &["media.movies", "downloads"],
         secrets: &[Secret {

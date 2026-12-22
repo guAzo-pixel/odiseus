@@ -9,12 +9,14 @@ use odiseus::compose::Layout;
 use odiseus::engine::{self, Choice, Drift, Outcome, Runner, Timing};
 use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
+use odiseus::update::{self, Host, ServerHost};
 use odiseus::{lock, package, plan, preflight, secrets::SecretStore, state::State};
 
 const USAGE: &str = "usage:
   odiseus --version
   odiseus package check <dir>
   odiseus install <package-dir> [--yes] [--data-root <path>]
+  odiseus update <service> <package-dir> [--yes] [--data-root <path>] [--rollback]
   odiseus status
   odiseus manual <operation-id> on|off
   odiseus password";
@@ -29,6 +31,11 @@ fn main() -> ExitCode {
         }
         Ok(Command::PackageCheck(dir)) => package_check(Path::new(dir)),
         Ok(Command::Install(dir, a)) => install(Path::new(dir), a),
+        Ok(Command::Update(service, dir, a)) => update_app(service, Path::new(dir), a)
+            .unwrap_or_else(|e| {
+                eprintln!("{e}");
+                ExitCode::from(1)
+            }),
         Ok(Command::Password) => password(),
         Ok(Command::Status) => state_command(None),
         Ok(Command::Manual(id, enabled)) => state_command(Some((id, enabled))),
@@ -44,6 +51,7 @@ enum Command<'a> {
     Version,
     PackageCheck(&'a str),
     Install(&'a str, InstallArgs),
+    Update(&'a str, &'a str, InstallArgs),
     Password,
     Status,
     Manual(&'a str, bool),
@@ -54,7 +62,13 @@ impl<'a> Command<'a> {
         match args {
             [] | ["--version"] | ["-V"] => Ok(Self::Version),
             ["package", "check", dir] => Ok(Self::PackageCheck(dir)),
-            ["install", dir, rest @ ..] => Ok(Self::Install(dir, InstallArgs::parse(rest)?)),
+            ["install", dir, rest @ ..] => match InstallArgs::parse(rest)? {
+                a if a.rollback => Err("--rollback is only for update".into()),
+                a => Ok(Self::Install(dir, a)),
+            },
+            ["update", service, dir, rest @ ..] if !service.starts_with('-') => {
+                Ok(Self::Update(service, dir, InstallArgs::parse(rest)?))
+            }
             ["password"] => Ok(Self::Password),
             ["status"] => Ok(Self::Status),
             ["manual", id, "on"] if !id.is_empty() => Ok(Self::Manual(id, true)),
@@ -90,6 +104,8 @@ fn package_check(dir: &Path) -> ExitCode {
 struct InstallArgs {
     yes: bool,
     data_root: Option<PathBuf>,
+    /// Only for `update`: go back from an unfinished one.
+    rollback: bool,
 }
 
 impl InstallArgs {
@@ -102,7 +118,7 @@ impl InstallArgs {
                 "--data-root" => {
                     a.data_root = Some(PathBuf::from(it.next().ok_or("--data-root needs a path")?))
                 }
-
+                "--rollback" => a.rollback = true,
                 other => return Err(format!("unknown option {other}")),
             }
         }
@@ -216,6 +232,10 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if let Err(e) = check_no_update_needed(&state, &pkg) {
+        eprintln!("{e}");
+        return ExitCode::from(1);
+    }
     for s in &pkg.services {
         if let Err(e) = state.add_service_use(
             &pkg.name,
@@ -306,6 +326,124 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
     }
 }
 
+/// `install` never changes the image of an installed app (update-one-app R8).
+fn check_no_update_needed(state: &State, pkg: &package::Package) -> Result<(), String> {
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        return Err(update::unfinished_message(&u));
+    }
+    for s in &pkg.services {
+        if let Some(image) = state.service_image(&s.name).map_err(|e| e.to_string())?
+            && image != s.image
+        {
+            return Err(format!(
+                "`{0}` is installed as {1} and this package has {2}. To change it: odiseus update {0} <package-dir>",
+                s.name,
+                update::short_image(&image),
+                update::short_image(&s.image)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Updates one app, or finishes an update that was cut (spec: update-one-app).
+fn update_app(service: &str, dir: &Path, args: InstallArgs) -> Result<ExitCode, String> {
+    let pkg = package::check_dir(dir).map_err(|problems| {
+        let lines: Vec<String> = problems
+            .iter()
+            .map(|p| format!("{}: {p}", dir.display()))
+            .collect();
+        lines.join("\n")
+    })?;
+    let mut base = Layout::standard(0, 0, &timezone());
+    if let Some(d) = &args.data_root {
+        base.data_root = d.clone();
+    }
+    // The same rules as an install: root, this Ubuntu, the right data disk, no other run.
+    let recorded = std::fs::read_to_string(base.state().join("data-root-device"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok());
+    let given = args.data_root.is_some();
+    let mut facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
+    // The minimum for an install must not block finishing an update that was cut. The
+    // update measures the space it needs before it begins.
+    facts.free_bytes = u64::MAX;
+    let problems = preflight::decide(&facts, &[]);
+    if !problems.is_empty() {
+        return Err(format!(
+            "Odiseus cannot update yet:\n  - {}\nNothing was changed.",
+            problems.join("\n  - ")
+        ));
+    }
+    let db = base.state().join("odiseus.db");
+    if !db.exists() {
+        return Err("nothing is installed yet; install a package first".into());
+    }
+    let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+    let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
+    let unfinished = state.unfinished_update().map_err(|e| e.to_string())?;
+    let (request, old) = update::prepare(&state, &pkg, service).map_err(|e| match &unfinished {
+        Some(u) => update::unfinished_message(u),
+        None => format!("{e}\nNothing was changed."),
+    })?;
+
+    let (from, to) = (
+        update::short_image(&request.old_image).to_owned(),
+        update::short_image(&request.new_image).to_owned(),
+    );
+    match (&unfinished, args.rollback) {
+        (Some(_), true) => println!(
+            "Odiseus will put `{service}` back to {from}, with its data as it was before the update.\nWhat the app saved since then is kept aside, not merged."
+        ),
+        (Some(_), false) => println!("Odiseus will finish the update of `{service}` to {to}."),
+        _ => println!(
+            "Odiseus will update `{service}`:\n  from {from}\n  to   {to}\nIt stops the app for a moment, copies its data first, and goes back if the new version does not work."
+        ),
+    }
+    if !args.yes && !confirm() {
+        println!("Nothing was changed.");
+        return Ok(ExitCode::from(1));
+    }
+    let host = ServerHost::new(request.clone(), old, pkg, base, Arc::clone(&secrets))?;
+    let command = format!("update {service}");
+    let run = state.start_run(&command).map_err(|e| e.to_string())?;
+    let result = update::run(&host, &mut state, &request, args.rollback);
+    let result = result.map_err(|e| secrets.redact(&e.to_string()))?;
+    let text = secrets.redact(&format!("{result:?}"));
+    state.end_run(run, &text).map_err(|e| e.to_string())?;
+    let copy = |id: i64, what: &str| host.copies().dir(id).join(what).display().to_string();
+    let again = "Run the same command again";
+    match result {
+        update::Outcome::Updated { id } => {
+            host.say(&format!(
+                "Done: `{service}` now runs {to} and its connections work.\nThe data from before the update is in {}.",
+                copy(id, "app")
+            ));
+            return Ok(ExitCode::SUCCESS);
+        }
+        update::Outcome::NotStarted(e) => eprintln!("Not updated: {e}\nNothing was changed."),
+        update::Outcome::Cancelled(e) => {
+            eprintln!(
+                "Not updated: {e}\n`{service}` runs again on {from}, with its data untouched."
+            )
+        }
+        update::Outcome::RolledBack { id, reason } => eprintln!(
+            "Not updated: {reason}\n`{service}` is back on {from}, with its data as it was. What the new version left is in {}.",
+            copy(id, "failed")
+        ),
+        update::Outcome::Unfinished { id, reason } => eprintln!(
+            "The update stopped halfway: {reason}\n{again} to carry on. The copies are in {}.",
+            host.copies().dir(id).display()
+        ),
+        update::Outcome::NeedsDecision { id, reason } => eprintln!(
+            "`{service}` was started on {to}, but: {reason}\n{again} to check once more, or add --rollback to go back to {from}.\nThe data from before the update is in {}.",
+            copy(id, "app")
+        ),
+    }
+    Ok(ExitCode::from(1))
+}
+
 fn can_prompt_drift(yes: bool, input_terminal: bool, output_terminal: bool) -> bool {
     !yes && input_terminal && output_terminal
 }
@@ -386,6 +524,9 @@ fn state_command(manual: Option<(&str, bool)>) -> ExitCode {
                 );
             }
         } else {
+            if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+                println!("! UNFINISHED: {}", update::unfinished_message(&u));
+            }
             println!("Recorded operations (last known state; no live checks):");
             for (id, r) in state.operations().map_err(|e| e.to_string())? {
                 println!("{id:<42} {}", status_label(&r));
@@ -560,6 +701,18 @@ mod tests {
                 InstallArgs {
                     yes: true,
                     data_root: Some(PathBuf::from("/data")),
+                    rollback: false,
+                }
+            ))
+        );
+        assert_eq!(
+            Command::parse(&["update", "radarr", "pkg", "--rollback"]),
+            Ok(Command::Update(
+                "radarr",
+                "pkg",
+                InstallArgs {
+                    rollback: true,
+                    ..InstallArgs::default()
                 }
             ))
         );
@@ -577,6 +730,9 @@ mod tests {
             vec!["manual", "", "off"],
             vec!["install", "pkg", "--data-root"],
             vec!["install", "pkg", "--overwrite"],
+            vec!["install", "pkg", "--rollback"],
+            vec!["update", "radarr"],
+            vec!["update", "--yes", "pkg"],
         ] {
             assert!(Command::parse(&args).is_err(), "{args:?}");
         }

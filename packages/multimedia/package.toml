@@ -4,7 +4,7 @@
 
 [package]
 name = "multimedia"
-version = "0.1.0"
+version = "0.2.0"
 description = "Watch your own movies and series, with requests, subtitles and downloads."
 min_odiseus = "0.1.0"
 
@@ -43,7 +43,7 @@ web_port = 8989
 [[service]]
 name = "radarr"
 app = "radarr"
-image = "lscr.io/linuxserver/radarr:6.4.4.10685-ls319@sha256:7dfd049e79c00b16fbc29c3f5d96a9e7b9e73a23930b4c5b3c4541d60b366814"
+image = "lscr.io/linuxserver/radarr:7.0.3.10918-ls331@sha256:07d984c203ea7f124d7382cf8155b3a84737f2d7877447259c9d20b69702d994"
 web_port = 7878
 
 [[service]]

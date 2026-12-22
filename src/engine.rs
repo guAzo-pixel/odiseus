@@ -167,7 +167,7 @@ pub struct RunReport {
 }
 
 /// Runs `f` with a time limit. On timeout returns the thread still running.
-fn timed<T: Send + 'static>(
+pub(crate) fn timed<T: Send + 'static>(
     limit: Duration,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, JoinHandle<()>> {

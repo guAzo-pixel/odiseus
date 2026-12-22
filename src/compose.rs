@@ -60,6 +60,14 @@ pub fn uses_env_file(app: &str) -> bool {
     matches!(app, "sonarr" | "radarr" | "prowlarr")
 }
 
+/// Where an app keeps its data inside its container.
+pub fn config_mount(app: &str) -> &'static str {
+    match app {
+        "seerr" => "/app/config",
+        _ => "/config",
+    }
+}
+
 /// A double-quoted YAML string (YAML accepts JSON string syntax).
 fn q(s: &str) -> String {
     let mut out = String::from("\"");
@@ -88,11 +96,7 @@ fn service_block(s: &Service, layout: &Layout) -> String {
     y.push_str(&format!("    image: {}\n", q(&s.image)));
     y.push_str("    restart: unless-stopped\n    networks: [apps]\n");
     y.push_str("    security_opt: [\"no-new-privileges:true\"]\n");
-    let config_mount = if s.app == "seerr" {
-        "/app/config"
-    } else {
-        "/config"
-    };
+    let config_mount = config_mount(&s.app);
     if s.app == "seerr" {
         // Seerr's image takes no PUID/PGID: run it as the odiseus user directly.
         y.push_str(&format!("    user: {}\n", q(&ids)));

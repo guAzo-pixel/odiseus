@@ -330,7 +330,7 @@ impl Arr {
             .send_form(&[
                 ("username", "admin"),
                 ("password", password),
-                ("rememberMe", "on"),
+                ("rememberMe", "true"),
             ]);
         let resp = match r {
             Ok(r) => r,
