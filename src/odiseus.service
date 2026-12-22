@@ -1,0 +1,36 @@
+# Written by Odiseus, which replaces it on every update. To change something:
+# sudo systemctl edit odiseus
+[Unit]
+Description=Odiseus, home server management
+Documentation=https://github.com/guAzo-pixel/odiseus
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/odiseus serve
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=odiseus
+RuntimeDirectoryMode=0700
+StateDirectory=odiseus
+StateDirectoryMode=0700
+UMask=0077
+
+# It only answers on its socket and asks systemd to run the jobs, so it needs little.
+# The jobs themselves run apart, without these limits.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

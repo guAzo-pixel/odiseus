@@ -31,4 +31,19 @@ sudo env ODISEUS_URL="$good" sh < dist/install.sh
 [ "$(stat -c '%U %a' /usr/local/bin/odiseus)" = 'root 755' ]
 [ -z "$(find /usr/local/bin -name '.odiseus*')" ]
 odiseus package check multimedia
+
+# The service answers, only to root, and runs a job.
+ask() { sudo curl -fsS --max-time 30 --unix-socket /run/odiseus/odiseus.sock "$@"; echo; }
+ask http://odiseus/v1/health
+if curl -s --unix-socket /run/odiseus/odiseus.sock http://odiseus/v1/health; then
+    echo 'answers without root'
+    exit 1
+fi
+id=$(ask --json '{"do":"doctor"}' http://odiseus/v1/jobs | sed 's/^{"id":\([0-9]*\),.*/\1/')
+n=0
+until ask "http://odiseus/v1/jobs/$id" | grep -q '"state":"\(done\|failed\)"'; do
+    n=$((n + 1))
+    [ "$n" -lt 60 ] || { echo 'the job does not end'; exit 1; }
+    sleep 1
+done
 echo 'install.sh: ok'

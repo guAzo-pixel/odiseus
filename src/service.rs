@@ -1,0 +1,686 @@
+//! The system service (spec: docs/specs/system-service.md): an API on a socket that only
+//! root can open. It does no work itself. Each job is this same program, run apart by
+//! systemd, so it goes on if the service stops or is replaced.
+
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::extract::{Path as UrlPath, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::{lock, package, system};
+
+pub const PROGRAM: &str = "/usr/local/bin/odiseus";
+pub const SOCKET: &str = "/run/odiseus/odiseus.sock";
+/// Only records of what was run. What Odiseus knows about the server is in /srv/odiseus.
+pub const JOBS: &str = "/var/lib/odiseus/jobs";
+/// The place for local programs: a file or drop-in in /etc/systemd/system wins over it, so
+/// a person's changes are never overwritten.
+const UNIT: &str = "/usr/local/lib/systemd/system/odiseus.service";
+const UNIT_TEXT: &str = include_str!("odiseus.service");
+const KEPT_JOBS: usize = 20;
+/// The code of a job whose program never ran, as shells say it.
+const NOT_RUN: i32 = 127;
+/// The end of a job's output that the API returns.
+const OUTPUT_LIMIT: u64 = 256 * 1024;
+
+/// What can be asked. Nothing else reaches the command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Order {
+    /// Installs, or repairs what is installed.
+    Install {
+        package: String,
+    },
+    Update {
+        service: String,
+        package: String,
+    },
+    Backup {
+        folder: String,
+    },
+    Doctor {},
+}
+
+impl Order {
+    /// The arguments of the same command in a terminal. Asking for it is the consent.
+    pub fn args(&self) -> Result<Vec<String>, String> {
+        let official = |name: &str| match package::official(name) {
+            Some(_) => Ok(name.to_owned()),
+            None => Err(format!("`{name}` is not an official package")),
+        };
+        let args = match self {
+            Order::Install { package } => {
+                vec!["install".into(), official(package)?, "--yes".into()]
+            }
+            Order::Update { service, package } => {
+                let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+                if service.is_empty() || service.starts_with('-') || !service.chars().all(plain) {
+                    return Err("that is not the name of an app".into());
+                }
+                let package = official(package)?;
+                vec!["update".into(), service.clone(), package, "--yes".into()]
+            }
+            Order::Backup { folder } => {
+                if !folder.starts_with('/') || folder.contains('\0') {
+                    return Err("the folder must be a full path, such as /mnt/disk".into());
+                }
+                vec!["backup".into(), folder.clone()]
+            }
+            Order::Doctor {} => vec!["doctor".into()],
+        };
+        Ok(args)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobState {
+    Running,
+    Done,
+    Failed,
+    /// It was killed, for example by a power cut. Asking for the same again carries on.
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Job {
+    pub id: u64,
+    pub order: Order,
+    pub state: JobState,
+    /// Unix seconds.
+    pub started: u64,
+    pub ended: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Begun {
+    order: Order,
+    started: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Ended {
+    /// None: a signal killed it.
+    code: Option<i32>,
+    ended: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    Invalid(String),
+    /// The job that is running.
+    Busy(u64),
+    Failed(String),
+}
+
+type Launch = Box<dyn Fn(u64) -> Result<(), String> + Send + Sync>;
+
+pub struct Jobs {
+    dir: PathBuf,
+    launch: Launch,
+    /// Held while a job begins, so nobody sees it half begun or begins another.
+    one: Mutex<()>,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let failed = |e: String| format!("cannot write {}: {e}", path.display());
+    let dir = path.parent().expect("inside a job folder");
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| failed(e.to_string()))?;
+    serde_json::to_writer(&mut tmp, value).map_err(|e| failed(e.to_string()))?;
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| failed(e.to_string()))?;
+    tmp.persist(path).map_err(|e| failed(e.to_string()))?;
+    sync_dir(dir)
+}
+
+/// So that the names in it survive a power cut too.
+fn sync_dir(dir: &Path) -> Result<(), String> {
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Whoever creates the output decides: the worker, that the job runs; `begin`, that it
+/// never will.
+fn claim(job: &Path) -> std::io::Result<File> {
+    File::options()
+        .write(true)
+        .create_new(true)
+        .open(job.join("output"))
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// Held by the job that is running.
+fn running_lock(jobs: &Path) -> PathBuf {
+    jobs.join("running")
+}
+
+impl Jobs {
+    pub fn new(dir: PathBuf, launch: Launch) -> Self {
+        Jobs {
+            dir,
+            launch,
+            one: Mutex::new(()),
+        }
+    }
+
+    fn ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse().ok())
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// `busy`: a job is running now. Only the last one can be.
+    fn read(&self, id: u64, last: bool, busy: bool) -> Option<Job> {
+        let dir = self.dir.join(id.to_string());
+        let begun: Begun = read_json(&dir.join("job.json"))?;
+        let ended: Option<Ended> = read_json(&dir.join("result.json"));
+        let state = match &ended {
+            Some(Ended { code: Some(0), .. }) => JobState::Done,
+            Some(Ended { code: Some(_), .. }) => JobState::Failed,
+            Some(_) => JobState::Interrupted,
+            None if last && busy => JobState::Running,
+            None => JobState::Interrupted,
+        };
+        Some(Job {
+            id,
+            order: begun.order,
+            state,
+            started: begun.started,
+            ended: ended.map(|e| e.ended),
+        })
+    }
+
+    fn read_all(&self) -> Vec<Job> {
+        // Before the results: a job that ends in between has written its own by then.
+        let busy = lock::is_busy(&running_lock(&self.dir));
+        let ids = self.ids();
+        let last = ids.last().copied();
+        ids.iter()
+            .filter_map(|&id| self.read(id, Some(id) == last, busy))
+            .collect()
+    }
+
+    /// Oldest first.
+    pub fn list(&self) -> Vec<Job> {
+        let _one = self.one.lock().unwrap_or_else(PoisonError::into_inner);
+        self.read_all()
+    }
+
+    /// One job and the end of what it printed.
+    pub fn get(&self, id: u64) -> Option<(Job, String)> {
+        let job = self.list().into_iter().find(|j| j.id == id)?;
+        let mut text = Vec::new();
+        if let Ok(mut f) = File::open(self.dir.join(id.to_string()).join("output")) {
+            let len = f.metadata().map_or(0, |m| m.len());
+            let _ = f.seek(SeekFrom::Start(len.saturating_sub(OUTPUT_LIMIT)));
+            let _ = f.take(OUTPUT_LIMIT).read_to_end(&mut text);
+        }
+        Some((job, String::from_utf8_lossy(&text).into_owned()))
+    }
+
+    /// Begins a job, unless one is running.
+    pub fn begin(&self, order: Order) -> Result<Job, Refused> {
+        order.args().map_err(Refused::Invalid)?;
+        let _one = self.one.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(j) = self
+            .read_all()
+            .iter()
+            .find(|j| j.state == JobState::Running)
+        {
+            return Err(Refused::Busy(j.id));
+        }
+        let failed = |e: std::io::Error| Refused::Failed(format!("{}: {e}", self.dir.display()));
+        fs::create_dir_all(&self.dir).map_err(failed)?;
+        let ids = self.ids();
+        let id = ids.last().map_or(1, |n| n + 1);
+        let dir = self.dir.join(id.to_string());
+        fs::create_dir(&dir).map_err(failed)?;
+        sync_dir(&self.dir).map_err(Refused::Failed)?;
+        let begun = Begun {
+            order,
+            started: now(),
+        };
+        write_json(&dir.join("job.json"), &begun).map_err(Refused::Failed)?;
+        let launched = (self.launch)(id).and_then(|()| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !dir.join("output").exists() {
+                if Instant::now() > deadline {
+                    return Err("the job did not start".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(())
+        });
+        // It may still begin late, so forbid it; if it began meanwhile, it is just running.
+        if let Err(e) = launched
+            && let Ok(mut output) = claim(&dir)
+        {
+            let _ = writeln!(output, "{e}");
+            let ended = Ended {
+                code: Some(NOT_RUN),
+                ended: now(),
+            };
+            let _ = write_json(&dir.join("result.json"), &ended);
+            return Err(Refused::Failed(e));
+        }
+        for old in ids.iter().rev().skip(KEPT_JOBS - 1) {
+            let _ = fs::remove_dir_all(self.dir.join(old.to_string()));
+        }
+        self.read_all()
+            .into_iter()
+            .find(|j| j.id == id)
+            .ok_or_else(|| Refused::Failed("the job left no record".into()))
+    }
+}
+
+/// Runs job `id` with `program` and records how it ended. In a process of its own.
+pub fn run_job(jobs: &Path, id: u64, program: &Path) -> Result<(), String> {
+    let dir = jobs.join(id.to_string());
+    // Before `output`, which says that the job began.
+    // The job before may be a moment from exiting, and reading the list touches the lock.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let _lock = loop {
+        match lock::acquire(&running_lock(jobs)) {
+            Err(lock::LockError::Busy(_)) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => break other.map_err(|e| e.to_string())?,
+        }
+    };
+    let begun: Begun = read_json(&dir.join("job.json")).ok_or("there is no such job")?;
+    let args = begun.order.args()?;
+    let output = claim(&dir).map_err(|e| format!("job {id} cannot run: {e}"))?;
+    sync_dir(&dir)?;
+    let errors = output.try_clone().map_err(|e| e.to_string())?;
+    let mut said = output.try_clone().map_err(|e| e.to_string())?;
+    let status = Command::new(program)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(errors)
+        .status();
+    let code = status.map_or_else(
+        |e| {
+            let _ = writeln!(said, "cannot run {}: {e}", program.display());
+            Some(NOT_RUN)
+        },
+        |s| s.code(),
+    );
+    let _ = said.sync_all();
+    let ended = Ended { code, ended: now() };
+    write_json(&dir.join("result.json"), &ended)
+}
+
+/// Runs a job apart from this service.
+fn launch_with_systemd(id: u64) -> Result<(), String> {
+    let out = system::run(
+        "systemd-run",
+        &[
+            "--quiet",
+            "--collect",
+            &format!("--unit=odiseus-job-{id}"),
+            "--description=Odiseus job",
+            "--property=Type=exec",
+            "--setenv=HOME=/root",
+            PROGRAM,
+            "job",
+            &id.to_string(),
+        ],
+        None,
+        Duration::from_secs(20),
+    )
+    .map_err(|e| e.to_string())?;
+    if out.ok() {
+        return Ok(());
+    }
+    Err(format!(
+        "systemd did not start the job: {}",
+        out.stderr.trim()
+    ))
+}
+
+fn router(jobs: Arc<Jobs>) -> Router {
+    Router::new()
+        .route("/v1/health", get(health))
+        .route("/v1/jobs", get(list).post(begin))
+        .route("/v1/jobs/{id}", get(one))
+        .with_state(jobs)
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(json!({ "version": env!("CARGO_PKG_VERSION") }))
+}
+
+fn error(code: StatusCode, message: &str) -> Response {
+    (code, Json(json!({ "error": message }))).into_response()
+}
+
+/// Files and other programs are slow; they must not stop the other answers.
+async fn apart(f: impl FnOnce() -> Response + Send + 'static) -> Response {
+    tokio::task::spawn_blocking(f).await.unwrap_or_else(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Odiseus failed; see its log",
+        )
+    })
+}
+
+async fn list(State(jobs): State<Arc<Jobs>>) -> Response {
+    apart(move || Json(jobs.list()).into_response()).await
+}
+
+async fn one(State(jobs): State<Arc<Jobs>>, UrlPath(id): UrlPath<u64>) -> Response {
+    apart(move || match jobs.get(id) {
+        Some((job, output)) => Json(json!({ "job": job, "output": output })).into_response(),
+        None => error(StatusCode::NOT_FOUND, "there is no such job"),
+    })
+    .await
+}
+
+async fn begin(State(jobs): State<Arc<Jobs>>, Json(order): Json<Order>) -> Response {
+    apart(move || match jobs.begin(order) {
+        Ok(job) => (StatusCode::ACCEPTED, Json(job)).into_response(),
+        Err(Refused::Invalid(e)) => error(StatusCode::BAD_REQUEST, &e),
+        Err(Refused::Busy(id)) => error(
+            StatusCode::CONFLICT,
+            &format!("job {id} is still running; wait for it to end"),
+        ),
+        Err(Refused::Failed(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    })
+    .await
+}
+
+/// Answers on `socket` until the process is stopped.
+fn listen(socket: &Path, jobs: Jobs) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", socket.display());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(8)
+        .build()
+        .map_err(failed)?;
+    runtime.block_on(async {
+        // Left by an earlier service. Its folder is only for root.
+        let _ = fs::remove_file(socket);
+        let listener = tokio::net::UnixListener::bind(socket).map_err(failed)?;
+        fs::set_permissions(socket, fs::Permissions::from_mode(0o600)).map_err(failed)?;
+        axum::serve(listener, router(Arc::new(jobs)))
+            .await
+            .map_err(failed)
+    })
+}
+
+/// `odiseus serve`: what systemd runs.
+pub fn serve() -> Result<(), String> {
+    listen(
+        Path::new(SOCKET),
+        Jobs::new(JOBS.into(), Box::new(launch_with_systemd)),
+    )
+}
+
+/// The version of the service that answers on `socket`.
+fn running_version(socket: &Path) -> Option<String> {
+    let (status, body) = request(socket, "GET", "/v1/health", "").ok()?;
+    let body: serde_json::Value = serde_json::from_str(&body).ok()?;
+    (status == 200).then(|| body["version"].as_str().map(str::to_owned))?
+}
+
+/// One request to the service: its status and body.
+fn request(socket: &Path, method: &str, path: &str, body: &str) -> std::io::Result<(u16, String)> {
+    let mut s = UnixStream::connect(socket)?;
+    s.set_read_timeout(Some(Duration::from_secs(30)))?;
+    write!(
+        s,
+        "{method} {path} HTTP/1.1\r\nHost: odiseus\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )?;
+    let mut text = String::new();
+    s.read_to_string(&mut text)?;
+    let status = text.split(' ').nth(1).and_then(|c| c.parse().ok());
+    let body = text.split_once("\r\n\r\n").map(|(_, b)| b.to_owned());
+    match (status, body) {
+        (Some(status), Some(body)) => Ok((status, body)),
+        _ => Err(std::io::ErrorKind::InvalidData.into()),
+    }
+}
+
+/// `odiseus service install`: starts the service now and with the server. Repeating it
+/// moves the service to this version; a job that is running goes on.
+pub fn install() -> Result<(), String> {
+    if std::env::current_exe().ok().as_deref() != Some(Path::new(PROGRAM)) {
+        return Err(format!(
+            "the service runs {PROGRAM}; install Odiseus there first"
+        ));
+    }
+    let unit = Path::new(UNIT);
+    let dir = unit.parent().expect("a full path");
+    let failed = |e: std::io::Error| format!("cannot write {UNIT}: {e}; run as root");
+    fs::create_dir_all(dir).map_err(failed)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+    tmp.write_all(UNIT_TEXT.as_bytes()).map_err(failed)?;
+    tmp.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o644))
+        .map_err(failed)?;
+    tmp.persist(unit).map_err(|e| failed(e.error))?;
+    for args in [
+        &["daemon-reload"][..],
+        &["enable", "--quiet", "odiseus.service"],
+        &["restart", "odiseus.service"],
+    ] {
+        let out = system::run("systemctl", args, None, Duration::from_secs(60))
+            .map_err(|e| e.to_string())?;
+        if !out.ok() {
+            return Err(format!("systemctl {}: {}", args[0], out.stderr.trim()));
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running_version(Path::new(SOCKET)).as_deref() != Some(env!("CARGO_PKG_VERSION")) {
+        if Instant::now() > deadline {
+            return Err(
+                "the service does not answer; `systemctl status odiseus` says why".to_owned(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that prints its arguments and does what `end` says, and jobs that run
+    /// it in a thread instead of with systemd.
+    fn jobs(d: &Path, end: &str) -> Jobs {
+        let program = d.join("program");
+        fs::write(&program, format!("#!/bin/sh\necho \"$@\"\n{end}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = d.join("jobs");
+        let jobs = dir.clone();
+        Jobs::new(
+            dir,
+            Box::new(move |id| {
+                let (jobs, program) = (jobs.clone(), program.clone());
+                std::thread::spawn(move || run_job(&jobs, id, &program));
+                Ok(())
+            }),
+        )
+    }
+
+    fn wait(jobs: &Jobs, id: u64) -> (Job, String) {
+        for _ in 0..500 {
+            let got = jobs.get(id).unwrap();
+            if got.0.state != JobState::Running {
+                return got;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("job {id} does not end");
+    }
+
+    #[test]
+    fn only_known_orders_reach_the_command_line() {
+        let args = |text: &str| -> Result<Vec<String>, String> {
+            serde_json::from_str::<Order>(text)
+                .map_err(|e| e.to_string())?
+                .args()
+        };
+        assert_eq!(
+            args(r#"{"do":"update","service":"radarr","package":"multimedia"}"#).unwrap(),
+            ["update", "radarr", "multimedia", "--yes"]
+        );
+        assert_eq!(args(r#"{"do":"doctor"}"#).unwrap(), ["doctor"]);
+        for bad in [
+            r#"{"do":"password"}"#,
+            r#"{"do":"restore","file":"/x"}"#,
+            r#"{"do":"doctor","service":"radarr"}"#,
+            r#"{"do":"install","package":"/tmp/mine"}"#,
+            r#"{"do":"install","package":"multimedia","data_root":"/"}"#,
+            r#"{"do":"update","service":"--rollback","package":"multimedia"}"#,
+            r#"{"do":"update","service":"","package":"multimedia"}"#,
+            r#"{"do":"backup","folder":"--help"}"#,
+            r#"{"do":"backup","folder":"relative"}"#,
+        ] {
+            assert!(args(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_job_leaves_its_output_and_how_it_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let j = jobs(d.path(), "echo wrong >&2; exit 3");
+        let id = j.begin(Order::Doctor {}).unwrap().id;
+        let (job, output) = wait(&j, id);
+        assert_eq!((job.state, job.ended.is_some()), (JobState::Failed, true));
+        assert_eq!(output, "doctor\nwrong\n");
+
+        let j = jobs(d.path(), "");
+        let id = j.begin(Order::Doctor {}).unwrap().id;
+        assert_eq!((id, wait(&j, id).0.state), (2, JobState::Done));
+    }
+
+    #[test]
+    fn one_job_at_a_time_and_a_new_service_still_sees_it() {
+        let d = tempfile::tempdir().unwrap();
+        let go = d.path().join("go");
+        let end = format!("while [ ! -e {} ]; do sleep 0.01; done", go.display());
+        let first = jobs(d.path(), &end);
+        let id = first.begin(Order::Doctor {}).unwrap().id;
+        drop(first);
+        let second = jobs(d.path(), &end);
+        assert_eq!(second.get(id).unwrap().0.state, JobState::Running);
+        assert_eq!(second.begin(Order::Doctor {}), Err(Refused::Busy(id)));
+        fs::write(go, "").unwrap();
+        assert_eq!(wait(&second, id).0.state, JobState::Done);
+        assert!(second.begin(Order::Doctor {}).is_ok());
+    }
+
+    #[test]
+    fn a_killed_job_is_interrupted_and_does_not_block() {
+        let d = tempfile::tempdir().unwrap();
+        let j = jobs(d.path(), "");
+        let dir = d.path().join("jobs/7");
+        fs::create_dir_all(&dir).unwrap();
+        let begun = Begun {
+            order: Order::Doctor {},
+            started: 1,
+        };
+        write_json(&dir.join("job.json"), &begun).unwrap();
+        fs::write(dir.join("output"), "half").unwrap();
+        assert_eq!(j.get(7).unwrap().0.state, JobState::Interrupted);
+        // It is not run twice either.
+        assert!(run_job(&d.path().join("jobs"), 7, Path::new("/bin/true")).is_err());
+        assert_eq!(j.begin(Order::Doctor {}).unwrap().id, 8);
+    }
+
+    #[test]
+    fn a_job_that_does_not_start_never_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let j = Jobs::new(d.path().join("jobs"), Box::new(|_| Err("no".into())));
+        assert_eq!(j.begin(Order::Doctor {}), Err(Refused::Failed("no".into())));
+        // Said and kept, and one that comes late does not run.
+        assert_eq!(j.get(1).unwrap().0.state, JobState::Failed);
+        assert_eq!(j.get(1).unwrap().1, "no\n");
+        assert!(run_job(&d.path().join("jobs"), 1, Path::new("/bin/true")).is_err());
+    }
+
+    #[test]
+    fn a_program_killed_by_a_signal_is_interrupted() {
+        let d = tempfile::tempdir().unwrap();
+        let j = jobs(d.path(), "kill -9 $$");
+        let id = j.begin(Order::Doctor {}).unwrap().id;
+        assert_eq!(wait(&j, id).0.state, JobState::Interrupted);
+    }
+
+    #[test]
+    fn keeps_only_the_last_jobs() {
+        let d = tempfile::tempdir().unwrap();
+        let j = jobs(d.path(), "");
+        for _ in 0..KEPT_JOBS + 2 {
+            let id = j.begin(Order::Doctor {}).unwrap().id;
+            wait(&j, id);
+        }
+        let ids: Vec<u64> = j.list().iter().map(|j| j.id).collect();
+        assert_eq!((ids.len(), ids[0]), (KEPT_JOBS, 3));
+    }
+
+    #[test]
+    fn answers_on_a_socket_only_for_its_owner() {
+        let d = tempfile::tempdir().unwrap();
+        let socket = d.path().join("s");
+        fs::write(&socket, "left by an earlier service").unwrap();
+        let (j, s) = (jobs(d.path(), ""), socket.clone());
+        std::thread::spawn(move || listen(&s, j));
+        for _ in 0..500 {
+            if running_version(&socket).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            running_version(&socket).as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        let mode = fs::metadata(&socket).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let ask =
+            |method: &str, path: &str, body: &str| request(&socket, method, path, body).unwrap();
+        assert_eq!(ask("POST", "/v1/jobs", r#"{"do":"doctor"}"#).0, 202);
+        assert_eq!(ask("POST", "/v1/jobs", r#"{"do":"password"}"#).0, 422);
+        assert_eq!(
+            ask("POST", "/v1/jobs", r#"{"do":"backup","folder":"x"}"#).0,
+            400
+        );
+        assert_eq!(ask("GET", "/v1/jobs/9", "").0, 404);
+        let (code, body) = ask("GET", "/v1/jobs/1", "");
+        assert_eq!(code, 200);
+        assert!(body.contains(r#""do":"doctor""#), "{body}");
+    }
+}

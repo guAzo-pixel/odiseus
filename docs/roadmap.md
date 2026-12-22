@@ -6,8 +6,8 @@ step, in this order.
 
 | # | Step | Spec | State |
 | --- | --- | --- | --- |
-| 1 | Ready download: one command, nothing to compile | [ready-download](specs/ready-download.md) | In progress |
-| 2 | Always on: Odiseus as a system service that the panel and the terminal talk to | - | Next |
+| 1 | Ready download: one command, nothing to compile | [ready-download](specs/ready-download.md) | Done, not published yet |
+| 2 | Always on: Odiseus as a system service that the panel talks to | [system-service](specs/system-service.md) | In progress |
 | 3 | Names and HTTPS: DuckDNS first, one's own domain too | - | - |
 | 4 | Secure entry: passkeys and recovery codes | - | - |
 | 5 | State: everything is fine, or what to look at, with a repair button | - | - |
