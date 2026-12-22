@@ -10,13 +10,15 @@ same login, same settings, same connections.
 
 ## Requirements
 - R1 **What is inside.** The config folder of every app and Caddy, `compose.override.yaml`,
-  the secrets, the installed `package.toml`, and which operations are in manual mode.
+  the secrets, the installed `package.toml`, which operations are in manual mode, and what Odiseus
+  had made inside the apps.
   **Never media or downloads**: both commands say so, every time.
 - R2 **Consistent.** Apps keep databases open, so stop them, copy the folders beside, and
   start again the ones that were running. Build the file afterwards, with the apps running.
   The apps start again even if the copy fails. If Odiseus is killed meanwhile, the next
   `backup`, `install` or `update` starts them first. Discard the copy if any app ran
-  meanwhile. Refuse first if an override keeps an app's data in another folder.
+  meanwhile. Refuse first if an override keeps an app's data, or part of it, in
+  another folder.
 - R3 **Complete or absent.** The file gets its final name only when it is complete, on disk
   and compared with what was copied. An existing file is never replaced.
 - R4 **It holds passwords.** The file is readable only by root, and the command says it is
@@ -26,9 +28,11 @@ same login, same settings, same connections.
   secrets or state. An existing data folder is fine and is not touched.
 - R7 **Check first.** Run the install's preflight. Unpack beside, and verify the format, the
   package and a digest of every path before putting anything in place.
+- R11 A media folder other than the default is recorded; restoring asks where it is now.
 - R8 Files of the old server's `odiseus` user get this server's user.
 - R9 After placing the files, run the normal install with the package in the backup. It
-  adopts what is there instead of creating it, and every step is checked. If it is cut, the
+  adopts what is there instead of creating it, and every step is checked. What the user
+  had renamed is recognised; about what the user had deleted, it asks. If it is cut, the
   same install continues; if the placing is cut, `restore` starts again.
 - R10 Manual operations stay manual. The exception is `host.*`: they describe the old
   server, so Odiseus manages them again. A `compose.yaml` or `caddy.json` edited by hand,

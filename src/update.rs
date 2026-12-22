@@ -707,11 +707,22 @@ struct Effective {
     exposed: bool,
 }
 
+fn is_inside(target: &serde_json::Value, mount: &str) -> bool {
+    target
+        .as_str()
+        .and_then(|t| t.strip_prefix(mount))
+        .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
+}
+
 fn effective(config: &str, service: &str, mount: &str) -> Option<Effective> {
     let v: serde_json::Value = serde_json::from_str(config).ok()?;
     let s = &v["services"][service];
     let volumes = s["volumes"].as_array()?;
     let volume = volumes.iter().find(|v| v["target"] == mount)?;
+    // Data mounted deeper would not be in the folder.
+    if volumes.iter().any(|v| is_inside(&v["target"], mount)) {
+        return None;
+    }
     let ports = s["ports"].as_array().is_some_and(|p| !p.is_empty());
     Some(Effective {
         image: s["image"].as_str()?.to_owned(),
@@ -730,6 +741,7 @@ fn check_mounted(service: &str, app: &str, live: &Path) -> Result<(), String> {
     let ok = mounts.as_array().is_some_and(|m| {
         m.iter()
             .any(|m| m["Destination"] == mount && m["Source"] == *live)
+            && !m.iter().any(|m| is_inside(&m["Destination"], mount))
     });
     if ok {
         Ok(())
@@ -753,7 +765,7 @@ pub fn check_data_folders(runner: &ServerRunner, existing: &[String]) -> Result<
         let found = effective(&o.stdout, &s.name, mount);
         if found.is_none_or(|f| Path::new(&f.source) != live) {
             return Err(format!(
-                "compose.override.yaml moves the data of `{}` out of {}; the backup would not have it",
+                "compose.override.yaml keeps data of `{}` out of {}; the backup would not have it",
                 s.name,
                 live.display()
             ));
@@ -1244,6 +1256,15 @@ mod tests {
         ] {
             let text = config(own).replace(r#""image""#, &format!(r#"{extra},"image""#));
             assert!(effective(&text, "radarr", "/config").unwrap().exposed);
+        }
+        for (deeper, inside) in [("/config/metadata", true), ("/config2", false)] {
+            let text = config(own).replacen(
+                r#""volumes":["#,
+                &format!(r#""volumes":[{{"target":"{deeper}","source":"/big"}},"#),
+                1,
+            );
+            assert!(text.contains(deeper));
+            assert_eq!(effective(&text, "radarr", "/config").is_none(), inside);
         }
         assert_eq!(effective(&config(data), "radarr", "/config"), None);
         assert_eq!(effective(&config(own), "sonarr", "/config"), None);

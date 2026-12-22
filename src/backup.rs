@@ -20,6 +20,8 @@ use crate::update::{
 };
 
 const FORMAT: u32 = 1;
+/// Name of the file while it is being written.
+const PARTIAL: (&str, &str) = (".odiseus-backup-", ".partial");
 const PARTS: [&str; 3] = ["package", "apps", "secrets"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,8 +36,31 @@ pub struct Manifest {
     pub manual: Vec<String>,
     /// Generated files that a person had edited: operation ids.
     pub edited: Vec<String>,
+    /// What Odiseus had made inside the apps, so it is not made twice.
+    pub made: Vec<Made>,
+    /// Where the media was. It is not in the backup.
+    pub data_root: String,
     /// Digest of this manifest (with this field empty) and of everything in `PARTS`.
     pub digest: String,
+}
+
+/// A finished operation whose result lives in an app's data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    pub id: String,
+    pub resource_id: Option<String>,
+    pub fingerprint: Option<String>,
+}
+
+/// Is the result of this operation inside the backup? The others are about the server
+/// or its containers, and the install does them again.
+pub fn lives_in_app_data(id: &str) -> bool {
+    let of_server = ["start", "ready", "env", "folders"];
+    !id.starts_with("host.")
+        && !id
+            .rsplit('.')
+            .next()
+            .is_some_and(|w| of_server.contains(&w))
 }
 
 /// Stopping and starting the apps, so tests can use a double.
@@ -146,13 +171,37 @@ impl Containers {
         Ok(lines)
     }
 
+    /// The containers a backup stopped. One that no longer exists is made again by
+    /// `install`.
+    fn remembered(&self) -> Result<Vec<String>, String> {
+        let file = self.places.stopped();
+        if !exists(&file)? {
+            return Ok(Vec::new());
+        }
+        let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        let all = self.list(true)?;
+        Ok(text
+            .lines()
+            .filter(|n| all.iter().any(|a| a == n))
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// Finishes what a killed backup left: call it before anything else.
     pub fn recover(&self) -> Result<(), String> {
         if !self.places.apps_left_stopped() {
             return Ok(());
         }
         println!("Starting the apps that an interrupted backup left stopped.");
-        wait_until_gone("docker stop -t 120 |cp -a --reflink=auto -- ")?;
+        wait_until_gone("docker stop -t 120 ")?;
+        // Docker goes on stopping them after its client dies, so a `start` alone could find
+        // one still running. Its leftover copy does no harm: it is thrown away.
+        let names = self.remembered()?;
+        if !names.is_empty() {
+            let mut args = vec!["stop", "-t", "120"];
+            args.extend(names.iter().map(String::as_str));
+            command("docker", &args, MINUTES)?;
+        }
         self.start()
     }
 }
@@ -192,16 +241,10 @@ impl Apps for Containers {
         if !exists(&file)? {
             return Ok(());
         }
-        let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
-        // One that no longer exists is made again by `install`.
-        let all = self.list(true)?;
-        let names: Vec<&str> = text
-            .lines()
-            .filter(|n| all.iter().any(|a| a == n))
-            .collect();
+        let names = self.remembered()?;
         if !names.is_empty() {
             let mut args = vec!["start"];
-            args.extend(&names);
+            args.extend(names.iter().map(String::as_str));
             command("docker", &args, MINUTES)?;
             let running = self.running()?;
             if let Some(n) = names.iter().find(|n| !running.iter().any(|r| r == *n)) {
@@ -345,9 +388,9 @@ fn size_and_free(what: &[&Path], on: &Path) -> Result<(u64, u64), String> {
     Ok((used, free.ok_or("cannot measure the free space")?))
 }
 
-fn check_room(what: &[&Path], on: &Path) -> Result<(), String> {
+fn check_room(what: &[&Path], on: &Path, copies: u64) -> Result<(), String> {
     let (used, free) = size_and_free(what, on)?;
-    let need = used.saturating_add(512 << 20);
+    let need = used.saturating_mul(copies).saturating_add(512 << 20);
     if free < need {
         let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
         return Err(format!(
@@ -368,6 +411,8 @@ pub struct About {
     pub gid: u32,
     pub manual: Vec<String>,
     pub edited: Vec<String>,
+    pub made: Vec<Made>,
+    pub data_root: String,
 }
 
 /// Writes `<dest>/odiseus-backup-<created>.tar` and returns its path.
@@ -394,14 +439,38 @@ pub fn backup(
     }
     let (live_apps, live_secrets) = (places.apps(), places.secrets());
     let live = [live_apps.as_path(), live_secrets.as_path()];
-    check_room(&live, &places.state())?;
-    check_room(&live, &dest)?;
+    let device = |p: &Path| fs::metadata(p).map(|m| m.dev()).map_err(|e| e.to_string());
+    if device(&places.state())? == device(&dest)? {
+        // The copy and the file, while the apps are writing again.
+        check_room(&live, &dest, 2)?;
+    } else {
+        check_room(&live, &places.state(), 1)?;
+        check_room(&live, &dest, 1)?;
+    }
 
-    // Copies that a killed run left. They hold secrets, so do not let them pile up.
-    let state = fs::read_dir(places.state()).map_err(|e| e.to_string())?;
-    for entry in state.filter_map(Result::ok) {
+    // What a killed run left. It holds secrets, so do not let it pile up.
+    let entries = |dir: &Path| -> Result<Vec<fs::DirEntry>, String> {
+        let all = fs::read_dir(dir).map_err(|e| e.to_string())?;
+        all.map(|e| e.map_err(|e| e.to_string())).collect()
+    };
+    for entry in entries(&places.state())? {
         if entry.file_name().to_string_lossy().starts_with("backup-") && entry.path().is_dir() {
+            wait_until_gone(&format!(
+                "cp -a --reflink=auto -- {}/",
+                places.root.display()
+            ))?;
             fs::remove_dir_all(entry.path()).map_err(|e| e.to_string())?;
+        }
+    }
+    for entry in entries(&dest)? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let m = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        if name.starts_with(PARTIAL.0)
+            && name.ends_with(PARTIAL.1)
+            && m.is_file()
+            && m.uid() == own_uid()?
+        {
+            fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
         }
     }
     let staging = tempfile::Builder::new()
@@ -449,6 +518,8 @@ pub fn backup(
         gid: about.gid,
         manual: about.manual,
         edited: about.edited,
+        made: about.made,
+        data_root: about.data_root,
         digest: String::new(),
     };
     manifest.digest = digest(to, &manifest)?;
@@ -456,8 +527,8 @@ pub fn backup(
     fs::write(to.join("manifest.json"), json + "\n").map_err(|e| e.to_string())?;
     // Created with mode 600; deleted on any failure below.
     let partial = tempfile::Builder::new()
-        .prefix(".odiseus-backup-")
-        .suffix(".partial")
+        .prefix(PARTIAL.0)
+        .suffix(PARTIAL.1)
         .tempfile_in(&dest)
         .map_err(|e| format!("cannot write in {}: {e}", dest.display()))?;
     let mine = partial.as_file().metadata().map_err(|e| e.to_string())?;
@@ -527,6 +598,11 @@ pub struct Unpacked {
     pub package: Package,
 }
 
+/// Forgets an unpacked backup that will not be placed: it holds secrets.
+pub fn discard(places: &Places) {
+    let _ = fs::remove_dir_all(places.unpacked());
+}
+
 /// Which folder this is, whatever its name: it survives a rename.
 fn identity(dir: &Path) -> Result<String, String> {
     let m = fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -565,7 +641,7 @@ pub fn unpack(places: &Places, file: &Path) -> Result<Unpacked, String> {
     if !fs::metadata(file).is_ok_and(|m| m.is_file()) {
         return Err(format!("{} is not a file", file.display()));
     }
-    check_room(&[file], &places.state())?;
+    check_room(&[file], &places.state(), 1)?;
     let to = places.unpacked();
     if real_dir(&to)? {
         fs::remove_dir_all(&to).map_err(|e| e.to_string())?;
@@ -593,6 +669,11 @@ fn verify(file: &Path, to: &Path) -> Result<Unpacked, String> {
         ));
     }
     let manifest: Manifest = serde_json::from_str(&json).map_err(|e| not_ours(e.to_string()))?;
+    // It becomes part of a file name.
+    let date = |c: char| c.is_ascii_digit() || c == '-';
+    if manifest.created.is_empty() || !manifest.created.chars().all(date) {
+        return Err(not_ours("its date is not valid".into()));
+    }
     for part in PARTS {
         if !real_dir(&to.join(part))? {
             return Err(not_ours(format!("`{part}` is missing")));
@@ -783,6 +864,8 @@ mod tests {
             gid: m.gid(),
             manual: manual.iter().map(|s| s.to_string()).collect(),
             edited: Vec::new(),
+            made: Vec::new(),
+            data_root: "/srv/odiseus/data".into(),
         }
     }
 
@@ -920,7 +1003,7 @@ mod tests {
         let victim = d.path().join("victim");
         fs::create_dir(&victim).unwrap();
         fs::write(victim.join("caddy.json"), "precious").unwrap();
-        for case in ["link", "setuid", "pipe"] {
+        for case in ["link", "setuid", "pipe", "date"] {
             let t = d.path().join(case);
             fs::create_dir(&t).unwrap();
             command("tar", &["-C", &text(&t), "-xpf", &text(&file)], COPY_LIMIT).unwrap();
@@ -930,10 +1013,14 @@ mod tests {
                     let f = t.join("apps/radarr/radarr.db");
                     fs::set_permissions(f, fs::Permissions::from_mode(0o4755)).unwrap()
                 }
+                "date" => {}
                 _ => drop(command("mkfifo", &[&text(&t.join("apps/p"))], COPY_LIMIT).unwrap()),
             }
             let json = fs::read_to_string(t.join("manifest.json")).unwrap();
             let mut m: Manifest = serde_json::from_str(&json).unwrap();
+            if case == "date" {
+                m.created = "/../../victim/x".into();
+            }
             // As careful as an attacker would be.
             m.digest = digest(&t, &m).unwrap_or_default();
             fs::write(t.join("manifest.json"), serde_json::to_string(&m).unwrap()).unwrap();
@@ -957,6 +1044,18 @@ mod tests {
         let (p, file) = make(d.path(), &[]);
         let before = fs::read(&file).unwrap();
         let apps = Fake::default();
+        // A cut run left this one, and this other is not ours.
+        let left = file.with_file_name(".odiseus-backup-abc.partial");
+        let other = file.with_file_name("notes.partial");
+        fs::write(&left, "secrets").unwrap();
+        fs::write(&other, "mine").unwrap();
+        let later = About {
+            created: "20261223-120000".into(),
+            ..about(&[])
+        };
+        backup(&p, &apps, file.parent().unwrap(), later, &|_| {}).unwrap();
+        assert!(!left.exists() && other.exists());
+        apps.log.borrow_mut().clear();
         for dest in [file.parent().unwrap().to_owned(), p.apps(), p.state()] {
             assert!(backup(&p, &apps, &dest, about(&[]), &|_| {}).is_err());
         }
@@ -1029,6 +1128,26 @@ mod tests {
     }
 
     #[test]
+    fn only_what_is_in_the_apps_data_travels_as_done() {
+        for id in [
+            "radarr.download_client.qbittorrent",
+            "radarr.login",
+            "jellyfin.first_run",
+        ] {
+            assert!(lives_in_app_data(id), "{id}");
+        }
+        for id in [
+            "host.layout",
+            "radarr.start",
+            "radarr.ready",
+            "radarr.env",
+            "radarr.folders",
+        ] {
+            assert!(!lives_in_app_data(id), "{id}");
+        }
+    }
+
+    #[test]
     fn any_change_in_the_tree_changes_the_digest() {
         let d = tempfile::tempdir().unwrap();
         for p in PARTS {
@@ -1042,6 +1161,8 @@ mod tests {
             gid: 1,
             manual: vec!["radarr.login".into()],
             edited: vec![],
+            made: vec![],
+            data_root: "/d".into(),
             digest: String::new(),
         };
         let mut seen = vec![digest(d.path(), &manifest).unwrap()];

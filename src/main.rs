@@ -153,11 +153,13 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let mut base = Layout::standard(0, 0, &timezone());
-    let given = args.data_root.is_some();
-    if let Some(d) = &args.data_root {
-        base.data_root = d.clone();
-    }
+    let (base, given) = match layout(args.data_root.as_ref()) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(1);
+        }
+    };
 
     if let Err(e) = start_apps_left_stopped(&base) {
         eprintln!("{e}");
@@ -256,7 +258,13 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
     let places = places(&base);
     let ready = check_no_update_needed(&state, &pkg)
         .and_then(|()| finish_interrupted(&places))
-        .and_then(|()| backup::save_package(&places, dir));
+        .and_then(|()| backup::save_package(&places, dir))
+        .and_then(|()| {
+            // So that later commands find it without being told again.
+            let file = base.state().join("data-root");
+            let path = base.data_root.as_os_str().as_encoded_bytes();
+            std::fs::write(&file, path).map_err(|e| format!("{}: {e}", file.display()))
+        });
     if let Err(e) = ready {
         eprintln!("{e}");
         return ExitCode::from(1);
@@ -351,6 +359,32 @@ fn install(dir: &Path, args: InstallArgs) -> ExitCode {
     }
 }
 
+/// The folders of this server. The data folder is the one given, or the one it was
+/// installed with; the second value says that it is not the default.
+fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
+    let mut base = Layout::standard(0, 0, &timezone());
+    let installed = base.state().join("data-root-device").exists();
+    let recorded = match std::fs::read_to_string(base.state().join("data-root")) {
+        Ok(p) if installed => Some(PathBuf::from(p)),
+        _ => None,
+    };
+    if let (Some(given), Some(recorded)) = (data_root, &recorded)
+        && given != recorded
+    {
+        return Err(format!(
+            "Odiseus was installed with its data in {}; moving it to {} is not supported yet",
+            recorded.display(),
+            given.display()
+        ));
+    }
+    let chosen = data_root.cloned().or(recorded);
+    let other = chosen.as_ref().is_some_and(|c| *c != base.data_root);
+    if let Some(c) = chosen {
+        base.data_root = c;
+    }
+    Ok((base, other))
+}
+
 fn places(base: &Layout) -> Places {
     Places {
         root: base.root.clone(),
@@ -375,7 +409,7 @@ fn start_apps_left_stopped(base: &Layout) -> Result<(), String> {
 
 /// Writes one file with the apps' data, settings and passwords (backup-and-restore).
 fn backup_command(dest: &Path) -> Result<ExitCode, String> {
-    let base = Layout::standard(0, 0, &timezone());
+    let (base, _) = layout(None)?;
     let places = places(&base);
     let db = base.state().join("odiseus.db");
     std::fs::metadata(&db).map_err(|e| match e.kind() {
@@ -422,7 +456,22 @@ fn backup_command(dest: &Path) -> Result<ExitCode, String> {
             edited.push(id.to_owned());
         }
     }
+    let made = operations
+        .iter()
+        .filter(|(id, r)| {
+            backup::lives_in_app_data(id)
+                && (matches!(r.state, OpState::Done | OpState::Changed)
+                    || r.state == OpState::Manual && r.fingerprint.is_some())
+        })
+        .map(|(id, r)| backup::Made {
+            id: id.clone(),
+            resource_id: r.resource_id.clone(),
+            fingerprint: r.fingerprint.clone(),
+        })
+        .collect();
     let about = backup::About {
+        made,
+        data_root: base.data_root.display().to_string(),
         created: date.stdout.trim().to_owned(),
         uid,
         gid,
@@ -494,12 +543,8 @@ fn backup_command(dest: &Path) -> Result<ExitCode, String> {
 
 /// Brings a backup to a server without Odiseus, then runs the normal install on it.
 fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
-    let mut base = Layout::standard(0, 0, &timezone());
-    if let Some(d) = &args.data_root {
-        base.data_root = d.clone();
-    }
+    let (base, given) = layout(args.data_root.as_ref())?;
     let places = places(&base);
-    let given = args.data_root.is_some();
     let facts = preflight::gather(&base.data_root, given, None, &base.state().join("lock"));
     let check = |ports: &[u16]| match preflight::decide(&facts, ports) {
         p if p.is_empty() => Ok(()),
@@ -528,7 +573,21 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         .iter()
         .filter_map(|s| s.web_port)
         .collect();
-    check(&ports)?;
+    let old_data = &found.manifest.data_root;
+    let standard = Layout::standard(0, 0, "Etc/UTC").data_root;
+    let ready = check(&ports).and_then(|()| {
+        if args.data_root.is_none() && *old_data != standard.display().to_string() {
+            return Err(format!(
+                "the old server kept films and downloads in {old_data}. Say where they are on this one, with `--data-root {old_data}` (its disk must be mounted) or `--data-root {}`.\nNothing was put in place.",
+                standard.display()
+            ));
+        }
+        Ok(())
+    });
+    if let Err(e) = ready {
+        backup::discard(&places);
+        return Err(e);
+    }
     if server::odiseus_ids().is_none() {
         match server::create_user()? {
             engine::Apply::Ok => {}
@@ -554,6 +613,16 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         let db = base.state().join("odiseus.db");
         let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
         state.register_operations(&ops).map_err(|e| e.to_string())?;
+        // Without this, something the user renamed would be made again, and something
+        // the user deleted would come back.
+        for m in &found.manifest.made {
+            if ops.contains(&m.id.as_str()) && backup::lives_in_app_data(&m.id) {
+                let (resource, print) = (m.resource_id.as_deref(), m.fingerprint.as_deref());
+                state
+                    .set_operation(&m.id, OpState::Done, resource, print, None)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
         for id in &manual {
             state.set_manual(id, true).map_err(|e| e.to_string())?;
         }
@@ -604,16 +673,12 @@ fn update_app(service: &str, dir: &Path, args: InstallArgs) -> Result<ExitCode, 
             .collect();
         lines.join("\n")
     })?;
-    let mut base = Layout::standard(0, 0, &timezone());
-    if let Some(d) = &args.data_root {
-        base.data_root = d.clone();
-    }
+    let (base, given) = layout(args.data_root.as_ref())?;
     start_apps_left_stopped(&base)?;
     // The same rules as an install: root, this Ubuntu, the right data disk, no other run.
     let recorded = std::fs::read_to_string(base.state().join("data-root-device"))
         .ok()
         .and_then(|s| s.trim().parse().ok());
-    let given = args.data_root.is_some();
     let mut facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
     // The minimum for an install must not block finishing an update that was cut. The
     // update measures the space it needs before it begins.
