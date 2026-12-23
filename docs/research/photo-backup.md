@@ -49,7 +49,8 @@ Version 4.0.1 with its official Compose file, 260 made-up photos of 4 MB, beside
 - **Database first, files after** works without stopping Immich. The photos that arrive in between
   stay as files that Immich does not show: the restore has to say so, or import them.
 - The thumbnails were not copied. Immich has to make them again after a restore.
-- Immich refuses to start if its folders lack their `.immich` files, so a restore has to put them back.
+- The restore also put back the `.immich` files that Immich looks for in its folders. Whether it
+  starts without them was not tried.
 - Multimedia needed up to 1.6 GB in its own 4 GB test. Both together on 4 GB would be very tight even
   without smart search. **8 GB is a fair minimum for both**; 4 GB is for one or the other. This was not
   measured on a 4 GB machine.
