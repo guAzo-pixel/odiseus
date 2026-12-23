@@ -2,9 +2,10 @@
 
 Odiseus is a tool to install and manage a home server on Ubuntu Server, simply and securely.
 
-> Status: v0.1, a first internal version. It installs the Multimedia package on one server,
-> updates an app, backs up and restores, and explains what is wrong. It is tested on virtual
-> machines only, and has no web panel, HTTPS or local names yet: see the [roadmap](docs/roadmap.md).
+> Status: the published version is v0.1.1. It installs the Multimedia package, updates an app, backs
+> up and restores, and explains what is wrong, from the terminal. The web panel, HTTPS names and
+> scheduled encrypted backups of v0.2 are in this repository and not published yet: see the
+> [roadmap](docs/roadmap.md). It is tested on virtual machines only.
 
 ## Try it
 On a spare or virtual machine with Ubuntu Server 26.04 (amd64) and 10 GB free:
@@ -23,7 +24,7 @@ The second one says what it will do and asks first.
   Jellyfin, the *arr apps and a download client) already wired together and working.
 - **Your files are yours.** Services are plain Docker Compose files that experts can edit;
   Odiseus never overwrites your changes without asking.
-- **Names, not ports.** Every service gets a local name with HTTPS through Caddy and local DNS.
+- **Names, not ports.** Every service gets a name with HTTPS through Caddy, without opening ports to the internet (v0.2).
 - **Secure by default, never forced.** Passwords and 2FA are strongly recommended, not imposed.
 - **A tool, not a distro.** It runs on top of Ubuntu Server and can live alongside other services.
 

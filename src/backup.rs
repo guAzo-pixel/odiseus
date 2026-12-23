@@ -209,29 +209,84 @@ impl Containers {
         crate::names::put(&file, &names.join("\n"), None)
     }
 
-    /// The user turned this one off, so nothing starts it later.
+    /// The user turns this one off or on, so nothing starts it later.
     pub fn leave_stopped(&self, name: &str) -> Result<(), String> {
         let mut names = self.remembered()?;
         names.retain(|n| n != name);
         self.remember(&names)
     }
 
-    /// Finishes what a killed backup left: call it before anything else.
-    pub fn recover(&self) -> Result<(), String> {
+    /// What was brought back in another way needs nothing more.
+    pub fn forget_running(&self) -> Result<(), String> {
         if !self.places.apps_left_stopped() {
             return Ok(());
+        }
+        let running = self.running()?;
+        let mut names = self.remembered()?;
+        names.retain(|n| !running.contains(n));
+        self.remember(&names)
+    }
+
+    /// Finishes what a killed backup left: call it before anything else. It says which apps did
+    /// not start. An error is for one that may still be stopping: nothing can count on it.
+    pub fn recover(&self) -> Result<Option<String>, String> {
+        if !self.places.apps_left_stopped() {
+            return Ok(None);
         }
         println!("Starting the apps that an interrupted backup left stopped.");
         wait_until_gone("docker stop -t 120 ")?;
         // Docker goes on stopping them after its client dies, so a `start` alone could find
         // one still running. Its leftover copy does no harm: it is thrown away.
         let names = self.remembered()?;
-        if !names.is_empty() {
+        let stop = |names: &[String]| {
             let mut args = vec!["stop", "-t", "120"];
             args.extend(names.iter().map(String::as_str));
-            command("docker", &args, MINUTES)?;
+            command("docker", &args, MINUTES)
+        };
+        let (mut stuck, mut why) = (Vec::new(), Vec::new());
+        if !names.is_empty() && stop(&names).is_err() {
+            // One that does not stop does not keep the others stopped.
+            for name in names {
+                if let Err(e) = stop(std::slice::from_ref(&name)) {
+                    why.push(e);
+                    stuck.push(name);
+                }
+            }
         }
-        self.start()
+        let not_started = self.start_all_but(&stuck)?;
+        match stuck.is_empty() {
+            true => Ok(not_started),
+            false => Err(format!(
+                "{} did not stop. {}",
+                stuck.join(", "),
+                why.join("; ")
+            )),
+        }
+    }
+
+    /// Starts what a backup stopped, and says which ones did not start. Those, and the ones in
+    /// `not`, stay written down for the next time.
+    fn start_all_but(&self, not: &[String]) -> Result<Option<String>, String> {
+        if !exists(&self.places.stopped())? {
+            return Ok(None);
+        }
+        // One by one: the one that cannot start does not keep the others stopped, and the next
+        // time only that one is tried.
+        let (kept, names): (Vec<_>, Vec<_>) = self
+            .remembered()?
+            .into_iter()
+            .partition(|n| not.contains(n));
+        let mut why = Vec::new();
+        for name in &names {
+            let started = crate::server::reconnect(name)
+                .and_then(|()| command("docker", &["start", name], MINUTES));
+            why.extend(started.err());
+        }
+        let running = self.running()?;
+        let left: Vec<String> = names.into_iter().filter(|n| !running.contains(n)).collect();
+        self.remember(&[left.clone(), kept].concat())?;
+        Ok((!left.is_empty())
+            .then(|| format!("{} did not start. {}", left.join(", "), why.join("; "))))
     }
 }
 
@@ -264,30 +319,7 @@ impl Apps for Containers {
     }
 
     fn start(&self) -> Result<(), String> {
-        let file = self.places.stopped();
-        if !exists(&file)? {
-            return Ok(());
-        }
-        // One by one: the one that cannot start does not keep the others stopped, and the next
-        // time only that one is tried.
-        let names = self.remembered()?;
-        let mut why = Vec::new();
-        for name in &names {
-            let started = crate::server::reconnect(name)
-                .and_then(|()| command("docker", &["start", name], MINUTES));
-            why.extend(started.err());
-        }
-        let running = self.running()?;
-        let left: Vec<String> = names.into_iter().filter(|n| !running.contains(n)).collect();
-        self.remember(&left)?;
-        match left.is_empty() {
-            true => Ok(()),
-            false => Err(format!(
-                "{} did not start. {}",
-                left.join(", "),
-                why.join("; ")
-            )),
-        }
+        self.start_all_but(&[])?.map_or(Ok(()), Err)
     }
 }
 

@@ -2,6 +2,7 @@
 
 pub mod adapters;
 pub mod backup;
+pub mod cloudflare;
 pub mod compose;
 pub mod doctor;
 pub mod engine;
