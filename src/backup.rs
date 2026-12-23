@@ -785,7 +785,7 @@ pub fn undo_cut(places: &Places) -> Result<bool, String> {
             let from = aside.join(to.file_name().expect("it has a name"));
             let part = DATABASE.iter().any(|name| from.ends_with(name));
             // Something may have made it again, with nothing in it.
-            if exists(&from)? && real_dir(to)? {
+            if exists(&from)? && to.is_dir() {
                 let _ = fs::remove_dir(to);
             }
             if exists(&from)? && !exists(to)? && (database || !part) {

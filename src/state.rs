@@ -161,7 +161,7 @@ pub struct OpRecord {
 
 /// While a login that somebody changed is looked at it is `applying`, and it has the fingerprint
 /// of when it was right.
-const FINISHED: &str = "(state = 'done' OR (state = 'manual' AND (manual_from = 'done' OR (manual_from = 'applying' AND fingerprint IS NOT NULL))))";
+const FINISHED: &str = "IFNULL((state = 'done' OR (state = 'manual' AND (manual_from = 'done' OR (manual_from = 'applying' AND fingerprint IS NOT NULL)))), 0)";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StateError {
