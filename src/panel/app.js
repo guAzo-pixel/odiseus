@@ -120,7 +120,8 @@ const words = {
     away_link: "Show the link", away_doubt: "If something does not open",
     away_doubts: ["A device with Tailscale on opens only your apps and this page, by their names, also at home. To use anything else of the server from it, such as SSH, turn Tailscale off on it.", "If the tunnel fails while you are at home, turn Tailscale off on the device and everything opens as before.", "On a computer with Linux, run also: sudo tailscale set --accept-routes"],
     who_you: "You", who_all: "Your devices open everything.", who_opens: "Opens:", who_none: "Opens nothing until you choose.", who_nobody: "Devices of nobody in particular",
-    who_pick: "Choose apps", who_pick_why: "They will open these from anywhere, with all their devices. Each app still asks for a user: make one for them inside it.", who_save: "Save",
+    who_pick: "Choose apps", who_pick_why: "They will open these from anywhere, with all their devices. Each app still asks for a user: make one for them inside it. When they come in is written down below, so tell them.", who_save: "Save",
+    visits: "Who has come in", visits_why: "The last visits from outside. Only which app and when, not what was done in it.", visits_none: "Nobody yet.", visits_to: "to", visits_no: "could not come in", visits_panel: "this page",
     who_now: "connected now", who_seen: "last seen", who_block: "Block", who_allow: "Allow", who_blocked: "Blocked",
     who_block_sure: "This device will open nothing of your server through the tunnel. If you have lost it, remove it on the website of Tailscale too. Go on?",
     who_damaged: "What you had chosen about who comes in cannot be read, so nobody comes in from outside.", who_over: "Start over", who_over_sure: "Your devices come in again, also the ones that you had blocked, and other people open nothing until you choose. Go on?",
@@ -257,7 +258,8 @@ const words = {
     away_link: "Ver el enlace", away_doubt: "Si algo no se abre",
     away_doubts: ["Un dispositivo con Tailscale encendido abre solo tus aplicaciones y esta página, por su nombre, también en casa. Para usar otra cosa del servidor desde él, como SSH, apaga ahí Tailscale.", "Si el túnel falla estando en casa, apaga Tailscale en el dispositivo y todo se abre como antes.", "En un ordenador con Linux, ejecuta además: sudo tailscale set --accept-routes"],
     who_you: "Tú", who_all: "Tus dispositivos lo abren todo.", who_opens: "Abre:", who_none: "No abre nada hasta que elijas.", who_nobody: "Dispositivos de nadie en concreto",
-    who_pick: "Elegir aplicaciones", who_pick_why: "Podrá abrirlas desde cualquier sitio, con todos sus dispositivos. Cada aplicación le seguirá pidiendo un usuario: créaselo dentro de ella.", who_save: "Guardar",
+    who_pick: "Elegir aplicaciones", who_pick_why: "Podrá abrirlas desde cualquier sitio, con todos sus dispositivos. Cada aplicación le seguirá pidiendo un usuario: créaselo dentro de ella. Abajo queda apuntado cuándo entra, así que díselo.", who_save: "Guardar",
+    visits: "Quién ha entrado", visits_why: "Las últimas visitas desde fuera. Solo qué aplicación y cuándo, no lo que se hizo en ella.", visits_none: "Todavía nadie.", visits_to: "a", visits_no: "no pudo entrar", visits_panel: "esta página",
     who_now: "conectado ahora", who_seen: "visto por última vez:", who_block: "Bloquear", who_allow: "Permitir", who_blocked: "Bloqueado",
     who_block_sure: "Este dispositivo no abrirá nada de tu servidor por el túnel. Si lo has perdido, quítalo también en la web de Tailscale. ¿Seguir?",
     who_damaged: "No se puede leer lo que habías elegido sobre quién entra, así que nadie entra desde fuera.", who_over: "Empezar de nuevo", who_over_sure: "Volverán a entrar tus dispositivos, también los que tenías bloqueados, y las demás personas no abrirán nada hasta que elijas. ¿Seguir?",
@@ -555,7 +557,7 @@ function status(apps) {
     copies.replaceChildren(...parts);
   }
   // The access away from home: what is missing for it, one step at a time.
-  let thinking = false, shown = null, adding = false;
+  let thinking = false, shown = null, adding = false, reading = false;
   // Who may come in from outside, and what each one opens.
   function who(s) {
     const o = s.outside, parts = [];
@@ -588,6 +590,18 @@ function status(apps) {
     parts.push(make("details", { open: adding, ontoggle: (e) => { if (adding !== e.target.open) { adding = e.target.open; if (adding) refresh(); } } }, make("summary", {}, t.who_add),
       make("h3", {}, t.who_mine), list(t.who_mine_steps), picture(o.get),
       make("h3", {}, t.who_other), list(t.who_other_steps), link(o.invite, t.who_invite)));
+    // Asked for when somebody looks.
+    const came = make("ul");
+    const look = async () => {
+      const all = await call("/api/outside/visits", {});
+      const app = (a) => (a === "_panel" ? t.visits_panel : capital(a));
+      came.replaceChildren(...(all.length ? all.map((v) => make("li", { class: "row" },
+        make("span", {}, `${v.name}, ${app(v.app)}`, make("br"),
+          make("span", { class: v.refused ? "bad" : "soft" }, [moment(v.from), v.to - v.from > 59 && `${t.visits_to} ${moment(v.to)}`, v.refused && t.visits_no].filter(Boolean).join(" ")), make("br"),
+          make("span", { class: "soft" }, v.person)))) : [make("li", { class: "soft" }, t.visits_none)]));
+    };
+    const failed = (e) => came.replaceChildren(make("li", { class: "bad" }, t[`e_${e.message}`] ?? t.e_failed));
+    parts.push(make("details", { open: reading, ontoggle: (e) => { reading = e.target.open; if (reading) look().catch(failed); } }, make("summary", {}, t.visits), make("p", { class: "soft" }, t.visits_why), came));
     return parts;
   }
   function away(s) {

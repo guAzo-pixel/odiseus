@@ -1649,6 +1649,15 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/api/outside/visits",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Panel::session(&p.live_of(d), t, Instant::now()).map(|_| ())?;
+                    Ok(Json(p.door.visits()).into_response())
+                })
+            }),
+        )
+        .route(
             "/api/outside/link",
             post(|State(p): Shared, Extension(v): Who| {
                 apart(p, v, |p, d, t| {
@@ -2135,6 +2144,7 @@ mod tests {
             ("/api/do", json!({ "do": "repair" })),
             ("/api/password", json!({})),
             ("/api/outside/link", json!({})),
+            ("/api/outside/visits", json!({})),
             ("/api/outside/who", json!({ "what": "startover" })),
             ("/api/backup/key", json!({})),
             ("/api/backup/photos/stop", json!({})),

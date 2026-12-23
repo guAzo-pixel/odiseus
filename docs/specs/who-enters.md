@@ -41,7 +41,7 @@ one button. Whoever was not chosen opens nothing.
 - [x] R1-R3, R6, R10, R11 Tests with recorded answers of Tailscale.
 - [x] R1-R7 Lab: a device of the administrator and one of another person, before choosing, after, and
   blocked; Odiseus stopped; home meanwhile.
-- [ ] R8, R9 In a browser at the width of a phone.
+- [x] R8, R9 In a browser at the width of a phone.
 - [ ] With Marcos: a second phone with another account.
 
 ## Open questions

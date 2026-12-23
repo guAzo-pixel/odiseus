@@ -662,8 +662,24 @@ fn listen(socket: &Path, door: &Path, jobs: Arc<Jobs>, panel: Panel) -> Result<(
         let visitors = bind(door, 0o666)?;
         // Who comes from outside is asked about here. It has a path of its own: at home the
         // panel is open to anybody who can reach it.
-        let guard = bind(&door.with_file_name(crate::door::SOCKET), 0o666)?;
-        let guard = axum::serve(guard, crate::door::router(panel.door()));
+        let guard_socket = bind(&door.with_file_name(crate::door::SOCKET), 0o666)?;
+        let guard = crate::door::guarded(panel.door(), || {
+            // Asked again now and then: the user can be made later, or made again.
+            static CADDY: Mutex<Option<(Instant, Option<u32>)>> = Mutex::new(None);
+            let mut known = CADDY.lock().unwrap_or_else(PoisonError::into_inner);
+            match *known {
+                Some((at, uid)) if at.elapsed() < Duration::from_secs(30) => uid,
+                _ => {
+                    let uid = crate::server::odiseus_ids().map(|(uid, _)| uid);
+                    *known = Some((Instant::now(), uid));
+                    uid
+                }
+            }
+        });
+        let guard = axum::serve(
+            guard_socket,
+            guard.into_make_service_with_connect_info::<crate::door::Caller>(),
+        );
         let root = axum::serve(root, router(jobs, Arc::clone(&panel)));
         let visitors = axum::serve(visitors, panel::router(panel));
         tokio::try_join!(

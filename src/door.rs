@@ -1,7 +1,7 @@
 //! Who comes in from outside home, and what each one opens (spec: docs/specs/who-enters.md).
 //! Caddy asks here about each request that the tunnel brings.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::State;
+use axum::extract::connect_info::{ConnectInfo, Connected};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::service::write_json;
+use crate::service::{now, write_json};
 use crate::tunnel;
 
 /// In the folder that Caddy sees.
@@ -32,6 +33,15 @@ const ASK_AGAIN: Duration = Duration::from_secs(10);
 const FORGET: Duration = Duration::from_secs(20);
 /// An unknown device cannot make us ask more often.
 const PAUSE: Duration = Duration::from_secs(2);
+
+/// Requests with less time than this between them are one visit, in seconds.
+const VISIT: u64 = 30 * 60;
+const KEPT: u64 = 90 * 86400;
+const MOST: usize = 1000;
+/// How many the page shows.
+const SHOWN: usize = 100;
+/// So long can a visit wait to be written.
+const WRITE: Duration = Duration::from_secs(60);
 
 /// Everybody in the network of the tunnel.
 #[derive(Debug, Default, PartialEq)]
@@ -113,7 +123,7 @@ struct Rules {
 
 #[derive(Debug, PartialEq)]
 enum Answer<'a> {
-    Yes,
+    Yes(&'a Device),
     No(&'a Device),
     /// It is not in the network, or what was chosen cannot be read.
     Unknown,
@@ -131,9 +141,59 @@ fn answer<'a>(net: &'a Net, rules: Option<&Rules>, address: IpAddr, app: &str) -
     let may =
         device.person == net.owner || app != PANEL && apps.is_some_and(|apps| apps.contains(app));
     match may && !blocked {
-        true => Answer::Yes,
+        true => Answer::Yes(device),
         false => Answer::No(device),
     }
+}
+
+/// A device that used an app for a while, or could not (spec: docs/specs/visits.md).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Visit {
+    device: String,
+    /// As they were then: the device may be gone when somebody looks.
+    name: String,
+    person: String,
+    app: String,
+    from: u64,
+    to: u64,
+    refused: bool,
+}
+
+/// The oldest first.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Visits(VecDeque<Visit>);
+
+impl Visits {
+    fn add(&mut self, new: Visit) {
+        let same =
+            |v: &&mut Visit| v.device == new.device && v.app == new.app && v.refused == new.refused;
+        // One in the future: the clock was wrong.
+        let near = |v: &&mut Visit| v.to <= new.to && new.to - v.to < VISIT;
+        match self.0.iter_mut().rev().find(same).filter(near) {
+            Some(v) => v.to = new.to,
+            None => {
+                let oldest = new.to.saturating_sub(KEPT);
+                let refused = new.refused;
+                self.0.push_back(new);
+                self.0.retain(|v| v.to >= oldest);
+                // Each kind has its own places: nobody can hide a visit by insisting.
+                let alike = |v: &&Visit| v.refused == refused;
+                if self.0.iter().filter(alike).count() > MOST {
+                    let first = self.0.iter().position(|v| v.refused == refused);
+                    first.and_then(|i| self.0.remove(i));
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Book {
+    /// Once read.
+    visits: Option<Visits>,
+    /// Somebody will write it soon.
+    soon: bool,
 }
 
 #[derive(Default)]
@@ -149,6 +209,7 @@ type Ask = dyn Fn() -> Option<Value> + Send + Sync;
 pub struct Door {
     file: PathBuf,
     known: Mutex<Known>,
+    book: Mutex<Book>,
     /// Only one asks the tunnel at a time: it can take long.
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Whoever changes the rules holds it, and not `known`, while the disk writes.
@@ -161,6 +222,7 @@ impl Door {
         Door {
             file,
             known: Mutex::default(),
+            book: Mutex::default(),
             turn: Arc::default(),
             changing: Mutex::default(),
             ask,
@@ -345,6 +407,81 @@ impl Door {
         Ok(())
     }
 
+    fn book_file(&self) -> PathBuf {
+        self.file.with_file_name("visits.json")
+    }
+
+    fn book(&self) -> MutexGuard<'_, Book> {
+        let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
+        book.visits.get_or_insert_with(|| {
+            let file = self.book_file();
+            let read = fs::read(&file).map_err(|e| (e.kind(), e.to_string()));
+            let read = read.and_then(|text| {
+                serde_json::from_slice(&text)
+                    .map_err(|e| (std::io::ErrorKind::Other, e.to_string()))
+            });
+            read.unwrap_or_else(|(kind, e)| {
+                if kind != std::io::ErrorKind::NotFound {
+                    eprintln!("door: the visits cannot be read: {}: {e}", file.display());
+                    // Not written over: somebody may want to look at it.
+                    let _ = fs::rename(&file, file.with_extension("json.damaged"));
+                }
+                Visits::default()
+            })
+        });
+        book
+    }
+
+    fn write_down(self: &Arc<Self>, net: &Net, device: &Device, app: &str, refused: bool) {
+        let at = now();
+        let mut book = self.book();
+        book.visits.get_or_insert_default().add(Visit {
+            device: device.id.clone(),
+            name: device.name.clone(),
+            person: net.people.get(&device.person).cloned().unwrap_or_default(),
+            app: app.to_owned(),
+            from: at,
+            to: at,
+            refused,
+        });
+        if std::mem::replace(&mut book.soon, true) {
+            return;
+        }
+        let door = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(WRITE).await;
+            let _ = tokio::task::spawn_blocking(move || door.save_visits()).await;
+        });
+    }
+
+    fn save_visits(&self) {
+        let text = {
+            let mut book = self.book();
+            book.soon = false;
+            json!(book.visits)
+        };
+        if let Err(e) = write_json(&self.book_file(), &text) {
+            eprintln!("door: {e}");
+        }
+    }
+
+    /// The last ones that entered and the last ones that could not, the newest first.
+    pub fn visits(&self) -> Value {
+        let mut book = self.book();
+        let all = &book.visits.get_or_insert_default().0;
+        let oldest = now().saturating_sub(KEPT);
+        let mut all: Vec<&Visit> = all.iter().filter(|v| v.to >= oldest).collect();
+        all.sort_by_key(|v| std::cmp::Reverse(v.to));
+        let mut left = [SHOWN; 2];
+        all.retain(|v| {
+            let left = &mut left[usize::from(v.refused)];
+            let shown = *left > 0;
+            *left = left.saturating_sub(1);
+            shown
+        });
+        json!(all)
+    }
+
     async fn ask(self: Arc<Self>, headers: HeaderMap) -> Response {
         let said = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
         let address = said(DEVICE).and_then(|a| a.parse().ok());
@@ -356,8 +493,14 @@ impl Door {
         let device = match &net {
             None => None,
             Some(net) => match answer(net, rules.as_ref(), address, app) {
-                Answer::Yes => return StatusCode::OK.into_response(),
-                Answer::No(device) => Some(device.name.as_str()),
+                Answer::Yes(device) => {
+                    self.write_down(net, device, app, false);
+                    return StatusCode::OK.into_response();
+                }
+                Answer::No(device) => {
+                    self.write_down(net, device, app, true);
+                    Some(device.name.as_str())
+                }
                 Answer::Unknown => None,
             },
         };
@@ -398,6 +541,30 @@ fn page(device: Option<&str>, spanish: bool) -> String {
         "<!doctype html><html lang=\"{lang}\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title><style>:root{{color-scheme:light dark}}body{{font:17px/1.5 system-ui,sans-serif;max-width:34rem;margin:15vh auto;padding:0 1.25rem}}h1{{font-size:1.5rem;line-height:1.25}}</style><h1>{title}</h1><p>{why}</p>{}</html>",
         device.unwrap_or_default()
     )
+}
+
+/// The user of whoever speaks on the socket.
+#[derive(Debug, Clone, Copy)]
+pub struct Caller(Option<u32>);
+
+impl Connected<axum::serve::IncomingStream<'_, tokio::net::UnixListener>> for Caller {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, tokio::net::UnixListener>) -> Self {
+        Caller(stream.io().peer_cred().ok().map(|c| c.uid()))
+    }
+}
+
+/// `caddy`: the user that Caddy runs as. It is asked each time because an installation makes it.
+pub fn guarded(door: Arc<Door>, caddy: fn() -> Option<u32>) -> Router {
+    use axum::middleware::{Next, from_fn};
+    let only = move |ConnectInfo(Caller(who)): ConnectInfo<Caller>,
+                     request: axum::extract::Request,
+                     next: Next| async move {
+        match who.is_some() && who == caddy() {
+            true => next.run(request).await,
+            false => StatusCode::FORBIDDEN.into_response(),
+        }
+    };
+    router(door).layer(from_fn(only))
 }
 
 pub fn router(door: Arc<Door>) -> Router {
@@ -490,6 +657,107 @@ mod tests {
         }
         assert!(d.choose("22", apps(&[])).unwrap());
         assert_eq!(ask(&d, other, "immich").await.0, 403);
+    }
+
+    #[test]
+    fn a_visit_goes_on_while_it_is_used() {
+        let mut all = Visits::default();
+        let mut add = |device: &str, app: &str, at: u64, refused| {
+            all.add(Visit {
+                device: device.into(),
+                name: "phone".into(),
+                person: "ana@example.com".into(),
+                app: app.into(),
+                from: at,
+                to: at,
+                refused,
+            });
+            let last = |v: &Visit| (v.from, v.to);
+            (all.0.len(), all.0.back().map(last).unwrap())
+        };
+        let day = 86400;
+        assert_eq!(add("n2", "immich", day, false), (1, (day, day)));
+        assert_eq!(
+            add("n2", "immich", day + 1700, false),
+            (1, (day, day + 1700))
+        );
+        assert_eq!(
+            add("n2", "immich", day + 3400, false),
+            (1, (day, day + 3400))
+        );
+        // Another app, another device, refused, or later: another visit.
+        assert_eq!(add("n2", "jellyfin", day + 3400, false).0, 2);
+        assert_eq!(add("n3", "immich", day + 3400, false).0, 3);
+        assert_eq!(add("n2", "immich", day + 3400, true).0, 4);
+        assert_eq!(add("n2", "immich", day + 5200, false).0, 5);
+        // The clock went back.
+        assert_eq!(add("n2", "immich", day, false).0, 6);
+        assert_eq!(add("n2", "immich", 92 * day, false).0, 1);
+        for i in 0..1100 {
+            add("n2", "immich", 92 * day + i * VISIT, false);
+        }
+        assert_eq!(add("n9", "immich", 92 * day, false).0, MOST);
+        // Who is refused a lot hides nobody.
+        for i in 0..1100 {
+            add("n3", "immich", 92 * day + i * VISIT, true);
+        }
+        let entered = all.0.iter().filter(|v| !v.refused).count();
+        assert_eq!((all.0.len(), entered), (2 * MOST, MOST));
+    }
+
+    #[tokio::test]
+    async fn who_came_is_written_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = door(&dir);
+        for (address, app) in [
+            ("100.64.0.2", "immich"),
+            ("100.64.0.2", "immich"),
+            ("100.64.0.3", PANEL),
+        ] {
+            ask(&d, address, app).await;
+        }
+        d.save_visits();
+        let said = door(&dir).visits();
+        assert_eq!(said, d.visits());
+        let said: Vec<Visit> = serde_json::from_value(said).unwrap();
+        assert_eq!(said.len(), 2);
+        let of = |id: &str| said.iter().find(|v| v.device == id).unwrap();
+        assert_eq!((of("n2").refused, of("n3").refused), (false, true));
+        assert_eq!(of("n3").person, "leo@example.com");
+        // Damaged: they are lost, but who may enter enters.
+        fs::write(d.book_file(), "{").unwrap();
+        let d = door(&dir);
+        assert_eq!(d.visits(), json!([]));
+        assert_eq!(ask(&d, "100.64.0.2", "immich").await.0, 200);
+    }
+
+    #[tokio::test]
+    async fn only_caddy_speaks_to_it() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let me = || Some(fs::metadata("/proc/self").unwrap().uid());
+        for (caddy, status) in [
+            (me as fn() -> Option<u32>, "200"),
+            (|| None, "403"),
+            (|| Some(4242), "403"),
+        ] {
+            let path = dir.path().join(format!("{status}-{:?}.sock", caddy()));
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let app = guarded(door(&dir), caddy).into_make_service_with_connect_info::<Caller>();
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            let said = tokio::task::spawn_blocking(move || {
+                use std::io::{Read, Write};
+                let mut s = std::os::unix::net::UnixStream::connect(path).unwrap();
+                let ask =
+                    format!("GET / HTTP/1.0\r\n{DEVICE}: 100.64.0.2\r\n{APP}: immich\r\n\r\n");
+                s.write_all(ask.as_bytes()).unwrap();
+                let mut said = String::new();
+                s.read_to_string(&mut said).unwrap();
+                said
+            });
+            let said = said.await.unwrap();
+            assert_eq!(said.split(' ').nth(1), Some(status), "{said}");
+        }
     }
 
     #[tokio::test]
