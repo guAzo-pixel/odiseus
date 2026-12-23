@@ -916,8 +916,27 @@ impl Panel {
             "last": plan.made.last().map(|m| json!({ "at": m.at, "size": m.size, "clean": m.clean })),
             "kept": saving::KEPT,
             "problem": plan.problem,
-            "late": plan.late(now())
+            "late": plan.late(now()),
+            "photos": self.photos(&plan)
         }))
+    }
+
+    /// The second copy of the photos. Nothing if no app keeps any.
+    fn photos(&self, plan: &saving::Plan) -> Value {
+        let installed = package::check_dir(&self.state.join("package"));
+        if !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
+            return Value::Null;
+        }
+        let large = plan.large.clone().unwrap_or_default();
+        let running = crate::large::progress(&self.state);
+        json!({
+            "last": (large.at > 0).then_some(large.at),
+            "size": large.size,
+            // While it runs, it says that it was cut.
+            "problem": large.problem.filter(|_| running.is_none()),
+            "damaged": large.damaged,
+            "running": running
+        })
     }
 
     /// `/srv/odiseus`.
@@ -1005,6 +1024,12 @@ impl Panel {
             every: s.every,
             disk: s.disk,
         })
+    }
+
+    fn stop_photos(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<(), No> {
+        let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
+        log(&format!("{who:?} stopped the copy of the photos"));
+        self.done_now(Order::StopPhotos {})
     }
 
     /// The service itself cannot write in Odiseus's folders, so this is a job too, but one
@@ -1320,6 +1345,14 @@ pub fn router(panel: Arc<Panel>) -> Router {
                     })
                 },
             ),
+        )
+        .route(
+            "/api/backup/photos/stop",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    p.stop_photos(d, t, Instant::now()).map(|()| done())
+                })
+            }),
         )
         .route(
             "/api/enter/start",
@@ -1734,6 +1767,7 @@ mod tests {
             ("/api/do", json!({ "do": "repair" })),
             ("/api/password", json!({})),
             ("/api/backup/key", json!({})),
+            ("/api/backup/photos/stop", json!({})),
         ] {
             let got = stranger.send(&p, path, Some(body)).await;
             assert_eq!(got, (401, NO("enter")), "{path}");
@@ -1993,10 +2027,46 @@ mod tests {
         let said = fs::read_to_string(&asked).unwrap();
         assert!(said.starts_with("backup use-key age1"), "{said}");
         assert!(!said.contains(&key.to_lowercase()));
+        let stop = "/api/backup/photos/stop";
+        assert_eq!(b.send(&p, stop, Some(json!({}))).await.0, 200);
+        assert!(
+            fs::read_to_string(&asked)
+                .unwrap()
+                .ends_with("photos stop\n")
+        );
         for place in ["/etc", "/srv/odiseus", "/mnt/nothing"] {
             let odd = json!({ "every": "day", "disk": place });
             assert_eq!(b.send(&p, "/api/backup/every", Some(odd)).await.0, 500);
         }
+    }
+
+    #[test]
+    fn the_photos_are_told_only_if_there_are_any() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut plan = saving::Plan::default();
+        assert_eq!(p.photos(&plan), Value::Null);
+        let text = package::official(PACKAGE).unwrap();
+        crate::backup::save_package(&d.path().join("package"), text).unwrap();
+        assert_eq!(
+            p.photos(&plan),
+            Value::Null,
+            "films can be downloaded again"
+        );
+        let more = "\n[[folder]]\nrole = \"photos\"\ndefault = \"photos\"\n";
+        let text = format!("{text}{more}");
+        crate::backup::save_package(&d.path().join("package"), &text).unwrap();
+        plan.large.get_or_insert_default().owe(None, 1);
+        let said = p.photos(&plan);
+        assert_eq!(
+            (&said["last"], &said["running"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert!(said["problem"].is_string());
+        let _held = crate::lock::acquire(&d.path().join("large.lock")).unwrap();
+        let said = p.photos(&plan);
+        assert_eq!(said["running"], json!({ "done": 0, "total": 0 }));
+        assert_eq!(said["problem"], Value::Null, "it is being made");
     }
 
     #[test]

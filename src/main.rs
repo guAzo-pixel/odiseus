@@ -31,6 +31,7 @@ usage:
   odiseus backup off
   odiseus restore <file> [--yes] [--data-root <path>] [--key-file <path>] [--without-photos]
   odiseus photos
+  odiseus photos stop
   odiseus photos get <copy> <photo or folder> <new folder>
   odiseus status
   odiseus doctor [service]
@@ -59,6 +60,7 @@ fn main() -> ExitCode {
         Ok(Command::Photos) => or_fail(photos()),
         Ok(Command::PhotosGet(id, what, to)) => or_fail(photos_get(id, what, to)),
         Ok(Command::PhotosCopy) => or_fail(photos_copy()),
+        Ok(Command::PhotosStop) => or_fail(photos_stop()),
         Ok(Command::PhotosMoved) => or_fail(photos_moved()),
         Ok(Command::BackupKey) => or_fail(backup_key()),
         Ok(Command::BackupEvery(every, disk)) => or_fail(backup_every(every, disk)),
@@ -114,6 +116,7 @@ enum Command<'a> {
     Photos,
     PhotosGet(&'a str, &'a str, &'a str),
     PhotosMoved,
+    PhotosStop,
     /// For the panel, where the person already saw the key.
     BackupUseKey(&'a str),
     BackupEvery(saving::Every, Option<&'a str>),
@@ -157,6 +160,7 @@ impl<'a> Command<'a> {
             ["photos"] => Ok(Self::Photos),
             ["photos", "get", id, what, to] => Ok(Self::PhotosGet(id, what, to)),
             ["photos", "copy"] => Ok(Self::PhotosCopy),
+            ["photos", "stop"] => Ok(Self::PhotosStop),
             ["photos", "moved"] => Ok(Self::PhotosMoved),
             ["backup", "every"] => Err("every what? day or week".into()),
             ["backup", "off"] => Ok(Self::BackupEvery(saving::Every::Never, None)),
@@ -912,6 +916,13 @@ fn photos_get(id: &str, what: &str, to: &str) -> Result<ExitCode, String> {
             Ok(ExitCode::from(1))
         }
     }
+}
+
+fn photos_stop() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    large::stop(&base)?;
+    println!("Stopped. What was copied is not copied again: the next backup carries on.");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn photos_moved() -> Result<ExitCode, String> {

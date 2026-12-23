@@ -19,11 +19,13 @@ use crate::saving::{self, Plan};
 use crate::secrets::SecretStore;
 use crate::system::{self, RunError};
 use crate::update::{exists, real_dir};
-use crate::vault::{self, Back, Copy, Vault, is_empty};
+use crate::vault::{self, Back, Copy, Progress, Vault, is_empty};
 
 /// The password of the copies, among the secrets of this server.
 pub const PASSWORD: &str = "large-folders.password";
 /// The one that runs. systemd starts no second one with the same name.
+/// How much is done, while one runs.
+const PROGRESS: &str = "large-progress.json";
 pub const UNIT: &str = "odiseus-large-folders";
 const DAY: u64 = 24 * 3600;
 const WEEK: u64 = 7 * DAY;
@@ -161,6 +163,35 @@ pub fn prepare(secrets: &SecretStore, plan: &Plan) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// How much is done of the one that runs now, if any does.
+pub fn progress(state: &Path) -> Option<Progress> {
+    if !lock::is_busy(&state.join("large.lock")) {
+        return None;
+    }
+    let text = std::fs::read_to_string(state.join(PROGRESS)).unwrap_or_default();
+    Some(serde_json::from_str(&text).unwrap_or_default())
+}
+
+/// The user cuts it. The next backup carries on.
+pub fn stop(base: &Layout) -> Result<(), String> {
+    if !is_running() {
+        return Err("no copy of your photos is running".into());
+    }
+    let o = system::run("systemctl", &["stop", UNIT], None, Duration::from_secs(120))
+        .map_err(|e| e.to_string())?;
+    if !o.ok() {
+        return Err(o.stderr.trim().to_owned());
+    }
+    let plan = saving::read(&base.state())?.unwrap_or_default();
+    note(&plan.folder, base, |l| {
+        // It may have ended just before.
+        if l.problem.is_some() {
+            l.owed = None;
+            l.problem = Some("you stopped the last one. The next backup carries on".into());
+        }
+    })
+}
+
 /// Copies what is new in `folders`, and writes down how it went. `ready` is what the caller
 /// saw before, so that it is written down too.
 pub fn copy(
@@ -174,6 +205,7 @@ pub fn copy(
     let _lock = lock::acquire(&state.join("large.lock"))
         .map_err(|_| "the folders are being copied already")?;
     let plan = saving::read(&state)?.ok_or("there is no key yet: sudo odiseus backup key")?;
+    let _ = std::fs::remove_file(state.join(PROGRESS));
     let begun = now();
     note(&plan.folder, base, |l| {
         l.tried = begun;
@@ -243,7 +275,16 @@ fn run(
         .clone()
         .filter(|o| o.since.abs_diff(now()) < FRESH);
     let backup = fresh.and_then(|o| o.backup);
-    let saved = vault.save(folders, backup.as_deref())?;
+    let saved = {
+        // For the panel. It is not worth failing for it.
+        let mut tell = |p: Progress| {
+            let text = serde_json::to_string(&p).unwrap_or_default();
+            let _ = names::put(&state.join(PROGRESS), text, None);
+        };
+        vault.save(folders, backup.as_deref(), &mut tell)
+    };
+    let _ = std::fs::remove_file(state.join(PROGRESS));
+    let saved = saved?;
     if !saved.unread.is_empty() {
         return Err(format!(
             "{} could not be read, such as {}. The rest was copied",
@@ -682,6 +723,18 @@ mod tests {
             part,
             damaged: false,
         };
+        assert_eq!(progress(&state), None);
+        let held = lock::acquire(&state.join("large.lock")).unwrap();
+        let half = Progress { done: 1, total: 2 };
+        assert_eq!(progress(&state), Some(Progress::default()));
+        names::put(
+            &state.join(PROGRESS),
+            serde_json::to_string(&half).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(progress(&state), Some(half));
+        drop(held);
         assert_eq!((first.at, check()), (10 * WEEK, good(10 * WEEK, 1)));
         assert!(first.problem.is_none() && first.size == 7);
         let to = saving::read(&state).unwrap().unwrap().folder;
