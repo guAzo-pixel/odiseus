@@ -607,6 +607,15 @@ fn places(base: &Layout) -> Places {
 /// What an interrupted backup or restore left, before doing anything else.
 fn finish_interrupted(places: &Places) -> Result<(), String> {
     places.check_no_cut_restore()?;
+    if !places.apps_left_stopped() {
+        return Ok(());
+    }
+    // Without Docker no app is stopping, and `install` is what brings it back.
+    let limit = std::time::Duration::from_secs(20);
+    if !odiseus::system::run("docker", &["info"], None, limit).is_ok_and(|o| o.ok()) {
+        println!("NOTE: Docker does not answer, so the apps of an interrupted backup wait.");
+        return Ok(());
+    }
     // One that cannot start must not keep the user from the command that repairs it.
     if let Some(not_started) = Containers::new(places.clone()).recover()? {
         println!("NOTE: {not_started}");
@@ -727,15 +736,18 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
     let run_lock = lock::acquire(&state.join("lock")).map_err(|e| e.to_string())?;
     // First of all: what follows can fail, and a cut backup left the apps stopped. If one of
     // them cannot start, the others are saved all the same.
-    finish_interrupted(&places(&base))?;
+    let recovered = finish_interrupted(&places(&base));
     let plan = saving::read(&state)?
         .ok_or("backups are always encrypted, and there is no key yet: sudo odiseus backup key")?;
     let mut written = None;
     if let Some(dest) = dest {
+        recovered?;
         return make_backup(dest, &plan.recipient, &run_lock, &mut written);
     }
     saving::begins(&state, names::now())?;
-    let result = saving::folder(&plan)
+    // Also this failure is written down, so that it is told and not tried all the time.
+    let result = recovered
+        .and_then(|()| saving::folder(&plan))
         .and_then(|to| make_backup(&to, &plan.recipient, &run_lock, &mut written));
     let ended = match (&written, &result) {
         (Some(file), _) => Ok(file.as_path()),
@@ -1483,8 +1495,10 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
     secrets.replace(secret, &token).map_err(|e| e.to_string())?;
     names::save(&base.state(), &name)?;
     if let Err(e) = names::point(&token, &domain, address) {
-        if e.untouched {
-            // Only a token that works takes the place of the one before.
+        // Only a token that works takes the place of the one before. DuckDNS did not say if this
+        // one does, when it did not answer.
+        let unknown = provider == names::Provider::DuckDns && before.is_some() && saved.is_some();
+        if e.untouched || unknown {
             match saved {
                 Some(old) => secrets.replace(secret, &old),
                 None => secrets.remove(secret),
