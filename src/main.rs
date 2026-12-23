@@ -1700,6 +1700,9 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
                     .set_operation(&ready, OpState::Done, None, None, None)
                     .map_err(|e| e.to_string())?;
             }
+        }
+        // After all of those, which may be among them.
+        for id in &manual {
             state.set_manual(id, true).map_err(|e| e.to_string())?;
         }
         // What `install` knows of an installed server, so that whatever runs next goes on with
@@ -3463,6 +3466,7 @@ mod tests {
                 resource_id: None,
                 fingerprint: None,
                 last_error: Some("not for display".into()),
+                finished: false,
             };
             assert_eq!(status_label(&record), expected);
         }
@@ -3471,6 +3475,7 @@ mod tests {
             resource_id: None,
             fingerprint: None,
             last_error: None,
+            finished: true,
         };
         assert_eq!(status_label(&record), "done");
         record.last_error = Some("CannotCheck(\"offline\")".into());

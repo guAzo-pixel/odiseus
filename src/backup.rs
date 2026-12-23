@@ -709,6 +709,14 @@ pub fn only_the_door(places: &Places) -> bool {
 }
 
 const DOOR: &str = "before-restore";
+/// What a restore writes in `state` besides the database. The way in finds its own again.
+const RECORDS: [&str; 5] = [
+    RESTORED,
+    "data-root",
+    "data-root-mount",
+    "data-root-device",
+    "hidden-folders",
+];
 const DATABASE: [&str; 4] = [
     "odiseus.db",
     "odiseus.db-wal",
@@ -730,9 +738,11 @@ fn set_door_aside(places: &Places) -> Result<(), String> {
     make_private_dir(&aside)?;
     for from in door_parts(places).iter().filter(|p| p.exists()) {
         let to = aside.join(from.file_name().expect("it has a name"));
-        // Of a cut one. What is in place is newer.
-        if real_dir(&to).unwrap_or(false) {
-            fs::remove_dir_all(&to).map_err(|e| e.to_string())?;
+        if exists(&to)? {
+            return Err(format!(
+                "{} is there from before. Move it to another place",
+                to.display()
+            ));
         }
         rename(from, &to)?;
     }
@@ -745,7 +755,7 @@ fn set_door_aside(places: &Places) -> Result<(), String> {
 pub fn undo_cut(places: &Places) -> Result<bool, String> {
     let cut = exists(&places.placing())?;
     if cut {
-        for name in DATABASE {
+        for name in DATABASE.iter().chain(&RECORDS) {
             let file = places.state().join(name);
             if exists(&file)? {
                 fs::remove_file(&file).map_err(|e| e.to_string())?;
@@ -759,17 +769,27 @@ pub fn undo_cut(places: &Places) -> Result<bool, String> {
             }
         }
         sync(&places.root)?;
+        check_empty(places)?;
+        // The way in is all aside, so from here on a cut does not come back to delete it.
+        fs::remove_file(places.placing()).map_err(|e| e.to_string())?;
+        sync(&places.state())?;
     }
     let aside = places.state().join(DOOR);
     // With apps in place it is only what a restore that ended had no time to delete.
     if real_dir(&aside)? && (cut || !exists(&places.package_dir())? || only_the_door(places)) {
         // The parts of a database are of the same one.
         let database = !exists(&places.state().join(DATABASE[0]))?;
-        for to in door_parts(places) {
+        // From the last: the main file of the database goes away first and comes back when the
+        // others are there.
+        for to in door_parts(places).iter().rev() {
             let from = aside.join(to.file_name().expect("it has a name"));
             let part = DATABASE.iter().any(|name| from.ends_with(name));
-            if exists(&from)? && !exists(&to)? && (database || !part) {
-                rename(&from, &to)?;
+            // Something may have made it again, with nothing in it.
+            if exists(&from)? && real_dir(to)? {
+                let _ = fs::remove_dir(to);
+            }
+            if exists(&from)? && !exists(to)? && (database || !part) {
+                rename(&from, to)?;
             }
         }
         // Only if nothing had to stay there.
@@ -777,15 +797,7 @@ pub fn undo_cut(places: &Places) -> Result<bool, String> {
         sync(&places.root)?;
         sync(&places.state())?;
     }
-    let door = only_the_door(places);
-    if cut {
-        if !door {
-            check_empty(places)?;
-        }
-        fs::remove_file(places.placing()).map_err(|e| e.to_string())?;
-        sync(&places.state())?;
-    }
-    Ok(door)
+    Ok(only_the_door(places))
 }
 
 /// The backup whose files are in place, until its apps run: doing the same again goes on.
@@ -794,7 +806,9 @@ const RESTORED: &str = "restored";
 /// Is it this backup what is in place, with its install not finished?
 pub fn is_in_place(places: &Places, file: &Path) -> bool {
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+    let apps = |all: Vec<installed::One>| all.iter().any(|(p, _)| !p.services.is_empty());
     !places.placing().exists()
+        && installed::read(&places.package_dir()).is_ok_and(apps)
         && fs::read_to_string(places.state().join(RESTORED)).is_ok_and(|t| Some(t) == name)
 }
 
@@ -1445,14 +1459,22 @@ mod tests {
             assert_eq!(read(new.state().join("odiseus.db")), "door");
             assert_eq!(read(new.apps().join("caddy/data/odiseus/cert.pem")), "mine");
         };
-        assert!(place(&new, m, (m.uid, m.gid), || Err("cut".into())).is_err());
+        let cut = || {
+            note_in_place(&new, &file).unwrap();
+            fs::write(new.state().join("data-root-device"), "7").unwrap();
+            Err("cut".into())
+        };
+        assert!(place(&new, m, (m.uid, m.gid), cut).is_err());
         assert!(!only_the_door(&new) && undo_cut(&new).unwrap());
+        assert!(!is_in_place(&new, &file) && !new.state().join("data-root-device").exists());
         whole();
         // Cut after each of the moves that set it aside.
         let aside = new.state().join(DOOR);
         fs::create_dir_all(&aside).unwrap();
         for part in door_parts(&new).iter().filter(|p| p.exists()) {
             rename(part, &aside.join(part.file_name().unwrap())).unwrap();
+            // The service looks at the names meanwhile.
+            fs::create_dir_all(new.secrets()).unwrap();
             assert!(undo_cut(&new).unwrap() && !aside.exists());
             whole();
             fs::create_dir_all(&aside).unwrap();
