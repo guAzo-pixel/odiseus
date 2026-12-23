@@ -889,14 +889,22 @@ impl Panel {
         if !self.state.join("package").exists() {
             return Ok(Value::Null);
         }
-        let plan = saving::read(&self.state).map_err(No::Failed)?;
+        let plan = saving::read(&self.state).unwrap_or_else(|e| {
+            // The rest of the page still works.
+            Some(saving::Plan {
+                every: saving::Every::Day,
+                problem: Some(e),
+                ..Default::default()
+            })
+        });
         let has_key = plan.is_some();
-        let plan = plan.unwrap_or_default();
+        let mut plan = plan.unwrap_or_default();
+        plan.forget_deleted();
         Ok(json!({
             "key": has_key,
             "every": plan.every,
             "folder": plan.folder,
-            "own_disk": plan.folder.starts_with(self.root()),
+            "own_disk": plan.folder == self.root().join("backups"),
             "last": plan.made.last().map(|m| json!({ "at": m.at, "size": m.size })),
             "kept": saving::KEPT,
             "problem": plan.problem,
@@ -944,8 +952,18 @@ impl Panel {
         let new = new.ok_or(No::Key)?;
         let recipient = new.recipient.clone();
         drop(live);
-        self.done_now(Order::UseKey { recipient })?;
-        self.live_of(domain).new_key = None;
+        self.done_now(Order::UseKey {
+            recipient: recipient.clone(),
+        })?;
+        // Meanwhile somebody else may have asked for another.
+        let mut live = self.live_of(domain);
+        if live
+            .new_key
+            .as_ref()
+            .is_some_and(|k| k.recipient == recipient)
+        {
+            live.new_key = None;
+        }
         log(&format!("{who:?} changed the key of the backups"));
         Ok(())
     }

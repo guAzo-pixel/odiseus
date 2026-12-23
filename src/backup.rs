@@ -21,6 +21,8 @@ use crate::update::{
     COPY_LIMIT, command, exists, make_private_dir, real_dir, rename, sync, wait_until_gone,
 };
 
+/// In the state folder while a backup has the apps stopped.
+pub const STOPPED_FOR_BACKUP: &str = "stopped-for-backup";
 const FORMAT: u32 = 1;
 /// Name of the file while it is being written.
 const PARTIAL: (&str, &str) = (".odiseus-backup-", ".partial");
@@ -109,7 +111,7 @@ impl Places {
     }
     /// The containers a backup stopped, one per line, until they run again.
     fn stopped(&self) -> PathBuf {
-        self.state().join("stopped-for-backup")
+        self.state().join(STOPPED_FOR_BACKUP)
     }
 
     /// Other commands must not run on a half-placed restore.

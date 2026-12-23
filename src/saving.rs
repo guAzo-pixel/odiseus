@@ -74,15 +74,18 @@ pub struct Plan {
 impl Plan {
     /// `night` is the last time that it was four in the morning.
     pub fn due(&self, now: u64, night: u64) -> bool {
-        let last = self.made.last().map(|m| m.at);
-        let wanted = match (self.every, last) {
-            (Every::Never, _) => return false,
-            (_, None) => self.since < night,
-            (Every::Day, Some(last)) => last < night,
-            (Every::Week, Some(last)) => last < night.saturating_sub(6 * DAY),
+        // The clock was wrong when that was written.
+        let past = |at: u64| if at > now { 0 } else { at };
+        let last = self.made.last().map_or(0, |m| past(m.at));
+        let wanted = match self.every {
+            Every::Never => return false,
+            Every::Day => last < night,
+            Every::Week => last < night.saturating_sub(6 * DAY),
         };
-        // After a failure, not over and over: the apps stop each time.
-        wanted && (self.tried < night || now >= self.tried + RETRY)
+        let tried = past(self.tried);
+        // Never the same day that it was chosen. And after a failure, not over and over: the
+        // apps stop each time.
+        wanted && past(self.since) < night && (tried < night || now >= tried + RETRY)
     }
 
     /// There should be a newer one.
@@ -92,7 +95,16 @@ impl Plan {
             Every::Day => 3 * DAY,
             Every::Week => 10 * DAY,
         };
-        self.made.last().map_or(self.since, |m| m.at) + patience < now
+        let past = |at: u64| if at > now { 0 } else { at };
+        let last = self.made.last().map_or(0, |m| past(m.at));
+        last.max(past(self.since)) + patience < now
+    }
+
+    /// Forgets the files that somebody deleted. Not when the whole disk is away.
+    pub fn forget_deleted(&mut self) {
+        if real_dir(&self.folder).unwrap_or(false) {
+            self.made.retain(|m| fs::symlink_metadata(&m.file).is_ok());
+        }
     }
 }
 
@@ -181,6 +193,15 @@ pub fn schedule(
         if !real_dir(root)? {
             return Err(format!("{} does not exist", root.display()));
         }
+        // An empty folder where a disk should be: the backups would go to the system's disk.
+        if let Some(disk) = disk
+            && Path::new(&mount_of(disk)?) != disk
+        {
+            return Err(format!(
+                "no disk is mounted in {}. Write the folder where the disk is mounted",
+                disk.display()
+            ));
+        }
         make_private_dir(&folder)?;
         if folder != plan.folder {
             // The ones in the other folder are the user's now.
@@ -229,10 +250,22 @@ pub fn begins(state: &Path, now: u64) -> Result<(), String> {
     })
 }
 
-/// After it. With a new good one, the oldest go.
-pub fn ended(state: &Path, result: Result<&Path, &str>, now: u64) -> Result<(), String> {
+/// After it, with the plan that it followed. With a new good one, the oldest go.
+pub fn ended(
+    state: &Path,
+    used: &Plan,
+    result: Result<&Path, &str>,
+    now: u64,
+) -> Result<(), String> {
     change(state, |plan| {
         let Some(plan) = plan else { return Ok(()) };
+        if (&plan.folder, &plan.recipient) != (&used.folder, &used.recipient) {
+            plan.problem = Some(
+                "the key or the place changed while the last backup was being made: make another"
+                    .into(),
+            );
+            return Ok(());
+        }
         let path = match result {
             Err(why) => {
                 plan.problem = Some(why.to_owned());
@@ -247,6 +280,7 @@ pub fn ended(state: &Path, result: Result<&Path, &str>, now: u64) -> Result<(), 
             at: now,
             size,
         });
+        plan.forget_deleted();
         while plan.made.len() > KEPT {
             let old = plan.made.remove(0);
             // Only the very file that Odiseus wrote there.
@@ -262,10 +296,15 @@ pub fn ended(state: &Path, result: Result<&Path, &str>, now: u64) -> Result<(), 
 
 /// The last time that it was four in the morning here.
 pub fn last_night(now: u64) -> Option<u64> {
-    let args = ["-d", "today 04:00", "+%s"];
-    let out = system::run("date", &args, None, Duration::from_secs(5)).ok()?;
-    let four: u64 = out.stdout.trim().parse().ok()?;
-    Some(if four > now { four - DAY } else { four })
+    // Not 24 hours less: some days have 23 or 25.
+    ["today 04:00", "yesterday 04:00"]
+        .iter()
+        .filter_map(|when| {
+            let args = ["-d", when, "+%s"];
+            let out = system::run("date", &args, None, Duration::from_secs(5)).ok()?;
+            out.stdout.trim().parse().ok()
+        })
+        .find(|four| *four <= now)
 }
 
 fn broken(e: impl std::fmt::Display) -> String {
@@ -459,18 +498,35 @@ mod tests {
                 fs::write(folder.join("b0"), "something else").unwrap();
             }
             begins(&state, 10 + i).unwrap();
+            let used = read(&state).unwrap().unwrap();
             assert!(read(&state).unwrap().unwrap().problem.is_some());
-            ended(&state, Ok(&file), 10 + i).unwrap();
+            ended(&state, &used, Ok(&file), 10 + i).unwrap();
         }
         let plan = read(&state).unwrap().unwrap();
-        assert_eq!((plan.made.len(), plan.problem), (KEPT, None));
+        assert_eq!((plan.made.len(), &plan.problem), (KEPT, &None));
         let there = |n: &str| folder.join(n).exists();
         assert!(there("mine.txt") && there("b0") && there("b3") && there("b9"));
         assert!(!there("b1") && !there("b2"));
-        ended(&state, Err("no room"), 99).unwrap();
+        ended(&state, &plan, Err("no room"), 99).unwrap();
         let text = fs::read_to_string(file(&state)).unwrap();
         assert!(text.contains("no room"));
         assert!(!text.contains(&key) && !text.contains("SECRET"));
+
+        // Somebody deletes four: the ones that are left are not too many.
+        for n in 3..7 {
+            fs::remove_file(folder.join(format!("b{n}"))).unwrap();
+        }
+        fs::write(folder.join("new"), "backup").unwrap();
+        ended(&state, &plan, Ok(&folder.join("new")), 100).unwrap();
+        assert!(there("b7") && there("b8") && there("b9"));
+        assert_eq!(read(&state).unwrap().unwrap().made.len(), 4);
+
+        // The key changes while one is being made.
+        use_key(&state, &new_key().1).unwrap();
+        ended(&state, &plan, Ok(&folder.join("new")), 101).unwrap();
+        let after = read(&state).unwrap().unwrap();
+        assert_eq!(after.made.len(), 4);
+        assert!(after.problem.unwrap().contains("make another"));
     }
 
     #[test]
@@ -484,5 +540,28 @@ mod tests {
         assert!(folder(&p).is_ok());
         p.mount = "/mnt/usb".into();
         assert!(folder(&p).unwrap_err().contains("not mounted"));
+        // Nor chosen: this is a folder of the system's disk.
+        let state = d.path().join("state");
+        let usb = d.path().join("usb");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&usb).unwrap();
+        use_key(&state, &new_key().1).unwrap();
+        let got = schedule(&state, d.path(), Some(&usb), Every::Day, 5);
+        assert!(got.unwrap_err().contains("no disk is mounted"));
+        assert!(!usb.join(FOLDER).exists());
+    }
+
+    #[test]
+    fn a_clock_that_was_wrong_or_an_old_backup_do_not_confuse_it() {
+        let night = 100 * DAY;
+        let now = night + 600;
+        // Written when the clock was years ahead.
+        let mut p = plan(Every::Day, 9000 * DAY, &[9000 * DAY]);
+        p.tried = 9000 * DAY;
+        assert!(p.due(now, night) && p.late(now));
+        // Turned on again today, with an old one there.
+        let p = plan(Every::Day, now - 60, &[50 * DAY]);
+        assert!(!p.due(now, night) && !p.late(now));
+        assert!(p.due(now + DAY, night + DAY));
     }
 }

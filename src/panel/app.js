@@ -60,7 +60,7 @@ const words = {
     replace_sure: "What was changed there is lost. Go on?", release: "Give it back to Odiseus",
     release_why: "It needs a part that is left to you.",
     yours: "Left to you", yours_why: "Odiseus does not check or repair these parts.",
-    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", save: "Making a backup…", usekey: "Saving…", every: "Saving…", install: "Installing…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
+    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", save: "Making a backup…", resume: "Starting the apps again…", usekey: "Saving…", every: "Saving…", install: "Installing…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
     step: (s) => `Step ${s.at} of ${s.of}: ${s.about}`, close_ok: "You can close this page: it goes on.",
     install: "Install Multimedia", install_title: "Your films and series at home",
     install_why: "Seven apps that work together: ask for something, it is searched, downloaded, given subtitles, and watched.",
@@ -156,7 +156,7 @@ const words = {
     replace_sure: "Se perderá lo que se cambió ahí. ¿Seguir?", release: "Devolvérselo a Odiseus",
     release_why: "Necesita una parte que está a tu cargo.",
     yours: "A tu cargo", yours_why: "Odiseus no comprueba ni repara estas partes.",
-    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", save: "Haciendo una copia de seguridad…", usekey: "Guardando…", every: "Guardando…", install: "Instalando…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
+    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", save: "Haciendo una copia de seguridad…", resume: "Encendiendo las aplicaciones…", usekey: "Guardando…", every: "Guardando…", install: "Instalando…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
     step: (s) => `Paso ${s.at} de ${s.of}: ${s.about}`, close_ok: "Puedes cerrar esta página: el trabajo sigue.",
     install: "Instalar Multimedia", install_title: "Tus películas y series en casa",
     install_why: "Siete aplicaciones que trabajan juntas: pides algo, se busca, se descarga, se le ponen subtítulos y lo ves.",
@@ -390,7 +390,7 @@ function status(apps) {
   // While a person is choosing, or saving a key, what arrives does not redraw it.
   let choosing = false;
   const again = async () => { choosing = false; drawn = ""; await refresh(); };
-  async function newKey() {
+  async function newKey(b) {
     const { key } = await call("/api/backup/key", {});
     choosing = true;
     const end = make("input", { maxlength: 12, autocomplete: "off", autocapitalize: "characters", spellcheck: false });
@@ -404,7 +404,7 @@ function status(apps) {
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       })),
       make("label", {}, t.key_end, end),
-      button(t.key_done, async () => { await call("/api/backup/key/keep", { end: end.value }); await choose(); }, "main"),
+      button(t.key_done, async () => { await call("/api/backup/key/keep", { end: end.value }); await (b.key && b.every !== "never" ? again() : choose(b)); }, "main"),
       make("div", { class: "buttons" }, button(t.cancel, again)));
   }
   async function choose(b) {
@@ -440,9 +440,9 @@ function status(apps) {
       if (b.own_disk) parts.push(make("p", { class: "bad" }, t.copies_own));
       buttons.push(button(t.copies_now, want({ do: "save" })));
     }
-    if (!b.key) buttons.push(button(t.copies_begin, newKey, "main"));
+    if (!b.key) buttons.push(button(t.copies_begin, () => newKey(b), "main"));
     else {
-      buttons.push(button(t.copies_change, () => choose(b)), button(t.key_new, async () => { if (confirm(t.key_old)) await newKey(); }));
+      buttons.push(button(t.copies_change, () => choose(b)), button(t.key_new, async () => { if (confirm(t.key_old)) await newKey(b); }));
       parts.push(make("p", { class: "soft" }, t.copies_back));
     }
     if (!s.busy) parts.push(make("div", { class: "buttons" }, ...buttons));

@@ -19,6 +19,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::backup::STOPPED_FOR_BACKUP;
 use crate::panel::{self, Panel};
 use crate::{lock, package, saving, system};
 
@@ -39,6 +40,7 @@ const UNITS: [(&str, &str); 3] = [
     ("odiseus-care.timer", include_str!("odiseus-care.timer")),
 ];
 /// How often the service looks if it is time for a backup.
+const FIRST_LOOK: Duration = Duration::from_secs(30);
 const BACKUP_PAUSE: Duration = Duration::from_secs(5 * 60);
 const KEPT_JOBS: usize = 20;
 const KEPT_LOOKS: usize = 4;
@@ -87,6 +89,8 @@ pub enum Order {
     },
     /// To the folder of the schedule.
     Save {},
+    /// Starts the apps that a cut backup left stopped.
+    Resume {},
     /// Backups are for this key from now on. It is the half that only encrypts.
     UseKey {
         recipient: String,
@@ -187,6 +191,7 @@ impl Order {
                 vec!["backup".into(), folder.clone()]
             }
             Order::Save {} => vec!["backup".into(), "now".into()],
+            Order::Resume {} => vec!["backup".into(), "resume".into()],
             Order::UseKey { recipient } => {
                 if !plain(recipient, "") {
                     return Err("that is not a key".into());
@@ -628,32 +633,48 @@ pub fn serve() -> Result<(), String> {
     let jobs = Arc::new(Jobs::new(JOBS.into(), Box::new(launch_with_systemd)));
     let (nights, place) = (Arc::clone(&jobs), state.clone());
     std::thread::spawn(move || {
+        // Docker may still be starting.
+        std::thread::sleep(FIRST_LOOK);
         loop {
+            look_at_backups(&nights, &place, now());
             std::thread::sleep(BACKUP_PAUSE);
-            save_if_due(&nights, &place, now());
         }
     });
     let panel = Panel::new(PANEL_FILE.into(), state, Arc::clone(&jobs));
     listen(Path::new(SOCKET), &dir.join("panel.sock"), jobs, panel)
 }
 
-/// A scheduled backup is a job like any other: one at a time, and the panel shows it.
-fn save_if_due(jobs: &Jobs, state: &Path, now: u64) {
-    let due = match saving::read(state) {
-        Ok(Some(plan)) => saving::last_night(now).is_some_and(|night| plan.due(now, night)),
-        Ok(None) => false,
-        Err(e) => {
-            eprintln!("backups: {e}");
-            false
+/// A scheduled backup is a job like any other: one at a time, and the panel shows it. And if
+/// the light went out during one, the apps are still stopped: Docker does not start them.
+fn look_at_backups(jobs: &Jobs, state: &Path, now: u64) {
+    if lock::is_busy(&state.join("lock")) {
+        return;
+    }
+    let order = if state.join(STOPPED_FOR_BACKUP).exists() {
+        Order::Resume {}
+    } else {
+        let due = match saving::read(state) {
+            Ok(Some(plan)) => saving::last_night(now).is_some_and(|night| plan.due(now, night)),
+            Ok(None) => false,
+            Err(e) => {
+                eprintln!("backups: {e}");
+                false
+            }
+        };
+        if !due {
+            return;
         }
+        Order::Save {}
     };
-    if due {
-        match jobs.begin(Order::Save {}) {
-            Ok(job) => eprintln!("backups: the scheduled one is job {}", job.id),
-            // Later, then.
-            Err(Refused::Busy(_)) => {}
-            Err(Refused::Invalid(e) | Refused::Failed(e)) => eprintln!("backups: {e}"),
-        }
+    let what = match order {
+        Order::Resume {} => "one was cut with the apps stopped, starting them",
+        _ => "the scheduled one",
+    };
+    match jobs.begin(order) {
+        Ok(job) => eprintln!("backups: {what} is job {}", job.id),
+        // Later, then.
+        Err(Refused::Busy(_)) => {}
+        Err(Refused::Invalid(e) | Refused::Failed(e)) => eprintln!("backups: {e}"),
     }
 }
 
@@ -899,6 +920,38 @@ mod tests {
         let all = j.list();
         assert_eq!(all.iter().filter(looks).count(), KEPT_LOOKS + 1);
         assert_eq!(all.len(), KEPT_JOBS - 1 + KEPT_LOOKS + 1);
+    }
+
+    #[test]
+    fn the_service_makes_the_backup_and_starts_what_a_cut_one_left_stopped() {
+        let d = tempfile::tempdir().unwrap();
+        let state = d.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let now = now();
+        let orders = |j: &Jobs| -> Vec<Order> { j.list().into_iter().map(|j| j.order).collect() };
+        let new = |n: &str| Jobs::new(d.path().join(n), Box::new(|_| Ok(())));
+        let j = new("a");
+        look_at_backups(&j, &state, now);
+        assert!(orders(&j).is_empty(), "no key");
+        saving::use_key(&state, &saving::new_key().1).unwrap();
+        saving::schedule(&state, d.path(), None, saving::Every::Day, now).unwrap();
+        look_at_backups(&j, &state, now);
+        assert!(orders(&j).is_empty(), "chosen just now");
+        saving::change(&state, |p| {
+            p.as_mut().unwrap().since = 5;
+            Ok(())
+        })
+        .unwrap();
+        let busy = lock::acquire(&state.join("lock")).unwrap();
+        look_at_backups(&j, &state, now);
+        assert!(orders(&j).is_empty(), "something is running");
+        drop(busy);
+        look_at_backups(&j, &state, now);
+        assert_eq!(orders(&j), [Order::Save {}]);
+        fs::write(state.join(STOPPED_FOR_BACKUP), "").unwrap();
+        let j = new("b");
+        look_at_backups(&j, &state, now);
+        assert_eq!(orders(&j), [Order::Resume {}]);
     }
 
     #[test]

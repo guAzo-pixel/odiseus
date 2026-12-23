@@ -51,6 +51,7 @@ fn main() -> ExitCode {
         Ok(Command::Update(service, p, a)) => or_fail(update_app(service, p, a)),
         Ok(Command::Backup(dest)) => or_fail(backup_command(dest.map(Path::new))),
         Ok(Command::BackupUseKey(recipient)) => or_fail(backup_use_key(recipient)),
+        Ok(Command::BackupResume) => or_fail(backup_resume()),
         Ok(Command::BackupKey) => or_fail(backup_key()),
         Ok(Command::BackupEvery(every, disk)) => or_fail(backup_every(every, disk)),
         Ok(Command::Restore(file, a)) => or_fail(restore_command(Path::new(file), a)),
@@ -99,6 +100,8 @@ enum Command<'a> {
     /// To this folder, or to the one of the schedule.
     Backup(Option<&'a str>),
     BackupKey,
+    /// For the service: a cut left the apps stopped.
+    BackupResume,
     /// For the panel, where the person already saw the key.
     BackupUseKey(&'a str),
     BackupEvery(saving::Every, Option<&'a str>),
@@ -135,6 +138,7 @@ impl<'a> Command<'a> {
             },
             ["backup", "key"] => Ok(Self::BackupKey),
             ["backup", "use-key", recipient] => Ok(Self::BackupUseKey(recipient)),
+            ["backup", "resume"] => Ok(Self::BackupResume),
             ["backup", "now"] => Ok(Self::Backup(None)),
             ["backup", "every"] => Err("every what? day or week".into()),
             ["backup", "off"] => Ok(Self::BackupEvery(saving::Every::Never, None)),
@@ -655,6 +659,13 @@ fn backup_key() -> Result<ExitCode, String> {
     Err("The key was not changed.".into())
 }
 
+fn backup_resume() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    start_apps_left_stopped(&base)?;
+    println!("The apps are running again.");
+    Ok(ExitCode::SUCCESS)
+}
+
 fn backup_use_key(recipient: &str) -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     if !base.state().join("odiseus.db").exists() {
@@ -703,42 +714,40 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
     let state = base.state();
     let db = std::fs::metadata(state.join("odiseus.db"));
     db.map_err(|_| "nothing is installed yet, or this needs sudo")?;
+    let run_lock = lock::acquire(&state.join("lock")).map_err(|e| e.to_string())?;
+    // First of all: what follows can fail, and a cut backup left the apps stopped.
+    finish_interrupted(&places(&base))?;
     let plan = saving::read(&state)?
         .ok_or("backups are always encrypted, and there is no key yet: sudo odiseus backup key")?;
     let mut written = None;
     if let Some(dest) = dest {
-        return make_backup(dest, &plan.recipient, &mut written);
+        return make_backup(dest, &plan.recipient, &run_lock, &mut written);
     }
     saving::begins(&state, names::now())?;
-    let result =
-        saving::folder(&plan).and_then(|to| make_backup(&to, &plan.recipient, &mut written));
+    let result = saving::folder(&plan)
+        .and_then(|to| make_backup(&to, &plan.recipient, &run_lock, &mut written));
     let ended = match (&written, &result) {
         (Some(file), _) => Ok(file.as_path()),
         (None, Err(e)) => Err(e.as_str()),
         (None, Ok(_)) => Err("no file was written"),
     };
-    saving::ended(&state, ended, names::now())?;
+    saving::ended(&state, &plan, ended, names::now())?;
     result
 }
 
 fn make_backup(
     dest: &Path,
     recipient: &str,
+    run_lock: &lock::RunLock,
     written: &mut Option<PathBuf>,
 ) -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let places = places(&base);
     let db = base.state().join("odiseus.db");
-    std::fs::metadata(&db).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "nothing is installed yet".to_owned(),
-        _ => format!("cannot read state: {e}; run as root"),
-    })?;
-    let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-    let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    let mut state = State::open(&db, run_lock).map_err(|e| e.to_string())?;
     if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
         return Err(update::unfinished_message(&u));
     }
-    finish_interrupted(&places)?;
     let outdated = "run `odiseus install <package>` once with the installed package first";
     let pkg = package::check_dir(&places.package_dir()).map_err(|_| outdated.to_owned())?;
     for s in &pkg.services {
@@ -883,8 +892,25 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         println!("Nothing was changed.");
         return Ok(ExitCode::from(1));
     }
+    let named_age = file.extension().is_some_and(|e| e == "age");
     let key = match (saving::is_encrypted(file)?, &args.key_file) {
-        (false, _) => None,
+        // Somebody may have put it in the place of the good one.
+        (false, key) if named_age || key.is_some() => {
+            return Err(format!(
+                "{} should be encrypted and it is not: it is not a backup that Odiseus made.\nNothing was put in place.",
+                file.display()
+            ));
+        }
+        (false, _) => {
+            println!(
+                "WARNING: this file is not encrypted, as in the first version of Odiseus. Whoever could change it can put anything in this server."
+            );
+            if !args.yes && !confirm() {
+                println!("Nothing was changed.");
+                return Ok(ExitCode::from(1));
+            }
+            None
+        }
         (true, Some(path)) => {
             Some(std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?)
         }
@@ -1706,7 +1732,19 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
             action: Action::Repair,
         });
     }
-    let saved = saving::read(&base.state())?;
+    let saved = saving::read(&base.state()).unwrap_or_else(|e| {
+        facts.first.push(Cause {
+            kind: Kind::Copies,
+            fact: format!("the settings of the backups cannot be read: {e}"),
+            remedy: "move that file away, and then: sudo odiseus backup key".into(),
+            action: Action::Words,
+        });
+        None
+    });
+    let saved = saved.map(|mut plan| {
+        plan.forget_deleted();
+        plan
+    });
     if let Some(plan) = &saved {
         facts.first.extend(backup_trouble(plan, names::now()));
     }

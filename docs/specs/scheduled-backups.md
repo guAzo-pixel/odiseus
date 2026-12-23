@@ -19,21 +19,23 @@ and how a file is checked do not change.
   is used only when the person types its last 6 characters. In the panel, seeing a key needs a
   recent passkey.
 - R3 **Checked with nobody's key.** Each file is also encrypted for a second key that lives in
-  memory while the file is written. With it the file is read back from the disk, opened and
+  memory while the file is written. With it the file is read back, opened and
   compared with what was copied, as before.
 - R4 **When.** Every night around four, or every week. If the server is off, when it is on again.
-  After a failure it waits two hours, because the apps stop each time.
-- R5 **Where.** Another disk that is mounted, or the server's own with a warning. If the disk is not
-  there, the backup fails and says so. It never writes in the empty folder below.
+  After a failure it waits two hours, because the apps stop each time. If the light goes out in
+  the middle, the service starts the apps again when the server is on.
+- R5 **Where.** Another disk that is mounted, or the server's own with a warning. A folder with no
+  disk is refused. If later the disk is not there, the backup fails and says so. It never writes in the empty folder below.
 - R6 **The last 7 stay.** After a new good one, the oldest go. Only files that Odiseus wrote there
-  and that did not change are deleted. After choosing another folder, the ones in the old one are
+  and that still have the same size are deleted. After choosing another folder, the ones in the old one are
   the user's.
 - R7 **It says so.** The panel and `odiseus doctor` show when the last one failed or is too old:
   3 days if it is every night, 10 if it is every week. Without a schedule, both say it, but it is
   not a problem of the server.
 - R8 A backup by itself is a job of the service: one at a time, and the panel shows it.
 - R9 `odiseus restore` asks for the key, without showing it, or reads it with `--key-file`. A wrong
-  key or a changed file places nothing.
+  key or a changed file places nothing. A file that should be encrypted and is not is refused, and
+  one of v0.1 is accepted after a warning.
 - R10 In the panel: prepare, choose where and when, make one now, change the key.
 
 ## What the user must know
