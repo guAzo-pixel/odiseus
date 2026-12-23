@@ -25,6 +25,10 @@ pub const DOOR_PORT: u16 = 8443;
 /// documents, so no home and no other program has them.
 pub const SUBNET: &str = "198.51.100.240/29";
 /// Where the user approves the address and turns off the expiry of the key.
+/// Where the app of each device is got from.
+pub const GET: &str = "https://tailscale.com/download";
+/// Where another person is invited.
+pub const INVITE: &str = "https://login.tailscale.com/admin/users";
 pub const SITE: &str = "https://login.tailscale.com/admin/machines";
 /// With less than this, the end of the key is said as a problem.
 const SOON: i64 = 30;
@@ -267,11 +271,18 @@ pub enum Seen {
 
 /// Asks the container. It takes a moment.
 pub fn look() -> Seen {
+    look_at(status().as_ref())
+}
+
+/// All that Tailscale says of its network.
+pub fn status() -> Option<Value> {
     let args = ["exec", CONTAINER, "tailscale", "status", "--json"];
-    let said = docker(&args, 10).ok();
-    let said = said.and_then(|t| serde_json::from_str(&t).ok());
+    serde_json::from_str(&docker(&args, 10).ok()?).ok()
+}
+
+pub fn look_at(said: Option<&Value>) -> Seen {
     match said {
-        Some(v) => seen(&v, names::now() as i64),
+        Some(v) => seen(v, names::now() as i64),
         // The program is there before what it asks to.
         None if container().is_some_and(|(status, _)| status == "running") => {
             Seen::SignIn { link: None }
@@ -313,7 +324,7 @@ fn seen(status: &Value, now: i64) -> Seen {
 }
 
 /// Unix seconds of `2027-06-20T10:00:00Z`.
-fn seconds(date: &str) -> Option<i64> {
+pub fn seconds(date: &str) -> Option<i64> {
     let part = |a: usize, z: usize| date.get(a..z)?.parse::<i64>().ok();
     let (y, m, d) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
     // Days from the first of March of the year 0: February is the last month so.

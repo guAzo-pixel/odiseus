@@ -660,11 +660,19 @@ fn listen(socket: &Path, door: &Path, jobs: Arc<Jobs>, panel: Panel) -> Result<(
         let root = bind(socket, 0o600)?;
         // Caddy runs as another user. What protects this one is the login behind it.
         let visitors = bind(door, 0o666)?;
+        // Who comes from outside is asked about here. It has a path of its own: at home the
+        // panel is open to anybody who can reach it.
+        let guard = bind(&door.with_file_name(crate::door::SOCKET), 0o666)?;
+        let guard = axum::serve(guard, crate::door::router(panel.door()));
         let root = axum::serve(root, router(jobs, Arc::clone(&panel)));
         let visitors = axum::serve(visitors, panel::router(panel));
-        tokio::try_join!(root.into_future(), visitors.into_future())
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        tokio::try_join!(
+            root.into_future(),
+            visitors.into_future(),
+            guard.into_future()
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     })
 }
 

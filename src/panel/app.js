@@ -119,10 +119,17 @@ const words = {
     away_wait: "Getting the link to sign in…", away_sign: "Sign in to Tailscale", away_sign_why: "Open the link, or point the camera of your phone at it, and sign in or make an account. Do not send it to anyone: whoever opens it gets this server in their network.",
     away_link: "Show the link", away_doubt: "If something does not open",
     away_doubts: ["A device with Tailscale on opens only your apps and this page, by their names, also at home. To use anything else of the server from it, such as SSH, turn Tailscale off on it.", "If the tunnel fails while you are at home, turn Tailscale off on the device and everything opens as before.", "On a computer with Linux, run also: sudo tailscale set --accept-routes"],
+    who_you: "You", who_all: "Your devices open everything.", who_opens: "Opens:", who_none: "Opens nothing until you choose.", who_nobody: "Devices of nobody in particular",
+    who_pick: "Choose apps", who_pick_why: "They will open these from anywhere, with all their devices. Each app still asks for a user: make one for them inside it.", who_save: "Save",
+    who_now: "connected now", who_seen: "last seen", who_block: "Block", who_allow: "Allow", who_blocked: "Blocked",
+    who_block_sure: "This device will open nothing of your server through the tunnel. If you have lost it, remove it on the website of Tailscale too. Go on?",
+    who_damaged: "What you had chosen about who comes in cannot be read, so nobody comes in from outside.", who_over: "Start over", who_over_sure: "Your devices come in again, also the ones that you had blocked, and other people open nothing until you choose. Go on?",
+    who_add: "Add a phone, a computer or a person", who_mine: "One of yours", who_mine_steps: ["Point its camera at this, or look for Tailscale in its store, and install it.", "Sign in with the same account as this server and turn it on.", "It appears here, and the addresses are the same as always."],
+    who_other: "Another person", who_other_steps: ["Open the website with the button below, choose \"Invite external users\" and write their email.", "They accept, install Tailscale and sign in with their own account.", "They appear here. Until you choose their apps they open nothing."], who_invite: "Invite on the website of Tailscale",
     away_open: "Open Tailscale", away_as: "Signed in as",
     away_approve: "One step is left on the website of Tailscale", away_approve_steps: (a) => ["Open it with the button below and sign in with the same account.", "Find odiseus, open its menu (the three dots) and choose \"Edit route settings\". If it asks to approve the server itself, do that first.", `Turn on ${a} and save. This page shows it by itself.`],
     away_again: "If your server had this working before, its address at home has changed. To avoid it, keep the address fixed in your router.",
-    away_ready: "Your apps open away from home.", away_phone: "On each phone or computer: install Tailscale from its store, sign in with the same account and turn it on. The addresses are the same as always.",
+    away_ready: "Your apps open away from home.",
     away_key: (d) => `In ${d} days you will have to sign in again. To avoid it, in the menu of odiseus on that website choose "Disable key expiry".`,
     away_offline: "The tunnel has no connection. It tries again by itself. Check that the server has internet.", away_stopped: "The tunnel is stopped.", away_on: "Turn it on again",
     away_off: "Turn it off", away_off_sure: "Turn off the access away from home? If you are not at home now, you will lose this page until you are back.",
@@ -249,10 +256,17 @@ const words = {
     away_wait: "Pidiendo el enlace para entrar…", away_sign: "Entra en Tailscale", away_sign_why: "Abre el enlace, o apunta con la cámara del móvil, y entra o crea una cuenta. No se lo mandes a nadie: quien lo abra se queda este servidor en su red.",
     away_link: "Ver el enlace", away_doubt: "Si algo no se abre",
     away_doubts: ["Un dispositivo con Tailscale encendido abre solo tus aplicaciones y esta página, por su nombre, también en casa. Para usar otra cosa del servidor desde él, como SSH, apaga ahí Tailscale.", "Si el túnel falla estando en casa, apaga Tailscale en el dispositivo y todo se abre como antes.", "En un ordenador con Linux, ejecuta además: sudo tailscale set --accept-routes"],
+    who_you: "Tú", who_all: "Tus dispositivos lo abren todo.", who_opens: "Abre:", who_none: "No abre nada hasta que elijas.", who_nobody: "Dispositivos de nadie en concreto",
+    who_pick: "Elegir aplicaciones", who_pick_why: "Podrá abrirlas desde cualquier sitio, con todos sus dispositivos. Cada aplicación le seguirá pidiendo un usuario: créaselo dentro de ella.", who_save: "Guardar",
+    who_now: "conectado ahora", who_seen: "visto por última vez:", who_block: "Bloquear", who_allow: "Permitir", who_blocked: "Bloqueado",
+    who_block_sure: "Este dispositivo no abrirá nada de tu servidor por el túnel. Si lo has perdido, quítalo también en la web de Tailscale. ¿Seguir?",
+    who_damaged: "No se puede leer lo que habías elegido sobre quién entra, así que nadie entra desde fuera.", who_over: "Empezar de nuevo", who_over_sure: "Volverán a entrar tus dispositivos, también los que tenías bloqueados, y las demás personas no abrirán nada hasta que elijas. ¿Seguir?",
+    who_add: "Añadir un móvil, un ordenador o a una persona", who_mine: "Uno tuyo", who_mine_steps: ["Apunta con su cámara a esto, o busca Tailscale en su tienda, e instálalo.", "Entra con la misma cuenta que este servidor y actívalo.", "Aparece aquí, y las direcciones son las de siempre."],
+    who_other: "Otra persona", who_other_steps: ["Abre la web con el botón de abajo, elige \"Invite external users\" y escribe su correo.", "Esa persona acepta, instala Tailscale y entra con su propia cuenta.", "Aparece aquí. Hasta que elijas sus aplicaciones no abre nada."], who_invite: "Invitar en la web de Tailscale",
     away_open: "Abrir Tailscale", away_as: "Cuenta:",
     away_approve: "Falta un paso en la web de Tailscale", away_approve_steps: (a) => ["Ábrela con el botón de abajo y entra con la misma cuenta.", "Busca odiseus, abre su menú (los tres puntos) y elige \"Edit route settings\". Si pide aprobar el propio servidor, hazlo antes.", `Activa ${a} y guarda. Esta página lo nota sola.`],
     away_again: "Si esto ya te funcionaba, es que la dirección del servidor en casa ha cambiado. Para evitarlo, déjala fija en tu router.",
-    away_ready: "Tus aplicaciones se abren fuera de casa.", away_phone: "En cada móvil u ordenador: instala Tailscale desde su tienda, entra con la misma cuenta y actívalo. Las direcciones son las de siempre.",
+    away_ready: "Tus aplicaciones se abren fuera de casa.",
     away_key: (d) => `Dentro de ${d} días tendrás que volver a entrar. Para evitarlo, en el menú de odiseus en esa web elige "Disable key expiry".`,
     away_offline: "El túnel no tiene conexión. Lo vuelve a intentar solo. Comprueba que el servidor tiene internet.", away_stopped: "El túnel está parado.", away_on: "Volver a encenderlo",
     away_off: "Apagarlo", away_off_sure: "¿Apagar el acceso desde fuera de casa? Si ahora no estás en casa, perderás esta página hasta que vuelvas.",
@@ -541,10 +555,44 @@ function status(apps) {
     copies.replaceChildren(...parts);
   }
   // The access away from home: what is missing for it, one step at a time.
-  let thinking = false, shown = null;
+  let thinking = false, shown = null, adding = false;
+  // Who may come in from outside, and what each one opens.
+  function who(s) {
+    const o = s.outside, parts = [];
+    if (!o.who) return [make("progress")];
+    const tell = (body) => async () => { await call("/api/outside/who", body); drawn = ""; await refresh(); };
+    if (o.who.damaged) return [make("p", { class: "bad" }, t.who_damaged), make("div", { class: "buttons" }, button(t.who_over, async () => { if (confirm(t.who_over_sure)) await tell({ what: "startover" })(); }))];
+    const pick = (p) => {
+      thinking = "who";
+      const boxes = [...apps.keys()].map((a) => [a, make("input", { type: "checkbox", checked: p.apps.includes(a) })]);
+      tunnel.replaceChildren(make("h2", {}, t.who_pick), make("p", { class: "link" }, p.login ?? t.who_nobody), make("p", { class: "soft" }, t.who_pick_why),
+        make("div", {}, ...boxes.map(([a, b]) => make("label", { class: "pick" }, b, capital(a)))),
+        make("div", { class: "buttons" }, button(t.who_save, async () => {
+          await tell({ what: "person", person: p.id, apps: boxes.filter(([, b]) => b.checked).map(([a]) => a) })();
+          thinking = false; drawn = ""; await refresh();
+        }), button(t.cancel, async () => { thinking = false; away(s); })));
+    };
+    for (const p of o.who.people) {
+      const open = p.apps.filter((a) => apps.has(a)).map(capital).join(", ");
+      parts.push(make("div", { class: "person" },
+        make("p", {}, make("b", {}, p.mine ? t.who_you : p.login ?? t.who_nobody), make("br"),
+          make("span", { class: "soft" }, p.mine ? t.who_all : open ? `${t.who_opens} ${open}` : t.who_none)),
+        p.mine ? null : make("div", { class: "buttons" }, button(t.who_pick, async () => pick(p), open ? "" : "main")),
+        make("ul", {}, ...p.devices.map((d) => make("li", { class: "row" },
+          make("span", {}, d.name, make("br"), make("span", { class: d.blocked ? "bad" : "soft" }, d.blocked ? t.who_blocked : [d.system, d.online ? t.who_now : d.seen ? `${t.who_seen} ${moment(d.seen)}` : ""].filter(Boolean).join(", "))),
+          button(d.blocked ? t.who_allow : t.who_block, async () => { if (d.blocked || confirm(t.who_block_sure)) await tell({ what: "device", device: d.id, blocked: !d.blocked })(); }))))));
+    }
+    const list = (all) => make("ol", {}, ...all.map((x) => make("li", {}, x)));
+    const link = (url, label) => make("a", { class: "button", href: url, target: "_blank", rel: "noreferrer" }, label);
+    // Whoever is added appears by itself while this is open.
+    parts.push(make("details", { open: adding, ontoggle: (e) => { if (adding !== e.target.open) { adding = e.target.open; if (adding) refresh(); } } }, make("summary", {}, t.who_add),
+      make("h3", {}, t.who_mine), list(t.who_mine_steps), picture(o.get),
+      make("h3", {}, t.who_other), list(t.who_other_steps), link(o.invite, t.who_invite)));
+    return parts;
+  }
   function away(s) {
     // While somebody reads what will be done, nothing closes it.
-    if (thinking && !s.busy && !s.outside) return;
+    if (thinking === "who" && ["ready", "asking"].includes(s.outside?.stage) || thinking && !s.busy && !s.outside) return;
     thinking = false;
     const o = s.outside, parts = [make("h2", {}, t.away)], buttons = [];
     const say = (text, kind = "") => parts.push(make("p", { class: kind }, text));
@@ -562,8 +610,8 @@ function status(apps) {
     } else {
       if (o.account) say(`${t.away_as} ${o.account}`, "soft link");
       if (o.stage === "ready") {
-        say(t.away_ready);
-        say(t.away_phone, "soft");
+        if (!o.who?.damaged) say(t.away_ready);
+        parts.push(...who(s));
         parts.push(make("details", {}, make("summary", {}, t.away_doubt), make("ul", { class: "said" }, ...t.away_doubts.map((x) => make("li", {}, x)))));
         if (o.expires != null) {
           say(t.away_key(Math.max(o.expires, 0)), o.expires < 30 ? "bad" : "soft");
@@ -755,7 +803,7 @@ function status(apps) {
       if (s) draw(s);
       else box.replaceChildren(make("p", { class: "bad", role: "alert" }, t.e_net), button(t.look, refresh));
     }
-    if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && s.outside.stage !== "ready")) clock = setTimeout(refresh, s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
+    if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && (s.outside.stage !== "ready" || !s.outside.who || adding))) clock = setTimeout(refresh, s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
   }
   return { box, news, turns, copies, tunnel, refresh };
 }
