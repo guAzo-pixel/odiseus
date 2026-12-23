@@ -35,7 +35,25 @@ These times are of a fast virtual disk. A USB disk will be much slower the first
 - `unlock` before each run, under Odiseus's own lock.
 - A repository can have two keys: one that the server keeps, and one that only the user has.
 
+## Immich in the lab
+Version 4.0.1 with its official Compose file, 260 made-up photos of 4 MB, beside Multimedia.
+
+| What | Result |
+| --- | --- |
+| Memory of its containers while photos arrive, with smart search | Up to about 3.5 GB; 2.1 GB of that is the machine learning one |
+| The same, without smart search | Up to about 1.5 GB |
+| Models that smart search downloads | 2.2 GB of disk |
+| Database saved with `pg_dump` in the middle of an upload, files copied after it | 224 photos in the database, 260 files |
+| All wiped, then restored | The 224 photos are listed and no file is missing |
+
+- **Database first, files after** works without stopping Immich. The photos that arrive in between
+  stay as files that Immich does not show: the restore has to say so, or import them.
+- The thumbnails were not copied. Immich has to make them again after a restore.
+- Immich refuses to start if its folders lack their `.immich` files, so a restore has to put them back.
+- Multimedia needed up to 1.6 GB in its own 4 GB test. Both together on 4 GB would be very tight even
+  without smart search. **8 GB is a fair minimum for both**; 4 GB is for one or the other. This was not
+  measured on a 4 GB machine.
+
 ## Not tried
-- Immich itself: its database has to be saved together with the files.
-  [Its guide](https://docs.immich.app/administration/backup-and-restore) says which folders.
+- Photos deleted while the copy runs, videos, real photos with faces, and the phone app.
 - Hundreds of thousands of small files, a real USB disk, and a disk formatted on Windows.

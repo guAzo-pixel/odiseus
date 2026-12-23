@@ -14,7 +14,8 @@ photo deleted by mistake, or all of them, can be brought back.
 - R3 The user keeps one key for everything. It opens both kinds. The server keeps another one for the
   photos only, stored like its other secrets and never shown in logs or arguments.
 - R4 The app's database is saved in the same run and before the files, so that every photo that it
-  names is there. The apps stop only for what needs it, not while the photos are copied.
+  names is there. The apps stop only for what needs it, not while the photos are copied. After a
+  restore, files that the database does not name are reported, not lost in silence.
 - R5 A cut leaves the copies before intact, and the next run carries on.
 - R6 If the disk is full, missing or not the same one, it fails and says so. It never writes in the
   empty folder below, and never deletes copies to make room.
@@ -41,3 +42,5 @@ photo deleted by mistake, or all of them, can be brought back.
 - How long a deleted photo can be brought back. Proposal: every day of the last week, one a week for
   a month, and one a month for a year.
 - Whether a single disk is allowed, with a warning that stays.
+- Whether 4 GB machines may have both Multimedia and photos. Proposal: one or the other, and both from
+  8 GB. See the [measures](../research/photo-backup.md).
