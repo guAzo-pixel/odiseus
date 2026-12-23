@@ -7,14 +7,14 @@
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
 
 use crate::saving;
 use crate::system::{self, Output};
-use crate::update::{make_private_dir, real_dir};
+use crate::update::{exists, make_private_dir, real_dir, rename, sync};
 
 /// The repository, in the folder of the backups.
 const REPO: &str = "large-folders";
@@ -22,6 +22,11 @@ const REPO: &str = "large-folders";
 const KEY: &str = "large-folders-key.age";
 /// Every copy says that it is of this machine, whatever its name is now.
 const HOST: &str = "odiseus";
+/// A copy is born with the first one, and gets the second when it is known to have it all.
+const PARTIAL: &str = "partial";
+const WHOLE: &str = "whole";
+/// Of the ones that lack something, how many stay.
+const KEPT_PARTIAL: &str = "7";
 /// All of the repository is read in this many weeks (R7).
 const PARTS: u64 = 13;
 /// The first copy can take many hours.
@@ -44,6 +49,18 @@ pub struct Copy {
     pub id: String,
     pub time: String,
     pub paths: Vec<PathBuf>,
+    #[serde(default)]
+    tags: Vec<String>,
+    /// The id that it had before its tag changed.
+    #[serde(default)]
+    original: Option<String>,
+}
+
+impl Copy {
+    /// Is everything in it? If not, some file could not be read, or it was cut.
+    pub fn whole(&self) -> bool {
+        self.tags.iter().any(|t| t == WHOLE)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,8 +89,12 @@ impl Vault {
     }
 
     fn restic(&self, args: &[&str], limit: Duration) -> Result<Output, String> {
+        self.restic_in(&self.repo(), args, limit)
+    }
+
+    fn restic_in(&self, repo: &Path, args: &[&str], limit: Duration) -> Result<Output, String> {
         let text = |p: &Path| p.to_string_lossy().into_owned();
-        let (repo, password, cache) = (text(&self.repo()), text(&self.password), text(&self.cache));
+        let (repo, password, cache) = (text(repo), text(&self.password), text(&self.cache));
         let mut all = vec!["--repo", &repo, "--password-file", &password];
         all.extend(["--cache-dir", &cache, "--quiet"]);
         all.extend(args);
@@ -81,7 +102,11 @@ impl Vault {
     }
 
     fn good(&self, args: &[&str], limit: Duration) -> Result<String, String> {
-        let o = self.restic(args, limit)?;
+        self.good_in(&self.repo(), args, limit)
+    }
+
+    fn good_in(&self, repo: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
+        let o = self.restic_in(repo, args, limit)?;
         match o.ok() {
             true => Ok(o.stdout),
             false => Err(why(&o)),
@@ -92,27 +117,28 @@ impl Vault {
     /// used before, is nothing: another one in its place would hide that the copies are gone.
     pub fn open(&self, known: Option<&str>) -> Result<String, String> {
         let repo = self.repo();
-        if !real_dir(&repo)? || !repo.join("config").exists() {
+        let there = real_dir(&repo)?;
+        if !there || !exists(&repo.join("config"))? {
             if known.is_some() {
                 return Err(format!(
                     "the copies of your files are not in {} any more",
                     repo.display()
                 ));
             }
-            if has_data(&repo) {
+            if there && !is_empty(&repo)? {
                 return Err(format!(
-                    "{} is damaged: it has copies but not its settings",
+                    "{} is damaged: it has files but not its settings",
                     repo.display()
                 ));
             }
-            make_private_dir(&repo)?;
-            self.good(&["init"], SHORT)?;
+            self.make()?;
         }
+        self.check_place()?;
         #[derive(Deserialize)]
         struct Config {
             id: String,
         }
-        let text = self.good(&["cat", "config"], SHORT)?;
+        let text = self.good(&["cat", "config", "--no-lock"], SHORT)?;
         let config: Config = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         if known.is_some_and(|k| k != config.id) {
             return Err(format!(
@@ -123,9 +149,51 @@ impl Vault {
         Ok(config.id)
     }
 
-    /// Leaves the password beside the repository, for the user's key.
-    pub fn give_key(&self, recipient: &str) -> Result<(), String> {
-        let password = fs::read(&self.password).map_err(|e| e.to_string())?;
+    /// Made aside and then put in its place, so a cut never leaves half of one.
+    fn make(&self) -> Result<(), String> {
+        let new = self.folder.join(format!("{REPO}.new"));
+        if exists(&new)? {
+            // Only from a run that was cut here: nothing is ever copied into it.
+            fs::remove_dir_all(&new).map_err(|e| format!("{}: {e}", new.display()))?;
+        }
+        make_private_dir(&new)?;
+        self.good_in(&new, &["init"], SHORT)?;
+        rename(&new, &self.repo())?;
+        sync(&self.folder)
+    }
+
+    /// A link inside, or another disk mounted there, would take the copies somewhere else.
+    fn check_place(&self) -> Result<(), String> {
+        let info = |p: &Path| fs::symlink_metadata(p).map_err(|e| format!("{}: {e}", p.display()));
+        let disk = info(&self.folder)?.dev();
+        let repo = self.repo();
+        let mut all = vec![repo.clone()];
+        for dir in [&repo, &repo.join("data")] {
+            for e in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+                all.push(e.map_err(|e| e.to_string())?.path());
+            }
+        }
+        for path in all {
+            let m = info(&path)?;
+            if m.is_symlink() || m.dev() != disk {
+                return Err(format!(
+                    "{} is not on the disk of the backups",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Leaves the password beside the repository, for the user's key. `id` is the one that
+    /// `open` gave: a password that does not open it must not take the place of a good one.
+    pub fn give_key(&self, id: &str, recipient: &str) -> Result<(), String> {
+        let read = || fs::read(&self.password).map_err(|e| e.to_string());
+        let password = read()?;
+        self.open(Some(id))?;
+        if read()? != password {
+            return Err("the password of the copies changed meanwhile".into());
+        }
         let mut out = Vec::new();
         let witness = saving::encrypt(recipient, &mut out, |to| {
             to.write_all(&password).map_err(|e| e.to_string())
@@ -152,27 +220,50 @@ impl Vault {
             return Err("there is nothing to copy".into());
         }
         self.unlock()?;
-        let mut args = vec!["backup", "--json", "--host", HOST, "--"];
-        let folders: Vec<_> = folders.iter().map(|f| f.to_string_lossy()).collect();
-        args.extend(folders.iter().map(|f| &**f));
+        let mut args = vec!["backup", "--json", "--host", HOST, "--tag", PARTIAL, "--"];
+        let names: Vec<_> = folders.iter().map(|f| f.to_string_lossy()).collect();
+        args.extend(names.iter().map(|f| &**f));
         let o = self.restic(&args, LONG)?;
         if !o.ok() && o.status != NOT_ALL_READ {
             return Err(why(&o));
         }
-        saved(&o).ok_or_else(|| "restic did not say what it copied".into())
+        let mut saved = saved(&o).ok_or("restic did not say what it copied")?;
+        let made = self.copies()?;
+        let made = made.iter().find(|c| c.id == saved.id);
+        let made = made.ok_or("the copy that was just made is not there")?;
+        // One that goes away at the last moment is left out with only a warning.
+        for f in folders.iter().filter(|f| !made.paths.contains(f)) {
+            saved.unread.push(f.display().to_string());
+        }
+        if saved.unread.is_empty() {
+            self.good(&["tag", "--set", WHOLE, &saved.id], SHORT)?;
+            // With its tag, it has another id.
+            let all = self.copies()?;
+            let whole = all
+                .iter()
+                .find(|c| c.whole() && c.original.as_ref() == Some(&saved.id))
+                .ok_or("the copy that was just made is not there")?;
+            saved.id = whole.id.clone();
+        }
+        Ok(saved)
     }
 
     /// Takes away the copies that are too old: one a day stays for a week, one a week for a
-    /// month, one a month for a year. `space` also gives their room back, which is slow.
+    /// month, one a month for a year. The ones that lack something are counted apart, and never
+    /// take the place of a whole one. `space` also gives their room back, which is slow.
     pub fn forget_old(&self, space: bool) -> Result<(), String> {
         self.unlock()?;
-        let mut args = vec!["forget", "--host", HOST, "--group-by", "host"];
-        args.extend(["--keep-daily", "7", "--keep-weekly", "5"]);
-        args.extend(["--keep-monthly", "12"]);
-        if space {
-            args.push("--prune");
+        // Each set of folders on its own, which is what restic does if nothing is said.
+        let of = ["forget", "--host", HOST, "--tag"];
+        let mut whole = [&of[..], &[WHOLE, "--keep-daily", "7"]].concat();
+        whole.extend(["--keep-weekly", "5", "--keep-monthly", "12"]);
+        self.good(&whole, SHORT)?;
+        let partial = [&of[..], &[PARTIAL, "--keep-last", KEPT_PARTIAL]].concat();
+        self.good(&partial, SHORT)?;
+        match space {
+            true => self.good(&["prune"], LONG).map(drop),
+            false => Ok(()),
         }
-        self.good(&args, LONG).map(drop)
     }
 
     /// Reads again the part of the copies that belongs to this week.
@@ -198,31 +289,51 @@ impl Vault {
         Ok(all)
     }
 
-    /// Brings `from`, a folder as it was in `copy`, into `to`, which must be empty or not
-    /// exist. Every file is read again and compared.
+    /// Brings `from`, a folder as it was in `copy`, to `to`, which must be empty or not exist.
+    /// It is all read again and compared beside, and only then takes its name.
     pub fn bring_back(&self, copy: &Copy, from: &Path, to: &Path) -> Result<(), String> {
         if !copy.paths.iter().any(|p| from.starts_with(p)) {
             return Err(format!("{} is not in that copy", from.display()));
         }
-        if fs::symlink_metadata(to).is_ok() {
-            let mut inside = fs::read_dir(to).map_err(|e| format!("{}: {e}", to.display()))?;
-            if !real_dir(to)? || inside.next().is_some() {
-                return Err(format!(
-                    "{} is not empty, and nothing in it is replaced",
-                    to.display()
-                ));
-            }
+        let bad = || format!("{} is not a full path to a folder", to.display());
+        let (Some(parent), Some(name)) = (to.parent(), to.file_name()) else {
+            return Err(bad());
+        };
+        if !to.is_absolute() || to.components().any(|c| c == Component::ParentDir) {
+            return Err(bad());
+        }
+        if !real_dir(parent)? {
+            return Err(format!("{} does not exist", parent.display()));
+        }
+        let not_empty = || {
+            format!(
+                "{} is not empty, and nothing in it is replaced",
+                to.display()
+            )
+        };
+        if exists(to)? && (!real_dir(to)? || !is_empty(to)?) {
+            return Err(not_empty());
         }
         self.unlock()?;
+        let mut beside = std::ffi::OsString::from(".odiseus-bringing-");
+        beside.push(name);
+        let beside = parent.join(beside);
+        if exists(&beside)? {
+            // From a run that was cut: it all is still in the copy.
+            fs::remove_dir_all(&beside).map_err(|e| format!("{}: {e}", beside.display()))?;
+        }
+        make_private_dir(&beside)?;
         let what = format!("{}:{}", copy.id, from.display());
-        let args = [
-            "restore",
-            &what,
-            "--verify",
-            "--target",
-            &to.to_string_lossy(),
-        ];
-        self.good(&args, LONG).map(drop)
+        let target = beside.to_string_lossy();
+        let done = self
+            .good(&["restore", &what, "--verify", "--target", &target], LONG)
+            // The system refuses this if somebody put something there meanwhile.
+            .and_then(|_| fs::rename(&beside, to).map_err(|e| format!("{}: {e}", not_empty())));
+        if done.is_err() {
+            let _ = fs::remove_dir_all(&beside);
+        }
+        done?;
+        sync(parent)
     }
 
     /// A run that was killed leaves its lock. The caller holds the one of Odiseus, so no other
@@ -253,18 +364,13 @@ fn part(now: u64) -> String {
     format!("{}/{PARTS}", now / WEEK % PARTS + 1)
 }
 
-fn has_data(repo: &Path) -> bool {
-    let mut left = vec![repo.join("snapshots"), repo.join("data")];
-    while let Some(dir) = left.pop() {
-        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-            match fs::symlink_metadata(e.path()) {
-                Ok(m) if m.is_dir() => left.push(e.path()),
-                Ok(m) if m.size() == 0 => {}
-                _ => return true,
-            }
-        }
+fn is_empty(dir: &Path) -> Result<bool, String> {
+    let mut inside = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    match inside.next() {
+        None => Ok(true),
+        Some(Ok(_)) => Ok(false),
+        Some(Err(e)) => Err(format!("{}: {e}", dir.display())),
     }
-    false
 }
 
 /// What restic says went wrong, in one line.
@@ -305,7 +411,10 @@ fn saved(o: &Output) -> Option<Saved> {
     Some(Saved {
         id: end["snapshot_id"].as_str()?.to_owned(),
         total: end["total_bytes_processed"].as_u64()?,
-        added: end["data_added_packed"].as_u64()?,
+        // Older ones only say how much it was before compression.
+        added: end["data_added_packed"]
+            .as_u64()
+            .or(end["data_added"].as_u64())?,
         unread,
     })
 }
@@ -389,7 +498,9 @@ mod tests {
             let same = t.photos.join(f.strip_prefix(&to).unwrap());
             assert_eq!(fs::read(&f).unwrap(), fs::read(same).unwrap());
         }
-        // Never over something.
+        // Never over something, whatever way it is written.
+        let around = t.dir.path().join("missing/../back");
+        assert!(t.vault.bring_back(&copies[0], &t.photos, &around).is_err());
         let e = t.vault.bring_back(&copies[0], &t.photos, &to).unwrap_err();
         assert!(e.contains("not empty"), "{e}");
         let e = t.vault.bring_back(&copies[0], Path::new("/etc"), &to);
@@ -402,9 +513,15 @@ mod tests {
         let id = t.vault.open(None).unwrap();
         t.vault.save(std::slice::from_ref(&t.photos)).unwrap();
         let (key, recipient) = saving::new_key();
-        t.vault.give_key(&recipient).unwrap();
+        t.vault.give_key(&id, &recipient).unwrap();
         let disk = t.dir.path().join("disk");
         assert!(password(&disk, &saving::new_key().0).is_err());
+
+        // A spoiled password does not take the place of the good one.
+        let own = t.dir.path().join("password");
+        fs::write(&own, "of-the").unwrap();
+        assert!(t.vault.give_key(&id, &recipient).is_err());
+        assert_eq!(password(&disk, &key).unwrap(), "of-the-server");
 
         let other = t.dir.path().join("other");
         fs::write(&other, password(&disk, &key).unwrap()).unwrap();
@@ -432,9 +549,47 @@ mod tests {
         assert!(t.vault.open(None).unwrap_err().contains("damaged"));
         fs::write(repo.join("config"), config).unwrap();
         assert!(t.vault.open(Some(&id)).is_ok());
+        // Half of one that was being made is not used.
+        fs::create_dir(t.dir.path().join("disk").join(format!("{REPO}.new"))).unwrap();
         fs::rename(&repo, t.dir.path().join("away")).unwrap();
         assert!(t.vault.open(Some(&id)).unwrap_err().contains("any more"));
         assert!(!repo.exists());
+        t.vault.open(None).unwrap();
+
+        // The photos would go to the other end of the link.
+        let data = repo.join("data");
+        fs::rename(&data, t.dir.path().join("data")).unwrap();
+        std::os::unix::fs::symlink(t.dir.path().join("data"), &data).unwrap();
+        assert!(t.vault.open(None).unwrap_err().contains("not on the disk"));
+    }
+
+    #[test]
+    fn a_copy_that_lacks_something_never_takes_a_whole_one_away() {
+        let t = vault();
+        t.vault.open(None).unwrap();
+        let folders = std::slice::from_ref(&t.photos);
+        let whole = t.vault.save(folders).unwrap();
+        // As one that was cut, or could not read a file.
+        let photos = t.photos.to_string_lossy();
+        for i in 0..9 {
+            write(&t.photos, 10 + i, i as u8);
+            let args = ["backup", "--host", HOST, "--tag", PARTIAL, &photos];
+            t.vault.good(&args, SHORT).unwrap();
+        }
+        t.vault.forget_old(false).unwrap();
+        let copies = t.vault.copies().unwrap();
+        assert_eq!(copies.len(), 1 + 7);
+        assert!(copies[0].id == whole.id && copies[0].whole());
+        assert!(!copies[7].whole());
+
+        // Another set of folders does not count against this one.
+        let more = t.dir.path().join("more");
+        fs::create_dir(&more).unwrap();
+        t.vault.save(&[t.photos.clone(), more]).unwrap();
+        t.vault.save(folders).unwrap();
+        t.vault.forget_old(false).unwrap();
+        let copies = t.vault.copies().unwrap();
+        assert!(copies.iter().any(|c| c.whole() && c.paths.len() == 2));
     }
 
     #[test]
