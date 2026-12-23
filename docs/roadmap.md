@@ -1,5 +1,16 @@
 # Roadmap
 
+## v0.4: your server away from home
+Defined in [decision 0021](decisions/0021-scope-v04.md).
+
+| # | Step | Spec | State |
+| --- | --- | --- | --- |
+| 1 | The tunnel: the same addresses, away from home | [tunnel](specs/tunnel.md) | In progress |
+| 2 | Invite devices and remove them | | |
+| 3 | What each one reaches | | |
+| 4 | History: who connected and when | | |
+| 5 | Notices on the phone when a backup or a disk fails | | |
+
 ## v0.3: your photos at home
 Defined in [decision 0020](decisions/0020-scope-v03.md).
 
@@ -43,5 +54,4 @@ uses what the previous one found.
 | 8 | `odiseus doctor`: why a service does not load | [doctor](specs/doctor.md) | Done |
 
 ## Decisions still open (Marcos)
-- Remote access after v0.3: Tailscale or WireGuard.
 - Who reviews the technical side before recommending it to other people.
