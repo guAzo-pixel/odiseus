@@ -47,13 +47,13 @@ addresses away from home as at home, and nothing is open to the internet.
 - WireGuard, and a control server of one's own.
 
 ## Acceptance criteria
-- [ ] R2, R4-R7, R9-R11 Tests with recorded answers of Tailscale.
-- [ ] R2-R5 Lab, with a control server of our own and a client in another network: the apps and the
+- [x] R2, R4-R7, R9-R11 Tests with recorded answers of Tailscale.
+- [x] R2-R5 Lab, with a control server of our own and a client in another network: the apps and the
   panel open by name; every other port and machine is out of reach; an app cannot use the door.
-- [ ] R8 Lab: the address of the server changes.
-- [ ] R9, R11 Lab: off, and the tunnel stopped; the apps at home still open.
+- [x] R8 Lab: the address of the server changes.
+- [x] R9, R11 Lab: off, and the tunnel stopped; the apps at home still open.
 - [ ] R10 Lab: restored on a clean server.
-- [ ] In a browser at the width of a phone: on, waiting for the two steps, ready, and off.
+- [x] In a browser at the width of a phone: on, waiting for the two steps, ready, and off.
 - [ ] With Marcos: the real service, and his phone with mobile data and Wi-Fi off.
 
 ## Open questions

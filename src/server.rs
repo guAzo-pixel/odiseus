@@ -70,13 +70,20 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// Does it run, how many networks it has, its image and its config label.
+/// `01` if a container is in the network that it was made for, and `0` if it is not.
+macro_rules! in_its_network {
+    () => {
+        "0{{range $n, $_ := .NetworkSettings.Networks}}{{if eq $n $.HostConfig.NetworkMode}}1{{end}}{{end}}"
+    };
+}
+
+/// Does it run, whether it is in its network, its image and its config label.
 fn container_from(inspected: &str) -> Option<(bool, String, String)> {
     let mut it = inspected.split_whitespace();
     let (running, networks) = (it.next()?, it.next()?);
     let image = it.next()?.to_owned();
     let label = it.next().unwrap_or_default().to_owned();
-    // Without a network nobody reaches it: `reconnect` says how it gets so.
+    // Without its network nobody reaches it: `reconnect` says how it gets so.
     Some((running == "true" && networks != "0", image, label))
 }
 
@@ -84,7 +91,10 @@ fn container_from(inspected: &str) -> Option<(bool, String, String)> {
 /// its network. From then on it starts, says that it runs, and nobody can reach it, whatever
 /// is restarted. This puts it back, stopped. It does nothing to the ones that are well.
 pub fn reconnect(name: &str) -> Result<(), String> {
-    let format = "{{len .NetworkSettings.Networks}} {{.HostConfig.NetworkMode}} {{.State.Running}}";
+    let format = concat!(
+        in_its_network!(),
+        " {{.HostConfig.NetworkMode}} {{.State.Running}}"
+    );
     let o = system::run("docker", &["inspect", "-f", format, name], None, secs(15));
     let out = o.map_err(|e| e.to_string())?.stdout;
     let words: Vec<&str> = out.split_whitespace().collect();
@@ -759,7 +769,11 @@ impl ServerRunner {
             &[
                 "inspect",
                 "-f",
-                "{{.State.Running}} {{len .NetworkSettings.Networks}} {{.Config.Image}} {{index .Config.Labels \"odiseus.config\"}}",
+                concat!(
+                    "{{.State.Running}} ",
+                    in_its_network!(),
+                    " {{.Config.Image}} {{index .Config.Labels \"odiseus.config\"}}"
+                ),
                 &compose::container(service),
             ],
             None,

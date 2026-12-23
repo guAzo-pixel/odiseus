@@ -142,14 +142,18 @@ impl Tunnel {
     /// Its container as it has to be, running.
     pub fn start(&self, root: &Path) -> Result<(), String> {
         let args = self.container(root);
+        let done = || match fs::remove_file(starting(root)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
         if container() == Some(("running".into(), label(&args))) {
-            return Ok(());
+            return done();
         }
         names::put(&starting(root), "", None)?;
         remove()?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         docker(&args, 120)?;
-        fs::remove_file(starting(root)).map_err(|e| e.to_string())
+        done()
     }
 
     /// Was its container made by another version, or for another address, or was that cut? One

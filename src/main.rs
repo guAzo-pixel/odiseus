@@ -2710,11 +2710,12 @@ fn outside_care() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     tunnel::fetch()?;
-    let Ok(_lock) = for_name(&base) else {
+    let Ok(run_lock) = for_name(&base) else {
         return Ok(ExitCode::SUCCESS); // Something else is running: next time.
     };
     if let Some(tunnel) = old()? {
-        if tunnel::is_out(&caddy) {
+        // One that is left to the user stays as they have it.
+        if tunnel::is_out(&caddy) && can_change_name(&base, &run_lock).is_ok() {
             tunnel::let_in(&caddy)?;
         }
         let runs = tunnel.is_old(&base.root);
