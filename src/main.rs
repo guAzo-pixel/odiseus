@@ -317,23 +317,25 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let ready = same_name(&base)
         .and_then(|()| check_no_update_needed(&state, &pkg))
         .and_then(|()| finish_interrupted(&places))
-        .and_then(|()| match first_apps {
-            // Of the folder without apps. `host.layout` writes the right one.
-            true => std::fs::remove_file(&device_file)
-                .or_else(|e| match e.kind() {
-                    std::io::ErrorKind::NotFound => Ok(()),
-                    _ => Err(e),
-                })
-                .map_err(|e| format!("{}: {e}", device_file.display())),
-            false => Ok(()),
-        })
-        .and_then(|()| backup::save_package(&places.package_dir(), &pkg_text))
+        .and_then(
+            |()| match first_apps == (!pkg.services.is_empty() && no_apps_yet(&base)) {
+                true => Ok(()),
+                false => Err("this server changed meanwhile. Run the same command again".into()),
+            },
+        )
         .and_then(|()| {
+            // Before the package, so that a cut never leaves apps without their folder and disk.
+            let write = |name: &str, text: &[u8]| {
+                let file = base.state().join(name);
+                std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
+            };
+            if first_apps && let Some(device) = facts.device_now {
+                write("data-root-device", device.to_string().as_bytes())?;
+            }
             // So that later commands find it without being told again.
-            let file = base.state().join("data-root");
-            let path = base.data_root.as_os_str().as_encoded_bytes();
-            std::fs::write(&file, path).map_err(|e| format!("{}: {e}", file.display()))
-        });
+            write("data-root", base.data_root.as_os_str().as_encoded_bytes())
+        })
+        .and_then(|()| backup::save_package(&places.package_dir(), &pkg_text));
     if let Err(e) = ready {
         eprintln!("{e}");
         return ExitCode::from(1);
@@ -906,12 +908,23 @@ fn for_name(base: &Layout) -> Result<lock::RunLock, String> {
     lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())
 }
 
-/// An update that was cut has to end with the files it began with.
-fn no_cut_update(base: &Layout, run_lock: &lock::RunLock) -> Result<(), String> {
+/// An update that was cut has to end with the files it began with, and Caddy must be ours.
+fn can_change_name(base: &Layout, run_lock: &lock::RunLock) -> Result<(), String> {
     let state =
         State::open(&base.state().join("odiseus.db"), run_lock).map_err(|e| e.to_string())?;
-    match state.unfinished_update().map_err(|e| e.to_string())? {
-        Some(u) => Err(update::unfinished_message(&u)),
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        return Err(update::unfinished_message(&u));
+    }
+    // Then `install` would leave Caddy as it is, and the name would only seem changed.
+    let pkg = package::check_dir(&places(base).package_dir())
+        .map_err(|_| "cannot read the installed package".to_owned())?;
+    let plan = plan::plan(&pkg);
+    let records = state.operations().map_err(|e| e.to_string())?;
+    let caddy = plan.iter().find(|o| o.id == "host.caddy_start");
+    match caddy.and_then(|c| doctor::held_by(&plan, &records.into_iter().collect(), c)) {
+        Some(id) => Err(format!(
+            "`{id}` is manual, so Odiseus leaves Caddy as it is and cannot change the name. Give it back first: sudo odiseus manual {id} off"
+        )),
         None => Ok(()),
     }
 }
@@ -969,7 +982,7 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     let run_lock = for_name(&base)?;
-    no_cut_update(&base, &run_lock)?;
+    can_change_name(&base, &run_lock)?;
     let before = names::read(&base.state())?;
     if let Some(n) = before.as_ref().filter(|n| n.domain != domain) {
         return Err(format!(
@@ -1086,7 +1099,7 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
 fn name_off() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let run_lock = for_name(&base)?;
-    no_cut_update(&base, &run_lock)?;
+    can_change_name(&base, &run_lock)?;
     let Some(mut name) = names::read(&base.state())? else {
         println!("This server has no name.");
         return Ok(ExitCode::SUCCESS);

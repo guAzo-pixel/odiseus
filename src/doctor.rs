@@ -39,7 +39,7 @@ pub struct Line {
 }
 
 /// The first manual operation that keeps `install` from running `op`.
-fn held_by(
+pub fn held_by(
     plan: &[&'static Operation],
     records: &BTreeMap<String, OpRecord>,
     op: &'static Operation,

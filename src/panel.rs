@@ -75,7 +75,11 @@ struct Waiting {
 }
 
 enum Question {
-    Enter(PasskeyAuthentication),
+    Enter {
+        state: PasskeyAuthentication,
+        /// From somebody who is in and has to confirm it.
+        again: bool,
+    },
     Add {
         state: PasskeyRegistration,
         name: String,
@@ -364,7 +368,7 @@ impl Panel {
         let id = Uuid::new_v4();
         let since = now;
         // Each kind on its own: a stranger can only make the panel forget other strangers.
-        let entering = |w: &Question| matches!(w, Question::Enter(_));
+        let entering = |w: &Question| matches!(w, Question::Enter { again: false, .. });
         let same = |w: &Waiting| entering(&w.what) == entering(&what);
         while live.waiting.iter().filter(|w| same(w)).count() >= REMEMBERED {
             let oldest = live.waiting.iter().position(same);
@@ -383,7 +387,7 @@ impl Panel {
             .ok_or(No::Device)
     }
 
-    fn enter_start(&self, domain: &str, now: Instant) -> Result<Value, No> {
+    fn enter_start(&self, domain: &str, token: Option<&str>, now: Instant) -> Result<Value, No> {
         let saved = self.read(domain)?;
         if saved.devices.is_empty() {
             return Err(No::Device);
@@ -392,7 +396,9 @@ impl Panel {
         let (question, state) = webauthn(domain)?
             .start_passkey_authentication(&keys)
             .map_err(|e| No::Failed(e.to_string()))?;
-        let id = Self::ask(&mut self.live_of(domain), Question::Enter(state), now);
+        let mut live = self.live_of(domain);
+        let again = Self::session(&live, token, now).is_ok();
+        let id = Self::ask(&mut live, Question::Enter { state, again }, now);
         Ok(json!({ "id": id, "question": question }))
     }
 
@@ -405,7 +411,7 @@ impl Panel {
         now_: Instant,
     ) -> Result<Entry, No> {
         let mut live = self.live_of(domain);
-        let Question::Enter(state) = Self::answered(&mut live, id, now_)? else {
+        let Question::Enter { state, .. } = Self::answered(&mut live, id, now_)? else {
             return Err(No::Device);
         };
         let result = webauthn(domain)?
@@ -834,8 +840,8 @@ pub fn router(panel: Arc<Panel>) -> Router {
         .route(
             "/api/enter/start",
             post(|State(p): Shared, Extension(v): Who| {
-                apart(p, v, |p, d, _| {
-                    Ok(Json(p.enter_start(d, Instant::now())?).into_response())
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.enter_start(d, t, Instant::now())?).into_response())
                 })
             }),
         )
