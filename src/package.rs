@@ -660,6 +660,10 @@ pub fn official(name: &str) -> Option<&'static str> {
     }
 }
 
+/// No apps, only Caddy: what a server with a name needs before its first package. Not in
+/// `official`, because over an installed package it would take its apps away.
+pub const EMPTY: &str = "[package]\nname = \"base\"\nversion = \"0.1.0\"\ndescription = \"The way in to the panel, without apps.\"\nmin_odiseus = \"0.1.0\"\n";
+
 /// Reads and checks a package, by official name or by folder. Also returns its text.
 pub fn read(name: &str) -> Result<(Package, String), Vec<Problem>> {
     match official(name) {

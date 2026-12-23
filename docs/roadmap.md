@@ -9,7 +9,7 @@ step, in this order.
 | 1 | Ready download: one command, nothing to compile | [ready-download](specs/ready-download.md) | Done |
 | 2 | Always on: Odiseus as a system service that the panel talks to | [system-service](specs/system-service.md) | Done |
 | 3 | Names and HTTPS: DuckDNS first, one's own domain too | [names-and-https](specs/names-and-https.md) | In progress |
-| 4 | Secure entry: passkeys and recovery codes | - | - |
+| 4 | Secure entry: passkeys and recovery codes | [panel-entry](specs/panel-entry.md) | In progress |
 | 5 | State: everything is fine, or what to look at, with a repair button | - | - |
 | 6 | Services: install, stop, start and update, showing first what will change. Also updates that touch several apps | - | - |
 | 7 | Backups: scheduled, encrypted, and a warning when there is none | - | - |

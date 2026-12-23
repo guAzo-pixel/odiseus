@@ -29,6 +29,7 @@ usage:
   odiseus password
   odiseus name set <name>.duckdns.org
   odiseus name off
+  odiseus panel link
   odiseus service install";
 
 fn main() -> ExitCode {
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
         Ok(Command::ServiceInstall) => {
             or_fail(odiseus::service::install().map(|()| ExitCode::SUCCESS))
         }
+        Ok(Command::PanelLink) => or_fail(panel_link()),
         Ok(Command::NameSet(name)) => or_fail(name_set(name)),
         Ok(Command::NameOff) => or_fail(name_off()),
         Ok(Command::NameCare) => or_fail(name_care()),
@@ -86,6 +88,7 @@ enum Command<'a> {
     Doctor(Option<&'a str>),
     Password,
     ServiceInstall,
+    PanelLink,
     NameSet(&'a str),
     NameOff,
     /// For the timer: corrects the address and renews the certificates.
@@ -120,6 +123,7 @@ impl<'a> Command<'a> {
             ["doctor", service] if !service.starts_with('-') => Ok(Self::Doctor(Some(service))),
             ["password"] => Ok(Self::Password),
             ["service", "install"] => Ok(Self::ServiceInstall),
+            ["panel", "link"] => Ok(Self::PanelLink),
             ["name", "set", name] if !name.starts_with('-') => Ok(Self::NameSet(name)),
             ["name", "off"] => Ok(Self::NameOff),
             ["name", "care"] => Ok(Self::NameCare),
@@ -857,13 +861,15 @@ fn name_trouble(base: &Layout, name: &names::Name) -> Vec<(String, String)> {
     if let Some(p) = &name.problem {
         found.push((format!("the name {domain}: {p}"), again.clone()));
     }
-    match names::days_left(base, domain) {
-        None => found.push((format!("a certificate of {domain} is missing"), again)),
-        Some(d) if d < 14 => found.push((
+    match names::certificates(base, domain) {
+        names::Certificates::Good => {}
+        names::Certificates::Missing => {
+            found.push((format!("a certificate of {domain} is missing"), again))
+        }
+        names::Certificates::Late(d) => found.push((
             format!("the certificate of {domain} ends in {d} days and was not renewed"),
             again,
         )),
-        Some(_) => {}
     }
     found
 }
@@ -890,10 +896,57 @@ fn no_cut_update(base: &Layout, run_lock: &lock::RunLock) -> Result<(), String> 
     }
 }
 
+fn panel_link() -> Result<ExitCode, String> {
+    let link = odiseus::service::panel_link()?;
+    println!(
+        "Open this on the phone or computer that you want to enter with. It works once, for 15\nminutes, and whoever opens it controls Odiseus, so do not send it to anyone:\n\n  {link}\n"
+    );
+    if std::io::stdout().is_terminal()
+        && let Ok(code) = qrcode::QrCode::new(&link)
+    {
+        // Light on dark, as most terminals are: the colors are swapped for the camera.
+        let picture = code
+            .render::<qrcode::render::unicode::Dense1x2>()
+            .dark_color(qrcode::render::unicode::Dense1x2::Light)
+            .light_color(qrcode::render::unicode::Dense1x2::Dark)
+            .build();
+        println!("Or point the camera of the phone here:\n\n{picture}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A server without apps gets Docker and Caddy first, so that it can have a name.
+fn only_caddy(base: &Layout) -> Result<bool, String> {
+    if base.state().join(preflight::INSTALLED).exists() {
+        return Ok(true);
+    }
+    // Without it, an installed server cannot be told from an empty one.
+    let me = std::fs::metadata("/proc/self").map_err(|e| e.to_string())?;
+    if std::os::unix::fs::MetadataExt::uid(&me) != 0 {
+        return Err("run this as root, with sudo".into());
+    }
+    println!(
+        "There are no apps on this server yet. Odiseus will first install Docker, if it is missing,\nand Caddy, which opens the names."
+    );
+    if std::io::stdin().is_terminal() && !confirm() {
+        println!("Nothing was changed.");
+        return Ok(false);
+    }
+    make_state_dir(&base.state())?;
+    let dir = places(base).package_dir();
+    if !dir.join("package.toml").exists() {
+        backup::save_package(&dir, package::EMPTY)?;
+    }
+    Ok(apply_name(base)? == ExitCode::SUCCESS)
+}
+
 /// Gives the server a name with HTTPS (spec: names-and-https). Repeating it carries on.
 fn name_set(text: &str) -> Result<ExitCode, String> {
     let domain = names::domain(text)?;
     let (mut base, _) = layout(None)?;
+    if !only_caddy(&base)? {
+        return Ok(ExitCode::from(1));
+    }
     let run_lock = for_name(&base)?;
     no_cut_update(&base, &run_lock)?;
     let before = names::read(&base.state())?;
@@ -999,6 +1052,9 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
     }
     println!(
         "\nThe addresses with IP and port still work, without encryption, for when there is no internet."
+    );
+    println!(
+        "\nThe panel: https://{domain}\nTo enter it for the first time: sudo odiseus panel link"
     );
     if let Err(e) = names::resolves(&domain, address) {
         println!("NOTE: {e}");

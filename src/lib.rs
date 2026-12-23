@@ -9,6 +9,7 @@ pub mod lock;
 pub mod media;
 pub mod names;
 pub mod package;
+pub mod panel;
 pub mod plan;
 pub mod preflight;
 pub mod qbit;

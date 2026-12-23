@@ -1,0 +1,38 @@
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#f4f6f6, #11181a);
+  --card: light-dark(#fff, #1a2427);
+  --ink: light-dark(#17262a, #e6eeef);
+  --soft: light-dark(#55676c, #9db0b4);
+  --line: light-dark(#d9e1e2, #2c3a3e);
+  --main: light-dark(#0f5f6b, #58b9c7);
+  --on-main: light-dark(#fff, #06262b);
+  --bad: light-dark(#a3271b, #ff9d92);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 17px/1.5 system-ui, sans-serif; }
+header, main { max-width: 40rem; margin: auto; padding: 1rem; }
+header { display: flex; gap: .6rem; align-items: center; font-size: 1.2rem; }
+h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 .5rem; }
+h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+p { margin: 0 0 1rem; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 1.25rem; margin-bottom: 1rem; }
+.soft { color: var(--soft); font-size: .92rem; }
+.bad { color: var(--bad); }
+button, .app { font: inherit; min-height: 48px; border-radius: 10px; padding: .6rem 1rem; cursor: pointer; }
+button { border: 1px solid var(--line); background: transparent; color: var(--ink); }
+button.main { background: var(--main); border-color: var(--main); color: var(--on-main); font-weight: 600; width: 100%; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 3px solid var(--main); outline-offset: 2px; }
+label { display: block; margin-bottom: 1rem; }
+input { display: block; width: 100%; font: inherit; min-height: 48px; margin-top: .3rem; padding: .5rem .75rem; color: inherit; background: var(--ground); border: 1px solid var(--line); border-radius: 10px; }
+ul { list-style: none; margin: 0 0 1rem; padding: 0; }
+li.row { display: flex; gap: 1rem; align-items: center; justify-content: space-between; padding: .6rem 0; border-bottom: 1px solid var(--line); }
+li.row span { overflow-wrap: anywhere; }
+.apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: .6rem; margin: 0; }
+.app { display: flex; align-items: center; justify-content: center; text-decoration: none; color: var(--ink); border: 1px solid var(--line); text-transform: capitalize; }
+.codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: .4rem 1rem; font-family: ui-monospace, monospace; font-size: .95rem; }
+.buttons { display: flex; flex-wrap: wrap; gap: .6rem; }
+.buttons { margin-bottom: 1rem; }
+.qr { display: block; width: 100%; max-width: 20rem; margin: 0 auto 1rem; border-radius: 10px; }
+.link { overflow-wrap: anywhere; }

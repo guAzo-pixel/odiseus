@@ -158,15 +158,14 @@ pub fn generate(package: &Package, layout: &Layout) -> String {
             q(&service_fingerprint(s, layout))
         ));
     }
-    if !web_ports(package).is_empty() {
-        y.push_str(&format!("  {CADDY}:\n"));
-        let block = caddy_block(package, layout);
-        y.push_str(&block);
-        y.push_str(&format!(
-            "    labels: {{\"odiseus.config\": {}}}\n",
-            q(&fingerprint(&block))
-        ));
-    }
+    // Always, also without apps: it is the way in to the panel.
+    y.push_str(&format!("  {CADDY}:\n"));
+    let block = caddy_block(package, layout);
+    y.push_str(&block);
+    y.push_str(&format!(
+        "    labels: {{\"odiseus.config\": {}}}\n",
+        q(&fingerprint(&block))
+    ));
     y
 }
 
@@ -220,8 +219,13 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
         "    environment:\n      XDG_DATA_HOME: \"/data\"\n      XDG_CONFIG_HOME: \"/config\"\n",
     );
     y.push_str("    tmpfs: [\"/tmp\"]\n");
-    y.push_str("    ports:\n");
-    for port in published_ports(package, layout.domain.as_deref()) {
+    let ports = published_ports(package, layout.domain.as_deref());
+    y.push_str(if ports.is_empty() {
+        "    ports: []\n"
+    } else {
+        "    ports:\n"
+    });
+    for port in ports {
         y.push_str(&format!(
             "      - {}\n",
             q(&format!("0.0.0.0:{port}:{port}"))
@@ -246,6 +250,13 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
             p(&layout.caddy_dir().join("config"))
         ))
     ));
+    if layout.domain.is_some() {
+        // The folder, not the socket: the socket is another one after each restart.
+        y.push_str(&format!(
+            "      - {}\n",
+            q(&format!("{0}:{0}:ro", crate::service::PANEL_DIR))
+        ));
+    }
     y
 }
 
@@ -284,9 +295,8 @@ pub fn caddy_config(package: &Package, domain: Option<&str>) -> String {
         routes.push(serde_json::json!({
             "match": [{"host": [domain]}],
             "handle": [{
-                "handler": "static_response",
-                "headers": {"Content-Type": ["text/html; charset=utf-8"]},
-                "body": index_page(package, domain)
+                "handler": "reverse_proxy",
+                "upstreams": [{"dial": format!("unix/{}/panel.sock", crate::service::PANEL_DIR)}]
             }],
             "terminal": true
         }));
@@ -336,17 +346,6 @@ pub fn caddy_config(package: &Package, domain: Option<&str>) -> String {
         "apps": apps
     });
     serde_json::to_string_pretty(&cfg).expect("json") + "\n"
-}
-
-/// The page of the name itself, until the panel is there. Service names need no escaping.
-fn index_page(package: &Package, domain: &str) -> String {
-    let links: String = web_ports(package)
-        .iter()
-        .map(|(s, _)| format!("<li><a href=\"https://{s}.{domain}\">{s}</a></li>"))
-        .collect();
-    format!(
-        "<!doctype html><meta name=viewport content=\"width=device-width\"><title>Odiseus</title><h1>Odiseus</h1><ul>{links}</ul>"
-    )
 }
 
 /// The port the app listens on inside its container.
