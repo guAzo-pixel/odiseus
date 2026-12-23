@@ -278,17 +278,17 @@ impl Vault {
 
     /// Takes away the copies that are too old: one a day stays for a week, one a week for a
     /// month, one a month for a year. The ones that lack something are counted apart, and never
-    /// take the place of a whole one. The ones that go with `backup` stay. `space` also gives
+    /// take the place of a whole one. The ones that go with `backups` stay. `space` also gives
     /// the room of the rest back, which is slow.
-    pub fn forget_old(&self, space: bool, backup: Option<&str>) -> Result<(), String> {
+    pub fn forget_old(&self, space: bool, backups: &[&str]) -> Result<(), String> {
         self.unlock()?;
         // Each set of folders on its own, which is what restic does if nothing is said.
         let of = ["forget", "--host", HOST, "--tag"];
-        let kept = backup.map(after);
+        let kept: Vec<String> = backups.iter().map(|b| after(b)).collect();
         for tag in [WHOLE, PARTIAL] {
             let mut args = [&of[..], &[tag, "--keep-daily", "7"]].concat();
             args.extend(["--keep-weekly", "5", "--keep-monthly", "12"]);
-            if let Some(kept) = &kept {
+            for kept in &kept {
                 args.extend(["--keep-tag", kept]);
             }
             self.good(&args, SHORT)?;
@@ -602,9 +602,11 @@ mod tests {
         let paired = t.vault.save(&folders, Some("b,1.age")).unwrap().id;
         let last = t.vault.save(&folders, None).unwrap();
         let is_there = || t.vault.copies().unwrap().iter().any(|c| c.id == paired);
-        t.vault.forget_old(false, Some("b,1.age")).unwrap();
+        t.vault
+            .forget_old(false, &["b,1.age", "other.age"])
+            .unwrap();
         assert!(is_there());
-        t.vault.forget_old(true, None).unwrap();
+        t.vault.forget_old(true, &[]).unwrap();
         assert!(!is_there());
         assert_eq!(t.vault.check_part("1/1"), Ok(None));
 
@@ -706,7 +708,7 @@ mod tests {
             let args = ["backup", "--host", HOST, "--tag", PARTIAL, &photos];
             t.vault.good(&args, SHORT).unwrap();
         }
-        t.vault.forget_old(false, None).unwrap();
+        t.vault.forget_old(false, &[]).unwrap();
         let copies = t.vault.copies().unwrap();
         assert!(copies[0].id == whole.id && copies[0].whole());
         // The last of the day, and the oldest while there are few.
@@ -719,7 +721,7 @@ mod tests {
             .save(&[t.photos.clone(), more], Some("b.age"))
             .unwrap();
         t.vault.save(folders, None).unwrap();
-        t.vault.forget_old(false, None).unwrap();
+        t.vault.forget_old(false, &[]).unwrap();
         let copies = t.vault.copies().unwrap();
         let both: Vec<_> = copies.iter().filter(|c| c.paths.len() == 2).collect();
         assert!(both.len() == 1 && both[0].whole() && both[0].follows("b.age"));

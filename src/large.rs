@@ -285,7 +285,13 @@ fn run(
         // And nothing is taken away.
         return Err(format!("part of the copies is damaged: {why}"));
     }
-    vault.forget_old(week, backup.as_deref().or(known.pair.as_deref()))?;
+    // Both, the one before and this: a cut here leaves the one before as the good one.
+    let pairs: Vec<&str> = [&backup, &known.pair]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    vault.forget_old(week, &pairs)?;
     if read {
         let part = last.part + 1;
         let damaged = false;
