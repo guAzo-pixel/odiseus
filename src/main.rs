@@ -964,7 +964,7 @@ fn check_reach(base: &Layout, pkg: &package::Package, state: &State) -> Result<(
             && server::sees_too_much(pkg, base, s)?
         {
             return Err(format!(
-                "`{0}` runs and is left to you ({held} is manual), so Odiseus cannot take your photos out of its reach. Turn it off first: sudo odiseus stop {0}. Then you can start it again",
+                "`{0}` runs and is left to you ({held} is manual), so Odiseus cannot take your photos out of its reach. Turn it off first: sudo odiseus stop {0}. Then you can start it again, without another image or ports in compose.override.yaml",
                 s.name
             ));
         }
@@ -2838,11 +2838,45 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
                     places.package_dir().display()
                 )),
             };
-            for h in &helpers {
-                apps.leave_stopped(&compose::container(&h.name))?;
-                up(&h.name)?;
-                let id = format!("{}.ready", h.app);
-                let id = adapters::find(&h.app)
+            for s in helpers.iter().copied().chain(service) {
+                apps.leave_stopped(&compose::container(&s.name))?;
+                up(&s.name)?;
+                // With whatever compose.override.yaml says now, which nobody looked at.
+                let id = format!("{}.start", s.app);
+                let known = state.operation(&id).map_err(|e| e.to_string())?;
+                let known = known.map_or_else(Known::default, |r| Known {
+                    resource_id: r.resource_id,
+                    fingerprint: r.fingerprint,
+                });
+                let op = plan::plan(&pkg).into_iter().find(|o| o.id == id);
+                match op.map(|op| runner.check(op, &known)) {
+                    Some(Check::Changed { .. }) => {
+                        turn_off(&mut state)?;
+                        return Err(format!(
+                            "`{app}` is off again, because the container of `{}` is not as Odiseus makes it: compose.override.yaml may change its image or publish a port. Take that out, and then: sudo odiseus start {app}",
+                            s.name
+                        ));
+                    }
+                    // It may be another container than the one that `install` made.
+                    Some(Check::Correct {
+                        resource_id,
+                        fingerprint,
+                    }) => state
+                        .set_operation(
+                            &id,
+                            OpState::Done,
+                            resource_id.as_deref(),
+                            Some(&fingerprint),
+                            None,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    _ => {}
+                }
+                if s.name == app {
+                    break;
+                }
+                let id = format!("{}.ready", s.app);
+                let id = adapters::find(&s.app)
                     .and_then(|a| a.operations.iter().find(|o| o.id == id))
                     .map(|o| o.id);
                 if let Some(id) = id
@@ -2850,26 +2884,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
                 {
                     return Err(format!(
                         "`{}`, which `{app}` needs, does not answer",
-                        h.name
-                    ));
-                }
-            }
-            up(app)?;
-            // With whatever compose.override.yaml says now, which nobody looked at.
-            let all = helpers.iter().copied().chain(service);
-            for s in all.map(|s| &s.app) {
-                let id = format!("{s}.start");
-                let known = state.operation(&id).map_err(|e| e.to_string())?;
-                let known = known.map_or_else(Known::default, |r| Known {
-                    resource_id: r.resource_id,
-                    fingerprint: r.fingerprint,
-                });
-                let op = plan::plan(&pkg).into_iter().find(|o| o.id == id);
-                let is = op.map(|op| runner.check(op, &known));
-                if matches!(is, Some(Check::Changed { .. })) {
-                    turn_off(&mut state)?;
-                    return Err(format!(
-                        "`{app}` is off again, because the container of `{s}` is not as Odiseus makes it: compose.override.yaml may change its image or publish a port. Take that out, and then: sudo odiseus start {app}"
+                        s.name
                     ));
                 }
             }

@@ -587,10 +587,21 @@ impl ServerRunner {
         {
             let m = fs::metadata(&photos).map_err(|e| format!("{}: {e}", photos.display()))?;
             if m.uid() != l.uid {
-                return Ok(Apply::Failed(format!(
+                return Ok(Apply::Refused(format!(
                     "{0} belongs to another user, so Immich could not save photos in it. If they are yours: sudo chown -R odiseus:odiseus {0}",
                     photos.display()
                 )));
+            }
+        }
+        if app.is_some_and(|s| s.app == "immich") {
+            // One that was kept as it is during this same installation, for example.
+            for other in &self.package.services {
+                if sees_too_much(&self.package, l, other)? {
+                    return Ok(Apply::Refused(format!(
+                        "`{0}` runs with settings from before, and it would see the photos. Turn it off first: sudo odiseus stop {0}",
+                        other.name
+                    )));
+                }
             }
         }
         let name = compose::container(service);
