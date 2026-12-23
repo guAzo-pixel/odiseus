@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -25,8 +25,6 @@ const HOST: &str = "odiseus";
 /// A copy is born with the first one, and gets the second when it is known to have it all.
 const PARTIAL: &str = "partial";
 const WHOLE: &str = "whole";
-/// Of the ones that lack something, how many stay.
-const KEPT_PARTIAL: &str = "7";
 /// All of the repository is read in this many weeks (R7).
 const PARTS: u64 = 13;
 /// The first copy can take many hours.
@@ -71,6 +69,18 @@ pub struct Saved {
     pub added: u64,
     /// Files that could not be read, so they are not in this copy.
     pub unread: Vec<String>,
+}
+
+/// How a folder came back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Back {
+    All,
+    /// The copy is damaged. What could be read is in `folder`, beside the place where it goes,
+    /// and `lost` says what is not right in it.
+    Some {
+        folder: PathBuf,
+        lost: Vec<String>,
+    },
 }
 
 impl Vault {
@@ -219,6 +229,7 @@ impl Vault {
         if folders.is_empty() {
             return Err("there is nothing to copy".into());
         }
+        self.check_place()?;
         self.unlock()?;
         let mut args = vec!["backup", "--json", "--host", HOST, "--tag", PARTIAL, "--"];
         let names: Vec<_> = folders.iter().map(|f| f.to_string_lossy()).collect();
@@ -255,11 +266,11 @@ impl Vault {
         self.unlock()?;
         // Each set of folders on its own, which is what restic does if nothing is said.
         let of = ["forget", "--host", HOST, "--tag"];
-        let mut whole = [&of[..], &[WHOLE, "--keep-daily", "7"]].concat();
-        whole.extend(["--keep-weekly", "5", "--keep-monthly", "12"]);
-        self.good(&whole, SHORT)?;
-        let partial = [&of[..], &[PARTIAL, "--keep-last", KEPT_PARTIAL]].concat();
-        self.good(&partial, SHORT)?;
+        for tag in [WHOLE, PARTIAL] {
+            let mut args = [&of[..], &[tag, "--keep-daily", "7"]].concat();
+            args.extend(["--keep-weekly", "5", "--keep-monthly", "12"]);
+            self.good(&args, SHORT)?;
+        }
         match space {
             true => self.good(&["prune"], LONG).map(drop),
             false => Ok(()),
@@ -290,8 +301,9 @@ impl Vault {
     }
 
     /// Brings `from`, a folder as it was in `copy`, to `to`, which must be empty or not exist.
-    /// It is all read again and compared beside, and only then takes its name.
-    pub fn bring_back(&self, copy: &Copy, from: &Path, to: &Path) -> Result<(), String> {
+    /// It is all read again and compared beside, and only then takes its name. Nothing is
+    /// written on the disk of the copies, which may be failing.
+    pub fn bring_back(&self, copy: &Copy, from: &Path, to: &Path) -> Result<Back, String> {
         if !copy.paths.iter().any(|p| from.starts_with(p)) {
             return Err(format!("{} is not in that copy", from.display()));
         }
@@ -314,7 +326,14 @@ impl Vault {
         if exists(to)? && (!real_dir(to)? || !is_empty(to)?) {
             return Err(not_empty());
         }
-        self.unlock()?;
+        let disk = |p: &Path| fs::metadata(p).map(|m| m.dev()).map_err(|e| e.to_string());
+        if exists(to)? && disk(to)? != disk(parent)? {
+            return Err(format!(
+                "a disk is mounted in {} itself: choose a folder inside it",
+                to.display()
+            ));
+        }
+        let (owner, mode) = self.of_folder(copy, from)?;
         let mut beside = std::ffi::OsString::from(".odiseus-bringing-");
         beside.push(name);
         let beside = parent.join(beside);
@@ -325,15 +344,63 @@ impl Vault {
         make_private_dir(&beside)?;
         let what = format!("{}:{}", copy.id, from.display());
         let target = beside.to_string_lossy();
-        let done = self
-            .good(&["restore", &what, "--verify", "--target", &target], LONG)
-            // The system refuses this if somebody put something there meanwhile.
-            .and_then(|_| fs::rename(&beside, to).map_err(|e| format!("{}: {e}", not_empty())));
-        if done.is_err() {
-            let _ = fs::remove_dir_all(&beside);
+        let args = [
+            "restore",
+            &what,
+            "--verify",
+            "--no-lock",
+            "--target",
+            &target,
+        ];
+        let o = self.restic(&args, LONG)?;
+        if !o.ok() {
+            if is_empty(&beside)? {
+                let _ = fs::remove_dir(&beside);
+                return Err(why(&o));
+            }
+            // Most of it may be good, and it may be the last time that this disk is read.
+            let mut n = 1;
+            let folder = loop {
+                let folder = parent.join(format!("{}-incomplete-{n}", name.to_string_lossy()));
+                if !exists(&folder)? {
+                    break folder;
+                }
+                n += 1;
+            };
+            rename(&beside, &folder)?;
+            let lost = lost(&o);
+            return Ok(Back::Some { folder, lost });
         }
-        done?;
-        sync(parent)
+        let failed = |e: std::io::Error| format!("{}: {e}", beside.display());
+        std::os::unix::fs::chown(&beside, Some(owner.0), Some(owner.1)).map_err(failed)?;
+        fs::set_permissions(&beside, fs::Permissions::from_mode(mode)).map_err(failed)?;
+        // The system refuses this if somebody put something there meanwhile.
+        fs::rename(&beside, to).map_err(|e| format!("{}: {e}", not_empty()))?;
+        sync(parent)?;
+        Ok(Back::All)
+    }
+
+    /// Who has a folder of a copy, and its mode: restic only restores those of what is inside.
+    fn of_folder(&self, copy: &Copy, path: &Path) -> Result<((u32, u32), u32), String> {
+        #[derive(Deserialize)]
+        struct Node {
+            path: PathBuf,
+            r#type: String,
+            uid: u32,
+            gid: u32,
+            /// As Go writes it: the lowest nine bits are the usual ones.
+            mode: u32,
+        }
+        const SET_GROUP: u32 = 1 << 22;
+        let name = path.to_string_lossy();
+        let text = self.good(&["ls", "--json", "--no-lock", &copy.id, &name], SHORT)?;
+        let nodes = text.lines().flat_map(serde_json::from_str::<Node>);
+        let mut nodes = nodes.filter(|n| n.path == path && n.r#type == "dir");
+        let n = nodes
+            .next()
+            .ok_or_else(|| format!("{} is not a folder of that copy", path.display()))?;
+        let group = if n.mode & SET_GROUP != 0 { 0o2000 } else { 0 };
+        Ok(((n.uid, n.gid), n.mode & 0o777 | group))
     }
 
     /// A run that was killed leaves its lock. The caller holds the one of Odiseus, so no other
@@ -394,6 +461,21 @@ fn why(o: &Output) -> String {
     }
 }
 
+/// The files that a restore could not bring back well.
+fn lost(o: &Output) -> Vec<String> {
+    let mut lost: Vec<String> = o
+        .stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("ignoring error for "))
+        .map(|l| l.split(": ").next().unwrap_or(l).to_owned())
+        .collect();
+    lost.dedup();
+    match lost.is_empty() {
+        true => vec![why(o)],
+        false => lost,
+    }
+}
+
 fn saved(o: &Output) -> Option<Saved> {
     let lines = o.stdout.lines().chain(o.stderr.lines());
     let all: Vec<serde_json::Value> = lines.flat_map(serde_json::from_str).collect();
@@ -435,6 +517,7 @@ mod tests {
         let at = |n: &str| dir.path().join(n);
         let photos = at("photos");
         fs::create_dir_all(photos.join("2026")).unwrap();
+        fs::set_permissions(&photos, fs::Permissions::from_mode(0o2750)).unwrap();
         fs::create_dir(at("disk")).unwrap();
         fs::write(at("password"), "of-the-server").unwrap();
         for i in 0..4 {
@@ -492,7 +575,11 @@ mod tests {
         assert!(old.join("2026/0.jpg").exists());
         let copies = &copies[1..];
         let to = t.dir.path().join("back");
-        t.vault.bring_back(&copies[0], &t.photos, &to).unwrap();
+        // One that was cut before.
+        fs::create_dir_all(t.dir.path().join(".odiseus-bringing-back/x")).unwrap();
+        let back = t.vault.bring_back(&copies[0], &t.photos, &to).unwrap();
+        assert_eq!(back, Back::All);
+        assert_eq!(fs::metadata(&to).unwrap().mode() & 0o7777, 0o2750);
         assert_eq!(files(&to).len(), 4);
         for f in files(&to) {
             let same = t.photos.join(f.strip_prefix(&to).unwrap());
@@ -571,16 +658,16 @@ mod tests {
         let whole = t.vault.save(folders).unwrap();
         // As one that was cut, or could not read a file.
         let photos = t.photos.to_string_lossy();
-        for i in 0..9 {
+        for i in 0..3 {
             write(&t.photos, 10 + i, i as u8);
             let args = ["backup", "--host", HOST, "--tag", PARTIAL, &photos];
             t.vault.good(&args, SHORT).unwrap();
         }
         t.vault.forget_old(false).unwrap();
         let copies = t.vault.copies().unwrap();
-        assert_eq!(copies.len(), 1 + 7);
         assert!(copies[0].id == whole.id && copies[0].whole());
-        assert!(!copies[7].whole());
+        // The last of the day, and the oldest while there are few.
+        assert_eq!(copies.iter().filter(|c| !c.whole()).count(), 2);
 
         // Another set of folders does not count against this one.
         let more = t.dir.path().join("more");
@@ -608,6 +695,30 @@ mod tests {
         fs::write(&big, bytes).unwrap();
         let e = t.vault.check_part("1/1").unwrap_err();
         assert!(e.contains("damaged"), "{e}");
+
+        // The rest comes back all the same, twice if it is asked twice, and never as if it
+        // were whole.
+        let copy = &t.vault.copies().unwrap()[0];
+        let to = t.dir.path().join("back");
+        for n in 1..3 {
+            let back = t.vault.bring_back(copy, &t.photos, &to).unwrap();
+            let Back::Some { folder, lost } = back else {
+                panic!("it is not whole");
+            };
+            assert_eq!(folder, t.dir.path().join(format!("back-incomplete-{n}")));
+            assert!(!lost.is_empty() && lost.iter().all(|l| l.starts_with("/2026/")));
+            let good = files(&t.photos).into_iter().filter(|f| {
+                let name = f.strip_prefix(&t.photos).unwrap().to_string_lossy();
+                !lost.contains(&format!("/{name}"))
+            });
+            let good: Vec<_> = good.collect();
+            assert_eq!(good.len(), 4 - lost.len());
+            for f in good {
+                let same = folder.join(f.strip_prefix(&t.photos).unwrap());
+                assert_eq!(fs::read(f).unwrap(), fs::read(same).unwrap());
+            }
+            assert!(!to.exists());
+        }
     }
 
     #[test]

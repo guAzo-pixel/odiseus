@@ -24,7 +24,8 @@ photo deleted by mistake, or all of them, can be brought back.
 - R8 The first copy can take hours: the panel shows how much is done, and it can be cut.
 - R9 With a single disk, the panel says each time that the photos have no second copy.
 - R10 `odiseus restore` brings back everything on a new server. One folder or one photo of a given day
-  can also be brought back, beside the present ones and never over them.
+  can also be brought back, beside the present ones and never over them. If the copy is damaged,
+  what can be read comes back all the same, apart, with a list of what cannot.
 
 ## Out of scope
 - Copies outside home, and films.
