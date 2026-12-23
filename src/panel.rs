@@ -837,8 +837,13 @@ impl Panel {
             })
         });
         // One that failed is not repeated at once, or it would never end.
+        // While the photos are copied the page asks all the time, for hours.
+        let life = match crate::large::progress(&self.state) {
+            Some(_) => 60 * 60,
+            None => LOOK_LIFE,
+        };
         let old = look.is_none_or(|l| {
-            l.ended.unwrap_or(l.started) + LOOK_LIFE < now()
+            l.ended.unwrap_or(l.started) + life < now()
                 || jobs.iter().any(|j| j.id > l.id && j.order.touches_apps())
         });
         let failed = look.filter(|l| matches!(l.state, JobState::Failed | JobState::Interrupted));
@@ -1944,6 +1949,8 @@ mod tests {
         assert_eq!(s["report"]["problems"], 1);
         job(d.path(), 3, look, 0, now() - LOOK_LIFE - 1, "{}");
         assert_eq!(state(&mut b).await["old"], true);
+        let _held = crate::lock::acquire(&d.path().join("large.lock")).unwrap();
+        assert_eq!(state(&mut b).await["old"], false, "the photos are copied");
     }
 
     #[tokio::test]

@@ -570,8 +570,7 @@ function status(apps) {
     let s;
     try {
       s = await call("/api/state");
-      // Not each few minutes while the photos are copied and the page is open.
-      if (s.old && !tired && !(drawn && s.backup?.photos?.running)) {
+      if (s.old && !tired) {
         // Once: if it cannot even begin, a person has to ask again.
         tired = true;
         await call("/api/do", { do: "look" }).then(() => { tired = false; }, (e) => { if (e.message === "enter") throw e; });
