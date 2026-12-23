@@ -265,11 +265,13 @@ pub fn begins(state: &Path, now: u64) -> Result<(), String> {
     })
 }
 
-/// After it, with the plan that it followed. With a new good one, the oldest go.
+/// After it, with the plan that it followed. With a new good one that left the apps
+/// working (`clean`), the oldest go.
 pub fn ended(
     state: &Path,
     used: &Plan,
     result: Result<&Path, &str>,
+    clean: bool,
     now: u64,
 ) -> Result<(), String> {
     change(state, |plan| {
@@ -296,7 +298,7 @@ pub fn ended(
             size,
         });
         plan.forget_deleted();
-        while plan.made.len() > KEPT {
+        while clean && plan.made.len() > KEPT {
             let old = plan.made.remove(0);
             // Only the very file that Odiseus wrote there.
             let same =
@@ -516,14 +518,18 @@ mod tests {
             begins(&state, 10 + i).unwrap();
             let used = read(&state).unwrap().unwrap();
             assert!(read(&state).unwrap().unwrap().problem.is_some());
-            ended(&state, &used, Ok(&file), 10 + i).unwrap();
+            ended(&state, &used, Ok(&file), i != 8, 10 + i).unwrap();
+            if i == 8 {
+                // The apps did not work after this one, so nothing older goes.
+                assert_eq!(read(&state).unwrap().unwrap().made.len(), KEPT + 1);
+            }
         }
         let plan = read(&state).unwrap().unwrap();
         assert_eq!((plan.made.len(), &plan.problem), (KEPT, &None));
         let there = |n: &str| folder.join(n).exists();
         assert!(there("mine.txt") && there("b0") && there("b3") && there("b9"));
         assert!(!there("b1") && !there("b2"));
-        ended(&state, &plan, Err("no room"), 99).unwrap();
+        ended(&state, &plan, Err("no room"), false, 99).unwrap();
         let text = fs::read_to_string(file(&state)).unwrap();
         assert!(text.contains("no room"));
         assert!(!text.contains(&key) && !text.contains("SECRET"));
@@ -533,13 +539,13 @@ mod tests {
             fs::remove_file(folder.join(format!("b{n}"))).unwrap();
         }
         fs::write(folder.join("new"), "backup").unwrap();
-        ended(&state, &plan, Ok(&folder.join("new")), 100).unwrap();
+        ended(&state, &plan, Ok(&folder.join("new")), true, 100).unwrap();
         assert!(there("b7") && there("b8") && there("b9"));
         assert_eq!(read(&state).unwrap().unwrap().made.len(), 4);
 
         // The key changes while one is being made.
         use_key(&state, &new_key().1).unwrap();
-        ended(&state, &plan, Ok(&folder.join("new")), 101).unwrap();
+        ended(&state, &plan, Ok(&folder.join("new")), true, 101).unwrap();
         let after = read(&state).unwrap().unwrap();
         assert_eq!(after.made.len(), 4);
         assert!(after.problem.unwrap().contains("make another"));

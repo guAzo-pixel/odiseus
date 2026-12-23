@@ -25,6 +25,10 @@ while [ "$n" -lt "$lines" ]; do
     n=$((n + 1))
 done
 
+# Nor a second one at the same time.
+if sudo flock /run/odiseus-install.lock env ODISEUS_URL="$good" sh dist/install.sh; then echo 'two at once'; exit 1; fi
+[ ! -e /usr/local/bin/odiseus ]
+
 # As the README says, and again over the old one.
 sudo env ODISEUS_URL="$good" sh < dist/install.sh
 sudo env ODISEUS_URL="$good" sh < dist/install.sh

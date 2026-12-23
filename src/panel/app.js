@@ -374,7 +374,7 @@ function status(apps) {
       }));
       buttons.push(button(t.keep, want({ do: "keep", id: a.id })));
     } else if (a.do === "update") {
-      buttons.push(button(t.update_end, want({ do: "update" })), button(t.update_back, async () => {
+      buttons.push(button(t.update_end, want({ do: "finish", app: a.app })), button(t.update_back, async () => {
         if (confirm(t.back_sure)) await want({ do: "rollback", app: a.app })();
       }));
     } else if (a.do === "words" && !hint) note = t.see;

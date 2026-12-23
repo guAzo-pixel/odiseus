@@ -391,6 +391,7 @@ impl Dns<'_> {
     fn cloudflare(&self) -> Cloudflare<'_> {
         Cloudflare {
             url: &self.out.cloudflare,
+            mark: cloudflare::mark(),
             token: self.token,
         }
     }

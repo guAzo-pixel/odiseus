@@ -271,6 +271,12 @@ fn same_name(base: &Layout) -> Result<(), String> {
 }
 
 fn install(name: &str, args: InstallArgs) -> ExitCode {
+    if !args.plan
+        && let Err(e) = settle_package(&Layout::standard(0, 0, "Etc/UTC"), None)
+    {
+        eprintln!("{e}");
+        return ExitCode::from(1);
+    }
     let (pkg, pkg_text) = match package::read(name) {
         Ok(p) => p,
         Err(problems) => {
@@ -297,6 +303,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     }
     // Preflight: reads only (installer R1, R2).
     let device_file = base.state().join("data-root-device");
+    let device_before = std::fs::read(&device_file).ok();
     let first_apps = !pkg.services.is_empty() && no_apps_yet(&base);
     let recorded = std::fs::read_to_string(&device_file)
         .ok()
@@ -400,25 +407,19 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let places = places(&base);
     let ready = same_name(&base)
         .and_then(|()| check_no_update_needed(&state, &pkg))
-        .and_then(|()| finish_interrupted(&places))
-        .and_then(
-            |()| match first_apps == (!pkg.services.is_empty() && no_apps_yet(&base)) {
+        .and_then(|()| {
+            // Another install may have ended while the person was being asked.
+            let same = first_apps == (!pkg.services.is_empty() && no_apps_yet(&base))
+                && device_before == std::fs::read(&device_file).ok()
+                && layout(args.data_root.as_ref())?.0.data_root == base.data_root;
+            match same {
                 true => Ok(()),
                 false => Err("this server changed meanwhile. Run the same command again".into()),
-            },
-        )
-        .and_then(|()| {
-            // Before the package, so that a cut never leaves apps without their folder and disk.
-            let write = |name: &str, text: &[u8]| {
-                let file = base.state().join(name);
-                std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
-            };
-            if first_apps && let Some(device) = facts.device_now {
-                write("data-root-device", device.to_string().as_bytes())?;
             }
-            // So that later commands find it without being told again.
-            write("data-root", base.data_root.as_os_str().as_encoded_bytes())
         })
+        .and_then(|()| finish_interrupted(&base))
+        // Before the package, so that a cut never leaves apps without their folder and disk.
+        .and_then(|()| keep_data_root(&base, facts.device_now.filter(|_| first_apps)))
         .and_then(|()| backup::save_package(&places.package_dir(), &pkg_text));
     if let Err(e) = ready {
         eprintln!("{e}");
@@ -562,6 +563,18 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     }
 }
 
+/// So that later commands find the data folder without being told again, and know its disk.
+fn keep_data_root(base: &Layout, device: Option<u64>) -> Result<(), String> {
+    let write = |name: &str, text: &[u8]| {
+        let file = base.state().join(name);
+        std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
+    };
+    if let Some(device) = device {
+        write("data-root-device", device.to_string().as_bytes())?;
+    }
+    write("data-root", base.data_root.as_os_str().as_encoded_bytes())
+}
+
 /// Only Caddy is installed, for the name of the server.
 fn no_apps_yet(base: &Layout) -> bool {
     package::check_dir(&places(base).package_dir()).is_ok_and(|p| p.services.is_empty())
@@ -604,10 +617,37 @@ fn places(base: &Layout) -> Places {
     }
 }
 
+/// The apps do not start without the disk of the films: they would write below it, or forget
+/// what they do not find. Only for a folder that the user chose. It does not ask for the very
+/// same number of disk, which can change when the server starts.
+fn data_disk_is_there(base: &Layout) -> Result<(), String> {
+    let device = |p: &Path| {
+        let m = std::fs::metadata(p).ok();
+        m.map(|m| std::os::unix::fs::MetadataExt::dev(&m))
+    };
+    let recorded = std::fs::read_to_string(base.state().join("data-root-device")).ok();
+    let recorded: Option<u64> = recorded.and_then(|s| s.trim().parse().ok());
+    let now = device(&base.data_root);
+    let chosen = base.data_root != Layout::standard(0, 0, "Etc/UTC").data_root;
+    let below = recorded.is_some() && now != recorded && now == device(Path::new("/"));
+    match chosen && (now.is_none() || below) {
+        true => Err(format!(
+            "the disk with {} is not mounted, so the apps that an interrupted backup stopped wait for it",
+            base.data_root.display()
+        )),
+        false => Ok(()),
+    }
+}
+
 /// What an interrupted backup or restore left, before doing anything else.
-fn finish_interrupted(places: &Places) -> Result<(), String> {
+fn finish_interrupted(base: &Layout) -> Result<(), String> {
+    let places = places(base);
     places.check_no_cut_restore()?;
     if !places.apps_left_stopped() {
+        return Ok(());
+    }
+    if let Err(e) = data_disk_is_there(base) {
+        println!("NOTE: {e}");
         return Ok(());
     }
     // Without Docker no app is stopping, and `install` is what brings it back.
@@ -625,12 +665,11 @@ fn finish_interrupted(places: &Places) -> Result<(), String> {
 
 /// The same, before checks that could fail for other reasons and leave the apps stopped.
 fn start_apps_left_stopped(base: &Layout) -> Result<(), String> {
-    let places = places(base);
-    if !places.apps_left_stopped() {
+    if !places(base).apps_left_stopped() {
         return Ok(());
     }
     let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-    finish_interrupted(&places)
+    finish_interrupted(base)
 }
 
 /// `odiseus backup key`: a new key, shown once. This server keeps only the half that encrypts.
@@ -680,6 +719,7 @@ fn backup_resume() -> Result<ExitCode, String> {
     let places = places(&base);
     let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
     places.check_no_cut_restore()?;
+    data_disk_is_there(&base)?;
     Containers::new(places).recover()?.map_or(Ok(()), Err)?;
     println!("The apps are running again.");
     Ok(ExitCode::SUCCESS)
@@ -736,7 +776,11 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
     let run_lock = lock::acquire(&state.join("lock")).map_err(|e| e.to_string())?;
     // First of all: what follows can fail, and a cut backup left the apps stopped. If one of
     // them cannot start, the others are saved all the same.
-    let recovered = finish_interrupted(&places(&base));
+    let recovered = match places(&base).apps_left_stopped() {
+        // A backup starts again what it stopped, so it waits too.
+        true => data_disk_is_there(&base).and_then(|()| finish_interrupted(&base)),
+        false => finish_interrupted(&base),
+    };
     let plan = saving::read(&state)?
         .ok_or("backups are always encrypted, and there is no key yet: sudo odiseus backup key")?;
     let mut written = None;
@@ -754,8 +798,24 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
         (None, Err(e)) => Err(e.as_str()),
         (None, Ok(_)) => Err("no file was written"),
     };
-    saving::ended(&state, &plan, ended, names::now())?;
+    // The old ones go only when this one left every app working.
+    saving::ended(&state, &plan, ended, result.is_ok(), names::now())?;
     result
+}
+
+/// The secrets without which the apps of a backup would not work again.
+fn needed_secrets(pkg: &package::Package, made: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut needed = Vec::new();
+    for s in &pkg.services {
+        if made(&format!("{}.start", s.app)) && matches!(&*s.app, "sonarr" | "radarr" | "prowlarr")
+        {
+            needed.extend([format!("{}.api_key", s.name), format!("{}.env", s.name)]);
+        }
+    }
+    if adapters::LOGINS.iter().any(|id| made(id)) {
+        needed.push("admin.password".into());
+    }
+    needed
 }
 
 fn make_backup(
@@ -766,6 +826,7 @@ fn make_backup(
 ) -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let places = places(&base);
+    settle_package(&base, Some(run_lock))?;
     let db = base.state().join("odiseus.db");
     let mut state = State::open(&db, run_lock).map_err(|e| e.to_string())?;
     if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
@@ -832,6 +893,21 @@ fn make_backup(
         edited,
     };
     let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
+    for name in
+        needed_secrets(&pkg, |id| {
+            state.operation(id).ok().flatten().is_some_and(|r| {
+                matches!(r.state, OpState::Done | OpState::Changed | OpState::Manual)
+            })
+        })
+    {
+        let lost = |e| {
+            format!(
+                "{name} is missing in {}, so a backup would not be complete: {e}\nNothing was changed.",
+                base.secrets().display()
+            )
+        };
+        secrets.get(&name).map_err(lost)?;
+    }
     let pkg = Arc::new(pkg);
     let runner = ServerRunner {
         package: Arc::clone(&pkg),
@@ -1015,6 +1091,15 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             }
             state.set_manual(id, true).map_err(|e| e.to_string())?;
         }
+        // What `install` knows of an installed server, so that whatever runs next goes on with
+        // this folder and these versions.
+        keep_data_root(&base, facts.device_now)?;
+        let p = &found.package;
+        for s in &p.services {
+            state
+                .add_service_use(&p.name, &p.version.to_string(), &s.name, &s.app, &s.image)
+                .map_err(|e| e.to_string())?;
+        }
         Ok(())
     })?;
     drop(run_lock);
@@ -1034,6 +1119,40 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         &package.to_string_lossy(),
         InstallArgs { yes: true, ..args },
     ))
+}
+
+/// An update cut at its very end leaves the new app installed and the copy of the package from
+/// before, which no longer describes this server.
+fn settle_package(base: &Layout, held: Option<&lock::RunLock>) -> Result<(), String> {
+    let places = places(base);
+    let Ok((pkg, text)) = package::read_dir(&places.update_package_dir()) else {
+        return Ok(());
+    };
+    let db = base.state().join("odiseus.db");
+    let copy = package::read_dir(&places.package_dir());
+    if copy.is_ok_and(|(_, t)| t == text) || !db.exists() {
+        return Ok(());
+    }
+    let own;
+    let run_lock = match held {
+        Some(l) => l,
+        None => {
+            own = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+            &own
+        }
+    };
+    let e = |e: odiseus::state::StateError| e.to_string();
+    let state = State::open(&db, run_lock).map_err(e)?;
+    let mut right = state.unfinished_update().map_err(e)?.is_none()
+        && state.package_version(&pkg.name).map_err(e)? == Some(pkg.version.to_string());
+    for s in &pkg.services {
+        right &= state.service_image(&s.name).map_err(e)?.as_ref() == Some(&s.image);
+    }
+    match right {
+        true => backup::save_package(&places.package_dir(), &text),
+        // That update went back, or was never made.
+        false => Ok(()),
+    }
 }
 
 /// `install` never changes the image of an installed app (update-one-app R8).
@@ -1192,7 +1311,7 @@ fn update_one(
     let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
     let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
     let places = places(&base);
-    finish_interrupted(&places)?;
+    finish_interrupted(&base)?;
     let unfinished = state.unfinished_update().map_err(|e| e.to_string())?;
     // Finish with the package it began with: this program may carry a newer one by now.
     if let Some(u) = unfinished.as_ref().filter(|u| u.service == service)
@@ -1942,7 +2061,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
         return Err("nothing is installed, or this needs sudo".into());
     }
     let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-    finish_interrupted(&places)?;
+    finish_interrupted(&base)?;
     let pkg = package::check_dir(&places.package_dir())
         .map_err(|_| "cannot read the installed package".to_owned())?;
     // The steps are named after the app, and the container after the service.

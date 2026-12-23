@@ -1,10 +1,12 @@
 //! One's own domain at Cloudflare (spec: docs/specs/names-and-https.md). Odiseus only touches
-//! the records that it made, which it knows by their comment.
+//! the records that it made, which it knows by their comment. Each server deletes only its own:
+//! after moving to another one, the old one must not take the name from it.
 
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 pub const URL: &str = "https://api.cloudflare.com/client/v4";
 const REFUSED: &str = "Cloudflare refused: the token is not right, or it cannot change this domain. It needs the permissions Zone > Zone > Read and Zone > DNS > Edit";
@@ -33,8 +35,21 @@ impl Failed {
     }
 }
 
+/// The comment of this server's records.
+pub fn mark() -> String {
+    let id = std::fs::read("/etc/machine-id").unwrap_or_default();
+    // Not the number itself: it is private to the machine.
+    let id = Sha256::new()
+        .chain_update("odiseus")
+        .chain_update(id)
+        .finalize();
+    let id: String = id[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{COMMENT} {id}")
+}
+
 pub struct Cloudflare<'a> {
     pub url: &'a str,
+    pub mark: String,
     pub token: &'a str,
 }
 
@@ -50,8 +65,9 @@ fn text<'v>(record: &'v Value, key: &str) -> &'v str {
     record[key].as_str().unwrap_or_default()
 }
 
+/// Made by Odiseus, on this server or on another one.
 fn ours(record: &Value) -> bool {
-    text(record, "comment") == COMMENT
+    text(record, "comment").starts_with(COMMENT)
 }
 
 fn proof(domain: &str) -> String {
@@ -146,7 +162,7 @@ impl Cloudflare<'_> {
     fn create(&self, zone: &str, kind: &str, name: &str, content: &str) -> Result<(), String> {
         let record = json!({
             "type": kind, "name": name, "content": content, "ttl": 60, "proxied": false,
-            "comment": COMMENT
+            "comment": self.mark
         });
         let path = format!("zones/{zone}/dns_records");
         self.call("POST", &path, &[], Some(record)).map(|_| ())
@@ -159,6 +175,10 @@ impl Cloudflare<'_> {
         }
         let path = format!("zones/{zone}/dns_records/{id}");
         self.call("DELETE", &path, &[], None).map(|_| ())
+    }
+
+    fn mine(&self, record: &Value) -> bool {
+        text(record, "comment") == self.mark
     }
 
     /// Points `domain`, and everything under it, to `address`. Never over what somebody else
@@ -180,7 +200,10 @@ impl Cloudflare<'_> {
         }
         for (name, leads) in there {
             let right = |r: &Value| {
-                text(r, "type") == "A" && text(r, "content") == address && r["proxied"] != true
+                text(r, "type") == "A"
+                    && text(r, "content") == address
+                    && r["proxied"] != true
+                    && self.mine(r)
             };
             if leads.len() == 1 && right(&leads[0]) {
                 continue;
@@ -198,7 +221,7 @@ impl Cloudflare<'_> {
     pub fn unpoint(&self, domain: &str) -> Result<(), String> {
         let zone = self.zone(domain)?;
         let clean = |name: String| -> Result<(), String> {
-            for record in self.records(&zone, &name)?.iter().filter(|r| ours(r)) {
+            for record in self.records(&zone, &name)?.iter().filter(|r| self.mine(r)) {
                 self.delete(&zone, record)?;
             }
             Ok(())
@@ -216,7 +239,7 @@ impl Cloudflare<'_> {
     pub fn prove(&self, domain: &str, value: Option<&str>) -> Result<(), String> {
         let zone = self.zone(domain)?;
         let name = proof(domain);
-        for old in self.records(&zone, &name)?.iter().filter(|r| ours(r)) {
+        for old in self.records(&zone, &name)?.iter().filter(|r| self.mine(r)) {
             self.delete(&zone, old)?;
         }
         match value {
@@ -337,6 +360,7 @@ mod tests {
         let (url, all) = fake(vec![web, theirs]);
         let cf = Cloudflare {
             url: &url,
+            mark: mark(),
             token: TOKEN,
         };
         let before = seen(&all);
@@ -356,6 +380,18 @@ mod tests {
             ]
         );
         assert!(all.lock().unwrap().iter().all(|r| r["proxied"] != true));
+        // The user moved to another server, which takes the name. The old one leaves it alone.
+        let new = Cloudflare {
+            url: &url,
+            token: TOKEN,
+            mark: format!("{COMMENT} other"),
+        };
+        cf.prove(home, None).unwrap();
+        new.point(home, Ipv4Addr::new(192, 168, 1, 21)).unwrap();
+        let moved = seen(&all);
+        cf.unpoint(home).unwrap();
+        assert_eq!(seen(&all), moved);
+        cf.point(home, Ipv4Addr::new(192, 168, 1, 21)).unwrap();
         cf.unpoint(home).unwrap();
         assert_eq!(seen(&all), before);
     }
@@ -370,6 +406,7 @@ mod tests {
             let (url, all) = fake(vec![record(kind, name, "x")]);
             let cf = Cloudflare {
                 url: &url,
+                mark: mark(),
                 token: TOKEN,
             };
             let got = cf.point("example.com", Ipv4Addr::new(192, 168, 1, 20));
@@ -383,9 +420,13 @@ mod tests {
     fn errors_say_what_to_do_and_never_show_the_token() {
         let (url, _) = fake(vec![]);
         let ask = |url: &str, token: &str, domain: &str| {
-            Cloudflare { url, token }
-                .point(domain, Ipv4Addr::new(192, 168, 1, 20))
-                .unwrap_err()
+            Cloudflare {
+                url,
+                token,
+                mark: mark(),
+            }
+            .point(domain, Ipv4Addr::new(192, 168, 1, 20))
+            .unwrap_err()
         };
         let wrong = "sekret_0000000000000000000";
         assert!(

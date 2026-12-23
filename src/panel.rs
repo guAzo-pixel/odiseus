@@ -713,8 +713,12 @@ enum Want {
     Start {
         app: String,
     },
-    /// Every app that has a newer version in this Odiseus. Also finishes one that was cut.
+    /// Every app that has a newer version in this Odiseus.
     Update {},
+    /// Only the update that was cut.
+    Finish {
+        app: String,
+    },
     Rollback {
         app: String,
     },
@@ -747,6 +751,10 @@ impl From<Want> for Order {
             Want::Start { app } => Order::Start { app },
             Want::Update {} => Order::Update {
                 service: "all".into(),
+                package: PACKAGE.into(),
+            },
+            Want::Finish { app } => Order::Update {
+                service: app,
                 package: PACKAGE.into(),
             },
             Want::Rollback { app } => Order::Rollback {
