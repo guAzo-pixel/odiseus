@@ -21,6 +21,9 @@ pub const NETWORK: &str = "odiseus_tunnel";
 /// The name of Caddy in that network, and there only: listening on it is listening there.
 pub const DOOR: &str = "tunnel-door";
 pub const DOOR_PORT: u16 = 8443;
+/// The addresses of that network: Caddy believes who comes only from here. They are reserved for
+/// documents, so no home and no other program has them.
+pub const SUBNET: &str = "198.51.100.240/29";
 /// Where the user approves the address and turns off the expiry of the key.
 pub const SITE: &str = "https://login.tailscale.com/admin/machines";
 /// With less than this, the end of the key is said as a problem.
@@ -80,6 +83,11 @@ pub fn read(root: &Path) -> Result<Option<Tunnel>, String> {
     }
 }
 
+/// While its container is replaced: if that is cut, the timer goes on.
+fn starting(root: &Path) -> PathBuf {
+    folder(root).join("starting")
+}
+
 pub fn save(root: &Path, tunnel: &Tunnel) -> Result<(), String> {
     for dir in [root.join("cache"), folder(root), identity(root)] {
         // The first one is also of the apps, which go through it.
@@ -134,18 +142,23 @@ impl Tunnel {
     /// Its container as it has to be, running.
     pub fn start(&self, root: &Path) -> Result<(), String> {
         let args = self.container(root);
-        if container() == Some((true, label(&args))) {
+        if container() == Some(("running".into(), label(&args))) {
             return Ok(());
         }
+        names::put(&starting(root), "", None)?;
         remove()?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        docker(&args, 120).map(|_| ())
+        docker(&args, 120)?;
+        fs::remove_file(starting(root)).map_err(|e| e.to_string())
     }
 
-    /// Was its container made by another version, or for another address? One that somebody
-    /// stopped or took away is left so.
+    /// Was its container made by another version, or for another address, or was that cut? One
+    /// that somebody stopped or took away is left so.
     pub fn is_old(&self, root: &Path) -> bool {
-        container().is_some_and(|(runs, l)| runs && l != label(&self.container(root)))
+        let old = |(status, l): (String, String)| {
+            matches!(status.as_str(), "running" | "restarting") && l != label(&self.container(root))
+        };
+        starting(root).exists() || container().is_some_and(old)
     }
 }
 
@@ -163,13 +176,13 @@ fn docker(args: &[&str], seconds: u64) -> Result<String, String> {
     }
 }
 
-/// Is it running (and not starting again and again), and with which settings was it made?
-fn container() -> Option<(bool, String)> {
+/// How it is for Docker, such as `running`, and with which settings it was made.
+fn container() -> Option<(String, String)> {
     let format = "{{.State.Status}} {{index .Config.Labels \"odiseus.config\"}}";
     let args = ["inspect", "--type", "container", "-f", format, CONTAINER];
     let out = docker(&args, 15).ok()?;
-    let (runs, label) = out.trim().split_once(' ')?;
-    Some((runs == "running", label.to_owned()))
+    let (status, label) = out.trim().split_once(' ')?;
+    Some((status.to_owned(), label.to_owned()))
 }
 
 /// The image, before anything that is working is touched.
@@ -189,10 +202,9 @@ fn remove() -> Result<(), String> {
     }
 }
 
-/// Signs the server out and forgets who it was. It says if Tailscale still has it.
+/// Signs the server out and forgets who it was. It says if Tailscale may still have it.
 pub fn end(root: &Path) -> Result<bool, String> {
-    let known = fs::read_dir(identity(root)).is_ok_and(|mut d| d.next().is_some())
-        && !matches!(look(), Seen::SignIn { .. });
+    let known = fs::read_dir(identity(root)).is_ok_and(|mut d| d.next().is_some());
     let told = docker(&["exec", CONTAINER, "tailscale", "logout"], 30).is_ok();
     remove()?;
     match fs::remove_dir_all(folder(root)) {
@@ -202,10 +214,17 @@ pub fn end(root: &Path) -> Result<bool, String> {
 }
 
 pub fn make_network() -> Result<(), String> {
-    match docker(&["network", "create", NETWORK], 60) {
+    match docker(&["network", "create", "--subnet", SUBNET, NETWORK], 60) {
         Err(e) if !e.contains("already exists") => Err(e),
         _ => Ok(()),
     }
+}
+
+/// Did somebody take Caddy out of the network? It would not start again: it finds no door.
+pub fn is_out(caddy: &str) -> bool {
+    let format = "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}";
+    docker(&["inspect", "--type", "container", "-f", format, caddy], 15)
+        .is_ok_and(|all| !all.split_whitespace().any(|n| n == NETWORK))
 }
 
 /// Takes Caddy into the network, with the name of its door.
@@ -250,7 +269,9 @@ pub fn look() -> Seen {
     match said {
         Some(v) => seen(&v, names::now() as i64),
         // The program is there before what it asks to.
-        None if container().is_some_and(|(runs, _)| runs) => Seen::SignIn { link: None },
+        None if container().is_some_and(|(status, _)| status == "running") => {
+            Seen::SignIn { link: None }
+        }
         None => Seen::Stopped,
     }
 }
@@ -324,7 +345,7 @@ pub fn trouble(seen: &Seen) -> Option<(String, String)> {
         Seen::Approve { .. } => (
             format!("{away} waits for you to approve the address of this server"),
             format!(
-                "in the menu of `odiseus`, choose \"Edit route settings\" and turn on the address: {SITE}"
+                "find `odiseus` at {SITE}. If it asks to approve the server itself, do that first. Then, in its menu, choose \"Edit route settings\" and turn on the address"
             ),
         ),
     };
@@ -490,6 +511,7 @@ mod tests {
             let mode = fs::metadata(private).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
         }
+        assert!(!starting(d.path()).exists());
         fs::write(file(d.path()), "{").unwrap();
         assert!(read(d.path()).is_err());
     }

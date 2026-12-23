@@ -943,7 +943,8 @@ fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
     // Without permission to read it, the command fails later and says so.
     if std::fs::read_dir(base.state()).is_ok() {
         base.domain = names::open_domain(&base.state())?;
-        base.outside = base.domain.is_some() && tunnel::read(&base.root)?.is_some();
+        // One that cannot be read is on: Caddy stays as it is, and `outside off` still works.
+        base.outside = base.domain.is_some() && !matches!(tunnel::read(&base.root), Ok(None));
         base.hidden = hidden(&base)?;
     }
     Ok((base, other))
@@ -2277,7 +2278,7 @@ fn can_change_name(base: &Layout, run_lock: &lock::RunLock) -> Result<(), String
     let caddy = plan.iter().find(|o| o.id == "host.caddy_start");
     match caddy.and_then(|c| doctor::held_by(&plan, &records.into_iter().collect(), c)) {
         Some(id) => Err(format!(
-            "`{id}` is manual, so Odiseus leaves Caddy as it is and cannot change the name. Give it back first: sudo odiseus manual {id} off"
+            "`{id}` is manual, so Odiseus leaves Caddy as it is and cannot change how the apps open. Give it back first: sudo odiseus manual {id} off"
         )),
         None => Ok(()),
     }
@@ -2485,7 +2486,7 @@ fn name_off() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     };
     // `problem` says here that taking the address away failed once.
-    if tunnel::read(&base.root)?.is_some() {
+    if !matches!(tunnel::read(&base.root), Ok(None)) {
         return Err(
             "the access from outside home needs the name. To take it away, first: sudo odiseus outside off".into(),
         );
@@ -2572,17 +2573,15 @@ fn name_care() -> Result<ExitCode, String> {
 /// Opens the same addresses away from home (spec: tunnel). Repeating it carries on.
 fn outside_on() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
-    let run_lock = for_name(&base)?;
     if base.domain.is_none() {
         return Err(
             "to open your apps away from home, this server needs a name with HTTPS first: sudo odiseus name set <name>"
                 .into(),
         );
     }
-    can_change_name(&base, &run_lock)?;
-    let named = names::read(&base.state())?.and_then(|n| n.address);
-    let address = named.map_or_else(names::home_address, Ok)?;
-    let before = tunnel::read(&base.root)?;
+    can_change_name(&base, &for_name(&base)?)?;
+    // One that cannot be read is written again.
+    let before = tunnel::read(&base.root).unwrap_or(None);
     let terminal = std::io::stdout().is_terminal();
     if before.is_none() {
         println!(
@@ -2595,6 +2594,11 @@ fn outside_on() -> Result<ExitCode, String> {
     }
     println!("Getting the tunnel.");
     tunnel::fetch()?;
+    let run_lock = for_name(&base)?;
+    same_name(&base)?;
+    can_change_name(&base, &run_lock)?;
+    let named = names::read(&base.state())?.and_then(|n| n.address);
+    let address = named.map_or_else(names::home_address, Ok)?;
     // Whoever it signs in with stays the same.
     let wanted = match before {
         Some(t) => tunnel::Tunnel { address, ..t },
@@ -2634,7 +2638,7 @@ fn outside_on() -> Result<ExitCode, String> {
             );
             print_code(link);
             println!(
-                "Then, at {}, in the menu of `odiseus`:\n  1. \"Edit route settings\": turn on {address}. Without this nothing opens.\n  2. \"Disable key expiry\": without this you have to sign in again after some months.\nLast, install Tailscale on your phone and sign in with the same account.\nTo see if all is done: sudo odiseus doctor",
+                "Then, at {}, in the menu of `odiseus`:\n  1. \"Edit route settings\": turn on {address}. Without this nothing opens.\n  2. \"Disable key expiry\": without this you have to sign in again after some months.\nLast, install Tailscale on your phone and sign in with the same account. On a computer with\nLinux, also run there: sudo tailscale set --accept-routes\nA device with Tailscale on reaches only the apps, by name, also at home. To use anything else of\nthis server from it, such as SSH, turn Tailscale off on it.\nTo see if all is done: sudo odiseus doctor",
                 tunnel::SITE
             );
         }
@@ -2642,7 +2646,12 @@ fn outside_on() -> Result<ExitCode, String> {
         tunnel::Seen::SignIn { link: Some(_) } => {
             println!("The tunnel waits for you to sign in: open the panel.")
         }
-        tunnel::Seen::Stopped | tunnel::Seen::SignIn { link: None } => {
+        tunnel::Seen::SignIn { link: None } => {
+            return Err(format!(
+                "Tailscale gives no link to sign in yet. Check that this server has internet. {again}"
+            ));
+        }
+        tunnel::Seen::Stopped => {
             return Err(format!(
                 "The tunnel does not answer. `sudo docker logs --tail 50 {}` shows what it says. {again}",
                 tunnel::CONTAINER
@@ -2664,7 +2673,7 @@ fn outside_off() -> Result<ExitCode, String> {
     println!("The tunnel is closed.");
     if still_there {
         println!(
-            "NOTE: Tailscale could not be told. Remove `odiseus` yourself, at {}",
+            "NOTE: Tailscale could not be told. If `odiseus` is still at {}, remove it there.",
             tunnel::SITE
         );
     }
@@ -2685,6 +2694,7 @@ fn outside_care() -> Result<ExitCode, String> {
     if !base.outside {
         return Ok(ExitCode::SUCCESS);
     }
+    let caddy = compose::container(compose::CADDY);
     let old = || -> Result<Option<tunnel::Tunnel>, String> {
         let Some(mut tunnel) = tunnel::read(&base.root)? else {
             return Ok(None);
@@ -2693,7 +2703,8 @@ fn outside_care() -> Result<ExitCode, String> {
         let name = names::read(&base.state())?.and_then(|n| n.address);
         let moved = name.filter(|a| *a != tunnel.address);
         tunnel.address = moved.unwrap_or(tunnel.address);
-        Ok((moved.is_some() || tunnel.is_old(&base.root)).then_some(tunnel))
+        let old = moved.is_some() || tunnel.is_old(&base.root) || tunnel::is_out(&caddy);
+        Ok(old.then_some(tunnel))
     };
     if old()?.is_none() {
         return Ok(ExitCode::SUCCESS);
@@ -2703,6 +2714,9 @@ fn outside_care() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS); // Something else is running: next time.
     };
     if let Some(tunnel) = old()? {
+        if tunnel::is_out(&caddy) {
+            tunnel::let_in(&caddy)?;
+        }
         let runs = tunnel.is_old(&base.root);
         tunnel::save(&base.root, &tunnel)?;
         if runs {
@@ -2848,9 +2862,15 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
     if let Some(n) = names::read(&base.state())? {
         facts.first.extend(name_trouble(&base, &n));
     }
-    if tunnel::read(&base.root)?.is_some()
-        && let Some((fact, remedy)) = tunnel::trouble(&tunnel::look())
-    {
+    let tunnel = match tunnel::read(&base.root) {
+        Ok(None) => None,
+        Ok(Some(_)) => tunnel::trouble(&tunnel::look()),
+        Err(e) => Some((
+            format!("the settings of the access from outside home cannot be read: {e}"),
+            "write them again: sudo odiseus outside on".to_owned(),
+        )),
+    };
+    if let Some((fact, remedy)) = tunnel {
         facts.first.push(Cause {
             kind: Kind::Outside,
             fact,

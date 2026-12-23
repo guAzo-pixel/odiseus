@@ -30,10 +30,15 @@ addresses away from home as at home, and nothing is open to the internet.
   machine must be removed on the website.
 - R10 The identity of the server in the tunnel is a secret and is not in the backups: two servers
   with the same one would fight. After a restore, access from outside is turned on again.
-- R11 If the tunnel fails, everything at home still works.
+- R11 If the tunnel fails, everything at home still works for the devices that do not have Tailscale
+  on. One that has it on goes through the tunnel also at home, so the panel says to turn it off there.
+- R12 The link to sign in is shown only to who has just confirmed with their passkey: whoever opens it
+  gets this server in their network.
 
 ## What the user must know
 - Tailscale knows which devices there are and when they connect. It cannot read what they send.
+- A device with Tailscale on reaches only the apps and the panel, by name, also at home. For the
+  addresses with IP and port, or SSH, Tailscale has to be off on it.
 - Until step 3 is done, every device in the user's Tailscale network reaches every app. The panel
   still asks for its passkey. This is not released before step 3.
 

@@ -117,6 +117,8 @@ const words = {
       "Nothing is opened to the internet. Only your devices with Tailscale get in, and only to your apps and this page: not to the rest of your home.",
       "Tailscale knows which devices you have and when they connect. It cannot read what they send."],
     away_wait: "Getting the link to sign in…", away_sign: "Sign in to Tailscale", away_sign_why: "Open the link, or point the camera of your phone at it, and sign in or make an account. Do not send it to anyone: whoever opens it gets this server in their network.",
+    away_link: "Show the link", away_doubt: "If something does not open",
+    away_doubts: ["A device with Tailscale on opens only your apps and this page, by their names, also at home. To use anything else of the server from it, such as SSH, turn Tailscale off on it.", "If the tunnel fails while you are at home, turn Tailscale off on the device and everything opens as before.", "On a computer with Linux, run also: sudo tailscale set --accept-routes"],
     away_open: "Open Tailscale", away_as: "Signed in as",
     away_approve: "One step is left on the website of Tailscale", away_approve_steps: (a) => ["Open it with the button below and sign in with the same account.", "Find odiseus, open its menu (the three dots) and choose \"Edit route settings\". If it asks to approve the server itself, do that first.", `Turn on ${a} and save. This page shows it by itself.`],
     away_again: "If your server had this working before, its address at home has changed. To avoid it, keep the address fixed in your router.",
@@ -245,6 +247,8 @@ const words = {
       "No se abre nada a internet. Solo entran tus dispositivos con Tailscale, y solo a tus aplicaciones y a esta página: no al resto de tu casa.",
       "Tailscale sabe qué dispositivos tienes y cuándo se conectan. No puede leer lo que envían."],
     away_wait: "Pidiendo el enlace para entrar…", away_sign: "Entra en Tailscale", away_sign_why: "Abre el enlace, o apunta con la cámara del móvil, y entra o crea una cuenta. No se lo mandes a nadie: quien lo abra se queda este servidor en su red.",
+    away_link: "Ver el enlace", away_doubt: "Si algo no se abre",
+    away_doubts: ["Un dispositivo con Tailscale encendido abre solo tus aplicaciones y esta página, por su nombre, también en casa. Para usar otra cosa del servidor desde él, como SSH, apaga ahí Tailscale.", "Si el túnel falla estando en casa, apaga Tailscale en el dispositivo y todo se abre como antes.", "En un ordenador con Linux, ejecuta además: sudo tailscale set --accept-routes"],
     away_open: "Abrir Tailscale", away_as: "Cuenta:",
     away_approve: "Falta un paso en la web de Tailscale", away_approve_steps: (a) => ["Ábrela con el botón de abajo y entra con la misma cuenta.", "Busca odiseus, abre su menú (los tres puntos) y elige \"Edit route settings\". Si pide aprobar el propio servidor, hazlo antes.", `Activa ${a} y guarda. Esta página lo nota sola.`],
     away_again: "Si esto ya te funcionaba, es que la dirección del servidor en casa ha cambiado. Para evitarlo, déjala fija en tu router.",
@@ -537,7 +541,11 @@ function status(apps) {
     copies.replaceChildren(...parts);
   }
   // The access away from home: what is missing for it, one step at a time.
+  let thinking = false, shown = null;
   function away(s) {
+    // While somebody reads what will be done, nothing closes it.
+    if (thinking && !s.busy && !s.outside) return;
+    thinking = false;
     const o = s.outside, parts = [make("h2", {}, t.away)], buttons = [];
     const say = (text, kind = "") => parts.push(make("p", { class: kind }, text));
     const steps = (all) => parts.push(make("ol", {}, ...all.map((x) => make("li", {}, x))));
@@ -546,15 +554,17 @@ function status(apps) {
     if (!o) {
       say(t.away_why);
       buttons.push(button(t.away_look, async () => {
+        thinking = true;
         tunnel.replaceChildren(make("h2", {}, t.away), make("ul", { class: "said" }, ...t.away_will.map((x) => make("li", {}, x))),
           button(t.confirm, on, "main"),
-          make("div", { class: "buttons" }, button(t.cancel, async () => away(s))));
+          make("div", { class: "buttons" }, button(t.cancel, async () => { thinking = false; away(s); })));
       }));
     } else {
       if (o.account) say(`${t.away_as} ${o.account}`, "soft link");
       if (o.stage === "ready") {
         say(t.away_ready);
         say(t.away_phone, "soft");
+        parts.push(make("details", {}, make("summary", {}, t.away_doubt), make("ul", { class: "said" }, ...t.away_doubts.map((x) => make("li", {}, x)))));
         if (o.expires != null) {
           say(t.away_key(Math.max(o.expires, 0)), o.expires < 30 ? "bad" : "soft");
           buttons.push(site(o.site, t.away_open));
@@ -567,8 +577,10 @@ function status(apps) {
       } else if (o.stage === "signin" && o.link) {
         parts.push(make("h3", {}, t.away_sign));
         say(t.away_sign_why);
-        parts.push(site(o.link.link, t.away_open, "main"), picture(o.link));
-      } else if (o.stage === "signin") {
+        if (shown?.of === o.link) parts.push(site(shown.link, t.away_open, "main"), picture(shown));
+        else parts.push(make("div", {}, button(t.away_link, async () => { shown = { of: o.link, ...await call("/api/outside/link", {}) }; away(s); }, "main")));
+      } else if (o.stage === "asking") parts.push(make("progress"));
+      else if (o.stage === "signin") {
         say(t.away_wait);
         parts.push(make("progress"));
       } else if (o.stage === "offline") say(t.away_offline, "bad");
@@ -661,7 +673,9 @@ function status(apps) {
       if (step) parts.push(make("p", {}, t.step({ ...step, about: nameOf(step.about) })));
       if (!s.looking) parts.push(make("p", { class: "soft" }, t.close_ok));
     } else {
-      const bad = r?.matters ?? [];
+      // Solved since the last look, on the website of the tunnel.
+      const away = !s.outside || s.outside.stage === "ready" && !(s.outside.expires < 30 && s.outside.expires != null);
+      const bad = (r?.matters ?? []).filter((m) => !(away && m.kind === "outside"));
       parts.push(make(apps.size ? "h1" : "h2", { class: !r || bad.length ? "warn" : "good" }, !r ? (s.looked ? t.unsure : t.never) : bad.length ? t.some_bad(bad.length) : t.all_good));
       if (s.work && (seen || (s.work.recent && s.work.state !== "done"))) parts.push(make("p", { class: s.work.state === "done" ? "soft" : "bad" }, s.work.state === "done" ? t.work_done : bad.length || !r ? t.work_failed : t.work_failed_fine));
       if (s.look_failed != null) parts.push(make("p", { class: "bad" }, t.look_failed));
@@ -741,7 +755,7 @@ function status(apps) {
       if (s) draw(s);
       else box.replaceChildren(make("p", { class: "bad", role: "alert" }, t.e_net), button(t.look, refresh));
     }
-    if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && s.outside.stage !== "ready")) clock = setTimeout(refresh, s?.busy ? 1000 : 5000);
+    if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && s.outside.stage !== "ready")) clock = setTimeout(refresh, s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
   }
   return { box, news, turns, copies, tunnel, refresh };
 }

@@ -465,7 +465,7 @@ pub fn caddy_config(package: &Package, domain: Option<&str>, outside: bool) -> S
             "handle": [{"handler": "static_response", "status_code": 404}]
         }));
         if outside {
-            use crate::tunnel::{DOOR, DOOR_PORT};
+            use crate::tunnel::{DOOR, DOOR_PORT, SUBNET};
             servers.insert(
                 "by_tunnel".into(),
                 serde_json::json!({
@@ -474,7 +474,7 @@ pub fn caddy_config(package: &Package, domain: Option<&str>, outside: bool) -> S
                     "protocols": ["h1", "h2"],
                     "listener_wrappers": [{
                         "wrapper": "proxy_protocol",
-                        "allow": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+                        "allow": [SUBNET],
                         "fallback_policy": "reject"
                     }, {"wrapper": "tls"}],
                     "automatic_https": {"disable": true},
@@ -721,6 +721,7 @@ mod caddy_tests {
         let first = &door["listener_wrappers"][0];
         assert_eq!(first["wrapper"], "proxy_protocol");
         assert_eq!(first["fallback_policy"], "reject");
+        assert_eq!(first["allow"], serde_json::json!([crate::tunnel::SUBNET]));
         assert_eq!(door["routes"], servers["by_name"]["routes"]);
         assert_eq!(on, off, "at home nothing changes");
         // Nor without a name.
