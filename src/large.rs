@@ -378,8 +378,8 @@ pub struct Moved<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 struct Brought {
     backup: String,
-    /// The number of each folder in its disk, which does not change with its name.
-    folders: BTreeMap<PathBuf, u64>,
+    /// Each one's number in its disk, and when it was made. They do not change with its name.
+    folders: BTreeMap<PathBuf, (u64, u64)>,
 }
 
 /// Brings back the photos that go with a backup, before the apps that name them. It never adds
@@ -406,7 +406,7 @@ pub fn bring_all(
     for f in pkg.folders.iter().filter(|f| f.is_kept()) {
         let folder = f.default.trim_end_matches('/');
         let to = base.data_root.join(folder);
-        if exists(&to)? && brought.folders.get(&to) == Some(&number(&to)?) {
+        if exists(&to)? && !is_empty(&to)? && brought.folders.get(&to) == Some(&number(&to)?) {
             say(&format!("{} is back already.", to.display()));
             continue;
         }
@@ -492,6 +492,13 @@ pub fn bring_all(
             Back::All => {
                 brought.folders.insert(to.clone(), number(&to)?);
             }
+            Back::Cut { folder, why } => {
+                return Err(format!(
+                    "bringing back {} was stopped before the end: {why}. Run the same command again. What came until then is in {}: delete it when you have the rest",
+                    to.display(),
+                    folder.display()
+                ));
+            }
             Back::Some { folder, lost } => {
                 return Err(format!(
                     "not all of {} came back. What did is in {}, and {} files are wrong or missing, such as {}. To go on with what there is, rename that folder to {} and run the same command again",
@@ -518,10 +525,14 @@ fn choose<'a>(copies: &'a [Copy], folder: &Path, backup: &str) -> Option<&'a Cop
         .or_else(|| of(true).next_back().or(of(false).next_back()))
 }
 
-fn number(folder: &Path) -> Result<u64, String> {
-    let m = std::fs::metadata(folder);
-    m.map(|m| m.ino())
-        .map_err(|e| format!("{}: {e}", folder.display()))
+fn number(folder: &Path) -> Result<(u64, u64), String> {
+    let bad = |e: std::io::Error| format!("{}: {e}", folder.display());
+    let m = std::fs::metadata(folder).map_err(bad)?;
+    let made = m
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    Ok((m.ino(), made.map_or(0, |t| t.as_nanos() as u64)))
 }
 
 fn own(dir: &Path, user: (u32, u32)) -> Result<(), String> {

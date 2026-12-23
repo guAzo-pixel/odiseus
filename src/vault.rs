@@ -105,6 +105,11 @@ pub enum Back {
         folder: PathBuf,
         lost: Vec<String>,
     },
+    /// It was stopped before the end, and nobody knows what is missing in `folder`.
+    Cut {
+        folder: PathBuf,
+        why: String,
+    },
 }
 
 impl Vault {
@@ -448,7 +453,7 @@ impl Vault {
             stderr,
         };
         let o = self.restic(&args, LONG).unwrap_or_else(failed);
-        if o.stderr.contains("no space left on device") {
+        if !o.ok() && o.stderr.contains("no space left on device") {
             // Nothing is wrong with the copy, and this would keep the disk full.
             fs::remove_dir_all(&beside).map_err(|e| format!("{}: {e}", beside.display()))?;
             return Err(format!("the disk of {} is full", parent.display()));
@@ -473,12 +478,16 @@ impl Vault {
                 n += 1;
             };
             rename(&beside, &folder)?;
-            settle(&folder)
-                .map_err(|e| format!("{e}. What came back is in {}", folder.display()))?;
             let lost = match o.ok() {
                 true => vec!["who may see the folder itself".into()],
                 false => lost(&o),
             };
+            if o.status < 0 || lost.is_empty() {
+                let why = why(&o);
+                return Ok(Back::Cut { folder, why });
+            }
+            settle(&folder)
+                .map_err(|e| format!("{e}. What came back is in {}", folder.display()))?;
             return Ok(Back::Some { folder, lost });
         }
         settle(&beside)?;
@@ -578,7 +587,7 @@ fn why(o: &Output) -> String {
     }
 }
 
-/// The files that a restore could not bring back well.
+/// The files that a restore could not bring back well, if it says which.
 fn lost(o: &Output) -> Vec<String> {
     let mut lost: Vec<String> = o
         .stderr
@@ -587,10 +596,7 @@ fn lost(o: &Output) -> Vec<String> {
         .map(|l| l.split(": ").next().unwrap_or(l).to_owned())
         .collect();
     lost.dedup();
-    match lost.is_empty() {
-        true => vec![why(o)],
-        false => lost,
-    }
+    lost
 }
 
 fn saved(o: &Output) -> Option<Saved> {

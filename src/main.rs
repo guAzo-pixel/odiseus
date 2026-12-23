@@ -898,6 +898,10 @@ fn photos_get(id: &str, what: &str, to: &str) -> Result<ExitCode, String> {
             println!("Done: it is in {}.", to.display());
             Ok(ExitCode::SUCCESS)
         }
+        Back::Cut { folder, why } => Err(format!(
+            "it was stopped before the end: {why}. Run it again. What came until then is in {}",
+            folder.display()
+        )),
         Back::Some { folder, lost } => {
             println!(
                 "The copy is damaged. What came back is in {}, and {} files are wrong or missing, such as {}.",
