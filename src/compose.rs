@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::package::{Package, Service};
+use std::collections::BTreeSet;
 
 /// Where things live on the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +17,9 @@ pub struct Layout {
     pub tz: String,
     /// The name of this server, such as `myhouse.duckdns.org` (names-and-https).
     pub domain: Option<String>,
+    /// Folders of the data that stayed here after their package was removed, and that no other
+    /// app must see.
+    pub hidden: Vec<String>,
 }
 
 impl Layout {
@@ -28,6 +32,7 @@ impl Layout {
             gid,
             tz: tz.to_owned(),
             domain: None,
+            hidden: Vec::new(),
         }
     }
     pub fn apps(&self) -> PathBuf {
@@ -35,6 +40,21 @@ impl Layout {
     }
     pub fn app_config(&self, service: &str) -> PathBuf {
         self.apps().join(service)
+    }
+    /// What an app makes again by itself, so it is in no backup.
+    pub fn cache(&self, service: &str) -> PathBuf {
+        self.root.join("cache").join(service)
+    }
+    /// The folder of an app that Odiseus makes before it starts.
+    pub fn app_folder(&self, s: &Service) -> PathBuf {
+        match s.app.as_str() {
+            "immich" | "immich-ml" | "immich-cache" => self.cache(&s.name),
+            _ => self.app_config(&s.name),
+        }
+    }
+    /// Does this app have something of its own that a backup must have?
+    pub fn is_saved(&self, s: &Service) -> bool {
+        self.app_folder(s) == self.app_config(&s.name)
     }
     pub fn state(&self) -> PathBuf {
         self.root.join("state")
@@ -60,13 +80,19 @@ pub fn container(service: &str) -> String {
 
 /// Apps that take their API key and login settings from an env file.
 pub fn uses_env_file(app: &str) -> bool {
-    matches!(app, "sonarr" | "radarr" | "prowlarr")
+    matches!(
+        app,
+        "sonarr" | "radarr" | "prowlarr" | "immich" | "immich-db"
+    )
 }
 
 /// Where an app keeps its data inside its container.
 pub fn config_mount(app: &str) -> &'static str {
     match app {
         "seerr" => "/app/config",
+        "immich" | "immich-ml" => "/cache",
+        "immich-db" => "/var/lib/postgresql/data",
+        "immich-cache" => "/data",
         _ => "/config",
     }
 }
@@ -92,7 +118,10 @@ fn p(path: &Path) -> String {
 }
 
 /// One service's settings, without its label.
-fn service_block(s: &Service, layout: &Layout) -> String {
+fn service_block(package: &Package, s: &Service, layout: &Layout) -> String {
+    if s.app.starts_with("immich") {
+        return immich_block(package, s, layout);
+    }
     let mut y = String::new();
     let ids = format!("{}:{}", layout.uid, layout.gid);
     y.push_str(&format!("    container_name: {}\n", q(&container(&s.name))));
@@ -134,14 +163,94 @@ fn service_block(s: &Service, layout: &Layout) -> String {
             "      - {}\n",
             q(&format!("{}:/data", p(&layout.data_root)))
         ));
+        // What cannot be downloaded again is out of their reach: an empty folder in its place.
+        let kept = package.folders.iter().filter(|f| f.is_kept());
+        let kept = kept.map(|f| f.default.as_str());
+        let all = kept.chain(layout.hidden.iter().map(String::as_str));
+        let all: BTreeSet<&str> = all.map(|f| f.trim_end_matches('/')).collect();
+        let hidden = all
+            .iter()
+            .map(|f| q(&format!("/data/{f}:ro,size=4k,mode=0555")));
+        let hidden: Vec<String> = hidden.collect();
+        if !hidden.is_empty() {
+            y.push_str(&format!("    tmpfs: [{}]\n", hidden.join(", ")));
+        }
     }
     y
 }
 
+/// Immich and what it needs. All of them run as the odiseus user, without any privilege.
+fn immich_block(package: &Package, s: &Service, layout: &Layout) -> String {
+    let named = |app: &'static str| -> &str {
+        let mut services = package.services.iter();
+        services
+            .find(|s| s.app == app)
+            .map_or(app, |s| s.name.as_str())
+    };
+    let mut y = String::new();
+    y.push_str(&format!("    container_name: {}\n", q(&container(&s.name))));
+    y.push_str(&format!("    image: {}\n", q(&s.image)));
+    y.push_str("    restart: unless-stopped\n    networks: [apps]\n");
+    y.push_str("    security_opt: [\"no-new-privileges:true\"]\n    cap_drop: [\"ALL\"]\n");
+    y.push_str(&format!(
+        "    user: {}\n",
+        q(&format!("{}:{}", layout.uid, layout.gid))
+    ));
+    y.push_str("    environment:\n");
+    y.push_str(&format!("      TZ: {}\n", q(&layout.tz)));
+    let mut env = |name: &str, value: &str| y.push_str(&format!("      {name}: {}\n", q(value)));
+    match s.app.as_str() {
+        "immich" => {
+            env("DB_HOSTNAME", named("immich-db"));
+            env("DB_USERNAME", IMMICH_DB);
+            env("DB_DATABASE_NAME", IMMICH_DB);
+            env("REDIS_HOSTNAME", named("immich-cache"));
+            let ml = format!("http://{}:3003", named("immich-ml"));
+            env("IMMICH_MACHINE_LEARNING_URL", &ml);
+        }
+        "immich-db" => {
+            env("POSTGRES_USER", IMMICH_DB);
+            env("POSTGRES_DB", IMMICH_DB);
+            // Says so when the disk damages the database, instead of giving wrong data.
+            env("POSTGRES_INITDB_ARGS", "--data-checksums");
+        }
+        // Its user has no home of its own.
+        "immich-ml" => env("HOME", "/cache"),
+        _ => {}
+    }
+    if uses_env_file(&s.app) {
+        y.push_str(&format!(
+            "    env_file: [{}]\n",
+            q(&p(&layout.env_file(&s.name)))
+        ));
+    }
+    if s.app == "immich-db" {
+        y.push_str("    shm_size: 128mb\n    stop_grace_period: 60s\n");
+    }
+    if s.app == "immich-cache" {
+        y.push_str("    read_only: true\n");
+    }
+    y.push_str("    volumes:\n");
+    let mut mount = |from: &Path, to: &str| {
+        y.push_str(&format!("      - {}\n", q(&format!("{}:{to}", p(from)))));
+    };
+    mount(&layout.app_folder(s), config_mount(&s.app));
+    if s.app == "immich" {
+        for f in package.folders.iter().filter(|f| f.role == "photos") {
+            let photos = layout.data_root.join(f.default.trim_end_matches('/'));
+            mount(&photos, "/data");
+        }
+    }
+    y
+}
+
+/// The user of Immich's database, and the database itself.
+pub const IMMICH_DB: &str = "immich";
+
 /// Fingerprint of a service's settings, stored as the container label
 /// `odiseus.config` so a check can tell a container made from other settings.
-pub fn service_fingerprint(s: &Service, layout: &Layout) -> String {
-    fingerprint(&service_block(s, layout))
+pub fn service_fingerprint(package: &Package, s: &Service, layout: &Layout) -> String {
+    fingerprint(&service_block(package, s, layout))
 }
 
 /// Generates `compose.yaml`. The same package and layout always give the same text.
@@ -152,10 +261,10 @@ pub fn generate(package: &Package, layout: &Layout) -> String {
     y.push_str("name: odiseus\n\nnetworks:\n  apps: {}\n\nservices:\n");
     for s in &package.services {
         y.push_str(&format!("  {}:\n", s.name));
-        y.push_str(&service_block(s, layout));
+        y.push_str(&service_block(package, s, layout));
         y.push_str(&format!(
             "    labels: {{\"odiseus.config\": {}}}\n",
-            q(&service_fingerprint(s, layout))
+            q(&service_fingerprint(package, s, layout))
         ));
     }
     // Always, also without apps: it is the way in to the panel.
@@ -374,6 +483,49 @@ mod tests {
 
     fn layout() -> Layout {
         Layout::standard(997, 997, "Europe/Madrid")
+    }
+
+    #[test]
+    fn only_immich_reaches_the_photos_and_only_caddy_the_network() {
+        let one = |name| {
+            let text = crate::package::official(name).unwrap();
+            (crate::package::check(text).unwrap(), text.to_owned())
+        };
+        let (films, photos) = (one("multimedia"), one("photos"));
+        let alone = generate(&films.0, &layout());
+        assert!(
+            !alone.contains("tmpfs: [\"/data"),
+            "there is nothing to hide"
+        );
+        let both = crate::installed::together(&[films.clone(), photos]);
+        let y = generate(&both, &layout());
+        let mut with_data = 0;
+        for s in &both.services {
+            let block = service_block(&both, s, &layout());
+            assert!(!block.contains("ports:"), "{}", s.name);
+            assert!(!block.to_lowercase().contains("password:"), "{}", s.name);
+            let sees = block.contains(&format!("{}:/data\"", layout().data_root.display()));
+            with_data += usize::from(sees);
+            let hides = block.contains("/data/photos:ro,size=4k");
+            assert_eq!(sees, hides, "{}", s.name);
+            let photos = format!("{}/photos:/data\"", layout().data_root.display());
+            assert_eq!(block.contains(&photos), s.app == "immich", "{}", s.name);
+        }
+        assert!(with_data >= 4);
+        // Once Photos is removed, its photos are still there.
+        let mut after = layout();
+        after.hidden = vec!["photos".into()];
+        let radarr = films
+            .0
+            .services
+            .iter()
+            .find(|s| s.name == "radarr")
+            .unwrap();
+        assert_eq!(
+            service_block(&films.0, radarr, &after),
+            service_block(&both, radarr, &layout())
+        );
+        assert_eq!(y.matches("    ports:").count(), 1, "only Caddy");
     }
 
     #[test]

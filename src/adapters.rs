@@ -123,7 +123,29 @@ pub const LOGINS: &[&str] = &[
     "bazarr.login",
     "jellyfin.ready",
     "seerr.initialize",
+    "immich.ready",
 ];
+
+/// Apps that only serve another one. They are turned off and on with it, and nobody opens them.
+pub fn helpers(app: &str) -> &'static [&'static str] {
+    match app {
+        // In the order in which they start.
+        "immich" => &["immich-db", "immich-cache", "immich-ml"],
+        _ => &[],
+    }
+}
+
+/// The app that has the data of `app`, which an update copies first.
+pub fn keeper(app: &str) -> &str {
+    match app {
+        "immich" => "immich-db",
+        _ => app,
+    }
+}
+
+pub fn is_helper(app: &str) -> bool {
+    ADAPTERS.iter().any(|a| helpers(a.app).contains(&app))
+}
 
 pub static ADAPTERS: &[Adapter] = &[
     Adapter {
@@ -546,6 +568,111 @@ pub static ADAPTERS: &[Adapter] = &[
                 ),
             ),
         ],
+    },
+    Adapter {
+        app: "immich-db",
+        tested_images: &[
+            "ghcr.io/immich-app/postgres:19-vectorchord1.5.0@sha256:a1c18549fff597b92a7b7dbe25aac3f0a284195b2ca49d89a5fb15a1a226e0c3",
+        ],
+        folders: &[],
+        secrets: &[Secret {
+            name: "immich-db.password",
+            delivery: SecretDelivery::EnvVar("POSTGRES_PASSWORD"),
+        }],
+        stores_copies_of: &[],
+        operations: &[
+            op("immich-db.folders", &["host.layout"], &[], FOLDERS),
+            op("immich-db.env", &["host.layout"], &["password"], ENV),
+            op(
+                "immich-db.start",
+                &["immich-db.folders", "immich-db.env", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op("immich-db.ready", &["immich-db.start"], &[], READY),
+        ],
+        connections: &[],
+    },
+    Adapter {
+        app: "immich-cache",
+        tested_images: &[
+            "docker.io/valkey/valkey:9@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7",
+        ],
+        folders: &[],
+        secrets: &[],
+        stores_copies_of: &[],
+        operations: &[
+            op("immich-cache.folders", &["host.layout"], &[], FOLDERS),
+            op(
+                "immich-cache.start",
+                &["immich-cache.folders", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op("immich-cache.ready", &["immich-cache.start"], &[], READY),
+        ],
+        connections: &[],
+    },
+    Adapter {
+        app: "immich-ml",
+        tested_images: &[
+            "ghcr.io/immich-app/immich-machine-learning:v4.0.1@sha256:0d8d2f2fcb6da353f4b1ed033300f96748b4a22153bea0d7c47f95053637ccc5",
+            "ghcr.io/immich-app/immich-machine-learning:v3.2.0@sha256:f8b2869891c861a58dde969d86e7ea8a186e6059a55886632ee3249e51fb574a",
+        ],
+        folders: &[],
+        secrets: &[],
+        stores_copies_of: &[],
+        operations: &[
+            op("immich-ml.folders", &["host.layout"], &[], FOLDERS),
+            op(
+                "immich-ml.start",
+                &["immich-ml.folders", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op("immich-ml.ready", &["immich-ml.start"], &[], READY),
+        ],
+        connections: &[],
+    },
+    Adapter {
+        app: "immich",
+        tested_images: &[
+            "ghcr.io/immich-app/immich-server:v4.0.1@sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907",
+            "ghcr.io/immich-app/immich-server:v3.2.0@sha256:ae13784ffcfcce8f4178113eb6661602a1fd1912f3d539880b8ac0dd95fc8ac2",
+        ],
+        folders: &["photos"],
+        secrets: &[Secret {
+            name: "immich.admin_password",
+            delivery: SecretDelivery::ApiAfterStart,
+        }],
+        stores_copies_of: &["immich-db.password"],
+        operations: &[
+            op("immich.folders", &["host.layout"], &[], FOLDERS),
+            op("immich.env", &["host.layout"], &["password"], ENV),
+            Operation {
+                id: "immich.start",
+                depends_on: &[
+                    "immich.folders",
+                    "immich.env",
+                    "host.compose_file",
+                    // It makes its tables when it starts.
+                    "immich-db.ready",
+                    "immich-cache.ready",
+                ],
+                after: &["immich-ml.ready"],
+                needs_stopped: false,
+                owned_fields: &["image"],
+                find_by: START,
+            },
+            op(
+                "immich.first_run",
+                &["immich.start"],
+                &["admin account"],
+                "`isInitialized` in the public settings",
+            ),
+            op("immich.ready", &["immich.first_run"], &[], READY),
+        ],
+        connections: &[],
     },
 ];
 

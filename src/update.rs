@@ -843,7 +843,12 @@ pub fn check_data_folders(runner: &ServerRunner, existing: &[String]) -> Result<
     if !o.ok() {
         return Err("Docker Compose does not accept compose.yaml with your override".into());
     }
-    for s in &runner.package.services {
+    for s in runner
+        .package
+        .services
+        .iter()
+        .filter(|s| layout.is_saved(s))
+    {
         let live = layout.apps().join(&s.name);
         let mount = compose::config_mount(&s.app);
         let found = effective(&o.stdout, &s.name, mount);
@@ -868,6 +873,8 @@ pub struct ServerHost {
     layout: Layout,
     request: Request,
     app: String,
+    /// Whoever has its data: itself, or its database. They stop and start together.
+    keeper: crate::package::Service,
     copies: Copies,
 }
 
@@ -887,6 +894,9 @@ impl ServerHost {
             .find(|s| s.name == request.service)
             .map(|s| s.app.clone())
             .ok_or("unknown service")?;
+        let keeper = crate::adapters::keeper(&app);
+        let keeper = new.services.iter().find(|s| s.app == keeper);
+        let keeper = keeper.ok_or("its database is not in this package")?.clone();
         let runner = |package: Package| {
             Arc::new(ServerRunner {
                 package: Arc::new(package),
@@ -904,7 +914,7 @@ impl ServerHost {
             copies: Copies {
                 root: base.state().join("updates"),
                 service: request.service.clone(),
-                live: base.app_config(&request.service),
+                live: base.app_folder(&keeper),
             },
             layout: Layout {
                 uid,
@@ -913,11 +923,21 @@ impl ServerHost {
             },
             request,
             app,
+            keeper,
         })
     }
 
     pub fn copies(&self) -> &Copies {
         &self.copies
+    }
+
+    /// In the order in which they start.
+    fn together(&self) -> Vec<&str> {
+        let mut names = vec![self.keeper.name.as_str()];
+        if self.keeper.name != self.request.service {
+            names.push(&self.request.service);
+        }
+        names
     }
 
     fn runner(&self, version: Version) -> &Arc<ServerRunner> {
@@ -983,7 +1003,10 @@ impl ServerHost {
                 short_image(wanted)
             ));
         }
-        if Path::new(&found.source) != self.copies.live {
+        let keeper = compose::config_mount(&self.keeper.app);
+        let kept = effective(&o.stdout, &self.keeper.name, keeper)
+            .ok_or_else(|| format!("compose.override.yaml changes how {keeper} is mounted"))?;
+        if Path::new(&kept.source) != self.copies.live {
             return Err(format!(
                 "compose.override.yaml moves this app's data out of {}; Odiseus would copy the wrong folder",
                 self.copies.live.display()
@@ -994,18 +1017,16 @@ impl ServerHost {
 
     /// The running container must use that folder too: the override may be newer than it.
     fn check_mounted(&self) -> Result<(), String> {
-        check_mounted(&self.request.service, &self.app, &self.copies.live)
+        check_mounted(&self.keeper.name, &self.keeper.app, &self.copies.live)
     }
 
     /// Without its container, nothing can start the app on data being copied: not a
     /// restart policy, nor Docker coming back. `start` makes the container again.
     fn remove_container(&self) -> Result<(), String> {
-        let service = &self.request.service;
-        let o = self.old.compose(
-            &self.layout,
-            &["rm", "-f", service],
-            Duration::from_secs(60),
-        )?;
+        let services = self.together();
+        let args = [&["rm", "-f"], &services[..]].concat();
+        let limit = Duration::from_secs(60);
+        let o = self.old.compose(&self.layout, &args, limit)?;
         if !o.ok() {
             return Err(format!("cannot remove the container: {}", o.stderr.trim()));
         }
@@ -1014,29 +1035,32 @@ impl ServerHost {
             &["ps", "-a", "--format", "{{.Names}}"],
             Duration::from_secs(30),
         )?;
-        if left.lines().any(|l| l == compose::container(service)) {
+        let ours = |l: &str| services.iter().any(|s| l == compose::container(s));
+        if left.lines().any(ours) {
             return Err("the app's container is still there".into());
         }
         Ok(())
     }
 
     fn try_stop(&self) -> Result<(), String> {
-        let o = self.old.compose(
-            &self.layout,
-            &["stop", "-t", "120", &self.request.service],
-            Duration::from_secs(300),
-        )?;
-        if !o.ok() {
-            return Err(format!("the app did not stop: {}", o.stderr.trim()));
+        // The database last, so that nothing is left half said.
+        for service in self.together().iter().rev() {
+            let args = ["stop", "-t", "120", service];
+            let limit = Duration::from_secs(300);
+            let o = self.old.compose(&self.layout, &args, limit)?;
+            if !o.ok() {
+                return Err(format!("the app did not stop: {}", o.stderr.trim()));
+            }
         }
         // Copying a database in use would give a broken copy: make sure.
-        let name = compose::container(&self.request.service);
+        let names = self.together().into_iter().map(compose::container);
+        let names: Vec<String> = names.collect();
         let running = command(
             "docker",
             &["ps", "--format", "{{.Names}}"],
             Duration::from_secs(30),
         )?;
-        if running.lines().any(|l| l == name) {
+        if running.lines().any(|l| names.iter().any(|n| n == l)) {
             return Err("the app is still running".into());
         }
         Ok(())
@@ -1127,17 +1151,10 @@ impl Host for ServerHost {
 
     fn start(&self, version: Version) -> Result<(), String> {
         self.clean(self.check_effective(version))?;
-        let o = self.old.compose(
-            &self.layout,
-            &[
-                "up",
-                "-d",
-                "--no-deps",
-                "--quiet-pull",
-                &self.request.service,
-            ],
-            Duration::from_secs(960),
-        )?;
+        let services = self.together();
+        let args = [&["up", "-d", "--no-deps", "--quiet-pull"], &services[..]].concat();
+        let limit = Duration::from_secs(960);
+        let o = self.old.compose(&self.layout, &args, limit)?;
         if o.ok() {
             return Ok(());
         }

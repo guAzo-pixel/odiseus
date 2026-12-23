@@ -702,9 +702,11 @@ enum Want {
     },
     /// What installing would do; `disk` is where the films would go.
     Plan {
+        package: String,
         disk: Option<String>,
     },
     Install {
+        package: String,
         disk: Option<String>,
     },
     Stop {
@@ -713,8 +715,10 @@ enum Want {
     Start {
         app: String,
     },
-    /// Every app that has a newer version in this Odiseus.
-    Update {},
+    /// Every app of a package that has a newer version in this Odiseus.
+    Update {
+        package: String,
+    },
     /// Only the update that was cut.
     Finish {
         app: String,
@@ -726,8 +730,16 @@ enum Want {
     Save {},
 }
 
-/// The only one there is.
-const PACKAGE: &str = "multimedia";
+/// An update that was cut goes on with the package it began with: this one only has to have
+/// the app.
+fn package_of(app: &str) -> String {
+    let has = |name: &&&str| {
+        let found = package::official(name).and_then(|t| package::check(t).ok());
+        found.is_some_and(|p| p.services.iter().any(|s| s.name == app))
+    };
+    let found = package::OFFICIAL.iter().find(has);
+    (*found.unwrap_or(&package::OFFICIAL[0])).to_owned()
+}
 
 impl From<Want> for Order {
     fn from(w: Want) -> Order {
@@ -738,28 +750,28 @@ impl From<Want> for Order {
             Want::Keep { id } => Order::Keep { id },
             Want::Release { id } => Order::Release { id },
             Want::Replace { id, seen } => Order::Replace { id, seen },
-            Want::Plan { disk } => Order::Plan {
-                package: PACKAGE.into(),
+            Want::Plan { package, disk } => Order::Plan {
+                package,
                 data_root: disk,
             },
-            Want::Install { disk } => Order::Install {
-                package: PACKAGE.into(),
+            Want::Install { package, disk } => Order::Install {
+                package,
                 data_root: disk,
             },
             Want::Save {} => Order::Save {},
             Want::Stop { app } => Order::Stop { app },
             Want::Start { app } => Order::Start { app },
-            Want::Update {} => Order::Update {
+            Want::Update { package } => Order::Update {
                 service: "all".into(),
-                package: PACKAGE.into(),
+                package,
             },
             Want::Finish { app } => Order::Finish {
+                package: package_of(&app),
                 app,
-                package: PACKAGE.into(),
             },
             Want::Rollback { app } => Order::Rollback {
+                package: package_of(&app),
                 app,
-                package: PACKAGE.into(),
             },
         }
     }
@@ -827,7 +839,13 @@ impl Panel {
         let report = good.and_then(|j| said_json(&output(j)));
         let plan = jobs.iter().rfind(|j| matches!(j.order, Order::Plan { .. }));
         let plan = plan.filter(|j| j.state == JobState::Done);
-        let plan = plan.and_then(|j| said_json(&output(j)));
+        let plan = plan.and_then(|j| {
+            let mut said = said_json(&output(j))?;
+            if let Order::Plan { package, .. } = &j.order {
+                said["package"] = json!(package);
+            }
+            Some(said)
+        });
         let work = jobs.iter().rfind(|j| j.order.touches_apps()).map(|j| {
             let said = output(j);
             json!({
@@ -857,6 +875,7 @@ impl Panel {
             "work": work,
             "plan": plan,
             "updates": self.updates(),
+            "offers": self.offers(),
             "users": self.users(),
             "backup": self.backup()?
         }))
@@ -870,32 +889,36 @@ impl Panel {
         }
     }
 
-    /// The apps with a newer version in this Odiseus: name, version now and after.
-    fn updates(&self) -> Vec<Value> {
-        let new = package::official(PACKAGE).and_then(|t| package::check(t).ok());
+    /// The official packages that are not here yet, to be offered.
+    fn offers(&self) -> Vec<&'static str> {
         let there = installed::read(&self.state.join("package")).unwrap_or_default();
-        let now = there.into_iter().map(|(p, _)| p);
-        let now = now
-            .into_iter()
-            .find(|p| Some(&p.name) == new.as_ref().map(|n| &n.name));
-        let (Some(new), Some(now)) = (new, now) else {
-            return Vec::new();
-        };
-        if new.version <= now.version {
-            return Vec::new();
-        }
+        let mut all = package::OFFICIAL.to_vec();
+        all.retain(|name| !there.iter().any(|(p, _)| p.name == *name));
+        all
+    }
+
+    /// The apps with a newer version in this Odiseus: package, name, version now and after.
+    fn updates(&self) -> Vec<Value> {
+        let there = installed::read(&self.state.join("package")).unwrap_or_default();
         let version = |image: &str| {
             let short = crate::update::short_image(image);
             short.rsplit(':').next().unwrap_or(short).to_owned()
         };
-        let mut found = Vec::new();
-        for s in &new.services {
-            if let Some(old) = now.services.iter().find(|o| o.name == s.name)
-                && old.image != s.image
-            {
-                found.push(
-                    json!({ "app": s.name, "from": version(&old.image), "to": version(&s.image) }),
-                );
+        let mut found: Vec<Value> = Vec::new();
+        for (now, _) in &there {
+            let new = package::official(&now.name).and_then(|t| package::check(t).ok());
+            let Some(new) = new.filter(|n| n.version > now.version) else {
+                continue;
+            };
+            for s in &new.services {
+                if let Some(old) = now.services.iter().find(|o| o.name == s.name)
+                    && old.image != s.image
+                {
+                    found.push(json!({
+                        "package": new.name, "app": s.name,
+                        "from": version(&old.image), "to": version(&s.image)
+                    }));
+                }
             }
         }
         found
@@ -1084,13 +1107,31 @@ impl Panel {
         let store = crate::secrets::SecretStore::open_existing(&folder, owner).map_err(failed)?;
         let password = store.get("admin.password").map_err(failed)?;
         log(&format!("{who:?} saw the password of the apps"));
-        Ok(json!({ "user": "admin", "password": password }))
+        let there = installed::server(&self.state.join("package"));
+        let immich = there.is_ok_and(|p| p.services.iter().any(|s| s.app == "immich"));
+        Ok(json!({
+            "user": "admin", "password": password,
+            "mail": immich.then_some(crate::media::IMMICH_USER)
+        }))
     }
 
     fn ask_for(&self, domain: &str, token: Option<&str>, w: Want, at: Instant) -> Result<(), No> {
         let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
-        // Only the disks that the page offers.
-        if let Want::Plan { disk: Some(disk) } | Want::Install { disk: Some(disk) } = &w
+        // Only what the page offers.
+        if let Want::Plan { package, .. } | Want::Install { package, .. } | Want::Update { package } =
+            &w
+            && !package::OFFICIAL.contains(&package.as_str())
+        {
+            return Err(No::Failed(format!(
+                "{package:?} is not a package of Odiseus"
+            )));
+        }
+        if let Want::Plan {
+            disk: Some(disk), ..
+        }
+        | Want::Install {
+            disk: Some(disk), ..
+        } = &w
             && !crate::preflight::other_disks()
                 .iter()
                 .any(|d| d.path == *disk)
@@ -1964,20 +2005,22 @@ mod tests {
         let mut b = Browser::new();
         b.add(&p, Some(&secret(&p.link().unwrap()))).await;
         for bad in [
-            json!({ "do": "install", "package": "/tmp/mine" }),
             json!({ "do": "backup", "folder": "/tmp" }),
             json!({ "do": "doctor" }),
             json!({ "do": "repair", "package": "/tmp/x" }),
             json!({ "do": "restart" }),
-            json!({ "do": "install", "disk": null, "data_root": "/" }),
+            json!({ "do": "install", "package": "photos", "disk": null, "data_root": "/" }),
         ] {
             let (status, _) = b.send(&p, "/api/do", Some(bad.clone())).await;
             assert_eq!(status, 422, "{bad}");
         }
         for odd in [
+            json!({ "do": "install", "package": "/tmp/mine", "disk": null }),
+            json!({ "do": "update", "package": "../x" }),
+            json!({ "do": "plan", "package": "--yes", "disk": null }),
             json!({ "do": "restart", "app": "--help" }),
             json!({ "do": "stop", "app": "../x" }),
-            json!({ "do": "install", "disk": "/etc" }),
+            json!({ "do": "install", "package": "photos", "disk": "/etc" }),
         ] {
             assert_eq!(b.send(&p, "/api/do", Some(odd)).await.0, 500);
         }
@@ -1985,8 +2028,23 @@ mod tests {
     }
 
     #[test]
+    fn it_offers_what_is_not_there_and_updates_what_is() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        assert_eq!(p.offers(), package::OFFICIAL);
+        let films = package::official("multimedia").unwrap();
+        let films = package::check(films).unwrap();
+        let dir = d.path().join("package");
+        crate::backup::save_package(&dir, package::official("photos").unwrap()).unwrap();
+        assert_eq!(p.offers(), ["multimedia"]);
+        assert!(p.updates().is_empty());
+        assert_eq!(package_of("immich"), "photos");
+        assert_eq!(package_of("radarr"), films.name);
+    }
+
+    #[test]
     fn before_turning_an_app_off_the_apps_that_use_it_are_known() {
-        let text = package::official(PACKAGE).unwrap();
+        let text = package::official("multimedia").unwrap();
         let package = package::check(text).unwrap();
         let users = users_in(&crate::plan::plan(&package));
         assert!(users["sonarr"].contains("seerr"), "{users:?}");
@@ -2027,7 +2085,7 @@ mod tests {
         fs::create_dir_all(&package).unwrap();
         fs::write(
             package.join("package.toml"),
-            package::official(PACKAGE).unwrap(),
+            package::official("multimedia").unwrap(),
         )
         .unwrap();
         let (status, got) = b.send(&p, "/api/backup/key", Some(json!({}))).await;
@@ -2065,7 +2123,7 @@ mod tests {
             p.photos(&plan, crate::large::progress(d.path())),
             Value::Null
         );
-        let text = package::official(PACKAGE).unwrap();
+        let text = package::official("multimedia").unwrap();
         crate::backup::save_package(&d.path().join("package"), text).unwrap();
         assert_eq!(
             p.photos(&plan, crate::large::progress(d.path())),

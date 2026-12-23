@@ -36,6 +36,7 @@ pub fn app_port(app: &str) -> Option<u16> {
         "prowlarr" => 9696,
         "bazarr" => 6767,
         "qbittorrent" => 8080,
+        "immich" => 2283,
         _ => return None,
     })
 }
@@ -587,11 +588,28 @@ impl ServerRunner {
     }
 
     fn env_text(&self, service: &str, app: &str, create: bool) -> Result<String, String> {
+        if app.starts_with("immich") {
+            let db = self.service_for_app("immich-db").ok_or("no database")?;
+            let password = self.secret(&format!("{db}.password"), create)?;
+            let name = match app {
+                "immich-db" => "POSTGRES_PASSWORD",
+                _ => "DB_PASSWORD",
+            };
+            return Ok(format!("{name}={password}\n"));
+        }
         let key = self.secret(&format!("{service}.api_key"), create)?;
         let p = app.to_ascii_uppercase();
         Ok(format!(
             "{p}__AUTH__APIKEY={key}\n{p}__AUTH__METHOD=Forms\n{p}__AUTH__REQUIRED=Enabled\n"
         ))
+    }
+
+    fn folder_of(&self, service: &str) -> PathBuf {
+        let found = self.package.services.iter().find(|s| s.name == service);
+        match found {
+            Some(s) => self.base.app_folder(s),
+            None => self.base.app_config(service),
+        }
     }
 
     fn qbit_conf_path(&self, l: &Layout, service: &str) -> PathBuf {
@@ -685,6 +703,33 @@ impl ServerRunner {
         let Some(ip) = self.container_ip(service) else {
             return Ok(false);
         };
+        let inside = |command: &[&str]| {
+            let name = compose::container(service);
+            let args = [&["exec", &name], command].concat();
+            system::run("docker", &args, None, secs(20))
+        };
+        match app {
+            "immich-db" => {
+                // While it makes its files it already answers, but only to itself.
+                let user = compose::IMMICH_DB;
+                let args = ["psql", "-h", &ip, "-U", user, "-d", user, "-w", "-c", "\\q"];
+                let ready = ["pg_isready", "-q", "-h", &ip, "-U", user];
+                let asked = inside(&ready).is_ok_and(|o| o.ok());
+                // Whoever is refused for not giving a password did find a database.
+                return Ok(asked
+                    && inside(&args)
+                        .is_ok_and(|o| o.ok() || o.stderr.contains("no password supplied")));
+            }
+            "immich-cache" => {
+                let said = inside(&["valkey-cli", "ping"]);
+                return Ok(said.is_ok_and(|o| o.stdout.trim() == "PONG"));
+            }
+            "immich-ml" => {
+                let ask = Self::agent().get(&format!("http://{ip}:3003/ping"));
+                return Ok(ask.call().is_ok());
+            }
+            _ => {}
+        }
         let port = app_port(app).ok_or("unknown app")?;
         let base = format!("http://{ip}:{port}");
         let agent = Self::agent();
@@ -872,7 +917,7 @@ impl ServerRunner {
                 let what = id.rsplit('.').next().unwrap_or_default();
                 match what {
                     "folders" => {
-                        let dir = self.base.app_config(&service);
+                        let dir = self.folder_of(&service);
                         match check_dir(&dir)? {
                             Some(check) => Ok(check),
                             None => {
@@ -943,7 +988,7 @@ impl ServerRunner {
                             .iter()
                             .find(|s| s.name == service)
                             .ok_or("unknown service")?;
-                        let label = compose::service_fingerprint(svc, &l);
+                        let label = compose::service_fingerprint(&self.package, svc, &l);
                         // Stopped is not an edit; stopped with other settings still is.
                         Ok(match self.container(&service) {
                             None => Check::Missing,
@@ -973,6 +1018,14 @@ impl ServerRunner {
                                 secret: false,
                                 observed: Known::default(),
                             },
+                            // As Odiseus left it, and it wants something else of it now: another
+                            // package came, or this Odiseus is newer.
+                            Some((_, _, lab)) if known.fingerprint.as_deref() == Some(&lab) => {
+                                Check::PlannedUpdate {
+                                    field: format!("container of {service}"),
+                                    observed: known.clone(),
+                                }
+                            }
                             Some((_, _, lab)) => Check::Changed {
                                 field: "container settings (odiseus.config label)".into(),
                                 current: lab,
@@ -1160,7 +1213,11 @@ impl ServerRunner {
                 let ids = Some((l.uid, l.gid));
                 match id.rsplit('.').next().unwrap_or_default() {
                     "folders" => {
-                        make_dir(&l.app_config(&service), 0o700, ids)?;
+                        let dir = self.folder_of(&service);
+                        if let Some(above) = dir.parent().filter(|d| *d != l.apps()) {
+                            make_dir(above, 0o755, None)?;
+                        }
+                        make_dir(&dir, 0o700, ids)?;
                         Ok(Apply::Ok)
                     }
                     "env" => {
@@ -1489,7 +1546,7 @@ impl ServerRunner {
         service: &str,
         app: &str,
     ) -> Option<Result<Check, String>> {
-        if !matches!(app, "bazarr" | "jellyfin" | "seerr") {
+        if !matches!(app, "bazarr" | "jellyfin" | "seerr" | "immich") {
             return None;
         }
         let rest: Vec<&str> = op.id.split('.').skip(1).collect();
@@ -1584,6 +1641,26 @@ impl ServerRunner {
                 Ok(match j.token(&pw) {
                     // Ready means: admin logs in, is an administrator, anonymous is refused.
                     Ok(Some(t)) if j.admin_only(&t).unwrap_or(false) => correct("ready".into()),
+                    _ => Check::Missing,
+                })
+            })(),
+            ("immich", ["first_run"]) => (|| {
+                let i = match self.ip(service) {
+                    Ok(ip) => media::Immich::new(&ip),
+                    Err(e) => return unavailable(e),
+                };
+                Ok(match i.has_admin()? {
+                    true => correct("admin".into()),
+                    false => Check::Missing,
+                })
+            })(),
+            ("immich", ["ready"]) => (|| {
+                let Ok(ip) = self.ip(service) else {
+                    return Ok(Check::Missing);
+                };
+                let pw = self.admin_password(false)?;
+                Ok(match media::Immich::new(&ip).admin_enters(&pw) {
+                    Ok(true) => correct("ready".into()),
                     _ => Check::Missing,
                 })
             })(),
@@ -1771,7 +1848,7 @@ impl ServerRunner {
         service: &str,
         app: &str,
     ) -> Option<Result<Apply, String>> {
-        if !matches!(app, "bazarr" | "jellyfin" | "seerr") {
+        if !matches!(app, "bazarr" | "jellyfin" | "seerr" | "immich") {
             return None;
         }
         let rest: Vec<&str> = op.id.split('.').skip(1).collect();
@@ -1821,6 +1898,11 @@ impl ServerRunner {
                 Ok(Apply::Ok)
             })(),
             ("jellyfin", ["ready"]) => Ok(Apply::Ok),
+            ("immich", ["first_run"]) => (|| {
+                media::Immich::new(&self.ip(service)?).make_admin(&self.admin_password(true)?)?;
+                Ok(Apply::Ok)
+            })(),
+            ("immich", ["ready"]) => Ok(Apply::Ok),
             ("jellyfin", ["library", which]) => (|| {
                 let j = media::Jellyfin::new(&self.ip(service)?);
                 let token = j
@@ -1966,7 +2048,7 @@ impl Runner for ServerRunner {
         matches!(
             op.id,
             "host.layout" | "host.compose_file" | "host.caddy_config" | "host.caddy_start"
-        )
+        ) || op.id.ends_with(".start")
     }
 
     fn overwrite(&self, op: &'static Operation, observed: &Known) -> Apply {
@@ -1974,6 +2056,7 @@ impl Runner for ServerRunner {
         let result = (|| match op.id {
             // Only forward: `supports_overwrite` never offers it to a person.
             "host.layout" | "host.caddy_start" => self.apply_inner(op, None),
+            id if id.ends_with(".start") => self.apply_inner(op, None),
             "host.compose_file" | "host.caddy_config" => self.apply_inner(op, Some(observed)),
             "sonarr.download_client.qbittorrent" | "radarr.download_client.qbittorrent" => {
                 let (service, app) = self.service_of(op).ok_or("unknown service")?;
@@ -1995,7 +2078,7 @@ impl Runner for ServerRunner {
                 apply: secs(1200),
                 ..base
             })
-        } else if op.id == "jellyfin.first_run" {
+        } else if matches!(op.id, "jellyfin.first_run" | "immich.first_run") {
             // Jellyfin answers 503 for minutes on its first start, and again after the wizard.
             Some(Timing {
                 apply: secs(960),
