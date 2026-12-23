@@ -8,6 +8,8 @@
   --main: light-dark(#0f5f6b, #58b9c7);
   --on-main: light-dark(#fff, #06262b);
   --bad: light-dark(#a3271b, #ff9d92);
+  --good: light-dark(#1d6b3a, #7fd39b);
+  --warn: light-dark(#8a4b00, #f2b866);
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--ground); color: var(--ink); font: 17px/1.5 system-ui, sans-serif; }
@@ -30,9 +32,23 @@ ul { list-style: none; margin: 0 0 1rem; padding: 0; }
 li.row { display: flex; gap: 1rem; align-items: center; justify-content: space-between; padding: .6rem 0; border-bottom: 1px solid var(--line); }
 li.row span { overflow-wrap: anywhere; }
 .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: .6rem; margin: 0; }
-.app { display: flex; align-items: center; justify-content: center; text-decoration: none; color: var(--ink); border: 1px solid var(--line); text-transform: capitalize; }
+.app { display: flex; flex-direction: column; align-items: center; justify-content: center; text-decoration: none; color: var(--ink); border: 1px solid var(--line); text-transform: capitalize; }
 .codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: .4rem 1rem; font-family: ui-monospace, monospace; font-size: .95rem; }
 .buttons { display: flex; flex-wrap: wrap; gap: .6rem; }
 .buttons { margin-bottom: 1rem; }
 .qr { display: block; width: 100%; max-width: 20rem; margin: 0 auto 1rem; border-radius: 10px; }
 .link { overflow-wrap: anywhere; }
+.app small { text-transform: none; color: var(--soft); font-size: .8rem; }
+.app small:empty { display: none; }
+.app.right small { color: var(--good); }
+.app.wrong { border-color: var(--warn); }
+.app.wrong small, .app.waiting small { color: var(--warn); }
+.status:empty { display: none; }
+h1.good { color: var(--good); }
+h1.warn { color: var(--warn); }
+.matter { padding: .8rem 0; border-top: 1px solid var(--line); }
+.matter p { margin-bottom: .5rem; }
+.status .main + .soft { margin-top: .5rem; }
+progress { width: 100%; height: .8rem; accent-color: var(--main); margin-bottom: .75rem; }
+summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--soft); }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .82rem; background: var(--ground); border-radius: 10px; padding: .75rem; margin: 0; }

@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use odiseus::backup::{self, Containers, Places};
 use odiseus::compose::{self, Layout};
-use odiseus::doctor;
-use odiseus::engine::{self, Choice, Drift, Outcome, Runner, Timing};
+use odiseus::doctor::{self, Action, Cause, Kind};
+use odiseus::engine::{self, Check, Choice, Drift, Known, Outcome, Runner, Timing};
 use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
@@ -25,6 +25,7 @@ usage:
   odiseus restore <file> [--yes] [--data-root <path>]
   odiseus status
   odiseus doctor [service]
+  odiseus restart <service>
   odiseus manual <operation-id> on|off
   odiseus password
   odiseus name set <name>.duckdns.org
@@ -45,7 +46,9 @@ fn main() -> ExitCode {
         Ok(Command::Update(service, p, a)) => or_fail(update_app(service, p, a)),
         Ok(Command::Backup(dest)) => or_fail(backup_command(Path::new(dest))),
         Ok(Command::Restore(file, a)) => or_fail(restore_command(Path::new(file), a)),
-        Ok(Command::Doctor(service)) => or_fail(doctor_command(service)),
+        Ok(Command::Doctor(service)) => or_fail(doctor_command(service, false)),
+        Ok(Command::Look) => or_fail(doctor_command(None, true)),
+        Ok(Command::Restart(app)) => or_fail(restart_command(app)),
         Ok(Command::Password) => password(),
         Ok(Command::ServiceInstall) => {
             or_fail(odiseus::service::install().map(|()| ExitCode::SUCCESS))
@@ -86,6 +89,9 @@ enum Command<'a> {
     Backup(&'a str),
     Restore(&'a str, InstallArgs),
     Doctor(Option<&'a str>),
+    /// Doctor, for the panel.
+    Look,
+    Restart(&'a str),
     Password,
     ServiceInstall,
     PanelLink,
@@ -119,6 +125,8 @@ impl<'a> Command<'a> {
             ["update", service, dir, rest @ ..] if !service.starts_with('-') => {
                 Ok(Self::Update(service, dir, InstallArgs::parse(rest)?))
             }
+            ["doctor", "--json"] => Ok(Self::Look),
+            ["restart", app] if !app.starts_with('-') => Ok(Self::Restart(app)),
             ["doctor"] => Ok(Self::Doctor(None)),
             ["doctor", service] if !service.starts_with('-') => Ok(Self::Doctor(Some(service))),
             ["password"] => Ok(Self::Password),
@@ -167,6 +175,10 @@ struct InstallArgs {
     quiet: bool,
     /// Only for `update`: go back from an unfinished one.
     rollback: bool,
+    /// Only for `install`: put back this operation's setting, though somebody changed it.
+    replace: Option<String>,
+    /// With `replace`: the change that the person saw.
+    seen: Option<String>,
 }
 
 impl InstallArgs {
@@ -180,8 +192,17 @@ impl InstallArgs {
                     a.data_root = Some(PathBuf::from(it.next().ok_or("--data-root needs a path")?))
                 }
                 "--rollback" => a.rollback = true,
+                "--replace" => {
+                    a.replace = Some((*it.next().ok_or("--replace needs an operation")?).to_owned())
+                }
+                "--seen" => a.seen = Some((*it.next().ok_or("--seen needs a value")?).to_owned()),
                 other => return Err(format!("unknown option {other}")),
             }
+        }
+        if a.replace.is_some() != a.seen.is_some() {
+            return Err(
+                "--replace and --seen go together; `odiseus doctor --json` has both".into(),
+            );
         }
         Ok(a)
     }
@@ -361,6 +382,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         base,
         secrets: Arc::clone(&secrets),
         caddy_running: caddy_running.into(),
+        steps: Some(ops.iter().map(|o| o.id).collect()),
     });
     let redact = |s: &str| secrets.redact(s);
     let total = ops.len();
@@ -374,6 +396,15 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         std::io::stdin().is_terminal(),
         std::io::stdout().is_terminal(),
     );
+    if let Some(id) = &args.replace
+        && !ops
+            .iter()
+            .any(|o| o.id == id && runner.supports_overwrite(o))
+    {
+        eprintln!("`{id}` is not something that Odiseus can put back.");
+        return ExitCode::from(1);
+    }
+    let mut replaced = false;
     let result = engine::run_with_choices(
         &ops,
         runner,
@@ -381,6 +412,17 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         Timing::default(),
         &redact,
         &mut |drift| {
+            if args.replace.as_deref() == Some(drift.operation) {
+                replaced = true;
+                if args.seen.as_ref() != Some(&drift.seen) {
+                    eprintln!(
+                        "`{}` was changed again since you looked at it.",
+                        drift.operation
+                    );
+                    return Choice::Stop;
+                }
+                return Choice::Overwrite;
+            }
             drift_choice(
                 drift,
                 interactive,
@@ -389,6 +431,16 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             )
         },
     );
+    if let Some(id) = args.replace.as_ref().filter(|_| !replaced) {
+        let left = |r: &engine::RunReport| {
+            r.manual.contains(id) || r.skipped.iter().any(|s| s.operation == *id)
+        };
+        if result.as_ref().is_ok_and(left) {
+            eprintln!("`{id}` was not put back: it is left to you, or needs something that is.");
+            return ExitCode::from(1);
+        }
+        println!("NOTE: `{id}` was not put back: it was already right, or nobody got to it.");
+    }
     let mut partial = false;
     if let Ok(report) = &result {
         partial = !report.manual.is_empty() || !report.skipped.is_empty();
@@ -576,6 +628,7 @@ fn backup_command(dest: &Path) -> Result<ExitCode, String> {
         base: base.clone(),
         secrets: Arc::clone(&secrets),
         caddy_running: true.into(),
+        steps: None,
     };
     let apps = Containers::new(places.clone());
     update::check_data_folders(&runner, &apps.all()?)
@@ -864,36 +917,42 @@ fn update_app(service: &str, name: &str, args: InstallArgs) -> Result<ExitCode, 
 }
 
 /// What doctor says about the name. Each with its remedy.
-fn name_trouble(base: &Layout, name: &names::Name) -> Vec<(String, String)> {
+fn name_trouble(base: &Layout, name: &names::Name) -> Vec<Cause> {
     let domain = &name.domain;
-    let again =
-        format!("it is tried again by itself; to do it now: sudo odiseus name set {domain}");
-    let mut found = Vec::new();
+    let cause = |fact: String, remedy: String| Cause {
+        kind: Kind::Name,
+        fact,
+        remedy,
+        action: Action::Words,
+    };
     let unfinished = match name.stage {
         names::Stage::Open => None,
         names::Stage::Getting => Some(("was not finished", format!("set {domain}"))),
         names::Stage::Leaving => Some(("was not taken away completely", "off".to_owned())),
     };
     if let Some((what, command)) = unfinished {
-        return vec![(
+        return vec![cause(
             format!("the name {domain} {what}"),
             format!("run: sudo odiseus name {command}"),
         )];
     }
+    let again =
+        format!("it is tried again by itself; to do it now: sudo odiseus name set {domain}");
+    let mut found = Vec::new();
     if let Some(p) = &name.problem {
-        found.push((format!("the name {domain}: {p}"), again.clone()));
+        found.push(format!("the name {domain}: {p}"));
     }
     match names::certificates(base, domain) {
         names::Certificates::Good => {}
-        names::Certificates::Missing => {
-            found.push((format!("a certificate of {domain} is missing"), again))
-        }
-        names::Certificates::Late(d) => found.push((
-            format!("the certificate of {domain} ends in {d} days and was not renewed"),
-            again,
+        names::Certificates::Missing => found.push(format!("a certificate of {domain} is missing")),
+        names::Certificates::Late(d) => found.push(format!(
+            "the certificate of {domain} ends in {d} days and was not renewed"
         )),
     }
     found
+        .into_iter()
+        .map(|fact| cause(fact, again.clone()))
+        .collect()
 }
 
 /// What `name` needs to know about this server, and the lock.
@@ -1220,7 +1279,7 @@ fn drift_choice(
 }
 
 /// Explains why an app does not load. Reads only (spec: doctor).
-fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
+fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let places = places(&base);
     let db = base.state().join("odiseus.db");
@@ -1259,7 +1318,9 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
             names.join(", ")
         ));
     }
-    println!("Looking, without changing anything. This can take a minute.");
+    if !json {
+        println!("Looking, without changing anything. This can take a minute.");
+    }
 
     let recorded = std::fs::read_to_string(base.state().join("data-root-device"))
         .ok()
@@ -1268,10 +1329,14 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
     let mut facts = doctor::Facts::default();
     let data = base.data_root.display().to_string();
     if recorded.is_some() && seen.device_now != recorded {
-        facts.first.push((
-            format!("the disk with {data} is not mounted, or it is another disk"),
-            format!("connect and mount the disk of {data}, then run `odiseus doctor` again"),
-        ));
+        facts.first.push(Cause {
+            kind: Kind::Disk,
+            fact: format!("the disk with {data} is not mounted, or it is another disk"),
+            remedy: format!(
+                "connect and mount the disk of {data}, then run `odiseus doctor` again"
+            ),
+            action: Action::Words,
+        });
     }
     facts
         .first
@@ -1285,20 +1350,26 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
         facts.first.extend(doctor::low_space(free, &root));
     }
     if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
-        facts.first.push((
-            format!("the update of `{}` did not finish", u.service),
-            update::unfinished_message(&u),
-        ));
+        facts.first.push(Cause {
+            kind: Kind::Update,
+            fact: format!("the update of `{}` did not finish", u.service),
+            remedy: update::unfinished_message(&u),
+            action: Action::Update {
+                app: u.service.clone(),
+            },
+        });
     }
     if let Some(n) = names::read(&base.state())? {
         facts.first.extend(name_trouble(&base, &n));
     }
     let repair = format!("sudo odiseus install {}", package_dir.display());
     if places.apps_left_stopped() {
-        facts.first.push((
-            "a backup was interrupted with the apps stopped".into(),
-            format!("{repair}   (it starts them again)"),
-        ));
+        facts.first.push(Cause {
+            kind: Kind::Backup,
+            fact: "a backup was interrupted with the apps stopped".into(),
+            remedy: format!("{repair}   (it starts them again)"),
+            action: Action::Repair,
+        });
     }
     doctor::look_at_containers(&mut facts);
     let caddy = facts.caddy_runs();
@@ -1325,6 +1396,7 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
         base,
         secrets: Arc::clone(&secrets),
         caddy_running: caddy.into(),
+        steps: None,
     });
     let runner: Arc<dyn Runner> = Arc::clone(&server) as Arc<dyn Runner>;
     let mut lines = doctor::check(&runner, &records, &plan, service, &|s| secrets.redact(s));
@@ -1337,6 +1409,11 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
     });
     doctor::look_at_logs(&mut facts, &lines);
     let r = doctor::report(&facts, &lines, &repair);
+    if json {
+        // Having looked is the success here; what was found is in it.
+        println!("{}", serde_json::to_string(&r).map_err(|e| e.to_string())?);
+        return Ok(ExitCode::SUCCESS);
+    }
     for (title, items) in [
         ("Checked:", &r.checked),
         ("Probable cause (a guess, not checked):", &r.guesses),
@@ -1354,6 +1431,80 @@ fn doctor_command(service: Option<&str>) -> Result<ExitCode, String> {
         n => println!("\n{n} problem(s) found."),
     }
     Ok(ExitCode::from(u8::from(r.problems > 0)))
+}
+
+/// Waits until the step `ready` is right, or for two minutes.
+fn answers(base: &Layout, pkg: package::Package, ready: &str) -> Result<bool, String> {
+    let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
+    let op = plan::plan(&pkg).into_iter().find(|o| o.id == ready);
+    let Some(op) = op else {
+        return Ok(true);
+    };
+    let runner = ServerRunner {
+        package: Arc::new(pkg),
+        base: base.clone(),
+        secrets: Arc::new(secrets),
+        caddy_running: true.into(),
+        steps: None,
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        if let Check::Correct { .. } = runner.check(op, &Known::default()) {
+            return Ok(true);
+        }
+        if std::time::Instant::now() > until {
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+}
+
+/// For an app that is up but silent, or that was stopped.
+fn restart_command(app: &str) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let places = places(&base);
+    let db = base.state().join("odiseus.db");
+    if !db.exists() {
+        return Err("nothing is installed, or this needs sudo".into());
+    }
+    let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+    places.check_no_cut_restore()?;
+    finish_interrupted(&places)?;
+    let pkg = package::check_dir(&places.package_dir())
+        .map_err(|_| "cannot read the installed package".to_owned())?;
+    // The steps are named after the app, and the container after the service.
+    let service = pkg.services.iter().find(|s| s.name == app);
+    if service.is_none() && app != compose::CADDY {
+        return Err(format!("`{app}` is not installed"));
+    }
+    let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        return Err(update::unfinished_message(&u));
+    }
+    let start = service.map_or("host.caddy_start".into(), |s| format!("{}.start", s.app));
+    let record = state.operation(&start).map_err(|e| e.to_string())?;
+    if record.is_some_and(|r| r.state == OpState::Manual) {
+        return Err(format!("`{start}` is manual, so Odiseus leaves it to you"));
+    }
+    let ready = service.map(|s| format!("{}.ready", s.app));
+    let name = compose::container(app);
+    println!("Restarting {app}.");
+    let limit = std::time::Duration::from_secs(180);
+    match odiseus::system::run("docker", &["restart", "-t", "60", &name], None, limit) {
+        Ok(o) if o.ok() => {
+            if let Some(ready) = ready
+                && !answers(&base, pkg, &ready)?
+            {
+                return Err(format!(
+                    "{app} was restarted, but it does not answer yet. Look again in some minutes"
+                ));
+            }
+            println!("Done.");
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(o) => Err(format!("Docker did not restart it: {}", o.stderr.trim())),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Shows stored state only; opening an old DB can migrate it, so take the lock too.
@@ -1568,6 +1719,8 @@ mod tests {
                     data_root: Some(PathBuf::from("/data")),
                     quiet: false,
                     rollback: false,
+                    replace: None,
+                    seen: None,
                 }
             ))
         );
@@ -1618,6 +1771,7 @@ mod tests {
             current: "current fingerprint".into(),
             wanted: "wanted fingerprint".into(),
             overwrite_supported: true,
+            seen: String::new(),
         }
     }
 

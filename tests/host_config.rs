@@ -100,6 +100,7 @@ fn exercise_host() {
         base: layout.clone(),
         secrets: Arc::new(secrets),
         caddy_running: false.into(),
+        steps: None,
     });
     let lock = odiseus::lock::acquire(&dir.path().join("lock")).unwrap();
     let mut state = State::open(&dir.path().join("db"), &lock).unwrap();

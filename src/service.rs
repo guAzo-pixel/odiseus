@@ -39,6 +39,9 @@ const UNITS: [(&str, &str); 3] = [
     ("odiseus-care.timer", include_str!("odiseus-care.timer")),
 ];
 const KEPT_JOBS: usize = 20;
+const KEPT_LOOKS: usize = 2;
+/// The copy of the package of this server.
+const INSTALLED_PACKAGE: &str = "/srv/odiseus/state/package";
 /// The code of a job whose program never ran, as shells say it.
 const NOT_RUN: i32 = 127;
 /// The end of a job's output that the API returns.
@@ -59,7 +62,26 @@ pub enum Order {
     Backup {
         folder: String,
     },
+    /// Doctor. The output of the job is JSON: `doctor::Report`.
     Doctor {},
+    /// Starts and completes what is missing, with the package that is installed.
+    Repair {},
+    Restart {
+        app: String,
+    },
+    /// Leaves an operation to the user, as somebody changed it.
+    Keep {
+        id: String,
+    },
+    /// Gives it back to Odiseus.
+    Release {
+        id: String,
+    },
+    /// Puts back what Odiseus had, over the change that was seen.
+    Replace {
+        id: String,
+        seen: String,
+    },
 }
 
 impl Order {
@@ -69,17 +91,32 @@ impl Order {
             Some(_) => Ok(name.to_owned()),
             None => Err(format!("`{name}` is not an official package")),
         };
+        let plain = |text: &str, more: &str| {
+            let good = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || more.contains(c);
+            !text.is_empty() && !text.starts_with('-') && text.chars().all(good)
+        };
+        let app = |name: &String| match plain(name, "-") {
+            true => Ok(name.clone()),
+            false => Err("that is not the name of an app".to_owned()),
+        };
+        let operation = |id: &String| match plain(id, "-_.") {
+            true => Ok(id.clone()),
+            false => Err("that is not an operation".to_owned()),
+        };
+        let repair = || {
+            vec![
+                "install".to_owned(),
+                INSTALLED_PACKAGE.into(),
+                "--yes".into(),
+            ]
+        };
         let args = match self {
             Order::Install { package } => {
                 vec!["install".into(), official(package)?, "--yes".into()]
             }
             Order::Update { service, package } => {
-                let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-                if service.is_empty() || service.starts_with('-') || !service.chars().all(plain) {
-                    return Err("that is not the name of an app".into());
-                }
                 let package = official(package)?;
-                vec!["update".into(), service.clone(), package, "--yes".into()]
+                vec!["update".into(), app(service)?, package, "--yes".into()]
             }
             Order::Backup { folder } => {
                 if !folder.starts_with('/') || folder.contains('\0') {
@@ -87,7 +124,20 @@ impl Order {
                 }
                 vec!["backup".into(), folder.clone()]
             }
-            Order::Doctor {} => vec!["doctor".into()],
+            Order::Doctor {} => vec!["doctor".into(), "--json".into()],
+            Order::Repair {} => repair(),
+            Order::Restart { app: name } => vec!["restart".into(), app(name)?],
+            Order::Keep { id } => vec!["manual".into(), operation(id)?, "on".into()],
+            Order::Release { id } => vec!["manual".into(), operation(id)?, "off".into()],
+            Order::Replace { id, seen } => {
+                let mut args = repair();
+                if !plain(seen, "") {
+                    return Err("that is not a change that was seen".into());
+                }
+                args.extend(["--replace".into(), operation(id)?]);
+                args.extend(["--seen".into(), seen.clone()]);
+                args
+            }
         };
         Ok(args)
     }
@@ -277,7 +327,19 @@ impl Jobs {
             order,
             started: now(),
         };
-        write_json(&dir.join("job.json"), &begun).map_err(Refused::Failed)?;
+        if let Err(e) = write_json(&dir.join("job.json"), &begun) {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(Refused::Failed(e));
+        }
+        // Looks are many, and only the last one matters: they must not push the others out.
+        let (looks, others): (Vec<u64>, Vec<u64>) = ids.iter().partition(|id| {
+            let begun = read_json::<Begun>(&self.dir.join(id.to_string()).join("job.json"));
+            begun.is_some_and(|b| b.order == Order::Doctor {})
+        });
+        let old_looks = looks.iter().rev().skip(KEPT_LOOKS);
+        for old in others.iter().rev().skip(KEPT_JOBS - 1).chain(old_looks) {
+            let _ = fs::remove_dir_all(self.dir.join(old.to_string()));
+        }
         let launched = (self.launch)(id).and_then(|()| {
             let deadline = Instant::now() + Duration::from_secs(10);
             while !dir.join("output").exists() {
@@ -299,9 +361,6 @@ impl Jobs {
             };
             let _ = write_json(&dir.join("result.json"), &ended);
             return Err(Refused::Failed(e));
-        }
-        for old in ids.iter().rev().skip(KEPT_JOBS - 1) {
-            let _ = fs::remove_dir_all(self.dir.join(old.to_string()));
         }
         self.read_all()
             .into_iter()
@@ -445,7 +504,7 @@ fn bind(socket: &Path, mode: u32) -> Result<tokio::net::UnixListener, String> {
 
 /// Answers on `socket`, only to root, and on `door`, which is the panel, until the process
 /// is stopped.
-fn listen(socket: &Path, door: &Path, jobs: Jobs, panel: Panel) -> Result<(), String> {
+fn listen(socket: &Path, door: &Path, jobs: Arc<Jobs>, panel: Panel) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(8)
@@ -456,7 +515,7 @@ fn listen(socket: &Path, door: &Path, jobs: Jobs, panel: Panel) -> Result<(), St
         let root = bind(socket, 0o600)?;
         // Caddy runs as another user. What protects this one is the login behind it.
         let visitors = bind(door, 0o666)?;
-        let root = axum::serve(root, router(Arc::new(jobs), Arc::clone(&panel)));
+        let root = axum::serve(root, router(jobs, Arc::clone(&panel)));
         let visitors = axum::serve(visitors, panel::router(panel));
         tokio::try_join!(root.into_future(), visitors.into_future())
             .map(|_| ())
@@ -470,12 +529,9 @@ pub fn serve() -> Result<(), String> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("{PANEL_DIR}: {e}"))?;
     let state = crate::compose::Layout::standard(0, 0, "Etc/UTC").state();
-    listen(
-        Path::new(SOCKET),
-        &dir.join("panel.sock"),
-        Jobs::new(JOBS.into(), Box::new(launch_with_systemd)),
-        Panel::new(PANEL_FILE.into(), state),
-    )
+    let jobs = Arc::new(Jobs::new(JOBS.into(), Box::new(launch_with_systemd)));
+    let panel = Panel::new(PANEL_FILE.into(), state, Arc::clone(&jobs));
+    listen(Path::new(SOCKET), &dir.join("panel.sock"), jobs, panel)
 }
 
 /// `odiseus panel link`: the address that adds a device to the panel.
@@ -605,7 +661,7 @@ mod tests {
             args(r#"{"do":"update","service":"radarr","package":"multimedia"}"#).unwrap(),
             ["update", "radarr", "multimedia", "--yes"]
         );
-        assert_eq!(args(r#"{"do":"doctor"}"#).unwrap(), ["doctor"]);
+        assert_eq!(args(r#"{"do":"doctor"}"#).unwrap(), ["doctor", "--json"]);
         for bad in [
             r#"{"do":"password"}"#,
             r#"{"do":"restore","file":"/x"}"#,
@@ -616,6 +672,13 @@ mod tests {
             r#"{"do":"update","service":"","package":"multimedia"}"#,
             r#"{"do":"backup","folder":"--help"}"#,
             r#"{"do":"backup","folder":"relative"}"#,
+            r#"{"do":"restart","app":"--help"}"#,
+            r#"{"do":"restart","app":"a b"}"#,
+            r#"{"do":"keep","id":"../x"}"#,
+            r#"{"do":"replace","id":"--yes","seen":"00"}"#,
+            r#"{"do":"replace","id":"host.compose_file"}"#,
+            r#"{"do":"replace","id":"host.compose_file","seen":"--yes"}"#,
+            r#"{"do":"repair","package":"/tmp/mine"}"#,
         ] {
             assert!(args(bad).is_err(), "{bad}");
         }
@@ -628,7 +691,7 @@ mod tests {
         let id = j.begin(Order::Doctor {}).unwrap().id;
         let (job, output) = wait(&j, id);
         assert_eq!((job.state, job.ended.is_some()), (JobState::Failed, true));
-        assert_eq!(output, "doctor\nwrong\n");
+        assert_eq!(output, "doctor --json\nwrong\n");
 
         let j = jobs(d.path(), "");
         let id = j.begin(Order::Doctor {}).unwrap().id;
@@ -693,11 +756,20 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let j = jobs(d.path(), "");
         for _ in 0..KEPT_JOBS + 2 {
-            let id = j.begin(Order::Doctor {}).unwrap().id;
+            let id = j.begin(Order::Repair {}).unwrap().id;
             wait(&j, id);
         }
         let ids: Vec<u64> = j.list().iter().map(|j| j.id).collect();
         assert_eq!((ids.len(), ids[0]), (KEPT_JOBS, 3));
+        // Looking many times does not push them out.
+        for _ in 0..KEPT_LOOKS + 3 {
+            let id = j.begin(Order::Doctor {}).unwrap().id;
+            wait(&j, id);
+        }
+        let looks = |j: &&Job| j.order == Order::Doctor {};
+        let all = j.list();
+        assert_eq!(all.iter().filter(looks).count(), KEPT_LOOKS + 1);
+        assert_eq!(all.len(), KEPT_JOBS - 1 + KEPT_LOOKS + 1);
     }
 
     #[test]
@@ -705,8 +777,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let socket = d.path().join("s");
         fs::write(&socket, "left by an earlier service").unwrap();
-        let (j, s) = (jobs(d.path(), ""), socket.clone());
-        let panel = Panel::new(d.path().join("panel.json"), d.path().to_owned());
+        let (j, s) = (Arc::new(jobs(d.path(), "")), socket.clone());
+        let file = d.path().join("panel.json");
+        let panel = Panel::new(file, d.path().to_owned(), Arc::clone(&j));
         let door = d.path().join("door");
         std::thread::spawn(move || listen(&s, &door, j, panel));
         for _ in 0..500 {

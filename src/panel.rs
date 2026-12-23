@@ -22,7 +22,7 @@ use webauthn_rs::prelude::{
     RegisterPublicKeyCredential, Url, Uuid, Webauthn, WebauthnBuilder,
 };
 
-use crate::service::{now, write_json};
+use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
 use crate::{compose, names, package};
 
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
@@ -64,6 +64,8 @@ struct Device {
 
 struct Session {
     token: String,
+    /// The name of the device, for the log.
+    who: String,
     began: Instant,
 }
 
@@ -115,6 +117,7 @@ pub struct Panel {
     /// The state folder of Odiseus: the name and the installed package.
     state: PathBuf,
     live: Mutex<Live>,
+    jobs: Arc<Jobs>,
     strangers: Arc<Semaphore>,
     known: Arc<Semaphore>,
 }
@@ -130,6 +133,8 @@ enum No {
     Code,
     Device,
     LastDevice,
+    /// Something is being done already.
+    Busy,
     /// Something broke; the reason is in the log.
     Failed(String),
 }
@@ -149,6 +154,7 @@ impl IntoResponse for No {
             No::Code => (StatusCode::FORBIDDEN, "code"),
             No::Device => (StatusCode::FORBIDDEN, "device"),
             No::LastDevice => (StatusCode::CONFLICT, "last_device"),
+            No::Busy => (StatusCode::CONFLICT, "busy"),
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
                 (StatusCode::INTERNAL_SERVER_ERROR, "failed")
@@ -231,11 +237,12 @@ struct Entry {
 }
 
 impl Panel {
-    pub fn new(file: PathBuf, state: PathBuf) -> Self {
+    pub fn new(file: PathBuf, state: PathBuf, jobs: Arc<Jobs>) -> Self {
         Panel {
             file,
             state,
             live: Mutex::default(),
+            jobs,
             strangers: Arc::new(Semaphore::new(AT_ONCE)),
             known: Arc::new(Semaphore::new(AT_ONCE)),
         }
@@ -342,7 +349,7 @@ impl Panel {
     }
 
     /// A new session, in place of the one this browser had.
-    fn begin(live: &mut Live, before: Option<&str>, now: Instant) -> Result<String, No> {
+    fn begin(live: &mut Live, before: Option<&str>, who: &str, now: Instant) -> Result<String, No> {
         let token = random(52)?;
         Self::end(live, before);
         live.sessions
@@ -352,6 +359,7 @@ impl Panel {
             &mut live.sessions,
             Session {
                 token: hash(&token),
+                who: who.to_owned(),
                 began,
             },
         );
@@ -443,7 +451,7 @@ impl Panel {
         device.used = now();
         let name = device.name.clone();
         self.save(&saved)?;
-        let token = Self::begin(&mut live, before, now_)?;
+        let token = Self::begin(&mut live, before, &name, now_)?;
         log(&format!("entered with the device {name:?}"));
         Ok(Entry { token, codes: None })
     }
@@ -464,7 +472,7 @@ impl Panel {
         // Used up before it opens anything.
         saved.codes.remove(i);
         self.save(&saved)?;
-        let token = Self::begin(&mut live, before, now)?;
+        let token = Self::begin(&mut live, before, "a recovery code", now)?;
         log(&format!(
             "entered with a recovery code; {} left",
             saved.codes.len()
@@ -571,7 +579,7 @@ impl Panel {
             None
         };
         self.save(&saved)?;
-        let token = Self::begin(&mut live, token, now_)?;
+        let token = Self::begin(&mut live, token, &name, now_)?;
         log(&format!("the device {name:?} was added with a link"));
         Ok(Some(Entry { token, codes }))
     }
@@ -655,6 +663,116 @@ impl Panel {
             "codes": saved.codes.len(),
             "apps": apps
         }))
+    }
+}
+
+/// All that the panel can ask for (spec: docs/specs/panel-state.md, R7).
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase", deny_unknown_fields)]
+enum Want {
+    Look {},
+    Repair {},
+    Restart { app: String },
+    Keep { id: String },
+    Release { id: String },
+    Replace { id: String, seen: String },
+}
+
+impl From<Want> for Order {
+    fn from(w: Want) -> Order {
+        match w {
+            Want::Look {} => Order::Doctor {},
+            Want::Repair {} => Order::Repair {},
+            Want::Restart { app } => Order::Restart { app },
+            Want::Keep { id } => Order::Keep { id },
+            Want::Release { id } => Order::Release { id },
+            Want::Replace { id, seen } => Order::Replace { id, seen },
+        }
+    }
+}
+
+/// A look older than this is made again when somebody opens the panel.
+const LOOK_LIFE: u64 = 5 * 60;
+/// How a job ended is said for this long, also to who was not there.
+const RECENT_WORK: u64 = 10 * 60;
+/// Of what a job printed, for the details.
+const SHOWN: usize = 4000;
+
+fn is_look(job: &Job) -> bool {
+    job.order == Order::Doctor {}
+}
+
+/// The last `[3/52] sonarr: container` that a job printed.
+fn step(output: &str) -> Option<Value> {
+    output.lines().rev().find_map(|l| {
+        let (numbers, what) = l.strip_prefix('[')?.split_once("] ")?;
+        let (at, of) = numbers.split_once('/')?;
+        let (about, _) = what.split_once(": ")?;
+        Some(
+            json!({ "at": at.parse::<u32>().ok()?, "of": of.parse::<u32>().ok()?, "about": about }),
+        )
+    })
+}
+
+fn tail(output: &str) -> &str {
+    let from = output.len().saturating_sub(SHOWN);
+    let from = (from..=output.len()).find(|i| output.is_char_boundary(*i));
+    &output[from.unwrap_or(0)..]
+}
+
+impl Panel {
+    /// How the server is, and what is being done.
+    fn state(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let jobs = self.jobs.list();
+        let busy = jobs.iter().any(|j| j.state == JobState::Running);
+        let output = |j: &Job| self.jobs.get(j.id).map(|(_, o)| o).unwrap_or_default();
+        let look = jobs.iter().rfind(|j| is_look(j));
+        let good = jobs
+            .iter()
+            .rfind(|j| is_look(j) && j.state == JobState::Done);
+        let report = good.and_then(|j| {
+            let said = output(j);
+            let line = said.lines().rev().find(|l| l.starts_with('{'))?;
+            serde_json::from_str::<Value>(line).ok()
+        });
+        let work = jobs.iter().rfind(|j| !is_look(j)).map(|j| {
+            let said = output(j);
+            json!({
+                "order": j.order, "state": j.state, "ended": j.ended,
+                "recent": j.ended.unwrap_or(j.started) + RECENT_WORK > now(),
+                "step": step(&said), "said": tail(&said)
+            })
+        });
+        // One that failed is not repeated at once, or it would never end.
+        let old = look.is_none_or(|l| {
+            l.ended.unwrap_or(l.started) + LOOK_LIFE < now()
+                || jobs.last().is_some_and(|j| j.id != l.id)
+        });
+        let failed = look.filter(|l| matches!(l.state, JobState::Failed | JobState::Interrupted));
+        Ok(json!({
+            "busy": busy,
+            "looking": look.is_some_and(|l| l.state == JobState::Running),
+            "old": old && !busy,
+            "report": report,
+            "looked": good.and_then(|j| j.ended),
+            "look_failed": failed.map(|l| tail(&output(l)).to_owned()),
+            "work": work
+        }))
+    }
+
+    fn ask_for(&self, domain: &str, token: Option<&str>, w: Want, at: Instant) -> Result<(), No> {
+        let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
+        let order = Order::from(w);
+        let what = format!("{order:?}");
+        match self.jobs.begin(order) {
+            Ok(job) => {
+                log(&format!("{who:?} asked for {what}: job {}", job.id));
+                Ok(())
+            }
+            Err(Refused::Busy(_)) => Err(No::Busy),
+            Err(Refused::Invalid(e) | Refused::Failed(e)) => Err(No::Failed(e)),
+        }
     }
 }
 
@@ -834,6 +952,22 @@ pub fn router(panel: Arc<Panel>) -> Router {
             get(|State(p): Shared, Extension(v): Who| {
                 apart(p, v, |p, d, t| {
                     Ok(Json(p.look(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/state",
+            get(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.state(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/do",
+            post(|State(p): Shared, Extension(v): Who, Json(w): Json<Want>| {
+                apart(p, v, move |p, d, t| {
+                    p.ask_for(d, t, w, Instant::now()).map(|()| done())
                 })
             }),
         )
@@ -1029,7 +1163,12 @@ mod tests {
         let mut name = names::Name::new(NAME);
         name.stage = names::Stage::Open;
         names::save(d, &name).unwrap();
-        Arc::new(Panel::new(d.join("panel.json"), d.to_owned()))
+        let jobs = Jobs::new(d.join("jobs"), Box::new(|_| Ok(())));
+        Arc::new(Panel::new(
+            d.join("panel.json"),
+            d.to_owned(),
+            Arc::new(jobs),
+        ))
     }
 
     fn secret(link: &str) -> String {
@@ -1240,10 +1379,15 @@ mod tests {
             ("/api/device/link", json!({})),
             ("/api/codes", json!({})),
             ("/api/leave", json!({ "all": true })),
+            ("/api/do", json!({ "do": "repair" })),
         ] {
             let got = stranger.send(&p, path, Some(body)).await;
             assert_eq!(got, (401, NO("enter")), "{path}");
         }
+        assert_eq!(
+            stranger.send(&p, "/api/state", None).await,
+            (401, NO("enter"))
+        );
         // The orders of the root's socket are not here.
         for path in ["/v1/jobs", "/v1/health", "/v1/panel/link"] {
             assert_eq!(b.send(&p, path, None).await.0, 404, "{path}");
@@ -1357,6 +1501,77 @@ mod tests {
         saved.devices[0].count = 1000;
         p.save(&saved).unwrap();
         assert_eq!(b.enter(&p).await, (403, NO("device")));
+    }
+
+    /// A job that ended, as its own process leaves it.
+    fn job(d: &std::path::Path, id: u64, order: &str, code: i32, ended: u64, output: &str) {
+        let dir = d.join("jobs").join(id.to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let begun = format!(r#"{{"order":{order},"started":{ended}}}"#);
+        fs::write(dir.join("job.json"), begun).unwrap();
+        let end = format!(r#"{{"code":{code},"ended":{ended}}}"#);
+        fs::write(dir.join("result.json"), end).unwrap();
+        fs::write(dir.join("output"), output).unwrap();
+    }
+
+    #[tokio::test]
+    async fn says_how_the_server_is_and_when_to_look_again() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        let state = async |b: &mut Browser| b.send(&p, "/api/state", None).await.1;
+        let s = state(&mut b).await;
+        assert_eq!((&s["old"], &s["report"]), (&json!(true), &Value::Null));
+
+        let look = r#"{"do":"doctor"}"#;
+        job(d.path(), 1, look, 0, now(), "NOTE: x\n{\"problems\":1}\n");
+        let s = state(&mut b).await;
+        assert_eq!(
+            (&s["old"], &s["report"]["problems"]),
+            (&json!(false), &json!(1))
+        );
+        // Something was done after that look.
+        let said = "[3/52] sonarr: container\nStopped\n";
+        job(d.path(), 2, r#"{"do":"repair"}"#, 1, now(), said);
+        let s = state(&mut b).await;
+        assert_eq!((&s["old"], &s["busy"]), (&json!(true), &json!(false)));
+        assert_eq!(s["work"]["state"], "failed");
+        assert_eq!(
+            s["work"]["step"],
+            json!({ "at": 3, "of": 52, "about": "sonarr" })
+        );
+        // A look that fails is said, and not repeated at once. The last good one stays.
+        job(d.path(), 3, look, 1, now(), "busy\n");
+        let s = state(&mut b).await;
+        assert_eq!(
+            (&s["old"], &s["look_failed"]),
+            (&json!(false), &json!("busy\n"))
+        );
+        assert_eq!(s["report"]["problems"], 1);
+        job(d.path(), 3, look, 0, now() - LOOK_LIFE - 1, "{}");
+        assert_eq!(state(&mut b).await["old"], true);
+    }
+
+    #[tokio::test]
+    async fn only_what_is_on_the_list_can_be_asked_for() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        for bad in [
+            json!({ "do": "install", "package": "multimedia" }),
+            json!({ "do": "backup", "folder": "/tmp" }),
+            json!({ "do": "doctor" }),
+            json!({ "do": "repair", "package": "/tmp/x" }),
+            json!({ "do": "restart" }),
+        ] {
+            let (status, _) = b.send(&p, "/api/do", Some(bad.clone())).await;
+            assert_eq!(status, 422, "{bad}");
+        }
+        let odd = json!({ "do": "restart", "app": "--help" });
+        assert_eq!(b.send(&p, "/api/do", Some(odd)).await.0, 500);
+        assert!(p.jobs.list().is_empty());
     }
 
     #[test]

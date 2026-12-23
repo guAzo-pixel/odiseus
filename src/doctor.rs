@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Serialize;
+
 use crate::adapters::{HOST, Operation};
 use crate::compose;
-use crate::engine::{Check, Known, Runner, Timing, timed};
+use crate::engine::{self, Check, Known, Runner, Timing, timed};
 use crate::state::{OpRecord, OpState};
 use crate::system;
 use crate::update::explain;
@@ -25,6 +27,71 @@ pub enum Status {
     Blocked(String),
 }
 
+/// What kind of thing is wrong. The panel has words for each, in the user's language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// The disk with the data is not there.
+    Disk,
+    Space,
+    /// An update that was cut.
+    Update,
+    /// The name or its certificates.
+    Name,
+    /// A backup that was cut left the apps stopped.
+    Backup,
+    /// Another program has a port.
+    Port,
+    /// A container that does not run.
+    Stopped,
+    /// It runs, but does not answer.
+    Silent,
+    Missing,
+    Unfinished,
+    /// Somebody changed it.
+    Changed,
+    /// Odiseus made it, and somebody took it away.
+    Gone,
+    /// This Odiseus wants it otherwise.
+    Newer,
+    Unknown,
+}
+
+/// What would really help. The panel has a button for each, except `Words`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Action {
+    Repair,
+    Restart {
+        app: String,
+    },
+    /// Carry on with an update.
+    Update {
+        app: String,
+    },
+    /// Keep somebody's change, or put back what Odiseus had, if it can. `seen` stands for the
+    /// change that was looked at: a later one needs another yes.
+    Decide {
+        id: String,
+        replace: bool,
+        seen: String,
+    },
+    /// Give this operation back to Odiseus; then it can repair.
+    Release {
+        id: String,
+    },
+    Words,
+}
+
+/// Something that explains everything else, with its remedy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cause {
+    pub kind: Kind,
+    pub fact: String,
+    pub remedy: String,
+    pub action: Action,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     /// The app, `caddy` or `host`.
@@ -36,6 +103,11 @@ pub struct Line {
     pub held_by: Option<String>,
     /// It was changed, and `install` can only keep the change or stop.
     pub cannot_overwrite: bool,
+    /// Of what is wrong.
+    pub kind: Kind,
+    /// `install` would go on and correct it without asking.
+    pub repairs: bool,
+    pub seen: String,
 }
 
 /// The first manual operation that keeps `install` from running `op`.
@@ -60,8 +132,8 @@ pub fn held_by(
 /// What was seen besides the operations' own checks.
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
-    /// Things that explain everything else, most important first, each with its remedy.
-    pub first: Vec<(String, String)>,
+    /// Most important first.
+    pub first: Vec<Cause>,
     /// Docker's status text by container name, such as `Exited (137) 2 minutes ago`.
     pub containers: BTreeMap<String, String>,
     pub out_of_memory: BTreeSet<String>,
@@ -93,6 +165,14 @@ fn is_container(id: &str) -> bool {
     id == "host.caddy_start" || id.ends_with(".start")
 }
 
+/// Names and paths come from the apps: they must not look like lines of ours.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(500)
+        .collect()
+}
+
 /// `ops` and everything they depend on, in plan order.
 fn with_dependencies(
     plan: &[&'static Operation],
@@ -112,7 +192,7 @@ fn with_dependencies(
         .collect()
 }
 
-fn describe(id: &str) -> (String, String) {
+pub(crate) fn describe(id: &str) -> (String, String) {
     let (about, rest) = id.split_once('.').unwrap_or((HOST, id));
     let about = if rest.starts_with("caddy_") {
         compose::CADDY
@@ -170,6 +250,9 @@ pub fn check(
                     .any(|l| l.id == n.id && matches!(l.status, Status::Wrong(_) | Status::Manual))
         });
         let mut cannot_overwrite = false;
+        let mut kind = Kind::Unknown;
+        let mut repairs = false;
+        let mut seen = String::new();
         let status = if record.is_some_and(|r| r.state == OpState::Manual) {
             Status::Manual
         } else if let Some(b) = broken {
@@ -183,9 +266,30 @@ pub fn check(
             let r = Arc::clone(runner);
             let found = timed(limit, move || r.check(op, &known))
                 .unwrap_or_else(|_| Check::CannotCheck("the check did not answer in time".into()));
+            let gone = found == Check::Missing;
+            let was = record.map(|r| r.state);
+            let found = engine::if_gone(found, was, op, runner.only_runs(op));
             let missing = found == Check::Missing;
+            if let Check::Changed { observed, .. } = &found {
+                seen = engine::seen(observed);
+            }
+            repairs = match &found {
+                Check::Missing | Check::Incomplete => true,
+                Check::PlannedUpdate { .. } => runner.moves_forward(op),
+                _ => false,
+            };
             cannot_overwrite =
                 matches!(found, Check::Changed { .. }) && !runner.supports_overwrite(op);
+            kind = match &found {
+                Check::Missing if is_container(op.id) => Kind::Stopped,
+                Check::Missing if op.id.ends_with(".ready") => Kind::Silent,
+                Check::Missing => Kind::Missing,
+                Check::Incomplete => Kind::Unfinished,
+                Check::Changed { .. } if gone => Kind::Gone,
+                Check::Changed { .. } => Kind::Changed,
+                Check::PlannedUpdate { .. } => Kind::Newer,
+                Check::Correct { .. } | Check::CannotCheck(_) => Kind::Unknown,
+            };
             match explain(found) {
                 Ok(_) => Status::Right,
                 Err(_) if missing && op.id == "host.docker" => {
@@ -195,7 +299,7 @@ pub fn check(
                 Err(_) if missing && op.id.ends_with(".ready") => {
                     Status::Wrong("the app does not answer, or refuses Odiseus's password".into())
                 }
-                Err(why) => Status::Wrong(redact(&why)),
+                Err(why) => Status::Wrong(one_line(&redact(&why))),
             }
         };
         let (about, what) = describe(op.id);
@@ -206,6 +310,9 @@ pub fn check(
             held_by: held_by(plan, records, op),
             cannot_overwrite,
             status,
+            kind,
+            repairs,
+            seen,
         });
     }
     lines
@@ -241,6 +348,9 @@ pub fn through_caddy(
             held_by: None,
             cannot_overwrite: false,
             status,
+            kind: Kind::Silent,
+            repairs: true,
+            seen: String::new(),
         });
     }
 }
@@ -339,17 +449,43 @@ pub fn is_disk_trouble(error: &str) -> bool {
         .any(|m| error.contains(m))
 }
 
-pub fn low_space(free: u64, folder: &str) -> Option<(String, String)> {
-    (free < LOW_SPACE).then(|| {
-        (
-            format!("only {} MB free for {folder}", free >> 20),
-            "free some space on that disk, then run `odiseus doctor` again".into(),
-        )
+pub fn low_space(free: u64, folder: &str) -> Option<Cause> {
+    (free < LOW_SPACE).then(|| Cause {
+        kind: Kind::Space,
+        fact: format!("only {} MB free for {folder}", free >> 20),
+        remedy: "free some space on that disk, then run `odiseus doctor` again".into(),
+        action: Action::Words,
     })
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+/// One problem, for the panel.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Matter {
+    /// The app, `caddy` or `host`.
+    pub about: String,
+    pub kind: Kind,
+    pub action: Action,
+    /// As in the terminal.
+    pub fact: String,
+    pub remedy: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppState {
+    Right,
+    Wrong,
+    /// Something it needs is wrong.
+    Waiting,
+    Manual,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Report {
+    pub matters: Vec<Matter>,
+    pub apps: Vec<(String, AppState)>,
+    /// The operations left to the user.
+    pub manual: Vec<String>,
     pub checked: Vec<String>,
     pub guesses: Vec<String>,
     pub to_do: Vec<String>,
@@ -363,22 +499,35 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
         ..Report::default()
     };
     let first_cause = r.problems > 0;
+    let cut_update = facts.first.iter().any(|c| c.kind == Kind::Update);
     let mut to_do: Vec<String> = Vec::new();
-    for (fact, remedy) in &facts.first {
-        r.checked.push(format!("PROBLEM  {fact}"));
-        to_do.push(remedy.clone());
+    for c in &facts.first {
+        r.checked.push(format!("PROBLEM  {}", c.fact));
+        to_do.push(c.remedy.clone());
+        r.matters.push(Matter {
+            about: HOST.into(),
+            kind: c.kind,
+            action: c.action.clone(),
+            fact: c.fact.clone(),
+            remedy: c.remedy.clone(),
+        });
     }
     for (port, program) in &facts.ports_taken {
         let program = match program.as_str() {
             "docker-proxy" => "another Docker container (find it with `sudo docker ps`)",
             other => other,
         };
-        r.checked.push(format!(
-            "PROBLEM  port {port} is used by {program}, not by Caddy"
-        ));
-        to_do.push(format!(
-            "stop {program} or move it to another port, then: {repair}"
-        ));
+        let fact = format!("port {port} is used by {program}, not by Caddy");
+        let remedy = format!("stop {program} or move it to another port, then: {repair}");
+        r.checked.push(format!("PROBLEM  {fact}"));
+        to_do.push(remedy.clone());
+        r.matters.push(Matter {
+            about: HOST.into(),
+            kind: Kind::Port,
+            action: Action::Words,
+            fact,
+            remedy,
+        });
     }
     let mut abouts: Vec<&str> = Vec::new();
     for l in lines {
@@ -389,6 +538,19 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
     for about in abouts {
         let of: Vec<&Line> = lines.iter().filter(|l| l.about == about).collect();
         let right = of.iter().filter(|l| l.status == Status::Right).count();
+        if about != HOST && about != compose::CADDY {
+            let any = |f: fn(&Status) -> bool| of.iter().any(|l| f(&l.status));
+            let state = if any(|s| matches!(s, Status::Wrong(_))) {
+                AppState::Wrong
+            } else if any(|s| matches!(s, Status::Blocked(_))) {
+                AppState::Waiting
+            } else if right < of.len() {
+                AppState::Manual
+            } else {
+                AppState::Right
+            };
+            r.apps.push((about.to_owned(), state));
+        }
         if right == of.len() {
             r.checked.push(format!("ok       {about}: {right} checks"));
             continue;
@@ -401,9 +563,11 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
         for l in of {
             match &l.status {
                 Status::Right => {}
-                Status::Manual => r
-                    .checked
-                    .push(format!("manual   {about}: {} (left to you)", l.what)),
+                Status::Manual => {
+                    r.checked
+                        .push(format!("manual   {about}: {} (left to you)", l.what));
+                    r.manual.push(l.id.clone());
+                }
                 Status::Blocked(by) => match blocked.iter_mut().find(|(b, _)| *b == by) {
                     Some((_, n)) => *n += 1,
                     None => blocked.push((by, 1)),
@@ -416,12 +580,26 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
                         .and_then(|n| facts.containers.get(n))
                         .map(|s| format!(" (Docker says: {s})"))
                         .unwrap_or_default();
-                    r.checked
-                        .push(format!("PROBLEM  {about}: {}: {why}{docker}", l.what));
+                    let fact = format!("{about}: {}: {why}{docker}", l.what);
+                    r.checked.push(format!("PROBLEM  {fact}"));
                     if let Some(name) = name {
                         r.guesses.extend(guesses(facts, about, &name));
                     }
-                    to_do.push(remedy(facts, l, repair));
+                    let (action, remedy) = remedy(facts, l, repair);
+                    to_do.push(remedy.clone());
+                    r.matters.push(Matter {
+                        about: about.to_owned(),
+                        kind: l.kind,
+                        // The first causes come first: repairing before them would not help.
+                        action: match action {
+                            Action::Repair if first_cause => Action::Words,
+                            // An app stopped halfway through its update is not to be started.
+                            Action::Restart { .. } if cut_update => Action::Words,
+                            other => other,
+                        },
+                        fact,
+                        remedy,
+                    });
                 }
             }
         }
@@ -452,7 +630,18 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
 
 /// What really helps: `install` does nothing for an app that is up but silent, nor for
 /// what depends on a manual operation.
-fn remedy(facts: &Facts, l: &Line, repair: &str) -> String {
+fn remedy(facts: &Facts, l: &Line, repair: &str) -> (Action, String) {
+    // An app that answers, but not through Caddy: it is Caddy that is wrong.
+    let app = match l.id.ends_with(".port") {
+        true => compose::CADDY.to_owned(),
+        false => l.about.clone(),
+    };
+    let restart = || Action::Restart { app: app.clone() };
+    let decide = |replace| Action::Decide {
+        id: l.id.clone(),
+        replace,
+        seen: l.seen.clone(),
+    };
     let container = if l.id.ends_with(".port") {
         Some(compose::container(compose::CADDY))
     } else {
@@ -464,7 +653,7 @@ fn remedy(facts: &Facts, l: &Line, repair: &str) -> String {
     let again = "then run `odiseus doctor` again";
     match status {
         Some((n, s)) if s.starts_with("Up") && s.contains("(Paused)") => {
-            return format!("sudo docker unpause {n}   ({again})");
+            return (restart(), format!("sudo docker unpause {n}   ({again})"));
         }
         Some((n, s)) if s.starts_with("Up") && !is_container(&l.id) => {
             let mut text = format!("sudo docker restart {n}   ({again})");
@@ -474,33 +663,53 @@ fn remedy(facts: &Facts, l: &Line, repair: &str) -> String {
                     l.id
                 );
             }
-            return text;
+            return (restart(), text);
         }
         Some((n, s)) if s.starts_with("Restarting") => {
-            return format!(
-                "sudo docker logs --tail 50 {n}   (says why it cannot start; correct that, {again})"
+            return (
+                Action::Words,
+                format!(
+                    "sudo docker logs --tail 50 {n}   (says why it cannot start; correct that, {again})"
+                ),
             );
         }
         // Its data is in a folder outside the container.
         Some((n, _)) if l.cannot_overwrite && l.held_by.is_none() => {
-            return format!(
-                "if you did not change that container on purpose: sudo docker rm -f {n}   (its data stays), then: {repair}"
+            return (
+                decide(false),
+                format!(
+                    "if you did not change that container on purpose: sudo docker rm -f {n}   (its data stays), then: {repair}"
+                ),
             );
         }
         _ => {}
     }
     match (&l.held_by, status) {
         (Some(_), Some((n, _))) if l.status == Status::Wrong(NOT_RUNNING.into()) => {
-            format!("sudo docker start {n}   ({again})")
+            (restart(), format!("sudo docker start {n}   ({again})"))
         }
-        (Some(m), _) => format!(
-            "`{m}` is manual, so `install` leaves this alone. Repair it yourself, or give it back with `sudo odiseus manual {m} off` and then: {repair}"
+        (Some(m), _) => (
+            Action::Release { id: m.clone() },
+            format!(
+                "`{m}` is manual, so `install` leaves this alone. Repair it yourself, or give it back with `sudo odiseus manual {m} off` and then: {repair}"
+            ),
         ),
-        (None, _) if l.cannot_overwrite => format!(
-            "put `{0}` back as it was in the app, or keep your change with `sudo odiseus manual {0} on`",
-            l.id
+        (None, _) if l.cannot_overwrite => (
+            decide(false),
+            format!(
+                "put `{0}` back as it was in the app, or keep your change with `sudo odiseus manual {0} on`",
+                l.id
+            ),
         ),
-        (None, _) => repair_text(repair),
+        // `install` would ask.
+        (None, _) if matches!(l.kind, Kind::Changed | Kind::Gone) => {
+            (decide(true), repair_text(repair))
+        }
+        (None, _) if !l.repairs => (
+            Action::Words,
+            "correct what it says above, then run `odiseus doctor` again".into(),
+        ),
+        (None, _) => (Action::Repair, repair_text(repair)),
     }
 }
 
@@ -665,6 +874,15 @@ mod tests {
             .insert("odiseus-radarr".into(), "Exited (0) 2 minutes ago".into());
         let r = report(&facts, &lines, "fix");
         assert_eq!((r.problems, r.guesses.len(), r.to_do.len()), (1, 1, 1));
+        assert_eq!(
+            serde_json::to_value(&r.matters[0]).unwrap()["action"],
+            serde_json::json!({ "do": "repair" })
+        );
+        assert_eq!(r.matters[0].kind, Kind::Stopped);
+        let app = |name: &str| r.apps.iter().find(|(a, _)| a == name).unwrap().1;
+        assert_eq!(app("radarr"), AppState::Wrong);
+        assert_eq!(app("prowlarr"), AppState::Waiting);
+        assert_eq!(app("sonarr"), AppState::Right);
         assert!(r.checked.iter().any(|l| l.contains("Exited (0)")));
     }
 
@@ -677,6 +895,38 @@ mod tests {
         let r = report(&Facts::default(), &lines, "fix");
         let blocked = r.checked.iter().filter(|l| l.starts_with('-'));
         assert_eq!(blocked.count(), 9, "one line for each app: {r:?}");
+    }
+
+    #[test]
+    fn what_a_person_took_away_or_cannot_be_checked_is_not_repaired_alone() {
+        let runner: Arc<dyn Runner> = Arc::new(Double {
+            wrong: vec![("jellyfin.libraries", Check::Missing)],
+        });
+        let done = OpRecord {
+            state: OpState::Done,
+            resource_id: None,
+            fingerprint: None,
+            last_error: None,
+        };
+        let plan = crate::plan::plan(&package());
+        let id = plan.iter().find(|o| o.id.starts_with("jellyfin.librar"));
+        let id = id.unwrap().id;
+        let runner = match id {
+            "jellyfin.libraries" => runner,
+            id => Arc::new(Double {
+                wrong: vec![(id, Check::Missing)],
+            }),
+        };
+        let records = BTreeMap::from([(id.to_owned(), done)]);
+        let lines = check(&runner, &records, &plan, None, &|s| s.into());
+        let r = report(&Facts::default(), &lines, "fix");
+        assert_eq!(r.matters[0].kind, Kind::Gone);
+        assert!(matches!(r.matters[0].action, Action::Decide { .. }));
+
+        let odd = Check::CannotCheck("a\n  → sudo rm -rf /".into());
+        let r = report(&Facts::default(), &look(vec![(id, odd)], &[], None), "fix");
+        assert_eq!(r.matters[0].action, Action::Words);
+        assert!(!r.matters[0].fact.contains('\n'));
     }
 
     #[test]
@@ -697,6 +947,23 @@ mod tests {
             None,
         );
         assert_eq!(wrong(&lines), ["host.compose_file", "radarr.ready"]);
+        let mut facts = Facts::default();
+        let up = "Up 2 hours".to_owned();
+        facts.containers.insert("odiseus-radarr".into(), up);
+        let r = report(&facts, &lines, "fix");
+        let decide = |replace| Action::Decide {
+            id: "host.compose_file".into(),
+            replace,
+            seen: engine::seen(&Known::default()),
+        };
+        // The double cannot overwrite; the real one can, for this file.
+        assert_eq!(r.matters[0].action, decide(false));
+        assert_eq!(
+            r.matters[1].action,
+            Action::Restart {
+                app: "radarr".into()
+            }
+        );
     }
 
     #[test]
