@@ -549,14 +549,9 @@ impl Engine<'_> {
         let mut manual = Vec::new();
         let mut skipped = Vec::new();
         let mut outcome = Outcome::Completed;
-        let records = self.state.operations()?;
-        // Done before and only skipped now, because an app it needs is off: that order was
-        // kept already.
-        let was_done: HashSet<&str> = records
-            .iter()
-            .filter(|(_, r)| r.state == OpState::Done)
-            .map(|(id, _)| id.as_str())
-            .collect();
+        // Done before and only skipped now, because an app it needs is off or the user took care
+        // of it later: that order was kept already.
+        let was_done = self.state.finished()?;
         for op in plan {
             if self
                 .state

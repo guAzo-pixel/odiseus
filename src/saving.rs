@@ -436,6 +436,49 @@ pub fn check_key(text: &str) -> Result<(), String> {
     parse_key(text).map(drop)
 }
 
+/// A backup that is on some disk.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Found {
+    pub file: PathBuf,
+    /// As it is in its name: `20261223-140007`.
+    pub made: String,
+    pub size: u64,
+    /// There are copies of large folders beside it.
+    pub photos: bool,
+}
+
+/// The backups in the folder that Odiseus makes on each of these disks, the newest first.
+pub fn found(disks: &[PathBuf]) -> Vec<Found> {
+    let mut all = Vec::new();
+    for disk in disks {
+        let folder = disk.join(FOLDER);
+        let photos = crate::vault::is_there(&folder);
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let made = name.strip_prefix("odiseus-backup-");
+            let made = made.and_then(|n| n.strip_suffix(".tar.age"));
+            // The panel makes a date of it.
+            let good = |m: &&str| {
+                let (day, time) = m.split_once('-').unwrap_or_default();
+                let digits = |t: &str, n| t.len() == n && t.bytes().all(|b| b.is_ascii_digit());
+                digits(day, 8) && digits(time, 6)
+            };
+            let size = entry.metadata().ok().filter(|m| m.is_file());
+            if let (Some(made), Some(m)) = (made.filter(good), size) {
+                let (file, made, size) = (entry.path(), made.to_owned(), m.len());
+                all.push(Found {
+                    file,
+                    made,
+                    size,
+                    photos,
+                });
+            }
+        }
+    }
+    all.sort_by(|a, b| (&b.made, &a.file).cmp(&(&a.made, &b.file)));
+    all
+}
+
 pub fn is_encrypted(path: &Path) -> Result<bool, String> {
     let bad = |e: std::io::Error| format!("{}: {e}", path.display());
     let mut start = Vec::new();
@@ -449,6 +492,37 @@ pub fn is_encrypted(path: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backups_of_the_disks_are_found() {
+        let d = tempfile::tempdir().unwrap();
+        let (one, two) = (d.path().join("one"), d.path().join("two"));
+        for (disk, name) in [
+            (&one, "odiseus-backup-20261222-040000.tar.age"),
+            (&one, "odiseus-backup-20261223-040000.tar.age"),
+            (&one, ".odiseus-backup-abc.partial"),
+            (&one, "odiseus-backup-mine.tar.age"),
+            (&one, "odiseus-backup-1.tar.age"),
+            (&two, "odiseus-backup-20261224-040000.tar.age"),
+        ] {
+            fs::create_dir_all(disk.join(FOLDER)).unwrap();
+            fs::write(disk.join(FOLDER).join(name), "abc").unwrap();
+        }
+        let copies = one.join(FOLDER).join(crate::vault::REPO);
+        fs::create_dir(&copies).unwrap();
+        fs::write(copies.join("config"), "x").unwrap();
+        let got = found(&[one, two, d.path().join("three")]);
+        let seen: Vec<_> = got.iter().map(|f| (f.made.as_str(), f.photos)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("20261224-040000", false),
+                ("20261223-040000", true),
+                ("20261222-040000", true)
+            ]
+        );
+        assert_eq!(got[0].size, 3);
+    }
 
     fn plan(every: Every, since: u64, made: &[u64]) -> Plan {
         let made = made.iter().map(|at| Made {

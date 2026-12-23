@@ -18,7 +18,7 @@ use crate::system::{self, Output};
 use crate::update::{exists, make_private_dir, real_dir, rename, sync};
 
 /// The repository, in the folder of the backups.
-const REPO: &str = "large-folders";
+pub const REPO: &str = "large-folders";
 /// Its password, for the user's key.
 const KEY: &str = "large-folders-key.age";
 /// Every copy says that it is of this machine, whatever its name is now.

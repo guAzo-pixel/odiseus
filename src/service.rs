@@ -25,6 +25,8 @@ use crate::{lock, package, saving, system};
 
 pub const PROGRAM: &str = "/usr/local/bin/odiseus";
 pub const SOCKET: &str = "/run/odiseus/odiseus.sock";
+/// The key of a backup that the panel asked to bring back: in memory, for root, until it is read.
+pub const KEY: &str = "/run/odiseus/restore.key";
 /// Caddy sees this folder. The socket in it is the panel, with its login.
 pub const PANEL_DIR: &str = "/run/odiseus-panel";
 /// The devices that can enter the panel. Not in /srv/odiseus: they are of this name.
@@ -91,6 +93,13 @@ pub enum Order {
     },
     Backup {
         folder: String,
+    },
+    /// Brings everything back on a server without apps. The key waits in `KEY`.
+    Bring {
+        file: String,
+        /// The disk for the films. Without it, the one of the system.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_root: Option<String>,
     },
     /// To the folder of the schedule.
     Save {},
@@ -207,6 +216,14 @@ impl Order {
                     return Err("the folder must be a full path, such as /mnt/disk".into());
                 }
                 vec!["backup".into(), folder.clone()]
+            }
+            Order::Bring { file, data_root } => {
+                let home = || Ok("/srv/odiseus/data".to_owned());
+                let disk = data_root.as_ref().map_or_else(home, |d| other_disk(d))?;
+                let args = ["restore", &other_disk(file)?, "--yes", "--key-file", KEY];
+                let mut args = args.map(str::to_owned).to_vec();
+                args.extend(["--data-root".into(), disk]);
+                args
             }
             Order::Save {} => vec!["backup".into(), "now".into()],
             Order::Resume {} => vec!["backup".into(), "resume".into()],
@@ -650,6 +667,17 @@ pub fn serve() -> Result<(), String> {
         .map_err(|e| format!("{PANEL_DIR}: {e}"))?;
     let state = crate::compose::Layout::standard(0, 0, "Etc/UTC").state();
     let jobs = Arc::new(Jobs::new(JOBS.into(), Box::new(launch_with_systemd)));
+    // Of a job that never read it, or that was being written.
+    if !jobs.list().iter().any(|j| j.state == JobState::Running) {
+        let folder = Path::new(KEY).parent().expect("it is in a folder");
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(".tmp")
+                || entry.path() == Path::new(KEY)
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
     let (nights, place) = (Arc::clone(&jobs), state.clone());
     std::thread::spawn(move || {
         // Docker may still be starting.
@@ -873,6 +901,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("job {id} does not end");
+    }
+
+    #[test]
+    fn a_restore_says_where_the_key_is_and_not_the_key() {
+        let order = |file: &str, data_root: Option<&str>| Order::Bring {
+            file: file.into(),
+            data_root: data_root.map(str::to_owned),
+        };
+        let file = "/mnt/usb/odiseus-backups/odiseus-backup-1.tar.age";
+        assert_eq!(
+            order(file, None).args().unwrap().join(" "),
+            format!("restore {file} --yes --key-file {KEY} --data-root /srv/odiseus/data")
+        );
+        assert!(order(file, Some("/mnt/films")).args().is_ok());
+        for bad in ["--yes", "/etc/passwd", "/mnt/../etc/x"] {
+            assert!(order(bad, None).args().is_err(), "{bad}");
+        }
     }
 
     #[test]

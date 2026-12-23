@@ -155,7 +155,13 @@ pub struct OpRecord {
     pub resource_id: Option<String>,
     pub fingerprint: Option<String>,
     pub last_error: Option<String>,
+    /// Odiseus finished it, also if it was left to the user later.
+    pub finished: bool,
 }
+
+/// While a login that somebody changed is looked at it is `applying`, and it has the fingerprint
+/// of when it was right.
+const FINISHED: &str = "IFNULL((state = 'done' OR (state = 'manual' AND (manual_from = 'done' OR (manual_from = 'applying' AND fingerprint IS NOT NULL)))), 0)";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StateError {
@@ -347,7 +353,7 @@ impl State {
         Ok(self
             .db
             .query_row(
-                "SELECT state, resource_id, fingerprint, last_error FROM operations WHERE id = ?1",
+                &format!("SELECT state, resource_id, fingerprint, last_error, {FINISHED} FROM operations WHERE id = ?1"),
                 params![id],
                 |r| {
                     Ok(OpRecord {
@@ -355,6 +361,7 @@ impl State {
                         resource_id: r.get(1)?,
                         fingerprint: r.get(2)?,
                         last_error: r.get(3)?,
+                        finished: r.get(4)?,
                     })
                 },
             )
@@ -364,7 +371,7 @@ impl State {
     /// All recorded operations, including steps not yet attempted, in stable order.
     pub fn operations(&self) -> Result<Vec<(String, OpRecord)>, StateError> {
         let mut st = self.db.prepare(
-            "SELECT id, state, resource_id, fingerprint, last_error FROM operations ORDER BY id",
+            &format!("SELECT id, state, resource_id, fingerprint, last_error, {FINISHED} FROM operations ORDER BY id"),
         )?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -374,6 +381,7 @@ impl State {
                     resource_id: r.get(2)?,
                     fingerprint: r.get(3)?,
                     last_error: r.get(4)?,
+                    finished: r.get(5)?,
                 },
             ))
         })?;
@@ -415,6 +423,12 @@ impl State {
             )?;
         }
         Ok(())
+    }
+
+    /// The operations that Odiseus finished, also those that were left to the user later.
+    pub fn finished(&self) -> Result<BTreeSet<String>, StateError> {
+        let all = self.operations()?.into_iter();
+        Ok(all.filter(|(_, r)| r.finished).map(|(id, _)| id).collect())
     }
 
     /// The apps that are off, or that somebody else starts: their container is manual.
@@ -834,6 +848,9 @@ mod tests {
             let record = s.operation("a").unwrap().unwrap();
             s.set_manual("a", true).unwrap();
             s.set_manual("a", true).unwrap();
+            // It has a fingerprint, so an `applying` one was right before.
+            let finished = matches!(state, OpState::Done | OpState::Applying);
+            assert_eq!(s.finished().unwrap().contains("a"), finished);
             s.register_operations(&["a", "b"]).unwrap();
             assert_eq!(s.operation("a").unwrap().unwrap().state, OpState::Manual);
             s.set_manual("a", false).unwrap();

@@ -21,6 +21,8 @@ use crate::system;
 
 const DUCKDNS: &str = ".duckdns.org";
 const ACCOUNT: &str = "acme.account";
+/// What keeps the name of a server alive.
+pub const SECRETS: [&str; 3] = ["duckdns.token", "cloudflare.token", ACCOUNT];
 /// How long to leave Let's Encrypt alone after a failure.
 const RETRY_AFTER: u64 = 6 * 3600;
 /// For all the certificates of one visit.

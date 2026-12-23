@@ -12,7 +12,7 @@ pub type One = (Package, String);
 /// Before there could be several, the only file had this name.
 const OLD: &str = "package.toml";
 /// The package without apps, that a server with only a name has.
-const BASE: &str = "base";
+pub const BASE: &str = "base";
 
 fn file(name: &str) -> String {
     format!("{name}.toml")

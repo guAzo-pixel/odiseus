@@ -500,12 +500,12 @@ fn apply_compose(l: &Layout, wanted: &str, observed: Option<&Known>) -> Result<A
     ensure_override(l)
 }
 
+/// The file for the user's changes, before there are any.
+pub const EMPTY_OVERRIDE: &str = "# Your own changes to the Odiseus services go here.\n# Odiseus never writes this file.\nservices: {}\n";
+
 fn ensure_override(l: &Layout) -> Result<Apply, String> {
     if !config_exists(&l.override_file())? {
-        create_config(
-            &l.override_file(),
-            "# Your own changes to the Odiseus services go here.\n# Odiseus never writes this file.\nservices: {}\n",
-        )?;
+        create_config(&l.override_file(), EMPTY_OVERRIDE)?;
     }
     Ok(Apply::Ok)
 }

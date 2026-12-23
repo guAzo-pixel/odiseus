@@ -8,8 +8,8 @@ Defined in [decision 0020](decisions/0020-scope-v03.md).
 | 1 | Copies of large folders: only what is new | [photo-backups](specs/photo-backups.md) | Done |
 | 2 | Several packages at once | [several-packages](specs/several-packages.md) | Done |
 | 3 | The Photos package: Immich, ready for the phone app | [photos-package](specs/photos-package.md) | Done |
-| 4 | What fits in this machine | [what-fits](specs/what-fits.md) | In progress |
-| 5 | Bring back a backup from the panel | | |
+| 4 | What fits in this machine | [what-fits](specs/what-fits.md) | Done |
+| 5 | Bring back a backup from the panel | [panel-restore](specs/panel-restore.md) | Done |
 
 ## v0.2: your server from the browser
 Defined in [decision 0017](decisions/0017-scope-v02.md). Same rules as below: one spec for each

@@ -60,12 +60,20 @@ const words = {
     replace_sure: "What was changed there is lost. Go on?", release: "Give it back to Odiseus",
     release_why: "It needs a part that is left to you.",
     yours: "Left to you", yours_why: "Odiseus does not check or repair these parts.",
-    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", save: "Making a backup…", resume: "Starting the apps again…", usekey: "Saving…", every: "Saving…", install: "Installing…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
+    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", save: "Making a backup…", resume: "Starting the apps again…", usekey: "Saving…", every: "Saving…", install: "Installing…", bring: "Getting your backup back…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
     step: (s) => `Step ${s.at} of ${s.of}: ${s.about}`, close_ok: "You can close this page: it goes on.",
     packages: {
       multimedia: { title: "Your films and series at home", why: "Seven apps that work together: ask for something, it is searched, downloaded, given subtitles, and watched.", where: "Films and downloads are kept in", ask: "Where to keep films and downloads" },
       photos: { title: "Your photos at home", why: "Immich saves by itself the photos of your phone, and of your family's, and lets you search them by faces and by what is in them.", where: "Photos are kept in", ask: "Where to keep the photos" },
     },
+    had: "Did you have Odiseus before?", back_why: "If your server broke or you have changed it, connect the disk of the backups and get back your apps, settings, passwords and photos.", back_look: "Get a backup back",
+    back_none: "There is no backup on the disks that are connected. It is in a folder called odiseus-backups. The disk must be connected and mounted in this server.",
+    back_which: "Which backup", back_photos: "with photos", back_films: "Where the films and downloads are on this server", back_key: "The key of the backups",
+    back_key_why: "It begins with AGE-SECRET-KEY-. You kept it when you turned the backups on.",
+    back_what: "The apps come back as they were, with their settings and passwords, and your photos if they are beside the backup. The password of the apps is again the one of the old server. Films and downloads are not in a backup: connect their disk or copy them before you begin, because the apps can forget files that they do not find.",
+    back_alone: "The photos are not beside this backup. If you had the Photos package, use one that has them, or end the line below with --without-photos and write it in the terminal.",
+    back_time: "With many photos it can take hours. At the end this page stops answering while the apps are downloaded and started, some 15 minutes or more with a slow connection: it is normal. If it does not come back, write this in a terminal of the server:", back_go: "Get it back",
+    e_backup_key: "That is not the key of a backup. Copy all of it, from AGE-SECRET-KEY-.",
     more: "You can add", will_stay: "The apps that you have keep their data. Some of them restart for a moment.",
     parts: { "immich-db": "The database of Immich", "immich-cache": "The cache of Immich", "immich-ml": "The search of Immich" },
     phone: "Connect your phone", phone_steps: (url, mail) => ["Connect the phone to the Wi-Fi of your home.", "Install the app called Immich from the store of your phone.", `As the address of the server, write ${url}`, `Enter with the user ${mail} and the password of the apps.`, "Touch the icon of the cloud, choose the albums to save and turn the copy on.", "For the family: in Immich, under Administration, make an account for each one."],
@@ -97,7 +105,7 @@ const words = {
     copies_own: "They are on the disk of the apps. If that disk fails you lose both: connect another one.",
     copies_problem: "The last backup could not be made.", copies_odd: "The last backup is good, but some app did not work after it.", copies_late: "There is no recent backup.",
     copies_night: "Around four in the morning. The apps stop for a moment. If the server is off, it is made when it starts.",
-    copies_back: "To use one in a new server, install Odiseus there and run: sudo odiseus restore <file>",
+    copies_back: "To use one on another server, install Odiseus there, enter its panel and press \"Get a backup back\".",
     key_text: (d) => `Odiseus: key of the backups, ${d}\nTo use a backup in a new server: sudo odiseus restore <file> --key-file <this file>\nWhoever has this key can open them. Do not keep it next to the backups.`,
     photos: "Your photos", photos_last: (when, n) => `Copied ${when} (${n}).`, photos_first: "They are copied after the next backup. The first time can take hours.",
     photos_none: "Your photos have no second copy. If the disk fails, you lose them.", photos_off: "New photos are not being copied. If the disk fails, you lose them.", photos_own: "The copy of your photos is on the disk of the apps. If that disk fails you lose both: connect another one.",
@@ -167,12 +175,20 @@ const words = {
     replace_sure: "Se perderá lo que se cambió ahí. ¿Seguir?", release: "Devolvérselo a Odiseus",
     release_why: "Necesita una parte que está a tu cargo.",
     yours: "A tu cargo", yours_why: "Odiseus no comprueba ni repara estas partes.",
-    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", save: "Haciendo una copia de seguridad…", resume: "Encendiendo las aplicaciones…", usekey: "Guardando…", every: "Guardando…", install: "Instalando…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
+    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", save: "Haciendo una copia de seguridad…", resume: "Encendiendo las aplicaciones…", usekey: "Guardando…", every: "Guardando…", install: "Instalando…", bring: "Recuperando tu copia…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
     step: (s) => `Paso ${s.at} de ${s.of}: ${s.about}`, close_ok: "Puedes cerrar esta página: el trabajo sigue.",
     packages: {
       multimedia: { title: "Tus películas y series en casa", why: "Siete aplicaciones que trabajan juntas: pides algo, se busca, se descarga, se le ponen subtítulos y lo ves.", where: "Las películas y descargas se guardan en", ask: "Dónde guardar películas y descargas" },
       photos: { title: "Tus fotos en casa", why: "Immich guarda solo las fotos de tu móvil y de los de tu familia, y te deja buscarlas por caras y por lo que sale en ellas.", where: "Las fotos se guardan en", ask: "Dónde guardar las fotos" },
     },
+    had: "¿Ya tenías Odiseus?", back_why: "Si se rompió tu servidor o lo has cambiado, conecta el disco de las copias y recupera tus aplicaciones, ajustes, contraseñas y fotos.", back_look: "Recuperar una copia",
+    back_none: "No hay ninguna copia en los discos conectados. Está en una carpeta que se llama odiseus-backups. El disco tiene que estar conectado y montado en este servidor.",
+    back_which: "Qué copia", back_photos: "con fotos", back_films: "Dónde están las películas y descargas en este servidor", back_key: "La clave de las copias",
+    back_key_why: "Empieza por AGE-SECRET-KEY-. La guardaste al activar las copias.",
+    back_what: "Las aplicaciones vuelven como estaban, con sus ajustes y contraseñas, y tus fotos si están junto a la copia. La contraseña de las aplicaciones vuelve a ser la del servidor anterior. Las películas y descargas no van en la copia: conecta su disco o cópialas antes de empezar, porque las aplicaciones pueden olvidar los archivos que no encuentran.",
+    back_alone: "Las fotos no están junto a esta copia. Si tenías el paquete de Fotos, usa una que las tenga, o escribe la línea de abajo en la terminal con --without-photos al final.",
+    back_time: "Con muchas fotos puede tardar horas. Al final esta página deja de responder mientras se descargan y arrancan las aplicaciones, unos 15 minutos o más si tu conexión es lenta: es normal. Si no vuelve, escribe esto en una terminal del servidor:", back_go: "Recuperarla",
+    e_backup_key: "Esa no es la clave de una copia. Cópiala entera, desde AGE-SECRET-KEY-.",
     more: "Puedes añadir", will_stay: "Las aplicaciones que ya tienes conservan sus datos. Algunas se reinician un momento.",
     parts: { "immich-db": "La base de datos de Immich", "immich-cache": "La memoria rápida de Immich", "immich-ml": "El buscador de Immich" },
     phone: "Conectar tu móvil", phone_steps: (url, mail) => ["Conecta el móvil al wifi de tu casa.", "Instala la aplicación Immich desde la tienda de tu móvil.", `Como dirección del servidor, escribe ${url}`, `Entra con el usuario ${mail} y la contraseña de las aplicaciones.`, "Toca el icono de la nube, elige los álbumes que quieres guardar y enciende la copia.", "Para tu familia: en Immich, en Administración, crea una cuenta para cada persona."],
@@ -204,7 +220,7 @@ const words = {
     copies_own: "Están en el mismo disco que las aplicaciones. Si ese disco falla pierdes las dos cosas: conecta otro.",
     copies_problem: "La última copia no se pudo hacer.", copies_odd: "La última copia está bien, pero después alguna aplicación no funcionaba.", copies_late: "No hay ninguna copia reciente.",
     copies_night: "Sobre las cuatro de la madrugada. Las aplicaciones se paran un momento. Si el servidor está apagado, se hace al encenderlo.",
-    copies_back: "Para usar una en otro servidor, instala allí Odiseus y ejecuta: sudo odiseus restore <archivo>",
+    copies_back: "Para usar una en otro servidor, instala allí Odiseus, entra en su panel y pulsa «Recuperar una copia».",
     key_text: (d) => `Odiseus: clave de las copias de seguridad, ${d}\nPara usar una copia en otro servidor: sudo odiseus restore <archivo> --key-file <este archivo>\nQuien tenga esta clave puede abrirlas. No la guardes junto a las copias.`,
     photos: "Tus fotos", photos_last: (when, n) => `Copiadas el ${when} (${n}).`, photos_first: "Se copian después de la próxima copia de seguridad. La primera vez puede tardar horas.",
     photos_none: "Tus fotos no tienen una segunda copia. Si el disco falla, las pierdes.", photos_off: "Las fotos nuevas no se están copiando. Si el disco falla, las pierdes.", photos_own: "La copia de tus fotos está en el mismo disco que las aplicaciones. Si ese disco falla pierdes las dos cosas: conecta otro.",
@@ -490,6 +506,40 @@ function status(apps) {
     if (b.photos) parts.push(...photos(b, s.busy));
     copies.replaceChildren(...parts);
   }
+  // A new server: everything comes back from a backup.
+  async function back() {
+    const b = await call("/api/backup/found", {});
+    const again = async () => { drawn = ""; await refresh(); };
+    if (!b.found.length) return news.replaceChildren(make("h1", {}, t.had), make("p", { class: "bad" }, t.back_none), make("div", { class: "buttons" }, button(t.look, back), button(t.cancel, again)));
+    const date = (m) => new Date(...[[0, 4], [4, 6], [6, 8], [9, 11], [11, 13]].map(([a, z], i) => Number(m.slice(a, z)) - (i === 1)));
+    const which = make("select", {}, ...b.found.map((f) => make("option", { value: f.file }, `${moment(date(f.made) / 1000)} (${size(f.size)}${f.photos ? `, ${t.back_photos}` : ""})`)));
+    const films = make("select", {}, make("option", { value: "" }, `${t.own_disk} (${size(b.own)} ${t.will_free})`),
+      ...b.disks.map((d) => make("option", { value: d.path }, `${d.path} (${size(d.free)} ${t.will_free})`)));
+    const key = make("textarea", { rows: 4, autocomplete: "off", autocapitalize: "characters", spellcheck: false });
+    const line = make("code", {});
+    const alone = make("p", { class: "bad" }, t.back_alone);
+    const show = () => {
+      line.textContent = `sudo odiseus restore ${which.value} --data-root ${films.value || "/srv/odiseus/data"}`;
+      alone.hidden = b.found.find((f) => f.file === which.value).photos;
+    };
+    which.onchange = films.onchange = show;
+    show();
+    news.replaceChildren(make("h1", {}, t.back_look), make("p", {}, t.back_what), make("label", {}, t.back_which, which), alone, make("label", {}, t.back_films, films),
+      make("label", {}, t.back_key, key), make("p", { class: "soft" }, t.back_key_why), make("p", { class: "soft" }, t.back_time), make("p", { class: "link" }, line),
+      make("div", {}, button(t.back_go, async () => {
+        const ask = () => call("/api/backup/bring", { file: which.value, disk: films.value || null, key: key.value });
+        // Finding the key takes time, and what is written here must not be lost.
+        await ask().catch(async (e) => {
+          if (e.message !== "again") throw e;
+          await enter();
+          await ask();
+        });
+        key.value = "";
+        seen = true;
+        await again();
+      }, "main")),
+      make("div", { class: "buttons" }, button(t.cancel, again)));
+  }
   // The packages that are not here yet: what installing one would do, and a yes.
   function install(s) {
     const ask = (name, disk) => async () => { asked = name; await want({ do: "plan", package: name, disk })(); };
@@ -498,6 +548,7 @@ function status(apps) {
       const parts = s.offers.flatMap((name) => [make(first ? "h1" : "h3", {}, t.packages[name].title), make("p", {}, t.packages[name].why),
         s.tight?.[name] ? make("p", { class: "bad" }, t.tight(s.tight[name]))
           : make("div", { class: "buttons" }, button(t.install_look, ask(name, null), first ? "main" : undefined))]);
+      if (first) parts.push(make("h2", {}, t.had), make("p", {}, t.back_why), make("div", { class: "buttons" }, button(t.back_look, back)));
       return first || !parts.length ? parts : [make("h2", {}, t.more), ...parts];
     }
     const small = p.free < p.needed, about = t.packages[asked], mine = p.apps.filter((a) => !t.parts[a]);
@@ -570,7 +621,7 @@ function status(apps) {
     if (!s.busy) extra.push(...install(s));
     news.replaceChildren(...extra);
     // New apps are here: the page is another one now.
-    if (!s.busy && s.work?.order.do === "install" && s.work.state === "done" && seen) return void start();
+    if (!s.busy && ["install", "bring"].includes(s.work?.order.do) && s.work.state === "done" && seen) return void start();
     turns.replaceChildren(...(s.busy ? [] : [...apps.keys()].map((name) => {
       const off = new Map(r?.apps ?? []).get(name) === "off";
       return make("li", { class: "row" }, make("span", {}, capital(name)), button(off ? t.app_on : t.app_off, async () => {

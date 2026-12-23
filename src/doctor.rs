@@ -118,7 +118,7 @@ pub fn held_by(
     records: &BTreeMap<String, OpRecord>,
     op: &'static Operation,
 ) -> Option<String> {
-    let was_done = |id: &str| records.get(id).is_some_and(|r| r.state == OpState::Done);
+    let was_done = |id: &str| records.get(id).is_some_and(|r| r.finished);
     let mut needs: BTreeSet<&str> = BTreeSet::from([op.id]);
     for o in plan.iter().rev() {
         if needs.contains(o.id) {
@@ -856,6 +856,7 @@ mod tests {
                     resource_id: None,
                     fingerprint: None,
                     last_error: None,
+                    finished: false,
                 };
                 (id.to_string(), r)
             })
@@ -938,6 +939,7 @@ mod tests {
             resource_id: None,
             fingerprint: None,
             last_error: None,
+            finished: true,
         };
         let plan = crate::plan::plan(&package());
         let id = plan.iter().find(|o| o.id.starts_with("jellyfin.librar"));
