@@ -496,15 +496,6 @@ impl State {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The apps that some package has.
-    pub fn apps(&self) -> Result<BTreeSet<String>, StateError> {
-        let mut st = self.db.prepare(
-            "SELECT app FROM services WHERE name IN (SELECT service FROM package_services)",
-        )?;
-        let rows = st.query_map([], |r| r.get(0))?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
     /// Takes a package away. What was done in its apps stays written down, because their data
     /// stays too.
     pub fn remove_package(&mut self, name: &str) -> Result<(), StateError> {
@@ -1012,7 +1003,6 @@ mod tests {
         assert_eq!(s.service_image("shared").unwrap().as_deref(), Some("i:1"));
         assert_eq!(s.service_image("own").unwrap(), None);
         assert_eq!(s.last_image("own").unwrap().as_deref(), Some("i:1"));
-        assert_eq!(s.apps().unwrap(), ["shared".to_owned()].into());
         assert!(
             s.operation("own.login").unwrap().is_some(),
             "its data is there"

@@ -256,6 +256,16 @@ pub fn valid_service_name(name: &str) -> bool {
         && name != crate::compose::CADDY
 }
 
+/// The name of a package is the name of a file.
+fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name.len() <= 64
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        // What the first versions called the file of any package.
+        && name != "package"
+}
+
 /// Reads and checks `package.toml` text. Returns the package, or every problem found.
 pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
     let raw: RawFile = match toml::from_str(text) {
@@ -287,7 +297,19 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
             c.extras(&span, &m.extra, "[package]");
             let name = c
                 .required(&span, &m.name, "name", "[package]")
-                .map(Spanned::into_inner);
+                .and_then(|n| {
+                    if valid_name(n.get_ref()) {
+                        return Some(n.clone().into_inner());
+                    }
+                    c.at(
+                        &n.span(),
+                        format!(
+                            "`{}` cannot be the name of a package: use up to 64 letters, digits, `-` and `_`",
+                            n.get_ref()
+                        ),
+                    );
+                    None
+                });
             let version = c
                 .required(&span, &m.version, "version", "[package]")
                 .and_then(|v| match semver::Version::parse(v.get_ref()) {
@@ -461,6 +483,10 @@ pub fn check(text: &str) -> Result<Package, Vec<Problem>> {
                 web_port,
             });
         }
+    }
+
+    if !services.is_empty() && meta_out.as_ref().is_some_and(|m| m.0 == "base") {
+        c.nowhere("`base` is the name of a server without apps; use another one");
     }
 
     // Required folder roles.

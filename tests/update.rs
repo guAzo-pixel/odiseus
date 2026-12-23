@@ -452,10 +452,48 @@ const RADARR_NEW: &str = "lscr.io/linuxserver/radarr:99.0.0-ls1@sha256:1";
 fn prepare_accepts_one_newer_app_and_rebuilds_the_old_package() {
     let (_d, s, p) = installed();
     let new = newer(&p, "radarr", RADARR_NEW);
-    let (request, old) = prepare(&s, &new, &new, "radarr").unwrap();
+    let (request, old) = prepare(&s, &new, None, &new, "radarr").unwrap();
     assert_eq!(request.new_image, RADARR_NEW);
     assert_eq!(request.package_version, "0.3.0");
     assert_eq!(old.services, p.services);
+}
+
+/// A package that has only some of the apps of Multimedia, and nothing between them.
+fn part(p: &Package, name: &str, apps: &[&str]) -> Package {
+    let mut p = p.clone();
+    p.name = name.into();
+    p.services.retain(|s| apps.contains(&s.name.as_str()));
+    p.connections.clear();
+    p
+}
+
+#[test]
+fn an_update_goes_on_with_the_other_packages_and_after_removing_one() {
+    let (_d, mut s, p) = installed();
+    let films = part(&p, "films", &["radarr"]);
+    s.add_service_use(
+        "films",
+        "0.2.0",
+        "radarr",
+        "radarr",
+        &films.services[0].image,
+    )
+    .unwrap();
+    let new = newer(&films, "radarr", RADARR_NEW);
+    // Beside Multimedia: what the server had is all of it, with the old Radarr.
+    let whole = newer(&p, "radarr", RADARR_NEW);
+    let (request, old) = prepare(&s, &new, Some(&p), &whole, "radarr").unwrap();
+    assert_eq!(request.package, "films");
+    assert_eq!(old.services, p.services);
+    // Without it: the steps that only Multimedia had are no reason to refuse.
+    s.remove_package("multimedia").unwrap();
+    assert!(prepare(&s, &new, Some(&films), &new, "radarr").is_ok());
+    // And they do not count as made.
+    let mut more = new.clone();
+    more.connections = vec![("radarr".into(), "qbittorrent".into())];
+    more.services
+        .extend(part(&p, "", &["qbittorrent"]).services);
+    assert!(prepare(&s, &more, Some(&films), &more, "radarr").is_err());
 }
 
 #[test]
@@ -463,7 +501,7 @@ fn prepare_refuses_everything_else() {
     let (_d, mut s, p) = installed();
     let new = newer(&p, "radarr", RADARR_NEW);
     let refused = |s: &State, p: &Package, service: &str, why: &str| {
-        let e = prepare(s, p, p, service).unwrap_err();
+        let e = prepare(s, p, None, p, service).unwrap_err();
         assert!(e.contains(why), "{e}");
     };
     refused(&s, &p, "radarr", "already on");
@@ -524,7 +562,7 @@ fn prepare_refuses_everything_else() {
     refused(&s2, &new, "radarr", "adds a step");
     s.set_manual("radarr.start", true).unwrap();
     assert!(
-        prepare(&s, &new, &new, "radarr").is_ok(),
+        prepare(&s, &new, None, &new, "radarr").is_ok(),
         "checked later, by R2"
     );
 }

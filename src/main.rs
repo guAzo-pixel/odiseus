@@ -238,6 +238,8 @@ struct InstallArgs {
     data_root: Option<PathBuf>,
     /// Only from inside: part of another command, which says what it does itself.
     quiet: bool,
+    /// With `yes`, from inside: ask all the same about what somebody changed by hand.
+    ask: bool,
     /// Only for `update`: go back from an unfinished one.
     rollback: bool,
     /// Only for `update`: end an unfinished one, and nothing else.
@@ -533,7 +535,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             Some(new) => installed::save(&places.package_dir(), new),
             None => Ok(()),
         })
-        .and_then(|()| finish_removal(&base, &mut state, &pkg))
+        .and_then(|()| finish_removal(&base, &mut state))
         .and_then(|()| note_packages(&mut state, &all));
     if let Err(e) = ready {
         eprintln!("{e}");
@@ -566,7 +568,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         );
     }
     let interactive = can_prompt_drift(
-        args.yes,
+        args.yes && !args.ask,
         std::io::stdin().is_terminal(),
         std::io::stdout().is_terminal(),
     );
@@ -669,6 +671,22 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
 /// The package that is being removed, until nothing of it is left running.
 const REMOVING: &str = "removing.toml";
 
+fn removing(base: &Layout) -> Option<package::Package> {
+    let text = std::fs::read_to_string(base.state().join(REMOVING)).ok();
+    text.and_then(|t| package::check(&t).ok())
+}
+
+/// Has the user written something for `app` in this compose file?
+fn is_about(edited: &str, app: &str) -> bool {
+    edited.lines().any(|l| {
+        let l = l.trim_start();
+        let quote = l.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let rest = l.trim_start_matches(['"', '\'']).strip_prefix(app);
+        let rest = rest.map(|r| quote.map_or(r, |q| r.strip_prefix(q).unwrap_or(r)));
+        rest.is_some_and(|r| r.trim_start().starts_with(':'))
+    })
+}
+
 /// Takes a package away, but for the apps that another one uses. Its data stays (spec:
 /// several-packages, R6). Repeating it carries on.
 fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
@@ -680,42 +698,32 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
     if !db.exists() {
         return Err("nothing is installed, or this needs sudo".into());
     }
-    let look = || -> Result<_, String> {
-        let there = there(&base)?;
-        let (gone, rest): (Vec<_>, Vec<_>) = there.into_iter().partition(|(p, _)| p.name == name);
-        let Some((gone, _)) = gone.into_iter().next() else {
-            let names: Vec<&str> = rest.iter().map(|(p, _)| p.name.as_str()).collect();
-            return Err(format!(
-                "the package `{name}` is not installed. Installed: {}",
-                names.join(", ")
-            ));
-        };
-        if rest.is_empty() {
-            return Err(format!(
-                "`{name}` is the only package. To turn its apps off: sudo odiseus stop <service>"
-            ));
-        }
-        Ok((gone, installed::together(&rest)))
-    };
-    let half = std::fs::read_to_string(&going).ok();
-    let half = half.and_then(|t| package::check(&t).ok());
-    if half.is_some_and(|p| p.name == name) {
+    let look = || -> Result<_, String> { installed::without(there(&base)?, name) };
+    // Installed again after a removal that was cut, it is there and nothing is half done.
+    let is_there = |name: &str| Ok::<_, String>(there(&base)?.iter().any(|(p, _)| p.name == name));
+    let half = removing(&base);
+    if half.is_some_and(|p| p.name == name) && !is_there(name)? {
         println!("Going on with what was left of removing `{name}`.");
     } else {
         let (gone, rest) = look()?;
-        let mine = apps_of(&gone, &rest);
+        let mine = apps_of(&gone, &[&rest]);
         let shared: Vec<&str> = gone
             .services
             .iter()
             .map(|s| s.name.as_str())
             .filter(|n| !mine.contains(n))
             .collect();
+        let edited = match std::fs::read_to_string(base.override_file()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!(
+                    "cannot read {}: {e}",
+                    base.override_file().display()
+                ));
+            }
+            text => text.unwrap_or_default(),
+        };
         for app in &mine {
-            let edited = std::fs::read_to_string(base.override_file()).unwrap_or_default();
-            if edited
-                .lines()
-                .any(|l| l.trim_end().trim_start() == format!("{app}:"))
-            {
+            if is_about(&edited, app) {
                 return Err(format!(
                     "your {} has settings for `{app}`. Take them out first, or Docker would refuse all the apps. Nothing was changed.",
                     base.override_file().display()
@@ -751,11 +759,20 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
         }
         let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
         finish_interrupted(&base)?;
+        // What `install` would refuse, before anything changes.
+        data_disk_is_there(&base)?;
+        // An update that was cut may still have to say what the other packages have now.
+        settle_package(&base, Some(&run_lock))?;
         let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
         if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
             return Err(update::unfinished_message(&u));
         }
-        if going.exists() {
+        let half = removing(&base);
+        let half = match &half {
+            Some(p) => !is_there(&p.name)?,
+            None => going.exists(),
+        };
+        if half {
             return Err(format!(
                 "another package was left half removed. First: sudo odiseus install {}",
                 dir.display()
@@ -772,10 +789,15 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
         InstallArgs {
             yes: true,
             quiet: true,
+            ask: !yes,
             ..InstallArgs::default()
         },
     );
-    if done == ExitCode::SUCCESS {
+    if done != ExitCode::SUCCESS {
+        eprintln!(
+            "`{name}` is half removed; its data is not touched. If something that you changed by hand stops it, run this on a terminal, and it asks what to do: sudo odiseus remove {name}"
+        );
+    } else {
         println!(
             "Done: `{name}` is not running any more. Installing it again finds its data where it was."
         );
@@ -784,22 +806,25 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
 }
 
 /// The apps of `gone` that `rest` does not have.
-fn apps_of<'a>(gone: &'a package::Package, rest: &package::Package) -> Vec<&'a str> {
+fn apps_of<'a>(gone: &'a package::Package, rest: &[&package::Package]) -> Vec<&'a str> {
+    let has = |n: &str| rest.iter().any(|p| p.services.iter().any(|r| r.name == n));
     let names = gone.services.iter().map(|s| s.name.as_str());
-    names
-        .filter(|n| !rest.services.iter().any(|r| r.name == *n))
-        .collect()
+    names.filter(|n| !has(n)).collect()
 }
 
 /// Takes away the containers of a package that is not one of the installed ones any more.
-fn finish_removal(base: &Layout, state: &mut State, rest: &package::Package) -> Result<(), String> {
+fn finish_removal(base: &Layout, state: &mut State) -> Result<(), String> {
     let Ok(text) = std::fs::read_to_string(base.state().join(REMOVING)) else {
         return Ok(());
     };
     let gone = package::check(&text)
         .map_err(|_| format!("{} is damaged", base.state().join(REMOVING).display()))?;
     let limit = std::time::Duration::from_secs(120);
-    for app in apps_of(&gone, rest) {
+    let there = installed::read(&places(base).package_dir())?;
+    // Also if it is being installed again: Docker may still be ending what a cut run asked for,
+    // and would stop an app that looked right a moment before. The steps make them again.
+    let rest = there.iter().map(|(p, _)| p).filter(|p| p.name != gone.name);
+    for app in apps_of(&gone, &rest.collect::<Vec<_>>()) {
         let name = compose::container(app);
         for args in [&["stop", "-t", "60", &name][..], &["rm", "-f", &name]] {
             match odiseus::system::run("docker", args, None, limit) {
@@ -821,15 +846,14 @@ fn finish_removal(base: &Layout, state: &mut State, rest: &package::Package) -> 
         }
     }
     // Unless it is being installed again already.
-    if !installed::read(&places(base).package_dir())?
-        .iter()
-        .any(|(p, _)| p.name == gone.name)
-    {
+    if !there.iter().any(|(p, _)| p.name == gone.name) {
         state
             .remove_package(&gone.name)
             .map_err(|e| e.to_string())?;
+        return Ok(());
     }
-    Ok(())
+    let file = base.state().join(REMOVING);
+    std::fs::remove_file(&file).map_err(|e| format!("cannot remove {}: {e}", file.display()))
 }
 
 /// Where the disk of the data folder is mounted.
@@ -1534,6 +1558,12 @@ fn settle_package(base: &Layout, held: Option<&lock::RunLock>) -> Result<(), Str
     let db = base.state().join("odiseus.db");
     let dir = places.package_dir();
     let there = there(base)?;
+    // It was removed after that update, and does not come back.
+    if removing(base).is_some_and(|p| p.name == pkg.name)
+        && !there.iter().any(|(p, _)| p.name == pkg.name)
+    {
+        return Ok(());
+    }
     let mut others = there.clone();
     others.retain(|(p, _)| p.name != pkg.name);
     for s in &pkg.services {
@@ -1577,8 +1607,7 @@ fn settle_package(base: &Layout, held: Option<&lock::RunLock>) -> Result<(), Str
 /// The first versions of Odiseus kept no copy of the package. Another one installed over it
 /// would take its apps away.
 fn check_none_is_lost(base: &Layout, state: &State, all: &[installed::One]) -> Result<(), String> {
-    let going = std::fs::read_to_string(base.state().join(REMOVING)).ok();
-    let going = going.and_then(|t| package::check(&t).ok());
+    let going = removing(base);
     for name in state.packages().map_err(|e| e.to_string())? {
         let known = all
             .iter()
@@ -1694,6 +1723,21 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
             let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
             installed::save(&places.package_dir(), &(pkg.clone(), text.to_owned()))?;
         }
+        // Its new versions came with another package that shares them: only the number is left.
+        let only_number = |(p, _): &installed::One| {
+            let mut same = p.clone();
+            same.version = pkg.version.clone();
+            same.description = pkg.description.clone();
+            p.version < pkg.version && same == *pkg
+        };
+        if there(&base)?.iter().any(only_number) {
+            let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+            let db = base.state().join("odiseus.db");
+            let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+            let new = (pkg.clone(), text.to_owned());
+            note_packages(&mut state, std::slice::from_ref(&new))?;
+            installed::save(&places.package_dir(), &new)?;
+        }
         println!("Every app is already on the version of this package.");
         return Ok(ExitCode::SUCCESS);
     }
@@ -1790,15 +1834,18 @@ fn update_one(
         Some(s) => installed::sharing(&before, &pkg.name, service, &s.image)?,
         None => Vec::new(),
     };
+    // The first versions kept no copy of it.
+    let now = (!before.is_empty()).then(|| installed::together(&before));
     let mut others = before;
     others.retain(|(p, _)| !sharing.iter().any(|(s, _)| s.name == p.name));
     others.extend(sharing.iter().cloned());
     let whole = installed::together(&installed::with(&others, &(pkg.clone(), pkg_text.clone()))?);
-    let (request, old) =
-        update::prepare(&state, &pkg, &whole, service).map_err(|e| match &unfinished {
+    let (request, old) = update::prepare(&state, &pkg, now.as_ref(), &whole, service).map_err(
+        |e| match &unfinished {
             Some(u) => update::unfinished_message(u),
             None => format!("{e}\nNothing was changed."),
-        })?;
+        },
+    )?;
 
     let (from, to) = (
         update::short_image(&request.old_image).to_owned(),
@@ -2874,6 +2921,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_update_that_was_finished_does_not_bring_back_a_removed_package() {
+        let d = tempfile::tempdir().unwrap();
+        let mut base = Layout::standard(0, 0, "Etc/UTC");
+        base.root = d.path().to_owned();
+        std::fs::create_dir(base.state()).unwrap();
+        let dir = places(&base).package_dir();
+        let official = |name| {
+            let text = package::official(name).unwrap();
+            (package::check(text).unwrap(), text.to_owned())
+        };
+        let gone = official("multimedia");
+        let text = gone.1.replace("name = \"multimedia\"", "name = \"other\"");
+        let stays = (package::check(&text).unwrap(), text);
+        for one in [&gone, &stays] {
+            installed::save(&dir, one).unwrap();
+        }
+        let run_lock = lock::acquire(&base.state().join("lock")).unwrap();
+        let mut state = State::open(&base.state().join("odiseus.db"), &run_lock).unwrap();
+        note_packages(&mut state, &[gone.clone(), stays]).unwrap();
+        backup::save_package(&places(&base).update_package_dir(), &gone.1).unwrap();
+        let names = || {
+            let all = there(&base).unwrap();
+            all.into_iter().map(|(p, _)| p.name).collect::<Vec<_>>()
+        };
+
+        installed::take_out(&dir, "multimedia", &base.state().join(REMOVING)).unwrap();
+        settle_package(&base, Some(&run_lock)).unwrap();
+        assert_eq!(names(), ["other"]);
+        // Without a removal, a copy that is missing is put back.
+        std::fs::remove_file(base.state().join(REMOVING)).unwrap();
+        settle_package(&base, Some(&run_lock)).unwrap();
+        assert_eq!(names(), ["multimedia", "other"]);
+    }
+
+    #[test]
+    fn settings_of_the_user_for_an_app_are_seen_however_they_are_written() {
+        for text in [
+            "  radarr:",
+            "  \"radarr\":",
+            "  'radarr' : {mem_limit: 1g}",
+            "radarr: # mine",
+        ] {
+            assert!(is_about(text, "radarr"), "{text}");
+        }
+        for text in [
+            "  # radarr:",
+            "  radarr-2:",
+            "  image: radarr",
+            "services: {}",
+        ] {
+            assert!(!is_about(text, "radarr"), "{text}");
+        }
+    }
+
+    #[test]
     fn parses_status_manual_and_existing_install_flags() {
         assert_eq!(Command::parse(&["status"]), Ok(Command::Status));
         assert_eq!(
@@ -2898,6 +3000,7 @@ mod tests {
                     yes: true,
                     data_root: Some(PathBuf::from("/data")),
                     quiet: false,
+                    ask: false,
                     rollback: false,
                     finish: false,
                     without_photos: false,

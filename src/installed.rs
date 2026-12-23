@@ -26,6 +26,10 @@ pub fn read(dir: &Path) -> Result<Vec<One>, String> {
     for entry in fs::read_dir(dir).map_err(bad)? {
         let entry = entry.map_err(bad)?;
         let name = entry.file_name().to_string_lossy().into_owned();
+        // Left by a cut while it was being written; the next time it is saved, it goes.
+        if name.starts_with(".tmp") {
+            continue;
+        }
         if !entry.file_type().map_err(bad)?.is_file() || !name.ends_with(".toml") {
             return Err(format!("{} is not a package", entry.path().display()));
         }
@@ -99,7 +103,8 @@ pub fn keeping(there: &[One], new: &One, update: bool) -> Result<One, String> {
     for (other, _) in there.iter().filter(|(p, _)| p.name != new.0.name) {
         for o in &other.services {
             let mut services = package.services.iter_mut();
-            if let Some(s) = services.find(|s| s.name == o.name && s.image != o.image)
+            if let Some(s) =
+                services.find(|s| s.name == o.name && s.app == o.app && s.image != o.image)
                 && (app_version(&s.image) < app_version(&o.image)
                     || !update && app_version(&s.image) == app_version(&o.image))
             {
@@ -201,6 +206,26 @@ pub fn sharing(there: &[One], but: &str, app: &str, image: &str) -> Result<Vec<O
         }
     }
     Ok(changed)
+}
+
+/// The package `name`, and all the others as one. The last one is not removed.
+pub fn without(there: Vec<One>, name: &str) -> Result<(Package, Package), String> {
+    let (gone, rest): (Vec<_>, Vec<_>) = there.into_iter().partition(|(p, _)| p.name == name);
+    let Some((gone, _)) = gone.into_iter().next() else {
+        return Err(format!(
+            "the package `{name}` is not installed. Installed: {}",
+            rest.iter()
+                .map(|(p, _)| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    };
+    if rest.is_empty() {
+        return Err(format!(
+            "`{name}` is the only package. To turn its apps off: sudo odiseus stop <service>"
+        ));
+    }
+    Ok((gone, together(&rest)))
 }
 
 /// Keeps one package among the installed ones, instead of the one with its name.
@@ -386,6 +411,37 @@ mod tests {
         assert!(none.is_empty());
         // With it, the package that was updated fits again.
         assert_eq!(with(&changed, &multimedia()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_last_package_is_not_removed() {
+        let said = |there: &[One], name| without(there.to_vec(), name).unwrap_err();
+        assert!(said(&[multimedia()], "multimedia").contains("only package"));
+        assert!(said(&[multimedia()], "films").contains("not installed. Installed: multimedia"));
+        let both = [multimedia(), films(OLD_RADARR)];
+        let (gone, rest) = without(both.to_vec(), "films").unwrap();
+        assert_eq!((gone, rest), (both[1].0.clone(), both[0].0.clone()));
+    }
+
+    #[test]
+    fn a_file_left_half_written_is_not_a_package() {
+        let d = tempfile::tempdir().unwrap();
+        save(d.path(), &multimedia()).unwrap();
+        fs::write(d.path().join(".tmpAb1"), "half").unwrap();
+        assert_eq!(names(&read(d.path()).unwrap()), ["multimedia"]);
+    }
+
+    #[test]
+    fn the_same_name_for_another_app_is_refused() {
+        let (p, _) = multimedia();
+        let text = films(&image_of(&p, "radarr")).1;
+        let text = text
+            .replace(&image_of(&p, "radarr"), &image_of(&p, "sonarr"))
+            .replace("app = \"radarr\"", "app = \"sonarr\"")
+            .replace("media.movies", "media.tv")
+            .replace("media/movies", "media/tv");
+        let said = with(&[multimedia()], &one(&text)).unwrap_err();
+        assert!(said.contains("same server"), "{said}");
     }
 
     #[test]

@@ -322,6 +322,7 @@ pub fn one_step(
 pub fn prepare(
     state: &State,
     package: &Package,
+    now: Option<&Package>,
     whole: &Package,
     service: &str,
 ) -> Result<(Request, Package), String> {
@@ -388,11 +389,11 @@ pub fn prepare(
         }
     }
     let plan = crate::plan::plan(whole);
-    let apps = state.apps().map_err(db)?;
+    let now = now.map(crate::plan::plan);
+    // The rest are of a package that was removed.
+    let has = |id: &str| now.as_ref().is_none_or(|p| p.iter().any(|o| o.id == id));
     for (id, record) in state.operations().map_err(db)? {
-        // Of a package that was removed.
-        let app = id.split('.').next().unwrap_or_default();
-        if app != crate::adapters::HOST && !apps.contains(app) {
+        if !has(&id) {
             continue;
         }
         if !plan.iter().any(|op| op.id == id) {
@@ -415,7 +416,7 @@ pub fn prepare(
         }
     }
     for op in plan {
-        if state.operation(op.id).map_err(db)?.is_none() {
+        if !has(op.id) || state.operation(op.id).map_err(db)?.is_none() {
             return Err(format!(
                 "this package adds a step the installed one does not have ({}); updating that is not supported yet",
                 op.id
