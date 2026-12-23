@@ -1594,8 +1594,13 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
     Ok(ExitCode::from(u8::from(r.problems > 0)))
 }
 
-/// Waits until the step `ready` is right, or for two minutes.
-fn answers(base: &Layout, pkg: package::Package, ready: &str) -> Result<bool, String> {
+/// Waits until the step `ready` is right, or for some seconds.
+fn answers(
+    base: &Layout,
+    pkg: package::Package,
+    ready: &str,
+    seconds: u64,
+) -> Result<bool, String> {
     let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
     let op = plan::plan(&pkg).into_iter().find(|o| o.id == ready);
     let Some(op) = op else {
@@ -1609,7 +1614,7 @@ fn answers(base: &Layout, pkg: package::Package, ready: &str) -> Result<bool, St
         steps: None,
         off: Default::default(),
     };
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     loop {
         if let Check::Correct { .. } = runner.check(op, &Known::default()) {
             return Ok(true);
@@ -1718,7 +1723,9 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             ));
         }
         Turn::Again => {
-            same_data_disk(&base)?;
+            if app != compose::CADDY {
+                same_data_disk(&base)?;
+            }
             println!("Restarting {app}.");
             docker(&["restart", "-t", "60", &name])?;
         }
@@ -1729,26 +1736,25 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
         let left = state.operation(id).ok().flatten();
         mine && left.is_none_or(|r| r.state != OpState::Manual)
     };
-    let login = adapters::LOGINS.iter().chain(&["jellyfin.first_run"]);
-    let logins: Vec<&str> = login.copied().filter(login_of).collect();
-    if let Some(ready) = ready
-        && !answers(&base, pkg.clone(), &ready)?
+    let logins = adapters::LOGINS.iter().copied().filter(login_of);
+    let checks: Vec<&str> = ready.as_deref().into_iter().chain(logins).collect();
+    if how == Turn::On {
+        // Also when it does not answer: it may do so later, with nobody looking.
+        let right = |id: &&str| matches!(answers(&base, pkg.clone(), id, 120), Ok(true));
+        if let Some(id) = checks.into_iter().find(|id| !right(id)) {
+            state.set_manual(&start, true).map_err(|e| e.to_string())?;
+            docker(&["stop", "-t", "60", &name])?;
+            return Err(format!(
+                "`{app}` is off again, because `{id}` is not right: it does not answer, or its login is not the one that Odiseus set.\nIf you changed the login yourself: sudo odiseus manual {id} on, and then sudo odiseus start {app}\nTo let Odiseus set it up: sudo odiseus manual {start} off, and then sudo odiseus install {}",
+                places.package_dir().display()
+            ));
+        }
+    } else if let Some(ready) = &ready
+        && !answers(&base, pkg.clone(), ready, 120)?
     {
         return Err(format!(
             "{app} was started, but it does not answer yet. Look again in some minutes"
         ));
-    }
-    if how == Turn::On {
-        for id in logins {
-            if !answers(&base, pkg.clone(), id)? {
-                docker(&["stop", "-t", "60", &name])?;
-                state.set_manual(&start, true).map_err(|e| e.to_string())?;
-                return Err(format!(
-                    "`{app}` is off again: its login is not as Odiseus left it (`{id}`). To set it up: sudo odiseus manual {start} off, and then sudo odiseus install {}",
-                    places.package_dir().display()
-                ));
-            }
-        }
     }
     println!("Done.");
     Ok(ExitCode::SUCCESS)
