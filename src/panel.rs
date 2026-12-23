@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,7 @@ use webauthn_rs::prelude::{
 };
 
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
-use crate::{compose, names, package};
+use crate::{compose, names, package, saving};
 
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
@@ -37,6 +37,8 @@ const REMEMBERED: usize = 64;
 /// How many visitors are attended at once, without a session and with one: strangers in a hurry
 /// must not keep the administrator out.
 const AT_ONCE: usize = 3;
+/// To save a new backup key and say how it ends.
+const KEY_LIFE: Duration = Duration::from_secs(30 * 60);
 const PATIENCE: Duration = Duration::from_secs(5);
 const COOKIE: &str = "__Host-odiseus";
 
@@ -109,6 +111,16 @@ struct Live {
     link: Option<Link>,
     sessions: VecDeque<Session>,
     waiting: VecDeque<Waiting>,
+    new_key: Option<NewKey>,
+}
+
+/// A key for the backups that was shown, but nobody has said yet that it is saved.
+struct NewKey {
+    /// Who saw it.
+    token: String,
+    end: String,
+    recipient: String,
+    since: Instant,
 }
 
 pub struct Panel {
@@ -131,6 +143,8 @@ enum No {
     Again,
     Link,
     Code,
+    /// Those are not the last characters of the new key.
+    Key,
     Device,
     LastDevice,
     /// Something is being done already.
@@ -152,6 +166,7 @@ impl IntoResponse for No {
             No::Again => (StatusCode::FORBIDDEN, "again"),
             No::Link => (StatusCode::FORBIDDEN, "link"),
             No::Code => (StatusCode::FORBIDDEN, "code"),
+            No::Key => (StatusCode::CONFLICT, "key"),
             No::Device => (StatusCode::FORBIDDEN, "device"),
             No::LastDevice => (StatusCode::CONFLICT, "last_device"),
             No::Busy => (StatusCode::CONFLICT, "busy"),
@@ -703,6 +718,8 @@ enum Want {
     Rollback {
         app: String,
     },
+    /// A backup now, where the schedule says.
+    Save {},
 }
 
 /// The only one there is.
@@ -725,6 +742,7 @@ impl From<Want> for Order {
                 package: PACKAGE.into(),
                 data_root: disk,
             },
+            Want::Save {} => Order::Save {},
             Want::Stop { app } => Order::Stop { app },
             Want::Start { app } => Order::Start { app },
             Want::Update {} => Order::Update {
@@ -802,7 +820,7 @@ impl Panel {
         let plan = jobs.iter().rfind(|j| matches!(j.order, Order::Plan { .. }));
         let plan = plan.filter(|j| j.state == JobState::Done);
         let plan = plan.and_then(|j| said_json(&output(j)));
-        let work = jobs.iter().rfind(|j| !j.order.only_looks()).map(|j| {
+        let work = jobs.iter().rfind(|j| j.order.touches_apps()).map(|j| {
             let said = output(j);
             json!({
                 "order": j.order, "state": j.state, "ended": j.ended,
@@ -813,7 +831,7 @@ impl Panel {
         // One that failed is not repeated at once, or it would never end.
         let old = look.is_none_or(|l| {
             l.ended.unwrap_or(l.started) + LOOK_LIFE < now()
-                || jobs.iter().any(|j| j.id > l.id && !j.order.only_looks())
+                || jobs.iter().any(|j| j.id > l.id && j.order.touches_apps())
         });
         let failed = look.filter(|l| matches!(l.state, JobState::Failed | JobState::Interrupted));
         Ok(json!({
@@ -826,7 +844,8 @@ impl Panel {
             "work": work,
             "plan": plan,
             "updates": self.updates(),
-            "users": self.users()
+            "users": self.users(),
+            "backup": self.backup()?
         }))
     }
 
@@ -863,6 +882,127 @@ impl Panel {
             }
         }
         found
+    }
+
+    /// What the page says about the backups. Nothing without apps.
+    fn backup(&self) -> Result<Value, No> {
+        if !self.state.join("package").exists() {
+            return Ok(Value::Null);
+        }
+        let plan = saving::read(&self.state).map_err(No::Failed)?;
+        let has_key = plan.is_some();
+        let plan = plan.unwrap_or_default();
+        Ok(json!({
+            "key": has_key,
+            "every": plan.every,
+            "folder": plan.folder,
+            "own_disk": plan.folder.starts_with(self.root()),
+            "last": plan.made.last().map(|m| json!({ "at": m.at, "size": m.size })),
+            "kept": saving::KEPT,
+            "problem": plan.problem,
+            "late": plan.late(now())
+        }))
+    }
+
+    /// `/srv/odiseus`.
+    fn root(&self) -> &Path {
+        self.state.parent().unwrap_or(&self.state)
+    }
+
+    /// Shows a new key once. It is used when the same person says how it ends.
+    fn key_new(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+        let mut live = self.live_of(domain);
+        Self::recent(&live, token, at)?;
+        if !self.state.join("package").exists() {
+            return Err(No::Failed("a backup key before there are apps".into()));
+        }
+        let (key, recipient) = saving::new_key();
+        let who = Self::session(&live, token, at)?.who.clone();
+        live.new_key = Some(NewKey {
+            token: hash(token.ok_or(No::Enter)?),
+            end: key[key.len() - saving::PROOF..].to_owned(),
+            recipient,
+            since: at,
+        });
+        log(&format!("{who:?} asked for a new key for the backups"));
+        Ok(json!({ "key": key }))
+    }
+
+    fn key_keep(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        end: &str,
+        at: Instant,
+    ) -> Result<(), No> {
+        let live = self.live_of(domain);
+        let who = Self::session(&live, token, at)?.who.clone();
+        let mine = hash(token.ok_or(No::Enter)?);
+        let new = live.new_key.as_ref().filter(|k| {
+            k.token == mine && at.duration_since(k.since) < KEY_LIFE && saving::proves(&k.end, end)
+        });
+        let new = new.ok_or(No::Key)?;
+        let recipient = new.recipient.clone();
+        drop(live);
+        self.done_now(Order::UseKey { recipient })?;
+        self.live_of(domain).new_key = None;
+        log(&format!("{who:?} changed the key of the backups"));
+        Ok(())
+    }
+
+    /// Where backups can go.
+    fn places(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        Ok(json!({
+            "own": crate::preflight::free_bytes(self.root()),
+            "disks": crate::preflight::other_disks()
+        }))
+    }
+
+    fn schedule(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        s: Schedule,
+        at: Instant,
+    ) -> Result<(), No> {
+        let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
+        if let Some(disk) = &s.disk
+            && !crate::preflight::other_disks()
+                .iter()
+                .any(|d| d.path == *disk)
+        {
+            return Err(No::Failed(format!("{disk:?} is not a mounted disk")));
+        }
+        log(&format!("{who:?} chose backups: {s:?}"));
+        self.done_now(Order::Every {
+            every: s.every,
+            disk: s.disk,
+        })
+    }
+
+    /// The service itself cannot write in Odiseus's folders, so this is a job too, but one
+    /// that takes no time.
+    fn done_now(&self, order: Order) -> Result<(), No> {
+        let id = match self.jobs.begin(order) {
+            Ok(job) => job.id,
+            Err(Refused::Busy(_)) => return Err(No::Busy),
+            Err(Refused::Invalid(e) | Refused::Failed(e)) => return Err(No::Failed(e)),
+        };
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let (job, said) = self
+                .jobs
+                .get(id)
+                .ok_or_else(|| No::Failed("the job left no record".into()))?;
+            match job.state {
+                JobState::Done => return Ok(()),
+                JobState::Running if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => return Err(No::Failed(tail(&said).to_owned())),
+            }
+        }
     }
 
     /// The login that opens every app. Only for who has just proved who they are.
@@ -1036,6 +1176,19 @@ struct Code {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct End {
+    end: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Schedule {
+    every: saving::Every,
+    disk: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct NewDevice {
     name: String,
     link: Option<String>,
@@ -1107,6 +1260,40 @@ pub fn router(panel: Arc<Panel>) -> Router {
                     Ok(Json(p.password(d, t, Instant::now())?).into_response())
                 })
             }),
+        )
+        .route(
+            "/api/backup/key",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.key_new(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/backup/key/keep",
+            post(|State(p): Shared, Extension(v): Who, Json(k): Json<End>| {
+                apart(p, v, move |p, d, t| {
+                    p.key_keep(d, t, &k.end, Instant::now()).map(|()| done())
+                })
+            }),
+        )
+        .route(
+            "/api/backup/places",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.places(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/backup/every",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(s): Json<Schedule>| {
+                    apart(p, v, move |p, d, t| {
+                        p.schedule(d, t, s, Instant::now()).map(|()| done())
+                    })
+                },
+            ),
         )
         .route(
             "/api/enter/start",
@@ -1473,6 +1660,7 @@ mod tests {
             ("/api/codes", json!({})),
             ("/api/device/link", json!({})),
             ("/api/password", json!({})),
+            ("/api/backup/key", json!({})),
             ("/api/device/remove", remove.clone()),
             ("/api/leave", json!({ "all": true })),
         ] {
@@ -1519,6 +1707,7 @@ mod tests {
             ("/api/leave", json!({ "all": true })),
             ("/api/do", json!({ "do": "repair" })),
             ("/api/password", json!({})),
+            ("/api/backup/key", json!({})),
         ] {
             let got = stranger.send(&p, path, Some(body)).await;
             assert_eq!(got, (401, NO("enter")), "{path}");
@@ -1728,6 +1917,60 @@ mod tests {
         assert!(users["qbittorrent"].contains("sonarr"), "{users:?}");
         assert!(!users.contains_key("host"));
         assert!(users.iter().all(|(app, by)| !by.contains(app)));
+    }
+
+    #[tokio::test]
+    async fn a_backup_key_is_used_only_when_who_saw_it_has_it() {
+        let d = tempfile::tempdir().unwrap();
+        panel(d.path());
+        // Instead of Odiseus, something that writes what it was asked.
+        let (program, asked) = (d.path().join("program"), d.path().join("asked"));
+        fs::write(
+            &program,
+            format!("#!/bin/sh\necho \"$@\" >> {}\n", asked.display()),
+        )
+        .unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        fs::set_permissions(&program, mode).unwrap();
+        let dir = d.path().join("jobs");
+        let launch = {
+            let dir = dir.clone();
+            move |id| {
+                let (dir, program) = (dir.clone(), program.clone());
+                std::thread::spawn(move || crate::service::run_job(&dir, id, &program));
+                Ok(())
+            }
+        };
+        let jobs = Arc::new(Jobs::new(dir, Box::new(launch)));
+        let p = Panel::new(d.path().join("panel.json"), d.path().to_owned(), jobs);
+        let p = Arc::new(p);
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        assert_eq!(b.send(&p, "/api/backup/key", Some(json!({}))).await.0, 500);
+        let package = p.state.join("package");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("package.toml"),
+            package::official(PACKAGE).unwrap(),
+        )
+        .unwrap();
+        let (status, got) = b.send(&p, "/api/backup/key", Some(json!({}))).await;
+        assert_eq!(status, 200);
+        let key = got["key"].as_str().unwrap().to_owned();
+        let keep = |end: &str| Some(json!({ "end": end }));
+        let path = "/api/backup/key/keep";
+        assert_eq!(b.send(&p, path, keep("000000")).await, (409, NO("key")));
+        assert!(!asked.exists());
+        let end = &key[key.len() - saving::PROOF..];
+        assert_eq!(b.send(&p, path, keep(end)).await.0, 200);
+        assert_eq!(b.send(&p, path, keep(end)).await, (409, NO("key")), "once");
+        let said = fs::read_to_string(&asked).unwrap();
+        assert!(said.starts_with("backup use-key age1"), "{said}");
+        assert!(!said.contains(&key.to_lowercase()));
+        for place in ["/etc", "/srv/odiseus", "/mnt/nothing"] {
+            let odd = json!({ "every": "day", "disk": place });
+            assert_eq!(b.send(&p, "/api/backup/every", Some(odd)).await.0, 500);
+        }
     }
 
     #[test]

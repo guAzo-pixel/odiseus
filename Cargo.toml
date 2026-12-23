@@ -8,6 +8,7 @@ repository = "https://github.com/guAzo-pixel/odiseus"
 publish = false
 
 [dependencies]
+age = { version = "0.13.0", default-features = false }
 base64 = "0"
 pbkdf2 = "0"
 rusqlite = { version = "0", features = ["bundled"] }

@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, lchown};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::package::{self, Package};
+use crate::saving;
+use crate::system;
 use crate::update::{
     COPY_LIMIT, command, exists, make_private_dir, real_dir, rename, sync, wait_until_gone,
 };
@@ -430,12 +432,14 @@ pub struct About {
     pub data_root: String,
 }
 
-/// Writes `<dest>/odiseus-backup-<created>.tar` and returns its path.
+/// Writes `<dest>/odiseus-backup-<created>.tar.age`, for the key of `recipient`, and returns
+/// its path.
 /// The second value says that the apps did not start again.
 pub fn backup(
     places: &Places,
     apps: &dyn Apps,
     dest: &Path,
+    recipient: &str,
     about: About,
     say: &dyn Fn(&str),
 ) -> Result<(PathBuf, Option<String>), String> {
@@ -448,7 +452,7 @@ pub fn backup(
         return Err("choose a folder outside Odiseus's own folders".into());
     }
     check_no_links(&places.apps(), &places.secrets(), &places.package_dir())?;
-    let file = dest.join(format!("odiseus-backup-{}.tar", about.created));
+    let file = dest.join(format!("odiseus-backup-{}.tar.age", about.created));
     if exists(&file)? {
         return Err(format!("{} already exists", file.display()));
     }
@@ -549,19 +553,27 @@ pub fn backup(
     let mine = partial.as_file().metadata().map_err(|e| e.to_string())?;
     if mine.uid() != own_uid()? || mine.mode() & 0o077 != 0 {
         say(&format!(
-            "WARNING: {} cannot keep files private (a USB stick with a Windows format, for example). Other users of this server may be able to read the passwords in the backup.",
+            "WARNING: {} cannot keep files private (a USB stick with a Windows format, for example). The backup is encrypted, but anybody could delete it.",
             dest.display()
         ));
     }
     // Through our own open file: whoever controls `dest` can change what its name means.
-    let open = std::os::fd::AsRawFd::as_raw_fd(partial.as_file());
-    let (tar, from) = (format!("/proc/{}/fd/{open}", std::process::id()), text(to));
-    let mut args = vec!["--numeric-owner", "-C", &from, "-cf", &tar, "manifest.json"];
+    let from = text(to);
+    let mut args = vec!["--numeric-owner", "-C", &from, "-cf", "-", "manifest.json"];
     args.extend(PARTS);
-    command("tar", &args, COPY_LIMIT)?;
+    let mut out = std::io::BufWriter::new(partial.as_file());
+    let witness = saving::encrypt(recipient, &mut out, |out| {
+        tar(&args, None, Some(out)).map_err(|e| format!("cannot write the backup: {e}"))
+    })?;
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
     partial.as_file().sync_all().map_err(|e| e.to_string())?;
-    command("tar", &["-C", &from, "-df", &tar], COPY_LIMIT)
+    let mut file_again = partial.as_file();
+    file_again.rewind().map_err(|e| e.to_string())?;
+    let mut again = saving::decrypt(file_again, saving::Key::Witness(&witness))?;
+    tar(&["-C", &from, "-df", "-"], Some(&mut again), None)
         .map_err(|e| format!("the file does not match what was copied: {e}"))?;
+    drop(again);
     partial
         .persist_noclobber(&file)
         .map_err(|e| format!("cannot write {}: {}", file.display(), e.error))?;
@@ -574,6 +586,22 @@ pub fn backup(
     }
     sync(&dest)?;
     Ok((file, started.err()))
+}
+
+/// `tar` with its file through a pipe.
+fn tar(
+    args: &[&str],
+    input: Option<&mut dyn Read>,
+    out: Option<&mut dyn Write>,
+) -> Result<(), String> {
+    let o = system::stream("tar", args, input, out, COPY_LIMIT).map_err(|e| e.to_string())?;
+    match o.ok() {
+        true => Ok(()),
+        false => {
+            let why = o.stderr.trim().lines().last().unwrap_or("").to_owned();
+            Err(format!("tar failed: {why}"))
+        }
+    }
 }
 
 fn own_uid() -> Result<u32, String> {
@@ -624,8 +652,9 @@ fn identity(dir: &Path) -> Result<String, String> {
     Ok(format!("{}:{}", m.dev(), m.ino()))
 }
 
-/// Unpacks `file` beside and verifies it (R6, R7). `state` must exist.
-pub fn unpack(places: &Places, file: &Path) -> Result<Unpacked, String> {
+/// Unpacks `file` beside and verifies it (R6, R7). `state` must exist. Files of v0.1 have no
+/// key.
+pub fn unpack(places: &Places, file: &Path, key: Option<&str>) -> Result<Unpacked, String> {
     if exists(&places.placing())? {
         // A restore was cut while moving: what is in place came from a backup, and no
         // app has used it yet, because every other command refuses to run. Start again.
@@ -662,17 +691,22 @@ pub fn unpack(places: &Places, file: &Path) -> Result<Unpacked, String> {
         fs::remove_dir_all(&to).map_err(|e| e.to_string())?;
     }
     make_private_dir(&to)?;
-    let result = verify(file, &to);
+    let result = verify(file, &to, key);
     if result.is_err() {
         let _ = fs::remove_dir_all(&to);
     }
     result
 }
 
-fn verify(file: &Path, to: &Path) -> Result<Unpacked, String> {
+fn verify(file: &Path, to: &Path, key: Option<&str>) -> Result<Unpacked, String> {
     let not_ours = |e: String| format!("{} is not a complete Odiseus backup: {e}", file.display());
-    let args = ["--numeric-owner", "-C", &text(to), "-xpf", &text(file)];
-    command("tar", &args, COPY_LIMIT).map_err(not_ours)?;
+    let sealed = fs::File::open(file).map_err(|e| not_ours(e.to_string()))?;
+    let mut opened: Box<dyn Read> = match key {
+        Some(key) => Box::new(saving::decrypt(sealed, saving::Key::User(key))?),
+        None => Box::new(sealed),
+    };
+    let args = ["--numeric-owner", "-C", &text(to), "-xpf", "-"];
+    tar(&args, Some(&mut opened), None).map_err(not_ours)?;
     let json = fs::read_to_string(to.join("manifest.json"))
         .map_err(|_| not_ours("it has no manifest".into()))?;
     let format: serde_json::Value =
@@ -884,6 +918,12 @@ mod tests {
         }
     }
 
+    /// One for all the tests.
+    fn keys() -> &'static (String, String) {
+        static KEYS: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+        KEYS.get_or_init(saving::new_key)
+    }
+
     fn names(dir: &Path) -> Vec<String> {
         let mut v: Vec<String> = fs::read_dir(dir)
             .unwrap()
@@ -898,7 +938,7 @@ mod tests {
         let out = d.join("usb");
         fs::create_dir_all(&out).unwrap();
         let apps = Fake::default();
-        let (file, warning) = backup(&p, &apps, &out, about(manual), &|_| {}).unwrap();
+        let (file, warning) = backup(&p, &apps, &out, &keys().1, about(manual), &|_| {}).unwrap();
         assert_eq!(warning, None);
         assert_eq!(*apps.log.borrow(), ["stop", "start"]);
         (p, file)
@@ -913,7 +953,7 @@ mod tests {
         assert!(!names(&old.state()).iter().any(|n| n.starts_with("backup-")));
 
         let new = server(&d.path().join("new"));
-        let u = unpack(&new, &file).unwrap();
+        let u = unpack(&new, &file, Some(&keys().0)).unwrap();
         assert_eq!(u.package.name, "multimedia");
         assert_eq!(u.manifest.manual, ["radarr.login"]);
         assert!(!new.apps().exists(), "only verified so far");
@@ -936,7 +976,11 @@ mod tests {
         assert!(package::check_dir(&new.package_dir()).is_ok());
         assert_eq!(names(&new.state()), ["package"]);
         // And now there is something here.
-        assert!(unpack(&new, &file).unwrap_err().contains("already has"));
+        assert!(
+            unpack(&new, &file, Some(&keys().0))
+                .unwrap_err()
+                .contains("already has")
+        );
     }
 
     #[test]
@@ -957,9 +1001,10 @@ mod tests {
                 edited: ids(edited),
                 ..about(&[])
             };
-            let (file, _) = backup(&p, &Fake::default(), d.path(), about, &|_| {}).unwrap();
+            let (file, _) =
+                backup(&p, &Fake::default(), d.path(), &keys().1, about, &|_| {}).unwrap();
             let new = server(&d.path().join("new"));
-            let u = unpack(&new, &file).unwrap();
+            let u = unpack(&new, &file, Some(&keys().0)).unwrap();
             let m = &u.manifest;
             let kept = place(&new, m, (m.uid, m.gid), || Ok(())).unwrap();
             assert_eq!(kept.len(), 1);
@@ -990,7 +1035,10 @@ mod tests {
                 ..Fake::default()
             };
             let said = RefCell::new(String::new());
-            let e = backup(&p, &apps, &out, about(&[]), &|s| *said.borrow_mut() += s).unwrap_err();
+            let e = backup(&p, &apps, &out, &keys().1, about(&[]), &|s| {
+                *said.borrow_mut() += s
+            })
+            .unwrap_err();
             assert!(e.contains(message), "{e}");
             assert_eq!(*apps.log.borrow(), ["stop", "start"]);
             assert!(names(&out).is_empty());
@@ -1007,7 +1055,7 @@ mod tests {
         rename(&p.apps().join("radarr"), &away).unwrap();
         std::os::unix::fs::symlink(&away, p.apps().join("radarr")).unwrap();
         let apps = Fake::default();
-        assert!(backup(&p, &apps, d.path(), about(&[]), &|_| {}).is_err());
+        assert!(backup(&p, &apps, d.path(), &keys().1, about(&[]), &|_| {}).is_err());
         assert!(apps.log.borrow().is_empty());
     }
 
@@ -1021,7 +1069,9 @@ mod tests {
         for case in ["link", "setuid", "pipe", "date"] {
             let t = d.path().join(case);
             fs::create_dir(&t).unwrap();
-            command("tar", &["-C", &text(&t), "-xpf", &text(&file)], COPY_LIMIT).unwrap();
+            let sealed = fs::File::open(&file).unwrap();
+            let mut opened = saving::decrypt(sealed, saving::Key::User(&keys().0)).unwrap();
+            tar(&["-C", &text(&t), "-xpf", "-"], Some(&mut opened), None).unwrap();
             match case {
                 "link" => std::os::unix::fs::symlink(&victim, t.join("apps/caddy")).unwrap(),
                 "setuid" => {
@@ -1046,7 +1096,7 @@ mod tests {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             command("tar", &args, COPY_LIMIT).unwrap();
             let new = server(&d.path().join(format!("new-{case}")));
-            let e = unpack(&new, &bad).unwrap_err();
+            let e = unpack(&new, &bad, None).unwrap_err();
             assert!(!e.contains("damaged"), "refused for its contents: {e}");
             assert_eq!(names(&new.root), ["state"]);
         }
@@ -1068,11 +1118,11 @@ mod tests {
             created: "20261223-120000".into(),
             ..about(&[])
         };
-        backup(&p, &apps, file.parent().unwrap(), later, &|_| {}).unwrap();
+        backup(&p, &apps, file.parent().unwrap(), &keys().1, later, &|_| {}).unwrap();
         assert!(!left.exists() && other.exists());
         apps.log.borrow_mut().clear();
         for dest in [file.parent().unwrap().to_owned(), p.apps(), p.state()] {
-            assert!(backup(&p, &apps, &dest, about(&[]), &|_| {}).is_err());
+            assert!(backup(&p, &apps, &dest, &keys().1, about(&[]), &|_| {}).is_err());
         }
         assert!(apps.log.borrow().is_empty(), "nothing was stopped");
         assert_eq!(fs::read(&file).unwrap(), before);
@@ -1083,13 +1133,30 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (_, file) = make(d.path(), &[]);
         let good = fs::read(&file).unwrap();
-        let at = good.windows(5).position(|w| w == b"films").unwrap();
+        assert!(!good.windows(5).any(|w| w == b"films"), "it is encrypted");
         let mut changed = good.clone();
-        changed[at] = b'F';
-        for bytes in [&changed[..], &good[..good.len() / 2], b"hello", b""] {
+        let at = good.len() - 5000;
+        changed[at] ^= 1;
+        // With the right key, but another content inside.
+        let mut foreign = Vec::new();
+        saving::encrypt(&keys().1, &mut foreign, |w| {
+            w.write_all(b"hello").map_err(|e| e.to_string())
+        })
+        .unwrap();
+        let new = server(&d.path().join("new"));
+        let wrong = saving::new_key().0;
+        let e = unpack(&new, &file, Some(&wrong)).unwrap_err();
+        assert!(e.contains("does not open"), "{e}");
+        for bytes in [
+            &changed[..],
+            &good[..good.len() / 2],
+            &foreign,
+            b"hello",
+            b"",
+        ] {
             fs::write(&file, bytes).unwrap();
             let new = server(&d.path().join("new"));
-            assert!(unpack(&new, &file).is_err());
+            assert!(unpack(&new, &file, Some(&keys().0)).is_err());
             assert!(names(&new.state()).is_empty());
             assert_eq!(names(&new.root), ["state"]);
         }
@@ -1100,7 +1167,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (_, file) = make(d.path(), &[]);
         let new = server(&d.path().join("new"));
-        let u = unpack(&new, &file).unwrap();
+        let u = unpack(&new, &file, Some(&keys().0)).unwrap();
         let m = &u.manifest;
         let db = new.state().join("odiseus.db");
         let cut = || {
@@ -1115,13 +1182,17 @@ mod tests {
         rename(&new.apps(), &moved).unwrap();
         fs::create_dir(new.apps()).unwrap();
         fs::write(new.apps().join("real"), "data").unwrap();
-        assert!(unpack(&new, &file).unwrap_err().contains("already has"));
+        assert!(
+            unpack(&new, &file, Some(&keys().0))
+                .unwrap_err()
+                .contains("already has")
+        );
         assert!(new.apps().join("real").exists());
         assert!(new.check_no_cut_restore().is_err());
         fs::remove_dir_all(new.apps()).unwrap();
         rename(&moved, &new.apps()).unwrap();
 
-        let u = unpack(&new, &file).unwrap();
+        let u = unpack(&new, &file, Some(&keys().0)).unwrap();
         assert!(!new.secrets().exists() && !new.apps().exists() && !db.exists());
         let m = &u.manifest;
         place(&new, m, (m.uid, m.gid), || Ok(())).unwrap();
@@ -1137,7 +1208,7 @@ mod tests {
         fs::create_dir(new.package_dir()).unwrap();
         fs::write(new.package_dir().join("x"), "mine").unwrap();
         for _ in 0..2 {
-            assert!(unpack(&new, &file).is_err());
+            assert!(unpack(&new, &file, Some(&keys().0)).is_err());
             assert!(new.package_dir().join("x").exists());
         }
     }

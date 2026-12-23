@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::panel::{self, Panel};
-use crate::{lock, package, system};
+use crate::{lock, package, saving, system};
 
 pub const PROGRAM: &str = "/usr/local/bin/odiseus";
 pub const SOCKET: &str = "/run/odiseus/odiseus.sock";
@@ -38,6 +38,8 @@ const UNITS: [(&str, &str); 3] = [
     ("odiseus-care.service", include_str!("odiseus-care.service")),
     ("odiseus-care.timer", include_str!("odiseus-care.timer")),
 ];
+/// How often the service looks if it is time for a backup.
+const BACKUP_PAUSE: Duration = Duration::from_secs(5 * 60);
 const KEPT_JOBS: usize = 20;
 const KEPT_LOOKS: usize = 4;
 /// The copy of the package of this server.
@@ -83,6 +85,18 @@ pub enum Order {
     Backup {
         folder: String,
     },
+    /// To the folder of the schedule.
+    Save {},
+    /// Backups are for this key from now on. It is the half that only encrypts.
+    UseKey {
+        recipient: String,
+    },
+    /// When backups are made by themselves, and in which disk.
+    Every {
+        every: saving::Every,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk: Option<String>,
+    },
     /// Doctor. The output of the job is JSON: `doctor::Report`.
     Doctor {},
     /// Starts and completes what is missing, with the package that is installed.
@@ -109,6 +123,11 @@ impl Order {
     /// It only looks, and only its last answer matters.
     pub fn only_looks(&self) -> bool {
         matches!(self, Order::Doctor {} | Order::Plan { .. })
+    }
+
+    /// It may change how the server is, so the last look is old.
+    pub fn touches_apps(&self) -> bool {
+        !self.only_looks() && !matches!(self, Order::UseKey { .. } | Order::Every { .. })
     }
 
     /// The arguments of the same command in a terminal. Asking for it is the consent.
@@ -166,6 +185,25 @@ impl Order {
                     return Err("the folder must be a full path, such as /mnt/disk".into());
                 }
                 vec!["backup".into(), folder.clone()]
+            }
+            Order::Save {} => vec!["backup".into(), "now".into()],
+            Order::UseKey { recipient } => {
+                if !plain(recipient, "") {
+                    return Err("that is not a key".into());
+                }
+                vec!["backup".into(), "use-key".into(), recipient.clone()]
+            }
+            Order::Every { every, disk } => {
+                let mut args = vec!["backup".to_owned()];
+                match every {
+                    saving::Every::Never => args.push("off".into()),
+                    saving::Every::Day => args.extend(["every".into(), "day".into()]),
+                    saving::Every::Week => args.extend(["every".into(), "week".into()]),
+                }
+                if let Some(disk) = disk.as_ref().filter(|_| *every != saving::Every::Never) {
+                    args.push(other_disk(disk)?);
+                }
+                args
             }
             Order::Doctor {} => vec!["doctor".into(), "--json".into()],
             Order::Repair {} => repair(),
@@ -588,8 +626,35 @@ pub fn serve() -> Result<(), String> {
         .map_err(|e| format!("{PANEL_DIR}: {e}"))?;
     let state = crate::compose::Layout::standard(0, 0, "Etc/UTC").state();
     let jobs = Arc::new(Jobs::new(JOBS.into(), Box::new(launch_with_systemd)));
+    let (nights, place) = (Arc::clone(&jobs), state.clone());
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(BACKUP_PAUSE);
+            save_if_due(&nights, &place, now());
+        }
+    });
     let panel = Panel::new(PANEL_FILE.into(), state, Arc::clone(&jobs));
     listen(Path::new(SOCKET), &dir.join("panel.sock"), jobs, panel)
+}
+
+/// A scheduled backup is a job like any other: one at a time, and the panel shows it.
+fn save_if_due(jobs: &Jobs, state: &Path, now: u64) {
+    let due = match saving::read(state) {
+        Ok(Some(plan)) => saving::last_night(now).is_some_and(|night| plan.due(now, night)),
+        Ok(None) => false,
+        Err(e) => {
+            eprintln!("backups: {e}");
+            false
+        }
+    };
+    if due {
+        match jobs.begin(Order::Save {}) {
+            Ok(job) => eprintln!("backups: the scheduled one is job {}", job.id),
+            // Later, then.
+            Err(Refused::Busy(_)) => {}
+            Err(Refused::Invalid(e) | Refused::Failed(e)) => eprintln!("backups: {e}"),
+        }
+    }
 }
 
 /// `odiseus panel link`: the address that adds a device to the panel.
@@ -733,6 +798,9 @@ mod tests {
             r#"{"do":"update","service":"","package":"multimedia"}"#,
             r#"{"do":"backup","folder":"--help"}"#,
             r#"{"do":"backup","folder":"relative"}"#,
+            r#"{"do":"usekey","recipient":"--help"}"#,
+            r#"{"do":"every","every":"day","disk":"/etc"}"#,
+            r#"{"do":"every","every":"hour"}"#,
             r#"{"do":"restart","app":"--help"}"#,
             r#"{"do":"restart","app":"a b"}"#,
             r#"{"do":"keep","id":"../x"}"#,

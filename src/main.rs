@@ -13,7 +13,7 @@ use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
 use odiseus::{
-    adapters, lock, names, package, plan, preflight, secrets::SecretStore, state::State,
+    adapters, lock, names, package, plan, preflight, saving, secrets::SecretStore, state::State,
 };
 
 const USAGE: &str =
@@ -23,8 +23,11 @@ usage:
   odiseus package check <package>
   odiseus install <package> [--yes] [--data-root <path>]
   odiseus update <service>|all <package> [--yes] [--data-root <path>] [--rollback]
-  odiseus backup <folder>
-  odiseus restore <file> [--yes] [--data-root <path>]
+  odiseus backup key
+  odiseus backup <folder>|now
+  odiseus backup every day|week [<disk>]
+  odiseus backup off
+  odiseus restore <file> [--yes] [--data-root <path>] [--key-file <path>]
   odiseus status
   odiseus doctor [service]
   odiseus stop|start|restart <service>
@@ -46,7 +49,10 @@ fn main() -> ExitCode {
         Ok(Command::PackageCheck(p)) => package_check(p),
         Ok(Command::Install(p, a)) => install(p, a),
         Ok(Command::Update(service, p, a)) => or_fail(update_app(service, p, a)),
-        Ok(Command::Backup(dest)) => or_fail(backup_command(Path::new(dest))),
+        Ok(Command::Backup(dest)) => or_fail(backup_command(dest.map(Path::new))),
+        Ok(Command::BackupUseKey(recipient)) => or_fail(backup_use_key(recipient)),
+        Ok(Command::BackupKey) => or_fail(backup_key()),
+        Ok(Command::BackupEvery(every, disk)) => or_fail(backup_every(every, disk)),
         Ok(Command::Restore(file, a)) => or_fail(restore_command(Path::new(file), a)),
         Ok(Command::Doctor(service)) => or_fail(doctor_command(service, false)),
         Ok(Command::Look) => or_fail(doctor_command(None, true)),
@@ -90,7 +96,12 @@ enum Command<'a> {
     PackageCheck(&'a str),
     Install(&'a str, InstallArgs),
     Update(&'a str, &'a str, InstallArgs),
-    Backup(&'a str),
+    /// To this folder, or to the one of the schedule.
+    Backup(Option<&'a str>),
+    BackupKey,
+    /// For the panel, where the person already saw the key.
+    BackupUseKey(&'a str),
+    BackupEvery(saving::Every, Option<&'a str>),
     Restore(&'a str, InstallArgs),
     Doctor(Option<&'a str>),
     /// Doctor, for the panel.
@@ -118,10 +129,25 @@ impl<'a> Command<'a> {
             [] | ["--version"] | ["-V"] => Ok(Self::Version),
             ["package", "check", dir] => Ok(Self::PackageCheck(dir)),
             ["install", dir, rest @ ..] => match InstallArgs::parse(rest)? {
+                a if a.key_file.is_some() => Err("--key-file is only for restore".into()),
                 a if a.rollback => Err("--rollback is only for update".into()),
                 a => Ok(Self::Install(dir, a)),
             },
-            ["backup", dest] if !dest.starts_with('-') => Ok(Self::Backup(dest)),
+            ["backup", "key"] => Ok(Self::BackupKey),
+            ["backup", "use-key", recipient] => Ok(Self::BackupUseKey(recipient)),
+            ["backup", "now"] => Ok(Self::Backup(None)),
+            ["backup", "every"] => Err("every what? day or week".into()),
+            ["backup", "off"] => Ok(Self::BackupEvery(saving::Every::Never, None)),
+            ["backup", "every", when @ ("day" | "week"), disk @ ..]
+                if disk.len() < 2 && disk.iter().all(|d| !d.starts_with('-')) =>
+            {
+                let every = match *when {
+                    "day" => saving::Every::Day,
+                    _ => saving::Every::Week,
+                };
+                Ok(Self::BackupEvery(every, disk.first().copied()))
+            }
+            ["backup", dest] if !dest.starts_with('-') => Ok(Self::Backup(Some(dest))),
             ["restore", file, rest @ ..] if !file.starts_with('-') => {
                 match InstallArgs::parse(rest)? {
                     a if a.rollback => Err("--rollback is only for update".into()),
@@ -189,6 +215,8 @@ struct InstallArgs {
     seen: Option<String>,
     /// Only for `install`: say what it would do, as JSON for the panel, and stop.
     plan: bool,
+    /// Only for `restore`: the file with the key, instead of asking for it.
+    key_file: Option<PathBuf>,
 }
 
 impl InstallArgs {
@@ -203,6 +231,9 @@ impl InstallArgs {
                 }
                 "--rollback" => a.rollback = true,
                 "--plan" => a.plan = true,
+                "--key-file" => {
+                    a.key_file = Some(PathBuf::from(it.next().ok_or("--key-file needs a path")?))
+                }
                 "--replace" => {
                     a.replace = Some((*it.next().ok_or("--replace needs an operation")?).to_owned())
                 }
@@ -582,8 +613,119 @@ fn start_apps_left_stopped(base: &Layout) -> Result<(), String> {
     finish_interrupted(&places)
 }
 
-/// Writes one file with the apps' data, settings and passwords (backup-and-restore).
-fn backup_command(dest: &Path) -> Result<ExitCode, String> {
+/// `odiseus backup key`: a new key, shown once. This server keeps only the half that encrypts.
+fn backup_key() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    if !base.state().join("odiseus.db").exists() {
+        return Err("nothing is installed yet, or this needs sudo".into());
+    }
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("this shows a secret: run it yourself in a terminal".into());
+    }
+    if saving::read(&base.state())?.is_some() {
+        println!(
+            "There is a key already. With a new one, the backups made until now still need the old one."
+        );
+        if !confirm() {
+            return Ok(ExitCode::from(1));
+        }
+    }
+    let (key, recipient) = saving::new_key();
+    println!(
+        "This is the key of your backups:\n\n{key}\n\nKeep it outside this server, such as in your password manager. It is not shown again, and\nwithout it nobody can open a backup, not even Odiseus."
+    );
+    for _ in 0..3 {
+        print!(
+            "When you have it, type its last {} characters: ",
+            saving::PROOF
+        );
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        if saving::proves(&key, &line) {
+            saving::use_key(&base.state(), &recipient)?;
+            println!("Done. To make backups by themselves: sudo odiseus backup every day <disk>");
+            return Ok(ExitCode::SUCCESS);
+        }
+        println!("Those are not its last characters.");
+    }
+    Err("The key was not changed.".into())
+}
+
+fn backup_use_key(recipient: &str) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    if !base.state().join("odiseus.db").exists() {
+        return Err("nothing is installed yet, or this needs sudo".into());
+    }
+    saving::use_key(&base.state(), recipient)?;
+    println!("Done: backups are for the new key.");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn backup_every(every: saving::Every, disk: Option<&str>) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    if !base.state().join("odiseus.db").exists() {
+        return Err("nothing is installed yet, or this needs sudo".into());
+    }
+    let disk = match disk {
+        Some(d) => Some(std::fs::canonicalize(d).map_err(|e| format!("{d}: {e}"))?),
+        None => None,
+    };
+    saving::schedule(
+        &base.state(),
+        &base.root,
+        disk.as_deref(),
+        every,
+        names::now(),
+    )?;
+    let plan = saving::read(&base.state())?.unwrap_or_default();
+    match every {
+        saving::Every::Never => println!("Done: no more backups by themselves."),
+        _ => println!(
+            "Done: a backup in {} at night, and the last {} stay. The first one is tonight.\nTo make one now: sudo odiseus backup now",
+            plan.folder.display(),
+            saving::KEPT
+        ),
+    }
+    if every != saving::Every::Never && disk.is_none() {
+        println!("WARNING: it is the disk of the apps. If it fails you lose both.");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Writes one file with the apps' data, settings and passwords (backup-and-restore). Always
+/// encrypted (scheduled-backups).
+fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let state = base.state();
+    let db = std::fs::metadata(state.join("odiseus.db"));
+    db.map_err(|_| "nothing is installed yet, or this needs sudo")?;
+    let plan = saving::read(&state)?
+        .ok_or("backups are always encrypted, and there is no key yet: sudo odiseus backup key")?;
+    let mut written = None;
+    if let Some(dest) = dest {
+        return make_backup(dest, &plan.recipient, &mut written);
+    }
+    saving::begins(&state, names::now())?;
+    let result =
+        saving::folder(&plan).and_then(|to| make_backup(&to, &plan.recipient, &mut written));
+    let ended = match (&written, &result) {
+        (Some(file), _) => Ok(file.as_path()),
+        (None, Err(e)) => Err(e.as_str()),
+        (None, Ok(_)) => Err("no file was written"),
+    };
+    saving::ended(&state, ended, names::now())?;
+    result
+}
+
+fn make_backup(
+    dest: &Path,
+    recipient: &str,
+    written: &mut Option<PathBuf>,
+) -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let places = places(&base);
     let db = base.state().join("odiseus.db");
@@ -672,15 +814,16 @@ fn backup_command(dest: &Path) -> Result<ExitCode, String> {
         .map_err(|e| format!("{e}\nNothing was changed."))?;
     let running = apps.running()?;
     let run = state.start_run("backup").map_err(|e| e.to_string())?;
-    let result = backup::backup(&places, &apps, dest, about, &|s| println!("{s}"));
+    let result = backup::backup(&places, &apps, dest, recipient, about, &|s| println!("{s}"));
     let text = match &result {
         Ok((file, _)) => format!("written {}", file.display()),
         Err(e) => format!("failed: {e}"),
     };
     state.end_run(run, &text).map_err(|e| e.to_string())?;
     let (file, not_started) = result?;
+    *written = Some(file.clone());
     println!(
-        "Done: {}\nIt holds the settings and passwords of your apps and is not encrypted: keep it somewhere safe.\nYour films, series and downloads are NOT in it: copy {} yourself.",
+        "Done: {}\nIt holds the settings and passwords of your apps. Only your backup key opens it.\nYour films, series and downloads are NOT in it: copy {} yourself.",
         file.display(),
         base.data_root.display()
     );
@@ -740,10 +883,23 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         println!("Nothing was changed.");
         return Ok(ExitCode::from(1));
     }
+    let key = match (saving::is_encrypted(file)?, &args.key_file) {
+        (false, _) => None,
+        (true, Some(path)) => {
+            Some(std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?)
+        }
+        (true, None) => Some(
+            rpassword::prompt_password("The key of the backup (it is not shown as you type): ")
+                .map_err(|e| format!("cannot ask for the key: {e}; use --key-file"))?,
+        ),
+    };
+    if let Some(key) = &key {
+        saving::check_key(key)?;
+    }
     make_state_dir(&base.state())?;
     let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
     println!("Unpacking and checking the backup.");
-    let found = backup::unpack(&places, file)?;
+    let found = backup::unpack(&places, file, key.as_deref())?;
     let ports: Vec<u16> = found
         .package
         .services
@@ -1073,6 +1229,26 @@ fn update_one(
         ),
     }
     Ok(ExitCode::from(1))
+}
+
+/// Backups that should be there and are not.
+fn backup_trouble(plan: &saving::Plan, now: u64) -> Option<Cause> {
+    let fact = match (&plan.problem, plan.made.last()) {
+        _ if plan.every == saving::Every::Never => return None,
+        (Some(why), _) => format!("the last backup was not made: {why}"),
+        _ if !plan.late(now) => return None,
+        (None, Some(m)) => {
+            let days = now.saturating_sub(m.at) / (24 * 3600);
+            format!("the last backup is {days} days old")
+        }
+        (None, None) => "there is no backup yet".into(),
+    };
+    Some(Cause {
+        kind: Kind::Copies,
+        fact,
+        remedy: "make one now, and see what it says: sudo odiseus backup now".into(),
+        action: Action::Words,
+    })
 }
 
 /// What doctor says about the name. Each with its remedy.
@@ -1530,6 +1706,10 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
             action: Action::Repair,
         });
     }
+    let saved = saving::read(&base.state())?;
+    if let Some(plan) = &saved {
+        facts.first.extend(backup_trouble(plan, names::now()));
+    }
     doctor::look_at_containers(&mut facts);
     let caddy = facts.caddy_runs();
     facts.ports_taken = doctor::taken(
@@ -1586,6 +1766,11 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
                 println!("  {i}");
             }
         }
+    }
+    if saved.is_none_or(|p| p.every == saving::Every::Never) {
+        println!(
+            "\nNOTE: there are no backups by themselves. To have them: sudo odiseus backup key"
+        );
     }
     match r.problems {
         0 => println!("\nNo problems found."),
@@ -1975,6 +2160,7 @@ mod tests {
                     replace: None,
                     seen: None,
                     plan: false,
+                    key_file: None,
                 }
             ))
         );
@@ -2009,6 +2195,10 @@ mod tests {
             vec!["backup"],
             vec!["backup", "--yes"],
             vec!["backup", "/a", "/b"],
+            vec!["backup", "every"],
+            vec!["backup", "every", "hour"],
+            vec!["backup", "every", "day", "/a", "/b"],
+            vec!["install", "pkg", "--key-file", "/k"],
             vec!["restore"],
             vec!["restore", "f.tar", "--rollback"],
             vec!["update", "radarr"],
@@ -2111,5 +2301,22 @@ mod tests {
         assert_eq!(status_label(&record), "done");
         record.last_error = Some("CannotCheck(\"offline\")".into());
         assert_eq!(status_label(&record), "! FAILED (done)");
+    }
+
+    #[test]
+    fn a_backup_that_should_be_there_is_missed() {
+        let day = 24 * 3600;
+        let mut plan = saving::Plan {
+            every: saving::Every::Day,
+            since: 90 * day,
+            ..Default::default()
+        };
+        assert_eq!(backup_trouble(&plan, 91 * day), None);
+        let fact = |p: &saving::Plan| backup_trouble(p, 99 * day).unwrap().fact;
+        assert_eq!(fact(&plan), "there is no backup yet");
+        plan.problem = Some("no room".into());
+        assert!(fact(&plan).ends_with("no room"));
+        plan.every = saving::Every::Never;
+        assert_eq!(backup_trouble(&plan, 99 * day), None);
     }
 }

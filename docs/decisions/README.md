@@ -22,3 +22,4 @@ Numbered in order. To change a decision, add a new file that replaces the old on
 | [0015](0015-shared-services.md) | Shared services |
 | [0016](0016-server-layout.md) | Where Odiseus keeps things on the server |
 | [0017](0017-scope-v02.md) | Scope of v0.2: your server from the browser |
+| [0018](0018-backup-encryption.md) | Backups are age files, and the server cannot open them |

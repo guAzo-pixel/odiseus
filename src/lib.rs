@@ -13,6 +13,7 @@ pub mod panel;
 pub mod plan;
 pub mod preflight;
 pub mod qbit;
+pub mod saving;
 pub mod secrets;
 pub mod servarr;
 pub mod server;
