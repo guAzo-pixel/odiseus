@@ -1520,15 +1520,31 @@ fn backup_trouble(plan: &saving::Plan, now: u64) -> Option<Cause> {
 }
 
 /// The copy of the photos, whatever happened to the rest.
-fn photos_trouble(plan: &saving::Plan, running: bool) -> Option<Cause> {
-    let why = plan.large.as_ref()?.problem.as_ref()?;
-    // While it runs, it says that it was cut.
-    (!running).then(|| Cause {
+fn photos_trouble(plan: &saving::Plan, running: bool) -> Vec<Cause> {
+    let Some(large) = &plan.large else {
+        return Vec::new();
+    };
+    let cause = |fact: String, remedy: &str| Cause {
         kind: Kind::Copies,
-        fact: format!("the copy of your photos: {why}"),
-        remedy: "make one now, and see what it says: sudo odiseus photos copy".into(),
+        fact,
+        remedy: remedy.into(),
         action: Action::Words,
-    })
+    };
+    let damaged = large.damaged.then(|| {
+        cause(
+            "part of the copies of your photos is damaged, and cannot be brought back".into(),
+            "begin again on another disk: sudo odiseus backup every day <disk>",
+        )
+    });
+    // While it runs, it says that it was cut.
+    let why = large.problem.as_ref().filter(|_| !running);
+    let problem = why.map(|why| {
+        cause(
+            format!("the copy of your photos: {why}"),
+            "make one now, and see what it says: sudo odiseus photos copy",
+        )
+    });
+    damaged.into_iter().chain(problem).collect()
 }
 
 /// What doctor says about the name. Each with its remedy.
@@ -2669,8 +2685,11 @@ mod tests {
         plan.every = saving::Every::Never;
         assert_eq!(backup_trouble(&plan, 99 * day), None);
         // The photos are told all the same.
-        assert_eq!(photos_trouble(&plan, false), None);
+        assert!(photos_trouble(&plan, false).is_empty());
         plan.large.get_or_insert_default().owe(None, 1);
-        assert!(photos_trouble(&plan, false).is_some() && photos_trouble(&plan, true).is_none());
+        assert_eq!(photos_trouble(&plan, false).len(), 1);
+        assert!(photos_trouble(&plan, true).is_empty());
+        plan.large.as_mut().unwrap().damaged = true;
+        assert_eq!(photos_trouble(&plan, true).len(), 1);
     }
 }

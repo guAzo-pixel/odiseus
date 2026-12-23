@@ -3,6 +3,7 @@
 //! This server keeps only the half of the key that encrypts. The half that opens a backup is
 //! shown once and never written here.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -82,6 +83,9 @@ pub struct Plan {
     /// The copies of the large folders, if this server has any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub large: Option<crate::large::Large>,
+    /// By repository of large folders, also the ones on other disks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, crate::large::Checked>,
 }
 
 impl Plan {
@@ -234,7 +238,11 @@ pub fn schedule(
         if folder != plan.folder {
             // The ones in the other folder are the user's now.
             plan.made.clear();
-            plan.large = None;
+            // Where the photos are does not change with it.
+            plan.large = plan.large.take().map(|l| crate::large::Large {
+                sources: l.sources,
+                ..Default::default()
+            });
         }
         plan.mount = mount_of(&folder)?;
         plan.folder = folder;
@@ -293,7 +301,9 @@ pub fn ended(
     change(state, |plan| {
         let Some(plan) = plan else { return Ok(()) };
         if photos {
-            let file = result.ok().and_then(|p| p.file_name());
+            // The one in another folder does not go with the copies in this one.
+            let here = result.ok().filter(|_| plan.folder == used.folder);
+            let file = here.and_then(|p| p.file_name());
             let file = file.map(|n| n.to_string_lossy().into_owned());
             plan.large.get_or_insert_default().owe(file, now);
         }
@@ -328,12 +338,10 @@ pub fn ended(
         };
         let extra = |made: &[Made]| {
             let of = |clean, kept| {
-                let mut same = made
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, m)| m.clean == clean && !is_pair(m));
-                let first = same.next()?.0;
-                (same.count() >= kept).then_some(first)
+                let same = (0..made.len()).filter(|i| made[*i].clean == clean);
+                let same: Vec<usize> = same.collect();
+                let more = same.len() > kept;
+                same.into_iter().find(|i| more && !is_pair(&made[*i]))
             };
             of(true, KEPT).or_else(|| of(false, KEPT_ODD))
         };
@@ -593,7 +601,7 @@ mod tests {
         }
         plan.forget_deleted();
 
-        // One stays more: the last whose photos are all copied.
+        // One stays instead of a newer one: the last whose photos are all copied.
         let mut paired = read(&state).unwrap();
         let of = paired.as_mut().unwrap();
         of.large = Some(crate::large::Large {
@@ -610,7 +618,9 @@ mod tests {
         fs::write(folder.join("more"), "backup").unwrap();
         ended(&state, &used, Ok(&folder.join("more")), None, true, 100).unwrap();
         let now_ = read(&state).unwrap().unwrap();
-        assert!(there("b3") && now_.made.iter().filter(|m| m.clean).count() == KEPT + 1);
+        assert!(there("b3") && !there("b4"));
+        assert_eq!(now_.made.iter().filter(|m| m.clean).count(), KEPT);
+        fs::write(folder.join("b4"), "backup").unwrap();
         let owed = now_.large.unwrap().owed.unwrap();
         assert_eq!(owed.backup.as_deref(), Some("more"));
         change(&state, |p| {

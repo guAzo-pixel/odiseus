@@ -24,6 +24,8 @@ pub const PASSWORD: &str = "large-folders.password";
 pub const UNIT: &str = "odiseus-large-folders";
 const DAY: u64 = 24 * 3600;
 const WEEK: u64 = 7 * DAY;
+/// A copy that begins later than this after a backup of the apps does not go with it.
+const FRESH: u64 = 15 * 60;
 
 /// What is known of the copies, in `backup.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -39,20 +41,15 @@ pub struct Large {
     /// Bytes in the folders then.
     #[serde(default)]
     pub size: u64,
-    /// When a part of it was last read again and was good.
-    #[serde(default)]
-    pub checked: u64,
-    /// The part that is read next. It stays the same while it is damaged.
-    #[serde(default)]
-    pub part: u64,
+    /// The last part that was read again is not good (see `Checked`).
     #[serde(default)]
     pub damaged: bool,
     /// The backup of the apps that goes with the last whole copy. It is not deleted.
     #[serde(default)]
     pub pair: Option<String>,
-    /// Where the disk of each folder is mounted.
+    /// The disk of each folder.
     #[serde(default)]
-    pub disks: BTreeMap<PathBuf, PathBuf>,
+    pub sources: BTreeMap<PathBuf, Disk>,
     /// A copy that has to be made, written down with the backup that asks for it.
     #[serde(default)]
     pub owed: Option<Owed>,
@@ -62,6 +59,23 @@ pub struct Large {
     /// Why the last one did not end well.
     #[serde(default)]
     pub problem: Option<String>,
+}
+
+/// Which one it is, besides where it is mounted: an empty one may be in its place.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Disk {
+    pub mount: String,
+    pub id: String,
+}
+
+/// The weekly reading of one repository. Who takes turns with two disks has two.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Checked {
+    /// When a part of it was last read again and was good.
+    pub at: u64,
+    /// The part that is read next. It stays the same while it is damaged.
+    pub part: u64,
+    pub damaged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -74,9 +88,7 @@ pub struct Owed {
 impl Large {
     pub fn owe(&mut self, backup: Option<String>, since: u64) {
         self.owed = Some(Owed { since, backup });
-        if !self.damaged {
-            self.problem = Some("it is still to be made".into());
-        }
+        self.problem = Some("it is still to be made".into());
     }
 }
 
@@ -162,22 +174,15 @@ pub fn copy(
     let begun = now();
     note(&plan.folder, base, |l| {
         l.tried = begun;
-        if !l.damaged {
-            l.problem =
-                Some("the last one was cut before it ended. The next one carries on".into());
-        }
+        l.problem = Some("the last one was cut before it ended. The next one carries on".into());
     })?;
     let result = ready
         .and_then(|()| have_restic())
         .and_then(|()| run(&plan, base, secrets, folders, &now));
     let problem = result.as_ref().err().cloned();
-    let owed = plan.large.and_then(|l| l.owed);
     note(&plan.folder, base, |l| {
-        // Another backup may have asked for one more meanwhile.
-        if problem.is_none() && l.owed == owed {
-            l.owed = None;
-        }
         l.problem = problem;
+        // Another backup asked for one more meanwhile.
         if l.problem.is_none() && l.owed.is_some() {
             l.problem = Some("it is still to be made".into());
         }
@@ -204,8 +209,14 @@ fn run(
     let used = Some(known.id.as_str()).filter(|i| !i.is_empty());
     // Making it again would leave the copies that there are without their password.
     let password = base.secrets().join(PASSWORD);
-    let disks = disks(folders, &known.disks)?;
-    let backup = known.owed.and_then(|o| o.backup);
+    let sources = sources(folders, &known.sources)?;
+    // Hours later there may be photos that were deleted meanwhile, and that backup names them.
+    let begun = now();
+    let fresh = known
+        .owed
+        .clone()
+        .filter(|o| o.since.abs_diff(begun) < FRESH);
+    let backup = fresh.and_then(|o| o.backup);
     if used.is_some() || crate::vault::is_there(&to) {
         secrets
             .get(PASSWORD)
@@ -215,10 +226,10 @@ fn run(
     }
     let vault = Vault::new(&to, &password, &state.join("large-cache"));
     let id = vault.open(used)?;
-    let at = now();
+    let last = plan.checks.get(&id).cloned().unwrap_or_default();
     // A bit less, or some weeks it would be the night after. And a clock that was wrong does
     // not put it off for ever.
-    let week = known.checked > at || known.checked + WEEK - DAY / 2 <= at;
+    let week = last.at > begun || last.at + WEEK - DAY / 2 <= begun;
     if known.recipient != plan.recipient || week || !vault.has_key() {
         // Before the first photo goes in, there is a way to open it.
         vault.give_key(&id, &plan.recipient)?;
@@ -226,7 +237,8 @@ fn run(
     note(&plan.folder, base, |l| {
         l.id = id.clone();
         l.recipient = plan.recipient.clone();
-        l.disks = disks;
+        l.sources = sources;
+        l.damaged = last.damaged;
     })?;
     let saved = vault.save(folders, backup.as_deref())?;
     if !saved.unread.is_empty() {
@@ -244,41 +256,60 @@ fn run(
     note(&plan.folder, base, |l| {
         l.at = at;
         l.size = saved.total;
-        l.pair = backup;
+        // Unless another backup asked for one more meanwhile.
+        if l.owed == known.owed {
+            l.owed = None;
+        }
     })?;
-    if week || known.damaged {
+    let read = week || last.damaged;
+    if read {
         // Before anything is taken away.
-        let good = vault.check(known.part);
-        note(&plan.folder, base, |l| l.damaged = good.is_err())?;
-        good.map_err(|e| {
-            format!(
-                "{e}. What is damaged cannot be brought back. Begin again on another disk: sudo odiseus backup every day <disk>"
-            )
-        })?;
+        let good = vault.check(last.part);
+        let damaged = good.is_err();
+        checked(base, &id, Checked { damaged, ..last })?;
+        note(&plan.folder, base, |l| l.damaged = damaged)?;
+        good?;
     }
     vault.forget_old(week)?;
-    if week || known.damaged {
-        note(&plan.folder, base, |l| {
-            l.checked = at;
-            l.part = known.part + 1;
-        })?;
+    if read {
+        let part = last.part + 1;
+        checked(
+            base,
+            &id,
+            Checked {
+                at,
+                part,
+                damaged: false,
+            },
+        )?;
+    }
+    if backup.is_some() {
+        note(&plan.folder, base, |l| l.pair = backup)?;
     }
     Ok(())
 }
 
-/// Where each folder is mounted now. An empty folder below a disk that is away would be copied
-/// as if the photos had been deleted.
-fn disks(
+fn checked(base: &Layout, id: &str, how: Checked) -> Result<(), String> {
+    saving::change(&base.state(), |plan| {
+        if let Some(plan) = plan {
+            plan.checks.insert(id.to_owned(), how);
+        }
+        Ok(())
+    })
+}
+
+/// The disk of each folder now. An empty folder, below a disk that is away or in another one,
+/// would be copied as if the photos had been deleted.
+fn sources(
     folders: &[PathBuf],
-    before: &BTreeMap<PathBuf, PathBuf>,
-) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
+    before: &BTreeMap<PathBuf, Disk>,
+) -> Result<BTreeMap<PathBuf, Disk>, String> {
     let mut now = BTreeMap::new();
-    for f in folders {
-        let disk = preflight::mount_of(f).ok_or("cannot see which disks are mounted")?;
-        // Moved to a disk of its own is fine: it is a deeper one.
-        if before.get(f).is_some_and(|b| !disk.starts_with(b)) {
+    for f in folders.iter().filter(|f| f.exists()) {
+        let disk = disk_of(f)?;
+        if before.get(f).is_some_and(|b| *b != disk) {
             return Err(format!(
-                "the disk of {} is not mounted. If the photos are now on another one, on purpose: sudo odiseus photos moved",
+                "the disk of {} is not the one of the last copy: it may not be mounted. If you moved your photos to another one: sudo odiseus photos moved",
                 f.display()
             ));
         }
@@ -287,10 +318,33 @@ fn disks(
     Ok(now)
 }
 
+fn disk_of(folder: &Path) -> Result<Disk, String> {
+    let path = folder.to_string_lossy();
+    // Without a UUID, as in a network folder, what it is mounted from.
+    for id in ["UUID", "SOURCE"] {
+        let args = ["-n", "-r", "-o", id, "-T", &path];
+        let o = system::run("findmnt", &args, None, Duration::from_secs(20))
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = o
+            .stdout
+            .lines()
+            .last()
+            .filter(|l| o.ok() && !l.trim().is_empty())
+        {
+            let mount = preflight::mount_of(folder).ok_or("cannot see which disks are mounted")?;
+            return Ok(Disk {
+                mount: mount.to_string_lossy().into_owned(),
+                id: id.trim().to_owned(),
+            });
+        }
+    }
+    Err(format!("cannot see which disk has {path}"))
+}
+
 /// The user says that the folders are on another disk now.
 pub fn moved(base: &Layout) -> Result<(), String> {
     let plan = saving::read(&base.state())?.unwrap_or_default();
-    note(&plan.folder, base, |l| l.disks.clear())
+    note(&plan.folder, base, |l| l.sources.clear())
 }
 
 /// Writes in the plan, if it still is about the same folder.
@@ -344,8 +398,16 @@ mod tests {
         go(10 * WEEK).unwrap();
         assert_eq!(secrets.get(PASSWORD).unwrap(), before);
         let first = large();
-        assert_eq!((first.at, first.checked), (10 * WEEK, 10 * WEEK));
-        assert!(first.problem.is_none() && first.size == 7 && first.part == 1);
+        let checks = || saving::read(&state).unwrap().unwrap().checks;
+        let id = first.id.clone();
+        let check = || checks()[&id].clone();
+        let good = |at, part| Checked {
+            at,
+            part,
+            damaged: false,
+        };
+        assert_eq!((first.at, check()), (10 * WEEK, good(10 * WEEK, 1)));
+        assert!(first.problem.is_none() && first.size == 7);
         let to = saving::read(&state).unwrap().unwrap().folder;
         let opened = crate::vault::password(&to, &key).unwrap();
         assert_eq!(opened.trim(), secrets.get(PASSWORD).unwrap().trim());
@@ -364,19 +426,42 @@ mod tests {
         let (other, recipient) = saving::new_key();
         saving::use_key(&state, &recipient).unwrap();
         go(10 * WEEK + 9).unwrap();
-        assert_eq!((large().at, large().checked), (10 * WEEK + 9, 10 * WEEK));
+        assert_eq!((large().at, check()), (10 * WEEK + 9, good(10 * WEEK, 1)));
         assert!(crate::vault::password(&to, &other).is_ok() && large().owed.is_none());
 
         // Its disk is away, and below there is an empty folder.
         saving::change(&state, |p| {
             let large = p.as_mut().unwrap().large.as_mut().unwrap();
-            large.disks.insert(photos.clone(), photos.clone());
+            let disk = large.sources.get_mut(&photos).unwrap();
+            // The same place, and another disk in it.
+            disk.id = "another".into();
             Ok(())
         })
         .unwrap();
-        assert!(go(10 * WEEK + 12).unwrap_err().contains("not mounted"));
+        assert!(go(10 * WEEK + 12).unwrap_err().contains("not be mounted"));
         moved(&base).unwrap();
+
+        // It goes with the backup of the apps just before, and not with an older one.
+        let owe = |name: &str, since| {
+            saving::change(&state, |p| {
+                let large = p.as_mut().unwrap().large.as_mut().unwrap();
+                large.owe(Some(name.into()), since);
+                Ok(())
+            })
+            .unwrap();
+        };
+        owe("one.age", 10 * WEEK);
+        go(10 * WEEK + 10).unwrap();
+        assert_eq!(
+            (large().pair.as_deref(), large().owed),
+            (Some("one.age"), None)
+        );
+        owe("two.age", 10 * WEEK - FRESH);
         go(10 * WEEK + 13).unwrap();
+        assert_eq!(
+            (large().pair.as_deref(), large().owed),
+            (Some("one.age"), None)
+        );
 
         // Without its password it is not made again.
         let file = base.secrets().join(PASSWORD);
@@ -395,7 +480,7 @@ mod tests {
         fs::rename(d.path().join("away"), &photos).unwrap();
         go(11 * WEEK).unwrap();
         assert_eq!((large().id, large().problem), (first.id, None));
-        assert_eq!((large().part, large().checked), (2, 11 * WEEK));
+        assert_eq!(check(), good(11 * WEEK, 2));
 
         // Damage is told until that very part is good.
         let data = to.join("large-folders/data");
@@ -404,30 +489,49 @@ mod tests {
             packs.extend(fs::read_dir(dir.unwrap().path()).unwrap());
         }
         let packs: Vec<_> = packs.into_iter().map(|p| p.unwrap().path()).collect();
-        let good: Vec<_> = packs.iter().map(|p| fs::read(p).unwrap()).collect();
-        for (p, bytes) in packs.iter().zip(&good) {
+        let bytes: Vec<_> = packs.iter().map(|p| fs::read(p).unwrap()).collect();
+        for (p, bytes) in packs.iter().zip(&bytes) {
             fs::remove_file(p).unwrap();
             fs::write(p, vec![0; bytes.len()]).unwrap();
         }
         saving::change(&state, |p| {
-            let large = p.as_mut().unwrap().large.as_mut().unwrap();
+            let check = p.as_mut().unwrap().checks.get_mut(&id).unwrap();
             // The part of the first pack: restic goes by the start of its name.
             let name = packs[0].file_name().unwrap().to_string_lossy().into_owned();
-            large.part = u64::from_str_radix(&name[..2], 16).unwrap() % 13;
-            large.checked = 0;
+            check.part = u64::from_str_radix(&name[..2], 16).unwrap() % 13;
+            check.at = 0;
             Ok(())
         })
         .unwrap();
-        let part = large().part;
+        let part = check().part;
+        owe("bad.age", 12 * WEEK);
         for night in 1..3 {
             let e = go(12 * WEEK + night).unwrap_err();
             assert!(e.contains("damaged"), "{e}");
-            assert!(large().damaged && large().part == part);
+            assert!(large().damaged && check().damaged && check().part == part);
+            assert_eq!(large().pair.as_deref(), Some("one.age"));
         }
-        for (p, bytes) in packs.iter().zip(&good) {
+        for (p, bytes) in packs.iter().zip(&bytes) {
             fs::write(p, bytes).unwrap();
         }
+        // Another disk meanwhile does not make it forget.
+        let elsewhere = d.path().join("elsewhere");
+        let change = |to: &Path| {
+            saving::change(&state, |p| {
+                let plan = p.as_mut().unwrap();
+                plan.folder = to.to_owned();
+                plan.large = None;
+                Ok(())
+            })
+            .unwrap();
+        };
+        fs::create_dir(&elsewhere).unwrap();
+        change(&elsewhere);
+        go(12 * WEEK + 4).unwrap();
+        assert!(!large().damaged && large().id != id && check().damaged);
+        change(&to);
         go(12 * WEEK + 5).unwrap();
-        assert!(!large().damaged && large().problem.is_none() && large().part == part + 1);
+        assert!(!large().damaged && large().problem.is_none());
+        assert_eq!(check(), good(12 * WEEK + 5, part + 1));
     }
 }
