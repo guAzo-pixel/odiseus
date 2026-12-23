@@ -1,6 +1,6 @@
 # Backing up photos: what was tried
 
-Date: 2026-12-23. For step 1 of the v0.3 proposal, which Marcos has not approved yet.
+Date: 2026-12-23. For step 1 of [v0.3](../decisions/0020-scope-v03.md).
 
 ## The problem
 Today's backup is one encrypted file with everything in it, made again every night, and the last 7

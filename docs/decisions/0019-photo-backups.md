@@ -1,6 +1,6 @@
-# 0019: Photos are backed up with restic (proposed)
+# 0019: Photos are backed up with restic
 
-Date: 2026-12-23. **Proposed: it waits for Marcos.** Nothing is built on it.
+Date: 2026-12-23. Approved by Marcos the same day.
 
 ## Decision
 Photos go to a [restic](https://restic.net) repository on another disk. Settings and passwords stay

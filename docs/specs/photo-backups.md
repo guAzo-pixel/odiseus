@@ -1,6 +1,6 @@
 # Backups of large folders
 
-- Status: draft. It waits for Marcos to approve v0.3 and decision 0019.
+- Status: approved by Marcos on 2026-12-23
 - Issue: none yet
 
 ## Goal
@@ -37,10 +37,9 @@ photo deleted by mistake, or all of them, can be brought back.
 - [ ] R10 Lab: the server is wiped and the photos come back with the user's key.
 - [ ] R10 A real phone and a real USB disk, with Marcos.
 
-## Open questions
-- Whether the server may keep a key that opens the copies of the photos (0019).
-- How long a deleted photo can be brought back. Proposal: every day of the last week, one a week for
-  a month, and one a month for a year.
-- Whether a single disk is allowed, with a warning that stays.
-- Whether 4 GB machines may have both Multimedia and photos. Proposal: one or the other, and both from
-  8 GB. See the [measures](../research/photo-backup.md).
+## Answered by Marcos
+- The server may keep a key that opens the copies of the photos (0019).
+- A deleted photo can be brought back from every day of the last week, one a week for a month, and one
+  a month for a year.
+- A single disk is allowed, with a warning that stays.
+- 4 GB machines have either Multimedia or photos. See the [measures](../research/photo-backup.md).
