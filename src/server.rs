@@ -1952,7 +1952,17 @@ impl ServerRunner {
                 media::Immich::new(&self.ip(service)?).make_admin(&self.admin_password(true)?)?;
                 Ok(Apply::Ok)
             })(),
-            ("immich", ["ready"]) => Ok(Apply::Ok),
+            ("immich", ["ready"]) => (|| {
+                let pw = self.admin_password(false)?;
+                // It answers, and says no: waiting would not change that.
+                let ip = self.ip(service);
+                if ip.is_ok_and(|ip| media::Immich::new(&ip).admin_enters(&pw) == Ok(false)) {
+                    return Ok(Apply::Refused(
+                        "Immich does not accept the login of Odiseus: somebody made its first account or changed the password. To keep yours: sudo odiseus manual immich.ready on, and then the same command again".into(),
+                    ));
+                }
+                Ok(Apply::Ok)
+            })(),
             ("jellyfin", ["library", which]) => (|| {
                 let j = media::Jellyfin::new(&self.ip(service)?);
                 let token = j
