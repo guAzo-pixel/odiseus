@@ -27,6 +27,8 @@ pub const STOPPED_FOR_BACKUP: &str = "stopped-for-backup";
 /// There while a restore puts things in place.
 pub const RESTORE_PLACING: &str = "restore-placing";
 const FORMAT: u32 = 1;
+/// The one with `hidden`: an older Odiseus must say that it does not know it.
+const FORMAT_HIDDEN: u32 = 2;
 /// Name of the file while it is being written.
 const PARTIAL: (&str, &str) = (".odiseus-backup-", ".partial");
 const PARTS: [&str; 3] = ["package", "apps", "secrets"];
@@ -601,7 +603,10 @@ pub fn backup(
         tidy(&to.join(part), true)?;
     }
     let mut manifest = Manifest {
-        format: FORMAT,
+        format: match about.hidden.is_empty() {
+            true => FORMAT,
+            false => FORMAT_HIDDEN,
+        },
         odiseus: env!("CARGO_PKG_VERSION").into(),
         created: about.created,
         uid: about.uid,
@@ -785,9 +790,9 @@ fn verify(file: &Path, to: &Path, key: Option<&str>) -> Result<Unpacked, String>
         .map_err(|_| not_ours("it has no manifest".into()))?;
     let format: serde_json::Value =
         serde_json::from_str(&json).map_err(|e| not_ours(e.to_string()))?;
-    if format["format"] != FORMAT {
+    if format["format"] != FORMAT && format["format"] != FORMAT_HIDDEN {
         return Err(format!(
-            "this backup has format {}, and this Odiseus knows {FORMAT}. Use a newer Odiseus",
+            "this backup has format {}, and this Odiseus knows up to {FORMAT_HIDDEN}. Use a newer Odiseus",
             format["format"]
         ));
     }

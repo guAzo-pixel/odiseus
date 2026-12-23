@@ -101,6 +101,37 @@ pub fn reconnect(name: &str) -> Result<(), String> {
     crate::update::command("docker", &args, secs(60)).map(|_| ())
 }
 
+/// Is it running with folders that it must not see? Its container is older than them.
+pub fn sees_too_much(
+    package: &Package,
+    base: &Layout,
+    s: &crate::package::Service,
+) -> Result<bool, String> {
+    let hidden = compose::out_of_reach(package, &s.app, base);
+    if hidden.is_empty() {
+        return Ok(false);
+    }
+    let name = compose::container(&s.name);
+    let running = system::run("docker", &["ps", "--format", "{{.Names}}"], None, secs(30));
+    let running = match running {
+        Err(system::RunError::NotFound(_)) => return Ok(false),
+        Ok(o) if o.ok() => o.stdout,
+        // It would start again with Docker, as it was.
+        _ => {
+            return Err(
+                "Docker does not answer. Start it first: sudo systemctl start docker".into(),
+            );
+        }
+    };
+    if !running.lines().any(|n| n == name) {
+        return Ok(false);
+    }
+    let args = ["inspect", "-f", "{{json .HostConfig.Tmpfs}}", &name];
+    let there = crate::update::command("docker", &args, secs(30))?;
+    let there: Value = serde_json::from_str(&there).map_err(|e| e.to_string())?;
+    Ok(hidden.iter().any(|f| there.get(f).is_none()))
+}
+
 pub struct ServerRunner {
     pub package: Arc<Package>,
     /// Layout without ids; ids are read from the `odiseus` user when needed.
@@ -575,21 +606,6 @@ impl ServerRunner {
             "{service} did not start: {}\n`sudo docker logs --tail 50 {name}` shows what the app says",
             o.stderr.trim()
         ))))
-    }
-
-    /// Is it running with folders that it must not see? Its container is older than them.
-    pub fn sees_too_much(&self, s: &crate::package::Service) -> Result<bool, String> {
-        let hidden = compose::out_of_reach(&self.package, &s.app, &self.base);
-        let name = compose::container(&s.name);
-        let running = ["ps", "--format", "{{.Names}}"];
-        let running = crate::update::command("docker", &running, secs(30))?;
-        if hidden.is_empty() || !running.lines().any(|n| n == name) {
-            return Ok(false);
-        }
-        let args = ["inspect", "-f", "{{json .HostConfig.Tmpfs}}", &name];
-        let there = crate::update::command("docker", &args, secs(30))?;
-        let there: Value = serde_json::from_str(&there).map_err(|e| e.to_string())?;
-        Ok(hidden.iter().any(|f| there.get(f).is_none()))
     }
 
     fn container_ip(&self, service: &str) -> Option<String> {

@@ -67,7 +67,8 @@ saved at home. The second copy of [photo-backups](photo-backups.md) begins by it
 - [x] R7, R11 Lab: off, on, repair, and an update from Immich 3.2.0 to 4.0.1.
 - [ ] R5 Lab: an app that was off when Photos was installed does not see the photos when it is
   turned on; one that runs by hand stops the installation.
-- [ ] R6 Lab: an override that moves the photos stops the backup and the second copy.
+- [ ] R6 Lab: an override that moves the photos stops their second copy, which says so; the apps are
+  saved all the same.
 - [ ] R10 Lab: a file of 2 GB through the name with HTTPS.
 - [ ] R9 With Marcos: a real phone.
 

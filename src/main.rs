@@ -529,7 +529,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             false => data_disk_is_there(&base),
         })
         .and_then(|()| finish_interrupted(&base))
-        .and_then(|()| check_reach(&base, &pkg, &secrets, &state))
+        .and_then(|()| check_reach(&base, &pkg, &state))
         // Before the package, so that a cut never leaves apps without their folder and disk.
         .and_then(|()| keep_data_root(&base, facts.device_now.filter(|_| first_apps)))
         .and_then(|()| match &before {
@@ -952,19 +952,19 @@ fn keep_hidden(base: &Layout, more: &[String]) -> Result<(), String> {
 
 /// An app that the user keeps for himself is not made again, so it would go on seeing the
 /// folders that it must not see from now on.
-fn check_reach(
-    base: &Layout,
-    pkg: &package::Package,
-    secrets: &Arc<SecretStore>,
-    state: &State,
-) -> Result<(), String> {
-    let runner = runner(base, pkg.clone(), Arc::clone(secrets));
+fn check_reach(base: &Layout, pkg: &package::Package, state: &State) -> Result<(), String> {
+    let records = state.operations().map_err(|e| e.to_string())?;
+    let records = records.into_iter().collect();
+    let plan = plan::plan(pkg);
     for s in &pkg.services {
         let start = format!("{}.start", s.app);
-        let record = state.operation(&start).map_err(|e| e.to_string())?;
-        if record.is_some_and(|r| r.state == OpState::Manual) && runner.sees_too_much(s)? {
+        let start = plan.iter().copied().find(|o| o.id == start);
+        let held = start.and_then(|o| doctor::held_by(&plan, &records, o));
+        if let Some(held) = held
+            && server::sees_too_much(pkg, base, s)?
+        {
             return Err(format!(
-                "`{0}` runs and is left to you ({start} is manual), so Odiseus cannot take your photos out of its reach. Turn it off first: sudo odiseus stop {0}. Then you can start it again",
+                "`{0}` runs and is left to you ({held} is manual), so Odiseus cannot take your photos out of its reach. Turn it off first: sudo odiseus stop {0}. Then you can start it again",
                 s.name
             ));
         }
@@ -1430,6 +1430,10 @@ fn make_backup(
     let apps = Containers::new(places.clone());
     update::check_data_folders(&runner, &apps.all()?)
         .map_err(|e| format!("{e}\nNothing was changed."))?;
+    // The photos have their own copy, which stops for this. The apps are saved all the same.
+    if let Err(e) = update::check_photos_folder(&runner, &apps.all()?) {
+        println!("WARNING: {e}");
+    }
     let running = apps.running()?;
     let run = state.start_run("backup").map_err(|e| e.to_string())?;
     let result = backup::backup(&places, &apps, dest, recipient, about, &|s| println!("{s}"));
@@ -1979,7 +1983,8 @@ fn update_one(
     state.end_run(run, &text).map_err(|e| e.to_string())?;
     let copy = |id: i64, what: &str| host.copies().dir(id).join(what).display().to_string();
     let again = "Run the same command again";
-    let later = match service == "immich" {
+    let rolled = matches!(result, update::Outcome::RolledBack { .. });
+    let later = match rolled && ["immich", "immich-db"].contains(&service) {
         true => {
             " Photos that were uploaded after the update began are still in the folder, but Immich does not know them: upload them again."
         }
@@ -2764,6 +2769,17 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
         }
     };
     let apps = Containers::new(places.clone());
+    // With its helpers, after it.
+    let turn_off = |state: &mut State| -> Result<(), String> {
+        let helpers = helpers.iter().rev().copied();
+        for s in service.into_iter().chain(helpers) {
+            state
+                .set_manual(&format!("{}.start", s.app), true)
+                .map_err(|e| e.to_string())?;
+            docker(&["stop", "-t", "60", &compose::container(&s.name)])?;
+        }
+        Ok(())
+    };
     match how {
         Turn::Off => {
             // Before its login is set, only Odiseus's order of the steps keeps it closed.
@@ -2839,6 +2855,24 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
                 }
             }
             up(app)?;
+            // With whatever compose.override.yaml says now, which nobody looked at.
+            let all = helpers.iter().copied().chain(service);
+            for s in all.map(|s| &s.app) {
+                let id = format!("{s}.start");
+                let known = state.operation(&id).map_err(|e| e.to_string())?;
+                let known = known.map_or_else(Known::default, |r| Known {
+                    resource_id: r.resource_id,
+                    fingerprint: r.fingerprint,
+                });
+                let op = plan::plan(&pkg).into_iter().find(|o| o.id == id);
+                let is = op.map(|op| runner.check(op, &known));
+                if matches!(is, Some(Check::Changed { .. })) {
+                    turn_off(&mut state)?;
+                    return Err(format!(
+                        "`{app}` is off again, because the container of `{s}` is not as Odiseus makes it: compose.override.yaml may change its image or publish a port. Take that out, and then: sudo odiseus start {app}"
+                    ));
+                }
+            }
         }
         Turn::Again if off => {
             return Err(format!(
@@ -2856,27 +2890,28 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
         }
     }
     // Nobody checked it while it was off: without its login it must not stay open.
-    let login_of = |id: &&str| {
-        let mine = step("").is_some_and(|app| id.starts_with(&app));
-        let left = state.operation(id).ok().flatten();
-        mine && left.is_none_or(|r| r.state != OpState::Manual)
-    };
-    let logins = adapters::LOGINS.iter().copied().filter(login_of);
-    let checks: Vec<&str> = ready.as_deref().into_iter().chain(logins).collect();
+    let logins = adapters::LOGINS.iter().copied();
+    let logins = logins.filter(|id| step("").is_some_and(|app| id.starts_with(&app)));
+    let checks = ready.as_deref().into_iter().chain(logins);
+    // What the user said that is his own is not looked at.
+    let checks: Vec<&str> = checks
+        .filter(|id| {
+            let left = state.operation(id).ok().flatten();
+            left.is_none_or(|r| r.state != OpState::Manual)
+        })
+        .collect();
     if how == Turn::On {
         // Also when it does not answer: it may do so later, with nobody looking.
         let right = |id: &&str| matches!(answers(&base, pkg.clone(), id, 120), Ok(true));
         if let Some(id) = checks.into_iter().find(|id| !right(id)) {
-            state.set_manual(&start, true).map_err(|e| e.to_string())?;
-            docker(&["stop", "-t", "60", &name])?;
-            for h in helpers.iter().rev() {
-                state
-                    .set_manual(&format!("{}.start", h.app), true)
-                    .map_err(|e| e.to_string())?;
-                docker(&["stop", "-t", "60", &compose::container(&h.name)])?;
-            }
+            let id = id.to_owned();
+            turn_off(&mut state)?;
+            // Each of them was made manual, and `install` needs them all.
+            let give_back = helpers.iter().copied().chain(service);
+            let give_back = give_back.map(|s| format!("sudo odiseus manual {}.start off", s.app));
+            let give_back = give_back.collect::<Vec<_>>().join(", ");
             return Err(format!(
-                "`{app}` is off again, because `{id}` is not right: it does not answer, or its login is not the one that Odiseus set.\nIf you changed the login yourself: sudo odiseus manual {id} on, and then sudo odiseus start {app}\nTo let Odiseus set it up: sudo odiseus manual {start} off, and then sudo odiseus install {}",
+                "`{app}` is off again, because `{id}` is not right: it does not answer, or its login is not the one that Odiseus set.\nIf you changed the login yourself: sudo odiseus manual {id} on, and then sudo odiseus start {app}\nTo let Odiseus set it up: {give_back}, and then sudo odiseus install {}",
                 places.package_dir().display()
             ));
         }

@@ -873,7 +873,7 @@ pub fn check_data_folders(runner: &ServerRunner, existing: &[String]) -> Result<
             check_mounted(&s.name, mount, &live)?;
         }
     }
-    photos_where(runner, &layout, &o.stdout, existing)
+    Ok(())
 }
 
 /// The second copy is of the folder of the package, so Immich must keep the photos there.
@@ -910,6 +910,48 @@ fn photos_where(
         true => check_mounted(&immich.name, "/data", &folder),
         false => Ok(()),
     }
+}
+
+/// Do these compose files give the app that image, and its data in `live`? `updated` is its
+/// service, its app and the image. Whoever keeps its data starts with it, so it counts too.
+fn files_say(
+    config: &str,
+    updated: (&str, &str, &str),
+    keeper: &crate::package::Service,
+    live: &Path,
+) -> Result<(), String> {
+    let (service, app, wanted) = updated;
+    let mount = compose::config_mount(app);
+    let found = effective(config, service, mount)
+        .ok_or_else(|| format!("compose.override.yaml changes how {mount} is mounted"))?;
+    if found.exposed {
+        return Err(format!(
+            "compose.override.yaml publishes ports of `{service}` or changes its network; only Caddy may publish ports"
+        ));
+    }
+    if found.image != wanted {
+        return Err(format!(
+            "the compose files say {}, not {}",
+            short_image(&found.image),
+            short_image(wanted)
+        ));
+    }
+    let mount = compose::config_mount(&keeper.app);
+    let kept = effective(config, &keeper.name, mount)
+        .ok_or_else(|| format!("compose.override.yaml changes how {mount} is mounted"))?;
+    if Path::new(&kept.source) != live {
+        return Err(format!(
+            "compose.override.yaml moves this app's data out of {}; Odiseus would copy the wrong folder",
+            live.display()
+        ));
+    }
+    if keeper.name != service && (kept.exposed || kept.image != keeper.image) {
+        return Err(format!(
+            "compose.override.yaml changes the image, the ports or the network of `{}`, which this app needs. Take that out first",
+            keeper.name
+        ));
+    }
+    Ok(())
 }
 
 /// The real steps, on this server.
@@ -1029,43 +1071,16 @@ impl ServerHost {
         if !o.ok() {
             return Err("Docker Compose does not accept compose.yaml with your override".into());
         }
-        let mount = compose::config_mount(&self.app);
-        let found = effective(&o.stdout, &self.request.service, mount)
-            .ok_or_else(|| format!("compose.override.yaml changes how {mount} is mounted"))?;
-        let wanted = match version {
+        let image = match version {
             Version::Old => &self.request.old_image,
             Version::New => &self.request.new_image,
         };
-        if found.exposed {
-            return Err(format!(
-                "compose.override.yaml publishes ports of `{}` or changes its network; only Caddy may publish ports",
-                self.request.service
-            ));
-        }
-        if found.image != *wanted {
-            return Err(format!(
-                "the compose files say {}, not {}",
-                short_image(&found.image),
-                short_image(wanted)
-            ));
-        }
-        let keeper = compose::config_mount(&self.keeper.app);
-        let kept = effective(&o.stdout, &self.keeper.name, keeper)
-            .ok_or_else(|| format!("compose.override.yaml changes how {keeper} is mounted"))?;
-        if Path::new(&kept.source) != self.copies.live {
-            return Err(format!(
-                "compose.override.yaml moves this app's data out of {}; Odiseus would copy the wrong folder",
-                self.copies.live.display()
-            ));
-        }
-        // It starts again too, with whatever these files say.
-        if kept.exposed || kept.image != self.keeper.image {
-            return Err(format!(
-                "compose.override.yaml changes the image, the ports or the network of `{}`, which this app needs. Take that out first",
-                self.keeper.name
-            ));
-        }
-        Ok(())
+        let updated = (
+            self.request.service.as_str(),
+            self.app.as_str(),
+            image.as_str(),
+        );
+        files_say(&o.stdout, updated, &self.keeper, &self.copies.live)
     }
 
     /// The running container must use that folder too: the override may be newer than it.
@@ -1275,6 +1290,57 @@ mod tests {
         }
         assert!(!v.contains(&"sonarr.ready"));
         assert!(!v.contains(&"jellyfin.library.movies"));
+    }
+
+    #[test]
+    fn the_files_must_give_the_version_and_the_database_that_were_copied() {
+        let config = |image: &str, db: &str, ports: &str| {
+            format!(
+                r#"{{"services":{{
+                "radarr":{{"image":"{image}","volumes":[{{"target":"/config","source":"/s/radarr"}}]}},
+                "immich":{{"image":"{image}","volumes":[{{"target":"/cache","source":"/s/cache"}}]}},
+                "immich-db":{{"image":"{db}","ports":[{ports}],
+                  "volumes":[{{"target":"/var/lib/postgresql/data","source":"/s/db"}}]}}}}}}"#
+            )
+        };
+        let service = |name: &str| {
+            let photos = include_str!("../packages/photos/package.toml");
+            let photos = crate::package::check(photos).unwrap();
+            let all = [multimedia().services, photos.services].concat();
+            all.into_iter().find(|s| s.name == name).unwrap()
+        };
+        // One that keeps its own data, whose package already has the new image.
+        let radarr = service("radarr");
+        let live = Path::new("/s/radarr");
+        for image in ["old", "new"] {
+            let files = config(image, "", "");
+            assert_eq!(
+                files_say(&files, ("radarr", "radarr", image), &radarr, live),
+                Ok(())
+            );
+        }
+        let files = config("old", "", "");
+        assert!(files_say(&files, ("radarr", "radarr", "new"), &radarr, live).is_err());
+        assert!(
+            files_say(
+                &files,
+                ("radarr", "radarr", "old"),
+                &radarr,
+                Path::new("/x")
+            )
+            .is_err()
+        );
+        // Immich starts its database too.
+        let db = service("immich-db");
+        let live = Path::new("/s/db");
+        let immich = ("immich", "immich", "new");
+        assert_eq!(
+            files_say(&config("new", &db.image, ""), immich, &db, live),
+            Ok(())
+        );
+        assert!(files_say(&config("new", "other", ""), immich, &db, live).is_err());
+        let open = config("new", &db.image, r#"{"target":5432}"#);
+        assert!(files_say(&open, immich, &db, live).is_err());
     }
 
     #[test]
