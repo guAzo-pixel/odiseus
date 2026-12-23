@@ -19,10 +19,15 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::panel::{self, Panel};
 use crate::{lock, package, system};
 
 pub const PROGRAM: &str = "/usr/local/bin/odiseus";
 pub const SOCKET: &str = "/run/odiseus/odiseus.sock";
+/// Caddy sees this folder. The socket in it is the panel, with its login.
+pub const PANEL_DIR: &str = "/run/odiseus-panel";
+/// The devices that can enter the panel. Not in /srv/odiseus: they are of this name.
+const PANEL_FILE: &str = "/var/lib/odiseus/panel.json";
 /// Only records of what was run. What Odiseus knows about the server is in /srv/odiseus.
 pub const JOBS: &str = "/var/lib/odiseus/jobs";
 /// The place for local programs' units: a file or drop-in in /etc/systemd/system wins over it, so
@@ -138,13 +143,13 @@ pub struct Jobs {
     one: Mutex<()>,
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let failed = |e: String| format!("cannot write {}: {e}", path.display());
     let dir = path.parent().expect("inside a job folder");
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| failed(e.to_string()))?;
@@ -371,8 +376,15 @@ fn launch_with_systemd(id: u64) -> Result<(), String> {
     ))
 }
 
-fn router(jobs: Arc<Jobs>) -> Router {
+fn router(jobs: Arc<Jobs>, panel: Arc<Panel>) -> Router {
+    let link = move || {
+        apart(move || match panel.link() {
+            Ok(link) => Json(json!({ "link": link })).into_response(),
+            Err(e) => error(StatusCode::CONFLICT, &e),
+        })
+    };
     Router::new()
+        .route("/v1/panel/link", axum::routing::post(link))
         .route("/v1/health", get(health))
         .route("/v1/jobs", get(list).post(begin))
         .route("/v1/jobs/{id}", get(one))
@@ -422,31 +434,63 @@ async fn begin(State(jobs): State<Arc<Jobs>>, Json(order): Json<Order>) -> Respo
     .await
 }
 
-/// Answers on `socket` until the process is stopped.
-fn listen(socket: &Path, jobs: Jobs) -> Result<(), String> {
+fn bind(socket: &Path, mode: u32) -> Result<tokio::net::UnixListener, String> {
     let failed = |e: std::io::Error| format!("{}: {e}", socket.display());
+    // Left by an earlier service.
+    let _ = fs::remove_file(socket);
+    let listener = tokio::net::UnixListener::bind(socket).map_err(failed)?;
+    fs::set_permissions(socket, fs::Permissions::from_mode(mode)).map_err(failed)?;
+    Ok(listener)
+}
+
+/// Answers on `socket`, only to root, and on `door`, which is the panel, until the process
+/// is stopped.
+fn listen(socket: &Path, door: &Path, jobs: Jobs, panel: Panel) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(8)
         .build()
-        .map_err(failed)?;
+        .map_err(|e| e.to_string())?;
+    let panel = Arc::new(panel);
     runtime.block_on(async {
-        // Left by an earlier service. Its folder is only for root.
-        let _ = fs::remove_file(socket);
-        let listener = tokio::net::UnixListener::bind(socket).map_err(failed)?;
-        fs::set_permissions(socket, fs::Permissions::from_mode(0o600)).map_err(failed)?;
-        axum::serve(listener, router(Arc::new(jobs)))
-            .await
-            .map_err(failed)
+        let root = bind(socket, 0o600)?;
+        // Caddy runs as another user. What protects this one is the login behind it.
+        let visitors = bind(door, 0o666)?;
+        let root = axum::serve(root, router(Arc::new(jobs), Arc::clone(&panel)));
+        let visitors = axum::serve(visitors, panel::router(panel));
+        tokio::try_join!(root.into_future(), visitors.into_future())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     })
 }
 
 /// `odiseus serve`: what systemd runs.
 pub fn serve() -> Result<(), String> {
+    let dir = Path::new(PANEL_DIR);
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("{PANEL_DIR}: {e}"))?;
+    let state = crate::compose::Layout::standard(0, 0, "Etc/UTC").state();
     listen(
         Path::new(SOCKET),
+        &dir.join("panel.sock"),
         Jobs::new(JOBS.into(), Box::new(launch_with_systemd)),
+        Panel::new(PANEL_FILE.into(), state),
     )
+}
+
+/// `odiseus panel link`: the address that adds a device to the panel.
+pub fn panel_link() -> Result<String, String> {
+    let (status, body) =
+        request(Path::new(SOCKET), "POST", "/v1/panel/link", "").map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => "run this as root, with sudo".to_owned(),
+            _ => "the service does not answer; `systemctl status odiseus` says why".to_owned(),
+        })?;
+    let body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let say = |key: &str| body[key].as_str().map(str::to_owned);
+    match say("link") {
+        Some(link) if status == 200 => Ok(link),
+        _ => Err(say("error").unwrap_or("the service failed; see its log".into())),
+    }
 }
 
 /// The version of the service that answers on `socket`.
@@ -662,7 +706,9 @@ mod tests {
         let socket = d.path().join("s");
         fs::write(&socket, "left by an earlier service").unwrap();
         let (j, s) = (jobs(d.path(), ""), socket.clone());
-        std::thread::spawn(move || listen(&s, j));
+        let panel = Panel::new(d.path().join("panel.json"), d.path().to_owned());
+        let door = d.path().join("door");
+        std::thread::spawn(move || listen(&s, &door, j, panel));
         for _ in 0..500 {
             if running_version(&socket).is_some() {
                 break;

@@ -112,6 +112,17 @@ const LOGIN: &str = "the Forms login accepts the admin user and password";
 /// The server itself. Not named in packages: every plan includes it first.
 pub const HOST: &str = "host";
 
+/// No app is reachable through Caddy before its login is set (installer R10).
+const LOGINS: &[&str] = &[
+    "qbittorrent.ready",
+    "sonarr.login",
+    "radarr.login",
+    "prowlarr.login",
+    "bazarr.login",
+    "jellyfin.ready",
+    "seerr.initialize",
+];
+
 pub static ADAPTERS: &[Adapter] = &[
     Adapter {
         app: HOST,
@@ -147,25 +158,19 @@ pub static ADAPTERS: &[Adapter] = &[
                 &["file contents"],
                 "/srv/odiseus/apps/compose.yaml and its fingerprint",
             ),
-            op(
-                "host.caddy_config",
-                &["host.layout"],
-                &["file contents"],
-                "/srv/odiseus/apps/caddy/caddy.json",
-            ),
+            // A running Caddy takes its settings at once, so these wait for the logins too.
+            Operation {
+                id: "host.caddy_config",
+                depends_on: &["host.layout"],
+                after: LOGINS,
+                needs_stopped: false,
+                owned_fields: &["file contents"],
+                find_by: "/srv/odiseus/apps/caddy/caddy.json",
+            },
             Operation {
                 id: "host.caddy_start",
                 depends_on: &["host.caddy_config", "host.compose_file"],
-                // No app is reachable through Caddy before its login is set (installer R10).
-                after: &[
-                    "qbittorrent.ready",
-                    "sonarr.login",
-                    "radarr.login",
-                    "prowlarr.login",
-                    "bazarr.login",
-                    "jellyfin.ready",
-                    "seerr.initialize",
-                ],
+                after: LOGINS,
                 needs_stopped: false,
                 owned_fields: &["image", "ports"],
                 find_by: "the container `odiseus-caddy`",

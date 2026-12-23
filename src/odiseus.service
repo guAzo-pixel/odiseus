@@ -9,7 +9,9 @@ Type=exec
 ExecStart=/usr/local/bin/odiseus serve
 Restart=on-failure
 RestartSec=5
-RuntimeDirectory=odiseus
+RuntimeDirectory=odiseus odiseus-panel
+# Caddy has the second one mounted: it must be the same folder after a restart.
+RuntimeDirectoryPreserve=yes
 RuntimeDirectoryMode=0700
 StateDirectory=odiseus
 StateDirectoryMode=0700

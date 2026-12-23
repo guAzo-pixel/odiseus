@@ -29,6 +29,7 @@ usage:
   odiseus password
   odiseus name set <name>.duckdns.org
   odiseus name off
+  odiseus panel link
   odiseus service install";
 
 fn main() -> ExitCode {
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
         Ok(Command::ServiceInstall) => {
             or_fail(odiseus::service::install().map(|()| ExitCode::SUCCESS))
         }
+        Ok(Command::PanelLink) => or_fail(panel_link()),
         Ok(Command::NameSet(name)) => or_fail(name_set(name)),
         Ok(Command::NameOff) => or_fail(name_off()),
         Ok(Command::NameCare) => or_fail(name_care()),
@@ -86,6 +88,7 @@ enum Command<'a> {
     Doctor(Option<&'a str>),
     Password,
     ServiceInstall,
+    PanelLink,
     NameSet(&'a str),
     NameOff,
     /// For the timer: corrects the address and renews the certificates.
@@ -120,6 +123,7 @@ impl<'a> Command<'a> {
             ["doctor", service] if !service.starts_with('-') => Ok(Self::Doctor(Some(service))),
             ["password"] => Ok(Self::Password),
             ["service", "install"] => Ok(Self::ServiceInstall),
+            ["panel", "link"] => Ok(Self::PanelLink),
             ["name", "set", name] if !name.starts_with('-') => Ok(Self::NameSet(name)),
             ["name", "off"] => Ok(Self::NameOff),
             ["name", "care"] => Ok(Self::NameCare),
@@ -222,10 +226,14 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         return ExitCode::from(1);
     }
     // Preflight: reads only (installer R1, R2).
-    let recorded = std::fs::read_to_string(base.state().join("data-root-device"))
+    let device_file = base.state().join("data-root-device");
+    let first_apps = !pkg.services.is_empty() && no_apps_yet(&base);
+    let recorded = std::fs::read_to_string(&device_file)
         .ok()
+        .filter(|_| !first_apps)
         .and_then(|s| s.trim().parse().ok());
-    let facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
+    let mut facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
+    facts.installed &= !first_apps;
     // Ports published by Odiseus's own Caddy, from an earlier run, are not a conflict.
     let caddy_running = caddy_runs();
     let ports: Vec<u16> = compose::published_ports(&pkg, base.domain.as_deref())
@@ -309,13 +317,25 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let ready = same_name(&base)
         .and_then(|()| check_no_update_needed(&state, &pkg))
         .and_then(|()| finish_interrupted(&places))
-        .and_then(|()| backup::save_package(&places.package_dir(), &pkg_text))
+        .and_then(
+            |()| match first_apps == (!pkg.services.is_empty() && no_apps_yet(&base)) {
+                true => Ok(()),
+                false => Err("this server changed meanwhile. Run the same command again".into()),
+            },
+        )
         .and_then(|()| {
+            // Before the package, so that a cut never leaves apps without their folder and disk.
+            let write = |name: &str, text: &[u8]| {
+                let file = base.state().join(name);
+                std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
+            };
+            if first_apps && let Some(device) = facts.device_now {
+                write("data-root-device", device.to_string().as_bytes())?;
+            }
             // So that later commands find it without being told again.
-            let file = base.state().join("data-root");
-            let path = base.data_root.as_os_str().as_encoded_bytes();
-            std::fs::write(&file, path).map_err(|e| format!("{}: {e}", file.display()))
-        });
+            write("data-root", base.data_root.as_os_str().as_encoded_bytes())
+        })
+        .and_then(|()| backup::save_package(&places.package_dir(), &pkg_text));
     if let Err(e) = ready {
         eprintln!("{e}");
         return ExitCode::from(1);
@@ -416,11 +436,17 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     }
 }
 
+/// Only Caddy is installed, for the name of the server.
+fn no_apps_yet(base: &Layout) -> bool {
+    package::check_dir(&places(base).package_dir()).is_ok_and(|p| p.services.is_empty())
+}
+
 /// The folders of this server. The data folder is the one given, or the one it was
 /// installed with; the second value says that it is not the default.
 fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
     let mut base = Layout::standard(0, 0, &timezone());
-    let installed = base.state().join("data-root-device").exists();
+    // Without apps there is no data yet, so its folder can still be chosen.
+    let installed = base.state().join("data-root-device").exists() && !no_apps_yet(&base);
     let recorded = match std::fs::read_to_string(base.state().join("data-root")) {
         Ok(p) if installed => Some(PathBuf::from(p)),
         _ => None,
@@ -857,13 +883,15 @@ fn name_trouble(base: &Layout, name: &names::Name) -> Vec<(String, String)> {
     if let Some(p) = &name.problem {
         found.push((format!("the name {domain}: {p}"), again.clone()));
     }
-    match names::days_left(base, domain) {
-        None => found.push((format!("a certificate of {domain} is missing"), again)),
-        Some(d) if d < 14 => found.push((
+    match names::certificates(base, domain) {
+        names::Certificates::Good => {}
+        names::Certificates::Missing => {
+            found.push((format!("a certificate of {domain} is missing"), again))
+        }
+        names::Certificates::Late(d) => found.push((
             format!("the certificate of {domain} ends in {d} days and was not renewed"),
             again,
         )),
-        Some(_) => {}
     }
     found
 }
@@ -880,22 +908,81 @@ fn for_name(base: &Layout) -> Result<lock::RunLock, String> {
     lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())
 }
 
-/// An update that was cut has to end with the files it began with.
-fn no_cut_update(base: &Layout, run_lock: &lock::RunLock) -> Result<(), String> {
+/// An update that was cut has to end with the files it began with, and Caddy must be ours.
+fn can_change_name(base: &Layout, run_lock: &lock::RunLock) -> Result<(), String> {
     let state =
         State::open(&base.state().join("odiseus.db"), run_lock).map_err(|e| e.to_string())?;
-    match state.unfinished_update().map_err(|e| e.to_string())? {
-        Some(u) => Err(update::unfinished_message(&u)),
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        return Err(update::unfinished_message(&u));
+    }
+    // Then `install` would leave Caddy as it is, and the name would only seem changed.
+    let pkg = package::check_dir(&places(base).package_dir())
+        .map_err(|_| "cannot read the installed package".to_owned())?;
+    let plan = plan::plan(&pkg);
+    let records = state.operations().map_err(|e| e.to_string())?;
+    let caddy = plan.iter().find(|o| o.id == "host.caddy_start");
+    match caddy.and_then(|c| doctor::held_by(&plan, &records.into_iter().collect(), c)) {
+        Some(id) => Err(format!(
+            "`{id}` is manual, so Odiseus leaves Caddy as it is and cannot change the name. Give it back first: sudo odiseus manual {id} off"
+        )),
         None => Ok(()),
     }
+}
+
+fn panel_link() -> Result<ExitCode, String> {
+    if !std::io::stdout().is_terminal() {
+        return Err("The link is only shown on a terminal, not in a redirected output.".into());
+    }
+    let link = odiseus::service::panel_link()?;
+    println!(
+        "Open this on the phone or computer that you want to enter with. It works once, for 15\nminutes, and whoever opens it controls Odiseus, so do not send it to anyone:\n\n  {link}\n"
+    );
+    if let Ok(code) = qrcode::QrCode::new(&link) {
+        // Light on dark, as most terminals are: the colors are swapped for the camera.
+        let picture = code
+            .render::<qrcode::render::unicode::Dense1x2>()
+            .dark_color(qrcode::render::unicode::Dense1x2::Light)
+            .light_color(qrcode::render::unicode::Dense1x2::Dark)
+            .build();
+        println!("Or point the camera of the phone here:\n\n{picture}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A server without apps gets Docker and Caddy first, so that it can have a name.
+fn only_caddy(base: &Layout) -> Result<bool, String> {
+    if base.state().join(preflight::INSTALLED).exists() {
+        return Ok(true);
+    }
+    // Without it, an installed server cannot be told from an empty one.
+    let me = std::fs::metadata("/proc/self").map_err(|e| e.to_string())?;
+    if std::os::unix::fs::MetadataExt::uid(&me) != 0 {
+        return Err("run this as root, with sudo".into());
+    }
+    println!(
+        "There are no apps on this server yet. Odiseus will first install Docker, if it is missing,\nand Caddy, which opens the names."
+    );
+    if std::io::stdin().is_terminal() && !confirm() {
+        println!("Nothing was changed.");
+        return Ok(false);
+    }
+    make_state_dir(&base.state())?;
+    let dir = places(base).package_dir();
+    if !dir.join("package.toml").exists() {
+        backup::save_package(&dir, package::EMPTY)?;
+    }
+    Ok(apply_name(base)? == ExitCode::SUCCESS)
 }
 
 /// Gives the server a name with HTTPS (spec: names-and-https). Repeating it carries on.
 fn name_set(text: &str) -> Result<ExitCode, String> {
     let domain = names::domain(text)?;
     let (mut base, _) = layout(None)?;
+    if !only_caddy(&base)? {
+        return Ok(ExitCode::from(1));
+    }
     let run_lock = for_name(&base)?;
-    no_cut_update(&base, &run_lock)?;
+    can_change_name(&base, &run_lock)?;
     let before = names::read(&base.state())?;
     if let Some(n) = before.as_ref().filter(|n| n.domain != domain) {
         return Err(format!(
@@ -1000,6 +1087,9 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
     println!(
         "\nThe addresses with IP and port still work, without encryption, for when there is no internet."
     );
+    println!(
+        "\nThe panel: https://{domain}\nTo enter it for the first time: sudo odiseus panel link"
+    );
     if let Err(e) = names::resolves(&domain, address) {
         println!("NOTE: {e}");
     }
@@ -1009,7 +1099,7 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
 fn name_off() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let run_lock = for_name(&base)?;
-    no_cut_update(&base, &run_lock)?;
+    can_change_name(&base, &run_lock)?;
     let Some(mut name) = names::read(&base.state())? else {
         println!("This server has no name.");
         return Ok(ExitCode::SUCCESS);

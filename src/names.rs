@@ -283,17 +283,30 @@ fn wanted(layout: &Layout, domain: &str, now: i64) -> Vec<String> {
         .collect()
 }
 
-/// Days until the first certificate ends; none if one is missing.
-pub fn days_left(layout: &Layout, domain: &str) -> Option<i64> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Certificates {
+    Good,
+    Missing,
+    /// Not renewed in time. The days that the first one has left.
+    Late(i64),
+}
+
+/// With less than a sixth of its life left, renewing it has been failing for long.
+fn late((from, until): (i64, i64), now: i64) -> Option<i64> {
+    (now >= until - (until - from) / 6).then(|| (until - now) / 86400)
+}
+
+pub fn certificates(layout: &Layout, domain: &str) -> Certificates {
     let now = now() as i64;
-    let ends = identifiers(domain).map(|i| {
-        let pem = fs::read(certs_dir(layout).join(cert_file(&i))).ok()?;
-        Some((validity(&pem)?.1 - now) / 86400)
+    let each = identifiers(domain).map(|i| {
+        let pem = fs::read(certs_dir(layout).join(cert_file(&i))).unwrap_or_default();
+        validity(&pem)
     });
-    ends.into_iter()
-        .collect::<Option<Vec<_>>>()?
-        .into_iter()
-        .min()
+    if each.contains(&None) {
+        return Certificates::Missing;
+    }
+    let days = each.into_iter().flatten().filter_map(|v| late(v, now));
+    days.min().map_or(Certificates::Good, Certificates::Late)
 }
 
 pub fn now() -> u64 {
@@ -634,6 +647,10 @@ mod tests {
         assert!(due((0, 90 * day), 60 * day));
         assert!(due((0, 6 * day), 4 * day));
         assert!(due((0, 90 * day), 100 * day));
+        // Some certificates last days, not months.
+        assert_eq!(late((0, 90 * day), 74 * day), None);
+        assert_eq!(late((0, 90 * day), 75 * day), Some(15));
+        assert_eq!(late((0, 6 * day), 4 * day), None);
     }
 
     fn layout(d: &Path) -> Layout {

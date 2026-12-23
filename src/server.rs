@@ -175,6 +175,22 @@ pub(crate) fn swap_file(path: &Path, ours: &[String], wanted: &str) -> Result<()
     }
 }
 
+const LAYOUT: &str = "layout:";
+
+/// Which data folders there are, to tell a new one from a removed one.
+fn layout_print(data: &[PathBuf]) -> String {
+    let all: Vec<_> = data.iter().map(|d| d.to_string_lossy()).collect();
+    format!("{LAYOUT}{}", serde_json::json!(all))
+}
+
+/// Was `folder` already there when this was written? What an older Odiseus wrote does not say
+/// it, and then it counts as being there: nothing is made again without asking.
+fn had_folder(print: Option<&str>, folder: &Path) -> bool {
+    let list = print.and_then(|p| p.strip_prefix(LAYOUT));
+    let list = list.and_then(|l| serde_json::from_str::<Vec<String>>(l).ok());
+    list.is_none_or(|l| l.iter().any(|f| *f == folder.to_string_lossy()))
+}
+
 fn config_exists(path: &Path) -> Result<bool, String> {
     match inspect(path)? {
         Some(m) if m.is_file() => Ok(true),
@@ -678,18 +694,35 @@ impl ServerRunner {
             }),
             "host.layout" => {
                 let l = &self.base;
-                let mut all = vec![l.root.clone(), l.apps(), l.state(), l.secrets()];
-                all.extend(self.data_dirs(l));
-                for d in &all {
-                    if let Some(check) = check_dir(d)? {
+                for d in [l.root.clone(), l.apps(), l.state(), l.secrets()] {
+                    if let Some(check) = check_dir(&d)? {
                         return Ok(check);
                     }
+                }
+                let data = self.data_dirs(l);
+                let print = layout_print(&data);
+                let mut new = false;
+                for d in &data {
+                    match check_dir(d)? {
+                        // Made for a package with other folders: this one is new, not removed.
+                        Some(Check::Missing) if !had_folder(known.fingerprint.as_deref(), d) => {
+                            new = true;
+                        }
+                        Some(check) => return Ok(check),
+                        None => {}
+                    }
+                }
+                if new {
+                    return Ok(Check::PlannedUpdate {
+                        field: "the data folders".into(),
+                        observed: known.clone(),
+                    });
                 }
                 // The disk check (installer R5) needs the recorded device.
                 if read_config(&l.state().join("data-root-device"), false)?.is_none() {
                     return Ok(Check::Missing);
                 }
-                Ok(correct("layout".into()))
+                Ok(correct(print))
             }
             "host.compose_file" => {
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
@@ -1872,14 +1905,14 @@ impl Runner for ServerRunner {
     fn moves_forward(&self, op: &'static Operation) -> bool {
         matches!(
             op.id,
-            "host.compose_file" | "host.caddy_config" | "host.caddy_start"
+            "host.layout" | "host.compose_file" | "host.caddy_config" | "host.caddy_start"
         )
     }
 
     fn overwrite(&self, op: &'static Operation, observed: &Known) -> Apply {
         let result = (|| match op.id {
             // Only forward: `supports_overwrite` never offers it to a person.
-            "host.caddy_start" => self.apply_inner(op, None),
+            "host.layout" | "host.caddy_start" => self.apply_inner(op, None),
             "host.compose_file" | "host.caddy_config" => self.apply_inner(op, Some(observed)),
             "sonarr.download_client.qbittorrent" | "radarr.download_client.qbittorrent" => {
                 let (service, app) = self.service_of(op).ok_or("unknown service")?;

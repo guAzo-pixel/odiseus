@@ -1,0 +1,1369 @@
+//! The door of the web panel (spec: docs/specs/panel-entry.md): passkeys, recovery codes and
+//! sessions. Caddy brings the visitors to its socket; nothing here opens a network port.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
+use webauthn_rs::prelude::{
+    Passkey, PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
+    RegisterPublicKeyCredential, Url, Uuid, Webauthn, WebauthnBuilder,
+};
+
+use crate::service::{now, write_json};
+use crate::{compose, names, package};
+
+const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
+const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
+/// Entering counts as recent for this long (R5).
+const RECENT: Duration = Duration::from_secs(5 * 60);
+/// To answer with the fingerprint.
+const ANSWER_LIFE: Duration = Duration::from_secs(5 * 60);
+const CODES: usize = 10;
+/// Of each kind that a visitor can make us remember. The oldest goes first.
+const REMEMBERED: usize = 64;
+/// How many visitors are attended at once, without a session and with one: strangers in a hurry
+/// must not keep the administrator out.
+const AT_ONCE: usize = 3;
+const PATIENCE: Duration = Duration::from_secs(5);
+const COOKIE: &str = "__Host-odiseus";
+
+/// What must survive a restart. No secrets: public keys and hashes.
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    /// The passkeys only work for this name.
+    domain: String,
+    user: Uuid,
+    devices: Vec<Device>,
+    codes: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Device {
+    id: Uuid,
+    name: String,
+    added: u64,
+    used: u64,
+    /// The last count of uses that it told, if it keeps one. A lower one is a copy.
+    #[serde(default)]
+    count: u32,
+    key: Passkey,
+}
+
+struct Session {
+    token: String,
+    began: Instant,
+}
+
+/// A question waiting for the answer of a device.
+struct Waiting {
+    id: Uuid,
+    since: Instant,
+    what: Question,
+}
+
+enum Question {
+    Enter {
+        state: PasskeyAuthentication,
+        /// From somebody who is in and has to confirm it.
+        again: bool,
+    },
+    Add {
+        state: PasskeyRegistration,
+        name: String,
+        allowed: Allowed,
+    },
+}
+
+/// What lets a device be added. Both are hashes.
+enum Allowed {
+    Link(String),
+    Session(String),
+}
+
+struct Link {
+    hash: String,
+    until: Instant,
+    /// Made with sudo: everything else may be lost, so it also gives new codes.
+    sudo: bool,
+}
+
+#[derive(Default)]
+struct Live {
+    /// All of this is for this name only.
+    domain: String,
+    link: Option<Link>,
+    sessions: VecDeque<Session>,
+    waiting: VecDeque<Waiting>,
+}
+
+pub struct Panel {
+    /// Where `Saved` is.
+    file: PathBuf,
+    /// The state folder of Odiseus: the name and the installed package.
+    state: PathBuf,
+    live: Mutex<Live>,
+    strangers: Arc<Semaphore>,
+    known: Arc<Semaphore>,
+}
+
+/// What the page is told when something is refused. The page has the words.
+#[derive(Debug, PartialEq, Eq)]
+enum No {
+    /// There is no session, or it ended.
+    Enter,
+    /// There is one, but the passkey is needed again.
+    Again,
+    Link,
+    Code,
+    Device,
+    LastDevice,
+    /// Something broke; the reason is in the log.
+    Failed(String),
+}
+
+impl IntoResponse for No {
+    fn into_response(self) -> Response {
+        match self {
+            No::Link => log("a link was refused: used, old or wrong"),
+            No::Code => log("a recovery code was refused"),
+            No::Device => log("an entry or a new device was refused"),
+            _ => {}
+        }
+        let (status, why) = match self {
+            No::Enter => (StatusCode::UNAUTHORIZED, "enter"),
+            No::Again => (StatusCode::FORBIDDEN, "again"),
+            No::Link => (StatusCode::FORBIDDEN, "link"),
+            No::Code => (StatusCode::FORBIDDEN, "code"),
+            No::Device => (StatusCode::FORBIDDEN, "device"),
+            No::LastDevice => (StatusCode::CONFLICT, "last_device"),
+            No::Failed(e) => {
+                log(&format!("failed: {e}"));
+                (StatusCode::INTERNAL_SERVER_ERROR, "failed")
+            }
+        };
+        (status, Json(json!({ "error": why }))).into_response()
+    }
+}
+
+/// To the system log (R11).
+fn log(what: &str) {
+    eprintln!("panel: {what}");
+}
+
+fn hash(secret: &str) -> String {
+    Sha256::digest(secret.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Random text of 32 letters and digits that cannot be confused: 5 bits each.
+fn random(length: usize) -> Result<String, No> {
+    use std::io::Read;
+    let mut bytes = vec![0; length];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| No::Failed(format!("/dev/urandom: {e}")))?;
+    let letters = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    Ok(bytes
+        .iter()
+        .map(|b| letters[usize::from(b % 32)] as char)
+        .collect())
+}
+
+/// As a person may copy it by hand: spaces, small letters, O for 0.
+fn tidy(code: &str) -> String {
+    code.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => c,
+        })
+        .collect()
+}
+
+/// The name of a device goes to the log and to the page.
+fn device_name(text: &str) -> String {
+    let name: String = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(40)
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    if name.is_empty() { "?".into() } else { name }
+}
+
+fn webauthn(domain: &str) -> Result<Webauthn, No> {
+    let failed = |e: String| No::Failed(e);
+    let origin = Url::parse(&format!("https://{domain}")).map_err(|e| failed(e.to_string()))?;
+    // Only this exact page: not the apps under the same name (R7).
+    WebauthnBuilder::new(domain, &origin)
+        .and_then(|b| b.rp_name("Odiseus").build())
+        .map_err(|e| failed(e.to_string()))
+}
+
+fn remember<T>(list: &mut VecDeque<T>, one: T) {
+    while list.len() >= REMEMBERED {
+        list.pop_front();
+    }
+    list.push_back(one);
+}
+
+/// Taken as begun: with the name it is for.
+struct Entry {
+    token: String,
+    codes: Option<Vec<String>>,
+}
+
+impl Panel {
+    pub fn new(file: PathBuf, state: PathBuf) -> Self {
+        Panel {
+            file,
+            state,
+            live: Mutex::default(),
+            strangers: Arc::new(Semaphore::new(AT_ONCE)),
+            known: Arc::new(Semaphore::new(AT_ONCE)),
+        }
+    }
+
+    fn live(&self) -> MutexGuard<'_, Live> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// With another name, whoever was in is out.
+    fn live_of(&self, domain: &str) -> MutexGuard<'_, Live> {
+        let mut live = self.live();
+        if live.domain != domain {
+            *live = Live {
+                domain: domain.to_owned(),
+                ..Live::default()
+            };
+        }
+        live
+    }
+
+    fn domain(&self) -> Result<Option<String>, String> {
+        names::open_domain(&self.state)
+    }
+
+    /// Call it with `live` locked if something will be saved after.
+    fn read(&self, domain: &str) -> Result<Saved, No> {
+        let failed = |e: String| No::Failed(format!("{}: {e}", self.file.display()));
+        let saved: Saved = match fs::read(&self.file) {
+            Ok(text) => serde_json::from_slice(&text).map_err(|e| failed(e.to_string()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+            Err(e) => return Err(failed(e.to_string())),
+        };
+        if saved.domain == domain {
+            return Ok(saved);
+        }
+        Ok(Saved {
+            domain: domain.to_owned(),
+            user: Uuid::new_v4(),
+            ..Saved::default()
+        })
+    }
+
+    fn save(&self, saved: &Saved) -> Result<(), No> {
+        write_json(&self.file, saved).map_err(No::Failed)
+    }
+
+    /// The address that adds the first device, or a new one when all is lost (R2).
+    pub fn link(&self) -> Result<String, String> {
+        let domain = self.domain()?.ok_or(
+            "the panel needs a name with HTTPS first: sudo odiseus name set <name>.duckdns.org",
+        )?;
+        let link = Self::new_link(&mut self.live_of(&domain), &domain, true, Instant::now());
+        log("a link to add a device was made with sudo");
+        link.map_err(|_| "cannot make the link".to_owned())
+    }
+
+    /// The last link is the only one that works.
+    fn new_link(live: &mut Live, domain: &str, sudo: bool, now: Instant) -> Result<String, No> {
+        let secret = random(32)?;
+        live.link = Some(Link {
+            hash: hash(&secret),
+            until: now + LINK_LIFE,
+            sudo,
+        });
+        // After #, so that it is not sent, nor kept in any log.
+        Ok(format!("https://{domain}/#link={secret}"))
+    }
+
+    /// For another device, from one that is in.
+    fn share(&self, domain: &str, token: Option<&str>, now: Instant) -> Result<Value, No> {
+        let mut live = self.live_of(domain);
+        Self::recent(&live, token, now)?;
+        let link = Self::new_link(&mut live, domain, false, now)?;
+        log("a link to add a device was made in the panel");
+        let code = qrcode::QrCode::new(&link).map_err(|e| No::Failed(e.to_string()))?;
+        let dark: String = code
+            .to_colors()
+            .iter()
+            .map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' })
+            .collect();
+        Ok(json!({ "link": link, "width": code.width(), "dark": dark }))
+    }
+
+    fn link_is_good(live: &Live, link: &str, now: Instant) -> bool {
+        matches!(&live.link, Some(l) if l.hash == link && now < l.until)
+    }
+
+    fn session<'a>(live: &'a Live, token: Option<&str>, now: Instant) -> Result<&'a Session, No> {
+        let token = hash(token.ok_or(No::Enter)?);
+        live.sessions
+            .iter()
+            .find(|s| s.token == token && now.duration_since(s.began) < SESSION_LIFE)
+            .ok_or(No::Enter)
+    }
+
+    fn recent(live: &Live, token: Option<&str>, now: Instant) -> Result<(), No> {
+        let session = Self::session(live, token, now)?;
+        if now.duration_since(session.began) < RECENT {
+            Ok(())
+        } else {
+            Err(No::Again)
+        }
+    }
+
+    /// A new session, in place of the one this browser had.
+    fn begin(live: &mut Live, before: Option<&str>, now: Instant) -> Result<String, No> {
+        let token = random(52)?;
+        Self::end(live, before);
+        live.sessions
+            .retain(|s| now.duration_since(s.began) < SESSION_LIFE);
+        let began = now;
+        remember(
+            &mut live.sessions,
+            Session {
+                token: hash(&token),
+                began,
+            },
+        );
+        Ok(token)
+    }
+
+    fn end(live: &mut Live, token: Option<&str>) {
+        if let Some(token) = token.map(hash) {
+            live.sessions.retain(|s| s.token != token);
+        }
+    }
+
+    fn ask(live: &mut Live, what: Question, now: Instant) -> Uuid {
+        let id = Uuid::new_v4();
+        let since = now;
+        // Each kind on its own: a stranger can only make the panel forget other strangers.
+        let entering = |w: &Question| matches!(w, Question::Enter { again: false, .. });
+        let same = |w: &Waiting| entering(&w.what) == entering(&what);
+        while live.waiting.iter().filter(|w| same(w)).count() >= REMEMBERED {
+            let oldest = live.waiting.iter().position(same);
+            oldest.and_then(|i| live.waiting.remove(i));
+        }
+        live.waiting.push_back(Waiting { id, since, what });
+        id
+    }
+
+    /// A question is answered once, rightly or not.
+    fn answered(live: &mut Live, id: Uuid, now: Instant) -> Result<Question, No> {
+        let i = live.waiting.iter().position(|w| w.id == id);
+        i.and_then(|i| live.waiting.remove(i))
+            .filter(|w| now.duration_since(w.since) < ANSWER_LIFE)
+            .map(|w| w.what)
+            .ok_or(No::Device)
+    }
+
+    fn enter_start(&self, domain: &str, token: Option<&str>, now: Instant) -> Result<Value, No> {
+        let saved = self.read(domain)?;
+        if saved.devices.is_empty() {
+            return Err(No::Device);
+        }
+        let keys: Vec<Passkey> = saved.devices.into_iter().map(|d| d.key).collect();
+        let (question, state) = webauthn(domain)?
+            .start_passkey_authentication(&keys)
+            .map_err(|e| No::Failed(e.to_string()))?;
+        let mut live = self.live_of(domain);
+        let again = Self::session(&live, token, now).is_ok();
+        let id = Self::ask(&mut live, Question::Enter { state, again }, now);
+        Ok(json!({ "id": id, "question": question }))
+    }
+
+    fn enter_finish(
+        &self,
+        domain: &str,
+        before: Option<&str>,
+        id: Uuid,
+        answer: &PublicKeyCredential,
+        now_: Instant,
+    ) -> Result<Entry, No> {
+        let mut live = self.live_of(domain);
+        let Question::Enter { state, .. } = Self::answered(&mut live, id, now_)? else {
+            return Err(No::Device);
+        };
+        let result = webauthn(domain)?
+            .finish_passkey_authentication(answer, &state)
+            .map_err(|e| {
+                log(&format!("a device was refused: {e}"));
+                No::Device
+            })?;
+        // Read now: the device may have been removed since the question.
+        let mut saved = self.read(domain)?;
+        let device = saved
+            .devices
+            .iter_mut()
+            .find(|d| d.key.cred_id() == result.cred_id())
+            .ok_or(No::Device)?;
+        if !result.user_verified() {
+            return Err(No::Device);
+        }
+        // Against what is known now, not when the question was made.
+        if (result.counter() > 0 || device.count > 0) && result.counter() <= device.count {
+            log(&format!(
+                "the device {:?} was refused: its passkey seems copied",
+                device.name
+            ));
+            return Err(No::Device);
+        }
+        device.count = result.counter();
+        device.key.update_credential(&result);
+        device.used = now();
+        let name = device.name.clone();
+        self.save(&saved)?;
+        let token = Self::begin(&mut live, before, now_)?;
+        log(&format!("entered with the device {name:?}"));
+        Ok(Entry { token, codes: None })
+    }
+
+    fn enter_code(
+        &self,
+        domain: &str,
+        before: Option<&str>,
+        code: &str,
+        now: Instant,
+    ) -> Result<Entry, No> {
+        let mut live = self.live_of(domain);
+        let mut saved = self.read(domain)?;
+        let code = hash(&tidy(code));
+        let Some(i) = saved.codes.iter().position(|c| *c == code) else {
+            return Err(No::Code);
+        };
+        // Used up before it opens anything.
+        saved.codes.remove(i);
+        self.save(&saved)?;
+        let token = Self::begin(&mut live, before, now)?;
+        log(&format!(
+            "entered with a recovery code; {} left",
+            saved.codes.len()
+        ));
+        Ok(Entry { token, codes: None })
+    }
+
+    fn device_start(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        link: Option<&str>,
+        name: &str,
+        now: Instant,
+    ) -> Result<Value, No> {
+        let mut live = self.live_of(domain);
+        let allowed = match link.map(|l| hash(&tidy(l))) {
+            Some(l) if Self::link_is_good(&live, &l, now) => Allowed::Link(l),
+            Some(_) => return Err(No::Link),
+            None => {
+                Self::recent(&live, token, now)?;
+                Allowed::Session(Self::session(&live, token, now)?.token.clone())
+            }
+        };
+        let saved = self.read(domain)?;
+        let known = saved
+            .devices
+            .iter()
+            .map(|d| d.key.cred_id().clone())
+            .collect();
+        let (question, state) = webauthn(domain)?
+            .start_passkey_registration(saved.user, "admin", "Odiseus", Some(known))
+            .map_err(|e| No::Failed(e.to_string()))?;
+        // The passkey is tied to this id, so a new one is kept from the first question.
+        self.save(&saved)?;
+        let name = device_name(name);
+        let what = Question::Add {
+            state,
+            name,
+            allowed,
+        };
+        let id = Self::ask(&mut live, what, now);
+        Ok(json!({ "id": id, "question": question }))
+    }
+
+    /// Adds the device. With a link, it also enters, and gives new recovery codes if the link
+    /// was made with sudo.
+    fn device_finish(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        id: Uuid,
+        answer: &RegisterPublicKeyCredential,
+        now_: Instant,
+    ) -> Result<Option<Entry>, No> {
+        let mut live = self.live_of(domain);
+        let Question::Add {
+            state,
+            name,
+            allowed,
+        } = Self::answered(&mut live, id, now_)?
+        else {
+            return Err(No::Device);
+        };
+        // Again: the link may have been used, or the session closed, since the question.
+        match &allowed {
+            Allowed::Link(l) if Self::link_is_good(&live, l, now_) => {}
+            Allowed::Link(_) => return Err(No::Link),
+            Allowed::Session(s) if Self::session(&live, token, now_)?.token == *s => {}
+            Allowed::Session(_) => return Err(No::Enter),
+        }
+        let key = webauthn(domain)?
+            .finish_passkey_registration(answer, &state)
+            .map_err(|e| {
+                log(&format!("a new device was refused: {e}"));
+                No::Device
+            })?;
+        let mut saved = self.read(domain)?;
+        if saved
+            .devices
+            .iter()
+            .any(|d| d.key.cred_id() == key.cred_id())
+        {
+            return Err(No::Device);
+        }
+        saved.devices.push(Device {
+            id: Uuid::new_v4(),
+            name: name.clone(),
+            added: now(),
+            used: now(),
+            count: 0,
+            key,
+        });
+        if matches!(allowed, Allowed::Session(_)) {
+            self.save(&saved)?;
+            log(&format!("the device {name:?} was added"));
+            return Ok(None);
+        }
+        // Used up before it opens anything.
+        let sudo = live.link.take().is_some_and(|l| l.sudo);
+        let codes = if sudo {
+            Some(new_codes(&mut saved)?)
+        } else {
+            None
+        };
+        self.save(&saved)?;
+        let token = Self::begin(&mut live, token, now_)?;
+        log(&format!("the device {name:?} was added with a link"));
+        Ok(Some(Entry { token, codes }))
+    }
+
+    fn device_remove(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        id: Uuid,
+        now: Instant,
+    ) -> Result<(), No> {
+        let mut live = self.live_of(domain);
+        Self::recent(&live, token, now)?;
+        let mut saved = self.read(domain)?;
+        let i = saved.devices.iter().position(|d| d.id == id);
+        let i = i.ok_or(No::Device)?;
+        if saved.devices.len() == 1 {
+            return Err(No::LastDevice);
+        }
+        let gone = saved.devices.remove(i);
+        self.save(&saved)?;
+        // It may be a lost one with a session open.
+        let mine = token.map(hash);
+        live.sessions.retain(|s| Some(&s.token) == mine.as_ref());
+        live.waiting.clear();
+        log(&format!("the device {:?} was removed", gone.name));
+        Ok(())
+    }
+
+    fn renew_codes(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        now: Instant,
+    ) -> Result<Vec<String>, No> {
+        let live = self.live_of(domain);
+        Self::recent(&live, token, now)?;
+        let mut saved = self.read(domain)?;
+        let codes = new_codes(&mut saved)?;
+        self.save(&saved)?;
+        log("new recovery codes were made");
+        Ok(codes)
+    }
+
+    fn leave(&self, domain: &str, token: Option<&str>, all: bool, now: Instant) -> Result<(), No> {
+        let mut live = self.live_of(domain);
+        if all {
+            Self::recent(&live, token, now)?;
+            live.sessions.clear();
+            live.waiting.clear();
+            log("all the sessions were closed");
+        } else {
+            Self::end(&mut live, token);
+        }
+        Ok(())
+    }
+
+    /// What the page shows. Without a session, only whether there is a way in (R6).
+    fn look(&self, domain: &str, token: Option<&str>, now: Instant) -> Result<Value, No> {
+        let saved = self.read(domain)?;
+        let live = self.live_of(domain);
+        if Self::session(&live, token, now).is_err() {
+            return Ok(json!({ "entered": false, "ready": !saved.devices.is_empty() }));
+        }
+        let devices: Vec<Value> = saved
+            .devices
+            .iter()
+            .map(|d| json!({ "id": d.id, "name": d.name, "added": d.added, "used": d.used }))
+            .collect();
+        let apps: Vec<Value> = package::check_dir(&self.state.join("package"))
+            .map(|p| compose::web_ports(&p))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, _)| json!({ "url": format!("https://{name}.{domain}"), "name": name }))
+            .collect();
+        Ok(json!({
+            "entered": true,
+            "recent": Self::recent(&live, token, now).is_ok(),
+            "version": env!("CARGO_PKG_VERSION"),
+            "devices": devices,
+            "codes": saved.codes.len(),
+            "apps": apps
+        }))
+    }
+}
+
+/// New recovery codes in place of the old ones, as a person will write them.
+fn new_codes(saved: &mut Saved) -> Result<Vec<String>, No> {
+    let codes = (0..CODES)
+        .map(|_| random(20))
+        .collect::<Result<Vec<_>, _>>()?;
+    saved.codes = codes.iter().map(|c| hash(c)).collect();
+    Ok(codes
+        .iter()
+        .map(|c| [&c[..5], &c[5..10], &c[10..15], &c[15..]].join("-"))
+        .collect())
+}
+
+/// Who asks: the name of the server and the session that the browser says.
+#[derive(Clone)]
+struct Visit {
+    domain: String,
+    token: Option<String>,
+}
+
+fn cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|c| c.trim().split_once('='))
+        .find(|(name, _)| *name == COOKIE)
+        .map(|(_, value)| value.to_owned())
+}
+
+/// For every request: only for this name, orders only from its own page, and headers that
+/// leave other pages and other sites out.
+async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let says = |h: header::HeaderName| headers.get(h).and_then(|v| v.to_str().ok());
+    let mut response = match panel.domain() {
+        Ok(Some(domain)) => {
+            let origin = format!("https://{domain}");
+            let safe = request.method() == Method::GET || request.method() == Method::HEAD;
+            if says(header::HOST) != Some(&domain) {
+                StatusCode::MISDIRECTED_REQUEST.into_response()
+            } else if !safe && says(header::ORIGIN) != Some(&origin) {
+                StatusCode::FORBIDDEN.into_response()
+            } else {
+                let token = cookie(headers);
+                request.extensions_mut().insert(Visit { domain, token });
+                next.run(request).await
+            }
+        }
+        Ok(None) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(e) => No::Failed(e).into_response(),
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (
+            "content-security-policy",
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        ),
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-resource-policy", "same-origin"),
+        (
+            "permissions-policy",
+            "publickey-credentials-get=(self), publickey-credentials-create=(self)",
+        ),
+        ("cache-control", "no-store"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// Disk and mathematics, away from the other answers.
+async fn apart(
+    panel: Arc<Panel>,
+    visit: Visit,
+    f: impl FnOnce(&Panel, &str, Option<&str>) -> Result<Response, No> + Send + 'static,
+) -> Response {
+    let known = {
+        let live = panel.live_of(&visit.domain);
+        Panel::session(&live, visit.token.as_deref(), Instant::now()).is_ok()
+    };
+    let line = if known {
+        &panel.known
+    } else {
+        &panel.strangers
+    };
+    let turn = Arc::clone(line).acquire_owned();
+    let Ok(Ok(turn)) = tokio::time::timeout(PATIENCE, turn).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    tokio::task::spawn_blocking(move || {
+        // Kept until the work ends, even if the visitor goes away.
+        let _turn = turn;
+        f(&panel, &visit.domain, visit.token.as_deref()).unwrap_or_else(IntoResponse::into_response)
+    })
+    .await
+    .unwrap_or_else(|_| No::Failed("a request broke".into()).into_response())
+}
+
+fn with_cookie(value: &str, life: u64, body: Value) -> Response {
+    let cookie =
+        format!("{COOKIE}={value}; Path=/; Max-Age={life}; Secure; HttpOnly; SameSite=Strict");
+    ([(header::SET_COOKIE, cookie)], Json(body)).into_response()
+}
+
+fn entered(entry: Entry) -> Response {
+    let body = json!({ "codes": entry.codes });
+    with_cookie(&entry.token, SESSION_LIFE.as_secs(), body)
+}
+
+fn done() -> Response {
+    Json(json!({})).into_response()
+}
+
+type Shared = State<Arc<Panel>>;
+type Who = Extension<Visit>;
+
+#[derive(Deserialize)]
+struct Answer<T> {
+    id: Uuid,
+    answer: T,
+}
+
+#[derive(Deserialize)]
+struct Code {
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct NewDevice {
+    name: String,
+    link: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Which {
+    id: Uuid,
+}
+
+#[derive(Deserialize)]
+struct Leave {
+    all: bool,
+}
+
+/// What Caddy reaches. Nothing of the root's socket is here (R8).
+pub fn router(panel: Arc<Panel>) -> Router {
+    let file = |kind: &'static str, text: &'static str| {
+        get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
+    };
+    Router::new()
+        .route(
+            "/",
+            file("text/html; charset=utf-8", include_str!("panel/index.html")),
+        )
+        .route(
+            "/app.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/app.js"),
+            ),
+        )
+        .route(
+            "/app.css",
+            file("text/css; charset=utf-8", include_str!("panel/app.css")),
+        )
+        .route(
+            "/icon.svg",
+            file("image/svg+xml", include_str!("panel/icon.svg")),
+        )
+        .route(
+            "/api/look",
+            get(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.look(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/enter/start",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.enter_start(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/enter/finish",
+            post(
+                |State(p): Shared,
+                 Extension(v): Who,
+                 Json(a): Json<Answer<PublicKeyCredential>>| {
+                    apart(p, v, move |p, d, t| {
+                        p.enter_finish(d, t, a.id, &a.answer, Instant::now())
+                            .map(entered)
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/enter/code",
+            post(|State(p): Shared, Extension(v): Who, Json(c): Json<Code>| {
+                apart(p, v, move |p, d, t| {
+                    p.enter_code(d, t, &c.code, Instant::now()).map(entered)
+                })
+            }),
+        )
+        .route(
+            "/api/device/start",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(n): Json<NewDevice>| {
+                    apart(p, v, move |p, d, t| {
+                        p.device_start(d, t, n.link.as_deref(), &n.name, Instant::now())
+                            .map(|q| Json(q).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/device/finish",
+            post(
+                |State(p): Shared,
+                 Extension(v): Who,
+                 Json(a): Json<Answer<RegisterPublicKeyCredential>>| {
+                    apart(p, v, move |p, d, t| {
+                        p.device_finish(d, t, a.id, &a.answer, Instant::now())
+                            .map(|e| e.map_or_else(done, entered))
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/device/link",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.share(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/device/remove",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(w): Json<Which>| {
+                    apart(p, v, move |p, d, t| {
+                        p.device_remove(d, t, w.id, Instant::now()).map(|()| done())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/codes",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    let codes = p.renew_codes(d, t, Instant::now())?;
+                    Ok(Json(json!({ "codes": codes })).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/leave",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(l): Json<Leave>| {
+                    apart(p, v, move |p, d, t| {
+                        p.leave(d, t, l.all, Instant::now())?;
+                        Ok(with_cookie("", 0, json!({})))
+                    })
+                },
+            ),
+        )
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(middleware::from_fn_with_state(Arc::clone(&panel), guard))
+        .with_state(panel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{Body, to_bytes};
+    use tower::ServiceExt;
+    use webauthn_authenticator_rs::WebauthnAuthenticator;
+    use webauthn_authenticator_rs::softpasskey::SoftPasskey;
+    use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse};
+
+    const NAME: &str = "h.duckdns.org";
+
+    /// A browser: its passkeys, its cookie and the page it is on.
+    struct Browser {
+        keys: SoftPasskey,
+        cookie: Option<String>,
+        origin: String,
+    }
+
+    impl Browser {
+        fn new() -> Self {
+            Browser {
+                keys: SoftPasskey::new(true),
+                cookie: None,
+                origin: format!("https://{NAME}"),
+            }
+        }
+
+        async fn send(&mut self, p: &Arc<Panel>, path: &str, body: Option<Value>) -> (u16, Value) {
+            let mut request = Request::builder().uri(path).header("Host", NAME);
+            if let Some(c) = &self.cookie {
+                request = request.header("Cookie", format!("other=1; {COOKIE}={c}"));
+            }
+            let request = match body {
+                None => request.body(Body::empty()),
+                Some(b) => request
+                    .method("POST")
+                    .header("Origin", &self.origin)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(b.to_string())),
+            };
+            let answer = router(Arc::clone(p))
+                .oneshot(request.unwrap())
+                .await
+                .unwrap();
+            if let Some(c) = answer.headers().get("set-cookie") {
+                let c = c.to_str().unwrap();
+                assert!(c.ends_with("; Secure; HttpOnly; SameSite=Strict"), "{c}");
+                let value = c.split(['=', ';']).nth(1).unwrap();
+                self.cookie = Some(value.to_owned());
+            }
+            let status = answer.status().as_u16();
+            let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+            (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+        }
+
+        async fn add(&mut self, p: &Arc<Panel>, link: Option<&str>) -> (u16, Value) {
+            let ask = json!({ "name": "My phone", "link": link });
+            let (status, q) = self.send(p, "/api/device/start", Some(ask)).await;
+            if status != 200 {
+                return (status, q);
+            }
+            let question: CreationChallengeResponse =
+                serde_json::from_value(q["question"].clone()).unwrap();
+            let origin = Url::parse(&self.origin).unwrap();
+            let answer = self.keys.do_registration(origin, question).unwrap();
+            let body = json!({ "id": q["id"], "answer": answer });
+            self.send(p, "/api/device/finish", Some(body)).await
+        }
+
+        /// The answer to a question of the panel, made at `page`.
+        async fn sign(&mut self, p: &Arc<Panel>, page: &str) -> Value {
+            let (status, q) = self.send(p, "/api/enter/start", Some(json!({}))).await;
+            assert_eq!(status, 200, "{q}");
+            let question: RequestChallengeResponse =
+                serde_json::from_value(q["question"].clone()).unwrap();
+            let page = Url::parse(page).unwrap();
+            let answer = self.keys.do_authentication(page, question).unwrap();
+            json!({ "id": q["id"], "answer": answer })
+        }
+
+        async fn enter(&mut self, p: &Arc<Panel>) -> (u16, Value) {
+            let body = self.sign(p, &format!("https://{NAME}")).await;
+            self.send(p, "/api/enter/finish", Some(body)).await
+        }
+
+        async fn look(&mut self, p: &Arc<Panel>) -> Value {
+            let (status, body) = self.send(p, "/api/look", None).await;
+            assert_eq!(status, 200);
+            body
+        }
+    }
+
+    fn panel(d: &std::path::Path) -> Arc<Panel> {
+        let mut name = names::Name::new(NAME);
+        name.stage = names::Stage::Open;
+        names::save(d, &name).unwrap();
+        Arc::new(Panel::new(d.join("panel.json"), d.to_owned()))
+    }
+
+    fn secret(link: &str) -> String {
+        link.split_once("#link=").unwrap().1.to_owned()
+    }
+
+    /// Makes everything that is remembered older.
+    fn age(p: &Panel, by: Duration) {
+        let mut live = p.live();
+        for s in &mut live.sessions {
+            s.began -= by;
+        }
+        for w in &mut live.waiting {
+            w.since -= by;
+        }
+        if let Some(link) = &mut live.link {
+            link.until -= by;
+        }
+    }
+
+    const NO: fn(&str) -> Value = |why| json!({ "error": why });
+
+    #[tokio::test]
+    async fn a_link_adds_the_first_device_and_then_it_enters() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        assert_eq!(
+            b.look(&p).await,
+            json!({ "entered": false, "ready": false })
+        );
+        let (status, no) = b.send(&p, "/api/enter/start", Some(json!({}))).await;
+        assert_eq!((status, no), (403, NO("device")));
+
+        let link = secret(&p.link().unwrap());
+        let (status, body) = b.add(&p, Some(&link)).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["codes"].as_array().unwrap().len(), CODES);
+        let seen = b.look(&p).await;
+        assert_eq!(seen["entered"], true);
+        assert_eq!(seen["devices"][0]["name"], "My phone");
+        assert_eq!(seen["codes"], CODES);
+
+        // The link is used up, also for another browser.
+        assert_eq!(Browser::new().add(&p, Some(&link)).await, (403, NO("link")));
+
+        let before = b.cookie.clone();
+        assert_eq!(
+            b.send(&p, "/api/leave", Some(json!({"all": false})))
+                .await
+                .0,
+            200
+        );
+        assert_eq!(b.look(&p).await["entered"], false);
+        assert_eq!(b.enter(&p).await.0, 200);
+        assert_eq!(b.look(&p).await["entered"], true);
+        // The old session does not come back.
+        b.cookie = before;
+        assert_eq!(b.look(&p).await["entered"], false);
+
+        // Nothing that opens the door is on the disk.
+        let kept = fs::read_to_string(d.path().join("panel.json")).unwrap();
+        let code = body["codes"][0].as_str().unwrap();
+        for secret in [link.as_str(), code, &tidy(code)] {
+            assert!(!kept.contains(secret));
+        }
+    }
+
+    #[tokio::test]
+    async fn one_device_lets_another_in_and_the_codes_stay() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        let kept = p.read(NAME).unwrap().codes;
+        let (status, share) = b.send(&p, "/api/device/link", Some(json!({}))).await;
+        assert_eq!(status, 200);
+        let width = share["width"].as_u64().unwrap() as usize;
+        assert_eq!(share["dark"].as_str().unwrap().len(), width * width);
+        let link = secret(share["link"].as_str().unwrap());
+        let mut phone = Browser::new();
+        let (status, body) = phone.add(&p, Some(&link)).await;
+        assert_eq!((status, &body["codes"]), (200, &Value::Null));
+        assert_eq!(phone.look(&p).await["entered"], true);
+        assert_eq!(p.read(NAME).unwrap().codes, kept);
+        assert_eq!(Browser::new().add(&p, Some(&link)).await, (403, NO("link")));
+    }
+
+    #[tokio::test]
+    async fn an_answer_counts_once_and_only_from_the_panels_page() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+
+        // An app under the same name asks for the passkey and brings the answer.
+        let stolen = b.sign(&p, &format!("https://sonarr.{NAME}")).await;
+        let got = b.send(&p, "/api/enter/finish", Some(stolen)).await;
+        assert_eq!(got, (403, NO("device")));
+
+        let good = b.sign(&p, &format!("https://{NAME}")).await;
+        let again = good.clone();
+        assert_eq!(b.send(&p, "/api/enter/finish", Some(good)).await.0, 200);
+        let got = b.send(&p, "/api/enter/finish", Some(again)).await;
+        assert_eq!(got, (403, NO("device")));
+
+        let late = b.sign(&p, &format!("https://{NAME}")).await;
+        age(&p, ANSWER_LIFE);
+        let got = b.send(&p, "/api/enter/finish", Some(late)).await;
+        assert_eq!(got, (403, NO("device")));
+
+        // Another passkey, that nobody added.
+        let mut other = Browser::new();
+        let d2 = tempfile::tempdir().unwrap();
+        let p2 = panel(d2.path());
+        other.add(&p2, Some(&secret(&p2.link().unwrap()))).await;
+        let theirs = other.sign(&p2, &format!("https://{NAME}")).await;
+        let (_, q) = b.send(&p, "/api/enter/start", Some(json!({}))).await;
+        let mixed = json!({ "id": q["id"], "answer": theirs["answer"] });
+        let got = b.send(&p, "/api/enter/finish", Some(mixed)).await;
+        assert_eq!(got, (403, NO("device")));
+    }
+
+    #[tokio::test]
+    async fn each_code_enters_once_and_new_ones_cancel_the_old() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        let (_, body) = b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        let code = |i: usize| body["codes"][i].as_str().unwrap().to_lowercase();
+        let mut lost = Browser::new();
+        let mut try_ = async |code: String| {
+            lost.send(&p, "/api/enter/code", Some(json!({ "code": code })))
+                .await
+        };
+        assert_eq!(try_(code(0)).await.0, 200);
+        assert_eq!(try_(code(0)).await, (403, NO("code")));
+        assert_eq!(try_(String::new()).await, (403, NO("code")));
+        let (status, new) = b.send(&p, "/api/codes", Some(json!({}))).await;
+        assert_eq!(status, 200);
+        assert_eq!(try_(code(1)).await, (403, NO("code")));
+        let new = new["codes"][0].as_str().unwrap().to_owned();
+        assert_eq!(try_(new).await.0, 200);
+        assert_eq!(lost.look(&p).await["codes"], CODES - 1);
+        // One who entered with a code can add a device.
+        assert_eq!(lost.add(&p, None).await.0, 200);
+        assert_eq!(lost.look(&p).await["devices"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn sessions_end_and_what_matters_needs_a_recent_one() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        let id = b.look(&p).await["devices"][0]["id"].clone();
+        let remove = json!({ "id": id });
+        let got = b.send(&p, "/api/device/remove", Some(remove.clone())).await;
+        assert_eq!(got, (409, NO("last_device")));
+
+        age(&p, RECENT);
+        assert_eq!(b.look(&p).await["recent"], false);
+        assert_eq!(b.add(&p, None).await, (403, NO("again")));
+        for (path, body) in [
+            ("/api/codes", json!({})),
+            ("/api/device/link", json!({})),
+            ("/api/device/remove", remove.clone()),
+            ("/api/leave", json!({ "all": true })),
+        ] {
+            assert_eq!(b.send(&p, path, Some(body)).await, (403, NO("again")));
+        }
+        assert_eq!(b.enter(&p).await.0, 200);
+
+        // Removing a device closes the sessions of the others.
+        let mut second = Browser::new();
+        let link = secret(&p.link().unwrap());
+        assert_eq!(second.add(&p, Some(&link)).await.0, 200);
+        assert_eq!(
+            second.send(&p, "/api/device/remove", Some(remove)).await.0,
+            200
+        );
+        assert_eq!(b.look(&p).await["entered"], false);
+        assert_eq!(second.look(&p).await["entered"], true);
+
+        age(&p, SESSION_LIFE);
+        assert_eq!(second.look(&p).await["entered"], false);
+        let old = secret(&p.link().unwrap());
+        age(&p, LINK_LIFE);
+        assert_eq!(b.add(&p, Some(&old)).await, (403, NO("link")));
+    }
+
+    #[tokio::test]
+    async fn without_a_session_nothing_is_said_or_done() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        let mut stranger = Browser::new();
+        stranger.cookie = Some("made-up".into());
+        assert_eq!(
+            stranger.look(&p).await,
+            json!({ "entered": false, "ready": true })
+        );
+        let id = Uuid::new_v4();
+        for (path, body) in [
+            ("/api/device/start", json!({ "name": "x" })),
+            ("/api/device/remove", json!({ "id": id })),
+            ("/api/device/link", json!({})),
+            ("/api/codes", json!({})),
+            ("/api/leave", json!({ "all": true })),
+        ] {
+            let got = stranger.send(&p, path, Some(body)).await;
+            assert_eq!(got, (401, NO("enter")), "{path}");
+        }
+        // The orders of the root's socket are not here.
+        for path in ["/v1/jobs", "/v1/health", "/v1/panel/link"] {
+            assert_eq!(b.send(&p, path, None).await.0, 404, "{path}");
+            assert_eq!(b.send(&p, path, Some(json!({}))).await.0, 404, "{path}");
+        }
+
+        // With the session of the owner, but from another page.
+        for origin in [
+            format!("https://sonarr.{NAME}"),
+            format!("http://{NAME}"),
+            format!("https://{NAME}.example.org"),
+            "null".into(),
+        ] {
+            b.origin = origin;
+            assert_eq!(b.send(&p, "/api/codes", Some(json!({}))).await.0, 403);
+        }
+        assert_eq!(b.look(&p).await["codes"], CODES);
+    }
+
+    #[tokio::test]
+    async fn only_answers_to_its_name_and_no_page_can_hold_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let ask = async |host: &str, path: &str| {
+            let r = Request::builder().uri(path).header("Host", host);
+            router(Arc::clone(&p))
+                .oneshot(r.body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+        };
+        for path in ["/", "/app.js", "/app.css", "/icon.svg", "/api/look", "/no"] {
+            let r = ask(NAME, path).await;
+            let policy = r.headers()["content-security-policy"].to_str().unwrap();
+            assert!(policy.contains("frame-ancestors 'none'"), "{path}");
+            assert!(!policy.contains("unsafe"), "{path}");
+            assert_eq!(r.headers()["cache-control"], "no-store");
+        }
+        assert_eq!(ask("evil.example.org", "/").await.status(), 421);
+        names::forget(d.path()).unwrap();
+        assert_eq!(ask(NAME, "/").await.status(), 503);
+        assert!(p.link().unwrap_err().contains("name set"));
+    }
+
+    #[tokio::test]
+    async fn another_name_starts_again_and_memory_does_not_grow() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        for _ in 0..REMEMBERED + 5 {
+            b.send(&p, "/api/enter/start", Some(json!({}))).await;
+        }
+        assert_eq!(p.live().waiting.len(), REMEMBERED);
+        // The administrator's own question is still there after that many strangers.
+        let ask = json!({ "name": "Tablet" });
+        let (_, q) = b.send(&p, "/api/device/start", Some(ask)).await;
+        for _ in 0..REMEMBERED + 5 {
+            Browser::new()
+                .send(&p, "/api/enter/start", Some(json!({})))
+                .await;
+        }
+        let waits = |w: &Waiting| json!(w.id) == q["id"];
+        assert!(p.live().waiting.iter().any(waits));
+        assert!(p.read("other.duckdns.org").unwrap().devices.is_empty());
+        assert_eq!(p.read(NAME).unwrap().devices.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_name_puts_everybody_out() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        p.link().unwrap();
+        let token = b.cookie.as_deref();
+        let seen = |name: &str| p.look(name, token, Instant::now()).unwrap()["entered"] == true;
+        assert!(seen(NAME));
+        assert!(!seen("other.duckdns.org"));
+        assert!(!seen(NAME), "it does not come back with the name");
+        assert!(p.live().link.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_device_is_added_only_by_the_session_that_asked() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        let mut phone = Browser::new();
+        phone.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        let ask = json!({ "name": "x" });
+        let (_, q) = b.send(&p, "/api/device/start", Some(ask)).await;
+        let question = serde_json::from_value(q["question"].clone()).unwrap();
+        let origin = Url::parse(&b.origin).unwrap();
+        let answer = SoftPasskey::new(true);
+        let answer = WebauthnAuthenticator::do_registration(&mut { answer }, origin, question);
+        let body = json!({ "id": q["id"], "answer": answer.unwrap() });
+        let got = phone.send(&p, "/api/device/finish", Some(body)).await;
+        assert_eq!(got, (401, NO("enter")));
+    }
+
+    #[tokio::test]
+    async fn a_passkey_that_counts_backwards_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        assert_eq!(b.enter(&p).await.0, 200);
+        // As if its copy had been used many times.
+        let mut saved = p.read(NAME).unwrap();
+        saved.devices[0].count = 1000;
+        p.save(&saved).unwrap();
+        assert_eq!(b.enter(&p).await, (403, NO("device")));
+    }
+
+    #[test]
+    fn codes_can_be_copied_by_hand() {
+        assert_eq!(tidy(" ab0-oIl "), "AB00".to_owned() + "11");
+        assert_eq!(random(20).unwrap_or_default().len(), 20);
+        assert_eq!(device_name("a\nb\u{1b}[31m "), "ab[31m");
+        assert_eq!(device_name(""), "?");
+    }
+}
