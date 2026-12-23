@@ -174,10 +174,14 @@ impl Visits {
             Some(v) => v.to = new.to,
             None => {
                 let oldest = new.to.saturating_sub(KEPT);
+                let refused = new.refused;
                 self.0.push_back(new);
                 self.0.retain(|v| v.to >= oldest);
-                while self.0.len() > MOST {
-                    self.0.pop_front();
+                // Each kind has its own places: nobody can hide a visit by insisting.
+                let alike = |v: &&Visit| v.refused == refused;
+                if self.0.iter().filter(alike).count() > MOST {
+                    let first = self.0.iter().position(|v| v.refused == refused);
+                    first.and_then(|i| self.0.remove(i));
                 }
             }
         }
@@ -418,7 +422,9 @@ impl Door {
             });
             read.unwrap_or_else(|(kind, e)| {
                 if kind != std::io::ErrorKind::NotFound {
-                    eprintln!("door: the visits are lost: {}: {e}", file.display());
+                    eprintln!("door: the visits cannot be read: {}: {e}", file.display());
+                    // Not written over: somebody may want to look at it.
+                    let _ = fs::rename(&file, file.with_extension("json.damaged"));
                 }
                 Visits::default()
             })
@@ -459,13 +465,20 @@ impl Door {
         }
     }
 
-    /// The last ones, the newest first.
+    /// The last ones that entered and the last ones that could not, the newest first.
     pub fn visits(&self) -> Value {
         let mut book = self.book();
         let all = &book.visits.get_or_insert_default().0;
-        let mut all: Vec<&Visit> = all.iter().collect();
+        let oldest = now().saturating_sub(KEPT);
+        let mut all: Vec<&Visit> = all.iter().filter(|v| v.to >= oldest).collect();
         all.sort_by_key(|v| std::cmp::Reverse(v.to));
-        all.truncate(SHOWN);
+        let mut left = [SHOWN; 2];
+        all.retain(|v| {
+            let left = &mut left[usize::from(v.refused)];
+            let shown = *left > 0;
+            *left = left.saturating_sub(1);
+            shown
+        });
         json!(all)
     }
 
@@ -684,6 +697,12 @@ mod tests {
             add("n2", "immich", 92 * day + i * VISIT, false);
         }
         assert_eq!(add("n9", "immich", 92 * day, false).0, MOST);
+        // Who is refused a lot hides nobody.
+        for i in 0..1100 {
+            add("n3", "immich", 92 * day + i * VISIT, true);
+        }
+        let entered = all.0.iter().filter(|v| !v.refused).count();
+        assert_eq!((all.0.len(), entered), (2 * MOST, MOST));
     }
 
     #[tokio::test]

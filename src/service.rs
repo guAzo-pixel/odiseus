@@ -664,12 +664,17 @@ fn listen(socket: &Path, door: &Path, jobs: Arc<Jobs>, panel: Panel) -> Result<(
         // panel is open to anybody who can reach it.
         let guard_socket = bind(&door.with_file_name(crate::door::SOCKET), 0o666)?;
         let guard = crate::door::guarded(panel.door(), || {
-            static CADDY: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-            let known = CADDY.get().copied();
-            known.or_else(|| {
-                let (uid, _) = crate::server::odiseus_ids()?;
-                Some(*CADDY.get_or_init(|| uid))
-            })
+            // Asked again now and then: the user can be made later, or made again.
+            static CADDY: Mutex<Option<(Instant, Option<u32>)>> = Mutex::new(None);
+            let mut known = CADDY.lock().unwrap_or_else(PoisonError::into_inner);
+            match *known {
+                Some((at, uid)) if at.elapsed() < Duration::from_secs(30) => uid,
+                _ => {
+                    let uid = crate::server::odiseus_ids().map(|(uid, _)| uid);
+                    *known = Some((Instant::now(), uid));
+                    uid
+                }
+            }
         });
         let guard = axum::serve(
             guard_socket,
