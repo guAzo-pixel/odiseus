@@ -25,12 +25,11 @@ const HOST: &str = "odiseus";
 /// A copy is born with the first one, and gets the second when it is known to have it all.
 const PARTIAL: &str = "partial";
 const WHOLE: &str = "whole";
-/// All of the repository is read in this many weeks (R7).
+/// All of the repository is read in this many parts, one a week (R7).
 const PARTS: u64 = 13;
 /// The first copy can take many hours.
 const LONG: Duration = Duration::from_secs(36 * 3600);
 const SHORT: Duration = Duration::from_secs(10 * 60);
-const WEEK: u64 = 7 * 24 * 3600;
 
 /// What restic answers when some file could not be read.
 const NOT_ALL_READ: i32 = 3;
@@ -295,9 +294,14 @@ impl Vault {
         }
     }
 
-    /// Reads again the part of the copies that belongs to this week.
-    pub fn check(&self, now: u64) -> Result<(), String> {
-        self.check_part(&part(now))
+    /// Reads again one part of the copies. Thirteen parts in a row are all of them.
+    pub fn check(&self, part: u64) -> Result<(), String> {
+        self.check_part(&format!("{}/{PARTS}", part % PARTS + 1))
+    }
+
+    /// Is the password there for the user's key?
+    pub fn has_key(&self) -> bool {
+        self.folder.join(KEY).exists()
     }
 
     fn check_part(&self, part: &str) -> Result<(), String> {
@@ -453,10 +457,6 @@ pub fn password(folder: &Path, key: &str) -> Result<String, String> {
 /// Are there copies in this folder?
 pub fn is_there(folder: &Path) -> bool {
     folder.join(REPO).join("config").exists()
-}
-
-fn part(now: u64) -> String {
-    format!("{}/{PARTS}", now / WEEK % PARTS + 1)
 }
 
 fn is_empty(dir: &Path) -> Result<bool, String> {
@@ -802,12 +802,5 @@ mod tests {
         assert_eq!(saved(&o).unwrap().unread, ["/p/u"]);
         o.stdout.clear();
         assert!(saved(&o).is_none());
-    }
-
-    #[test]
-    fn each_week_reads_another_part() {
-        let parts: std::collections::HashSet<_> = (0..PARTS).map(|w| part(w * WEEK)).collect();
-        assert_eq!(parts.len(), PARTS as usize);
-        assert!(parts.contains("1/13") && parts.contains("13/13"));
     }
 }

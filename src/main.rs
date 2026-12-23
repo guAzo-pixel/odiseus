@@ -53,7 +53,8 @@ fn main() -> ExitCode {
         Ok(Command::Backup(dest)) => or_fail(backup_command(dest.map(Path::new))),
         Ok(Command::BackupUseKey(recipient)) => or_fail(backup_use_key(recipient)),
         Ok(Command::BackupResume) => or_fail(backup_resume()),
-        Ok(Command::BackupFolders) => or_fail(backup_folders()),
+        Ok(Command::PhotosCopy) => or_fail(photos_copy()),
+        Ok(Command::PhotosMoved) => or_fail(photos_moved()),
         Ok(Command::BackupKey) => or_fail(backup_key()),
         Ok(Command::BackupEvery(every, disk)) => or_fail(backup_every(every, disk)),
         Ok(Command::Restore(file, a)) => or_fail(restore_command(Path::new(file), a)),
@@ -104,7 +105,8 @@ enum Command<'a> {
     BackupKey,
     /// For the service: a cut left the apps stopped.
     BackupResume,
-    BackupFolders,
+    PhotosCopy,
+    PhotosMoved,
     /// For the panel, where the person already saw the key.
     BackupUseKey(&'a str),
     BackupEvery(saving::Every, Option<&'a str>),
@@ -143,7 +145,8 @@ impl<'a> Command<'a> {
             ["backup", "use-key", recipient] => Ok(Self::BackupUseKey(recipient)),
             ["backup", "resume"] => Ok(Self::BackupResume),
             ["backup", "now"] => Ok(Self::Backup(None)),
-            ["backup", "folders"] => Ok(Self::BackupFolders),
+            ["photos", "copy"] => Ok(Self::PhotosCopy),
+            ["photos", "moved"] => Ok(Self::PhotosMoved),
             ["backup", "every"] => Err("every what? day or week".into()),
             ["backup", "off"] => Ok(Self::BackupEvery(saving::Every::Never, None)),
             ["backup", "every", when @ ("day" | "week"), disk @ ..]
@@ -817,17 +820,27 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
         (None, Ok(_)) => Err("no file was written"),
     };
     let after = result.as_ref().err().map(String::as_str);
-    saving::ended(&state, &plan, ended, after, names::now())?;
+    let photos = has_photos(&base);
+    saving::ended(&state, &plan, ended, after, photos, names::now())?;
     drop(run_lock);
     // Also if the rest failed: they are not in it, and nobody can download them again.
-    let photos = start_folders();
-    result.and_then(|code| photos.map(|()| code))
+    if photos {
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        match large::start(&me.to_string_lossy()) {
+            Ok(()) => println!(
+                "Your photos are being copied now, and the first time can take hours. You can close this.\nHow it goes: sudo journalctl -u {} -f",
+                large::UNIT
+            ),
+            // It is written down as pending, and the service tries it again.
+            Err(e) => println!("NOTE: the copy of your photos did not start: {e}"),
+        }
+    }
+    result
 }
 
 /// What `backup now` leaves running: the copy of the folders that cannot be downloaded again.
-fn backup_folders() -> Result<ExitCode, String> {
+fn photos_copy() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
-    data_disk_is_there(&base)?;
     let pkg = package::check_dir(&places(&base).package_dir())
         .map_err(|_| "nothing is installed yet, or this needs sudo")?;
     let folders = large::folders(&base, &pkg);
@@ -836,25 +849,23 @@ fn backup_folders() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
-    large::copy(&base, &secrets, &folders, names::now)?;
+    let ready = data_disk_is_there(&base);
+    large::copy(&base, &secrets, &folders, ready, names::now)?;
     println!("Done: what was new in your photos is copied.");
     Ok(ExitCode::SUCCESS)
 }
 
-/// Leaves the copy of the large folders running, if the installed apps have any.
-fn start_folders() -> Result<(), String> {
+fn photos_moved() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
-    let pkg = package::check_dir(&places(&base).package_dir());
-    if !pkg.is_ok_and(|p| !large::folders(&base, &p).is_empty()) {
-        return Ok(());
-    }
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    large::start(&me.to_string_lossy())?;
-    println!(
-        "Your photos are being copied now, and the first time can take hours. You can close this.\nHow it goes: sudo journalctl -u {} -f",
-        large::UNIT
-    );
-    Ok(())
+    large::moved(&base)?;
+    println!("Done: the next copy takes the photos from where they are now.");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Do the installed apps have photos?
+fn has_photos(base: &Layout) -> bool {
+    let pkg = package::check_dir(&places(base).package_dir());
+    pkg.is_ok_and(|p| !large::folders(base, &p).is_empty())
 }
 
 /// The secrets without which the apps of a backup would not work again.
@@ -1491,14 +1502,6 @@ fn update_one(
 fn backup_trouble(plan: &saving::Plan, now: u64) -> Option<Cause> {
     let fact = match (&plan.problem, plan.made.last()) {
         _ if plan.every == saving::Every::Never => return None,
-        (None, Some(_)) if plan.large.as_ref().is_some_and(|l| l.problem.is_some()) => {
-            // While it runs, it says that it was cut.
-            if large::is_running() {
-                return None;
-            }
-            let why = plan.large.as_ref().and_then(|l| l.problem.clone());
-            format!("the copy of your photos: {}", why.unwrap_or_default())
-        }
         (Some(why), Some(m)) if !m.clean => format!("after the last backup: {why}"),
         (Some(why), _) => format!("the last backup was not made: {why}"),
         _ if !plan.late(now) => return None,
@@ -1512,6 +1515,18 @@ fn backup_trouble(plan: &saving::Plan, now: u64) -> Option<Cause> {
         kind: Kind::Copies,
         fact,
         remedy: "make one now, and see what it says: sudo odiseus backup now".into(),
+        action: Action::Words,
+    })
+}
+
+/// The copy of the photos, whatever happened to the rest.
+fn photos_trouble(plan: &saving::Plan, running: bool) -> Option<Cause> {
+    let why = plan.large.as_ref()?.problem.as_ref()?;
+    // While it runs, it says that it was cut.
+    (!running).then(|| Cause {
+        kind: Kind::Copies,
+        fact: format!("the copy of your photos: {why}"),
+        remedy: "make one now, and see what it says: sudo odiseus photos copy".into(),
         action: Action::Words,
     })
 }
@@ -2024,6 +2039,9 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
     });
     if let Some(plan) = &saved {
         facts.first.extend(backup_trouble(plan, names::now()));
+        facts
+            .first
+            .extend(photos_trouble(plan, large::is_running()));
     }
     doctor::look_at_containers(&mut facts);
     let caddy = facts.caddy_runs();
@@ -2650,5 +2668,9 @@ mod tests {
         assert!(fact(&plan).ends_with("no room"));
         plan.every = saving::Every::Never;
         assert_eq!(backup_trouble(&plan, 99 * day), None);
+        // The photos are told all the same.
+        assert_eq!(photos_trouble(&plan, false), None);
+        plan.large.get_or_insert_default().owe(None, 1);
+        assert!(photos_trouble(&plan, false).is_some() && photos_trouble(&plan, true).is_none());
     }
 }

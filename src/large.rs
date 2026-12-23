@@ -3,7 +3,8 @@
 //! It follows each backup in the chosen folder, on its own: the first one can take hours, and
 //! nothing else waits for it.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::compose::Layout;
 use crate::lock;
 use crate::package::Package;
+use crate::preflight;
 use crate::saving::{self, Plan};
 use crate::secrets::SecretStore;
 use crate::system::{self, RunError};
@@ -20,7 +22,8 @@ use crate::vault::Vault;
 pub const PASSWORD: &str = "large-folders.password";
 /// The one that runs. systemd starts no second one with the same name.
 pub const UNIT: &str = "odiseus-large-folders";
-const WEEK: u64 = 7 * 24 * 3600;
+const DAY: u64 = 24 * 3600;
+const WEEK: u64 = 7 * DAY;
 
 /// What is known of the copies, in `backup.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -39,9 +42,42 @@ pub struct Large {
     /// When a part of it was last read again and was good.
     #[serde(default)]
     pub checked: u64,
+    /// The part that is read next. It stays the same while it is damaged.
+    #[serde(default)]
+    pub part: u64,
+    #[serde(default)]
+    pub damaged: bool,
+    /// The backup of the apps that goes with the last whole copy. It is not deleted.
+    #[serde(default)]
+    pub pair: Option<String>,
+    /// Where the disk of each folder is mounted.
+    #[serde(default)]
+    pub disks: BTreeMap<PathBuf, PathBuf>,
+    /// A copy that has to be made, written down with the backup that asks for it.
+    #[serde(default)]
+    pub owed: Option<Owed>,
+    /// When the last one began.
+    #[serde(default)]
+    pub tried: u64,
     /// Why the last one did not end well.
     #[serde(default)]
     pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Owed {
+    pub since: u64,
+    /// The name of the backup of the apps, if it was made.
+    pub backup: Option<String>,
+}
+
+impl Large {
+    pub fn owe(&mut self, backup: Option<String>, since: u64) {
+        self.owed = Some(Owed { since, backup });
+        if !self.damaged {
+            self.problem = Some("it is still to be made".into());
+        }
+    }
 }
 
 /// The folders of the package that need these copies.
@@ -59,7 +95,7 @@ pub fn start(program: &str) -> Result<(), String> {
     // Whoever uses the server goes first.
     args.extend(["--property=Type=exec", "--property=IOSchedulingClass=idle"]);
     args.extend(["--nice=10", "--setenv=HOME=/root", program]);
-    args.extend(["backup", "folders"]);
+    args.extend(["photos", "copy"]);
     let o = system::run("systemd-run", &args, None, Duration::from_secs(20))
         .map_err(|e| e.to_string())?;
     match o.ok() || is_running() {
@@ -110,23 +146,42 @@ pub fn prepare(secrets: &SecretStore, plan: &Plan) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Copies what is new in `folders`, and writes down how it went.
+/// Copies what is new in `folders`, and writes down how it went. `ready` is what the caller
+/// saw before, so that it is written down too.
 pub fn copy(
     base: &Layout,
     secrets: &SecretStore,
     folders: &[PathBuf],
+    ready: Result<(), String>,
     now: impl Fn() -> u64,
 ) -> Result<(), String> {
     let state = base.state();
     let _lock = lock::acquire(&state.join("large.lock"))
         .map_err(|_| "the folders are being copied already")?;
     let plan = saving::read(&state)?.ok_or("there is no key yet: sudo odiseus backup key")?;
-    note(&plan, base, |l| {
-        l.problem = Some("the last copy was cut before it ended. The next one carries on".into());
+    let begun = now();
+    note(&plan.folder, base, |l| {
+        l.tried = begun;
+        if !l.damaged {
+            l.problem =
+                Some("the last one was cut before it ended. The next one carries on".into());
+        }
     })?;
-    let result = have_restic().and_then(|()| run(&plan, base, secrets, folders, &now));
+    let result = ready
+        .and_then(|()| have_restic())
+        .and_then(|()| run(&plan, base, secrets, folders, &now));
     let problem = result.as_ref().err().cloned();
-    note(&plan, base, |l| l.problem = problem)?;
+    let owed = plan.large.and_then(|l| l.owed);
+    note(&plan.folder, base, |l| {
+        // Another backup may have asked for one more meanwhile.
+        if problem.is_none() && l.owed == owed {
+            l.owed = None;
+        }
+        l.problem = problem;
+        if l.problem.is_none() && l.owed.is_some() {
+            l.problem = Some("it is still to be made".into());
+        }
+    })?;
     result
 }
 
@@ -149,8 +204,8 @@ fn run(
     let used = Some(known.id.as_str()).filter(|i| !i.is_empty());
     // Making it again would leave the copies that there are without their password.
     let password = base.secrets().join(PASSWORD);
-    let backup = plan.made.last().and_then(|m| m.file.file_name());
-    let backup = backup.map(|n| n.to_string_lossy().into_owned());
+    let disks = disks(folders, &known.disks)?;
+    let backup = known.owed.and_then(|o| o.backup);
     if used.is_some() || crate::vault::is_there(&to) {
         secrets
             .get(PASSWORD)
@@ -160,13 +215,18 @@ fn run(
     }
     let vault = Vault::new(&to, &password, &state.join("large-cache"));
     let id = vault.open(used)?;
-    if known.recipient != plan.recipient {
+    let at = now();
+    // A bit less, or some weeks it would be the night after. And a clock that was wrong does
+    // not put it off for ever.
+    let week = known.checked > at || known.checked + WEEK - DAY / 2 <= at;
+    if known.recipient != plan.recipient || week || !vault.has_key() {
         // Before the first photo goes in, there is a way to open it.
         vault.give_key(&id, &plan.recipient)?;
     }
-    note(plan, base, |l| {
+    note(&plan.folder, base, |l| {
         l.id = id.clone();
         l.recipient = plan.recipient.clone();
+        l.disks = disks;
     })?;
     let saved = vault.save(folders, backup.as_deref())?;
     if !saved.unread.is_empty() {
@@ -181,27 +241,62 @@ fn run(
         ));
     }
     let at = now();
-    note(plan, base, |l| {
+    note(&plan.folder, base, |l| {
         l.at = at;
         l.size = saved.total;
+        l.pair = backup;
     })?;
-    // A clock that was wrong does not put it off for ever.
-    let week = known.checked > at || known.checked + WEEK <= at;
-    if week {
+    if week || known.damaged {
         // Before anything is taken away.
-        vault.check(at)?;
+        let good = vault.check(known.part);
+        note(&plan.folder, base, |l| l.damaged = good.is_err())?;
+        good.map_err(|e| {
+            format!(
+                "{e}. What is damaged cannot be brought back. Begin again on another disk: sudo odiseus backup every day <disk>"
+            )
+        })?;
     }
     vault.forget_old(week)?;
-    if week {
-        note(plan, base, |l| l.checked = at)?;
+    if week || known.damaged {
+        note(&plan.folder, base, |l| {
+            l.checked = at;
+            l.part = known.part + 1;
+        })?;
     }
     Ok(())
 }
 
+/// Where each folder is mounted now. An empty folder below a disk that is away would be copied
+/// as if the photos had been deleted.
+fn disks(
+    folders: &[PathBuf],
+    before: &BTreeMap<PathBuf, PathBuf>,
+) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
+    let mut now = BTreeMap::new();
+    for f in folders {
+        let disk = preflight::mount_of(f).ok_or("cannot see which disks are mounted")?;
+        // Moved to a disk of its own is fine: it is a deeper one.
+        if before.get(f).is_some_and(|b| !disk.starts_with(b)) {
+            return Err(format!(
+                "the disk of {} is not mounted. If the photos are now on another one, on purpose: sudo odiseus photos moved",
+                f.display()
+            ));
+        }
+        now.insert(f.clone(), disk);
+    }
+    Ok(now)
+}
+
+/// The user says that the folders are on another disk now.
+pub fn moved(base: &Layout) -> Result<(), String> {
+    let plan = saving::read(&base.state())?.unwrap_or_default();
+    note(&plan.folder, base, |l| l.disks.clear())
+}
+
 /// Writes in the plan, if it still is about the same folder.
-fn note(used: &Plan, base: &Layout, f: impl FnOnce(&mut Large)) -> Result<(), String> {
+fn note(folder: &Path, base: &Layout, f: impl FnOnce(&mut Large)) -> Result<(), String> {
     saving::change(&base.state(), |plan| {
-        if let Some(plan) = plan.as_mut().filter(|p| p.folder == used.folder) {
+        if let Some(plan) = plan.as_mut().filter(|p| p.folder == folder) {
             f(plan.large.get_or_insert_default());
         }
         Ok(())
@@ -228,7 +323,15 @@ mod tests {
         let me = std::os::unix::fs::MetadataExt::uid(&fs::metadata(&photos).unwrap());
         let secrets = SecretStore::open(&base.secrets(), me).unwrap();
         let state = base.state();
-        let go = |at: u64| copy(&base, &secrets, std::slice::from_ref(&photos), || at);
+        let go = |at: u64| {
+            copy(
+                &base,
+                &secrets,
+                std::slice::from_ref(&photos),
+                Ok(()),
+                || at,
+            )
+        };
         let large = || saving::read(&state).unwrap().unwrap().large.unwrap();
         assert!(go(1).unwrap_err().contains("key"));
 
@@ -242,17 +345,38 @@ mod tests {
         assert_eq!(secrets.get(PASSWORD).unwrap(), before);
         let first = large();
         assert_eq!((first.at, first.checked), (10 * WEEK, 10 * WEEK));
-        assert!(first.problem.is_none() && first.size == 7);
+        assert!(first.problem.is_none() && first.size == 7 && first.part == 1);
         let to = saving::read(&state).unwrap().unwrap().folder;
         let opened = crate::vault::password(&to, &key).unwrap();
         assert_eq!(opened.trim(), secrets.get(PASSWORD).unwrap().trim());
+
+        // The backup of the apps asks for one. If it cannot be made, it is still asked for.
+        let used = saving::read(&state).unwrap().unwrap();
+        saving::ended(&state, &used, Err("no room"), None, true, 10 * WEEK + 5).unwrap();
+        assert!(large().owed.is_some() && large().problem.is_some());
+        let e = copy(&base, &secrets, &[], Err("no disk".into()), || 1);
+        assert_eq!(e.unwrap_err(), "no disk");
+        assert!(large().owed.is_some() && large().problem.unwrap() == "no disk");
+        // Its key was deleted.
+        fs::remove_file(to.join("large-folders-key.age")).unwrap();
 
         // The next night only copies. A new key opens it too.
         let (other, recipient) = saving::new_key();
         saving::use_key(&state, &recipient).unwrap();
         go(10 * WEEK + 9).unwrap();
         assert_eq!((large().at, large().checked), (10 * WEEK + 9, 10 * WEEK));
-        assert!(crate::vault::password(&to, &other).is_ok());
+        assert!(crate::vault::password(&to, &other).is_ok() && large().owed.is_none());
+
+        // Its disk is away, and below there is an empty folder.
+        saving::change(&state, |p| {
+            let large = p.as_mut().unwrap().large.as_mut().unwrap();
+            large.disks.insert(photos.clone(), photos.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert!(go(10 * WEEK + 12).unwrap_err().contains("not mounted"));
+        moved(&base).unwrap();
+        go(10 * WEEK + 13).unwrap();
 
         // Without its password it is not made again.
         let file = base.secrets().join(PASSWORD);
@@ -262,7 +386,7 @@ mod tests {
         prepare(&secrets, &plan).unwrap();
         assert!(go(10 * WEEK + 20).unwrap_err().contains("is lost"));
         assert!(!file.exists() && large().problem.unwrap().contains("is lost"));
-        assert_eq!(large().at, 10 * WEEK + 9);
+        assert_eq!(large().at, 10 * WEEK + 13);
         crate::names::put(&file, text, None).unwrap();
 
         // The photos are not there: nothing is copied, and nothing is forgotten.
@@ -271,5 +395,39 @@ mod tests {
         fs::rename(d.path().join("away"), &photos).unwrap();
         go(11 * WEEK).unwrap();
         assert_eq!((large().id, large().problem), (first.id, None));
+        assert_eq!((large().part, large().checked), (2, 11 * WEEK));
+
+        // Damage is told until that very part is good.
+        let data = to.join("large-folders/data");
+        let mut packs = Vec::new();
+        for dir in fs::read_dir(&data).unwrap() {
+            packs.extend(fs::read_dir(dir.unwrap().path()).unwrap());
+        }
+        let packs: Vec<_> = packs.into_iter().map(|p| p.unwrap().path()).collect();
+        let good: Vec<_> = packs.iter().map(|p| fs::read(p).unwrap()).collect();
+        for (p, bytes) in packs.iter().zip(&good) {
+            fs::remove_file(p).unwrap();
+            fs::write(p, vec![0; bytes.len()]).unwrap();
+        }
+        saving::change(&state, |p| {
+            let large = p.as_mut().unwrap().large.as_mut().unwrap();
+            // The part of the first pack: restic goes by the start of its name.
+            let name = packs[0].file_name().unwrap().to_string_lossy().into_owned();
+            large.part = u64::from_str_radix(&name[..2], 16).unwrap() % 13;
+            large.checked = 0;
+            Ok(())
+        })
+        .unwrap();
+        let part = large().part;
+        for night in 1..3 {
+            let e = go(12 * WEEK + night).unwrap_err();
+            assert!(e.contains("damaged"), "{e}");
+            assert!(large().damaged && large().part == part);
+        }
+        for (p, bytes) in packs.iter().zip(&good) {
+            fs::write(p, bytes).unwrap();
+        }
+        go(12 * WEEK + 5).unwrap();
+        assert!(!large().damaged && large().problem.is_none() && large().part == part + 1);
     }
 }
