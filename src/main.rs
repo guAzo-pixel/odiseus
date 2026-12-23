@@ -14,8 +14,8 @@ use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
 use odiseus::vault::Back;
 use odiseus::{
-    adapters, large, lock, names, package, plan, preflight, saving, secrets::SecretStore,
-    state::State,
+    adapters, installed, large, lock, names, package, plan, preflight, saving,
+    secrets::SecretStore, state::State,
 };
 
 const USAGE: &str =
@@ -24,6 +24,7 @@ usage:
   odiseus --version
   odiseus package check <package>
   odiseus install <package> [--yes] [--data-root <path>]
+  odiseus remove <package> [--yes]
   odiseus update <service>|all <package> [--yes] [--data-root <path>] [--rollback]
   odiseus backup key
   odiseus backup <folder>|now
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
         }
         Ok(Command::PackageCheck(p)) => package_check(p),
         Ok(Command::Install(p, a)) => install(p, a),
+        Ok(Command::Remove(name, yes)) => or_fail(remove(name, yes)),
         Ok(Command::Update(service, p, a)) => or_fail(update_app(service, p, a)),
         Ok(Command::Backup(dest)) => or_fail(backup_command(dest.map(Path::new))),
         Ok(Command::BackupUseKey(recipient)) => or_fail(backup_use_key(recipient)),
@@ -106,6 +108,7 @@ enum Command<'a> {
     Version,
     PackageCheck(&'a str),
     Install(&'a str, InstallArgs),
+    Remove(&'a str, bool),
     Update(&'a str, &'a str, InstallArgs),
     /// To this folder, or to the one of the schedule.
     Backup(Option<&'a str>),
@@ -146,6 +149,8 @@ impl<'a> Command<'a> {
         match args {
             [] | ["--version"] | ["-V"] => Ok(Self::Version),
             ["package", "check", dir] => Ok(Self::PackageCheck(dir)),
+            ["remove", name] if !name.starts_with('-') => Ok(Self::Remove(name, false)),
+            ["remove", name, "--yes"] if !name.starts_with('-') => Ok(Self::Remove(name, true)),
             ["install", dir, rest @ ..] => match InstallArgs::parse(rest)? {
                 a if a.key_file.is_some() || a.without_photos => {
                     Err("--key-file and --without-photos are only for restore".into())
@@ -298,6 +303,61 @@ fn same_name(base: &Layout) -> Result<(), String> {
     }
 }
 
+/// The packages that the server will have, and which of them is new or has to be kept again.
+/// The folder with the installed ones means all of them, as they are.
+fn to_install(
+    name: &str,
+    base: &Layout,
+) -> Result<(Vec<installed::One>, Option<installed::One>), String> {
+    let dir = places(base).package_dir();
+    if Path::new(name) == dir {
+        return Ok((installed::read(&dir)?, None));
+    }
+    let new = package::read(name).map_err(|problems| {
+        let lines: Vec<String> = problems.iter().map(|p| format!("{name}: {p}")).collect();
+        lines.join("\n")
+    })?;
+    let all = installed::with(&there(base)?, &new)?;
+    let new = all.iter().find(|(p, _)| p.name == new.0.name).cloned();
+    Ok((all, new))
+}
+
+/// The installed packages. None on an empty server.
+fn there(base: &Layout) -> Result<Vec<installed::One>, String> {
+    let dir = places(base).package_dir();
+    // Without permission to look, `exists` says no: the checks of who runs this come later.
+    match std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some()) {
+        true => installed::read(&dir),
+        false => Ok(Vec::new()),
+    }
+}
+
+/// Which data folders there are, if the version that made them did not write it down.
+fn note_folders(state: &mut State, there: &package::Package, base: &Layout) -> Result<(), String> {
+    let id = "host.layout";
+    let made = state.operation(id).map_err(|e| e.to_string())?;
+    let made = made.filter(|o| o.state == OpState::Done);
+    let print = made.as_ref().and_then(|o| o.fingerprint.as_deref());
+    match server::known_folders(print, there, base) {
+        Some(print) => state
+            .set_operation(id, OpState::Done, None, Some(&print), None)
+            .map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// Writes down which package each app belongs to.
+fn note_packages(state: &mut State, all: &[installed::One]) -> Result<(), String> {
+    for (p, _) in all {
+        for s in &p.services {
+            state
+                .add_service_use(&p.name, &p.version.to_string(), &s.name, &s.app, &s.image)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 fn install(name: &str, args: InstallArgs) -> ExitCode {
     if !args.plan
         && let Err(e) = settle_package(&Layout::standard(0, 0, "Etc/UTC"), None)
@@ -305,21 +365,20 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         eprintln!("{e}");
         return ExitCode::from(1);
     }
-    let (pkg, pkg_text) = match package::read(name) {
-        Ok(p) => p,
-        Err(problems) => {
-            for p in &problems {
-                eprintln!("{name}: {p}");
-            }
-            return ExitCode::from(1);
-        }
-    };
-    let (base, given) = match layout(args.data_root.as_ref()) {
-        Ok(l) => l,
+    let found =
+        layout(args.data_root.as_ref()).and_then(|(b, g)| Ok((to_install(name, &b)?, b, g)));
+    let ((all, new), base, given) = match found {
+        Ok(f) => f,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(1);
         }
+    };
+    let pkg = installed::together(&all);
+    let before = installed::server(&places(&base).package_dir()).ok();
+    let is_there = |app: &str| {
+        let mut there = before.iter().flat_map(|p| &p.services);
+        there.any(|s| s.name == app)
     };
 
     // Only looking changes nothing.
@@ -338,7 +397,8 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         .filter(|_| !first_apps)
         .and_then(|s| s.trim().parse().ok());
     let mut facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
-    facts.installed &= !first_apps;
+    let adds = new.is_some() && !pkg.services.iter().all(|s| is_there(&s.name));
+    facts.installed &= !first_apps && !adds;
     // Ports published by Odiseus's own Caddy, from an earlier run, are not a conflict.
     let caddy_running = caddy_runs();
     let ports: Vec<u16> = compose::published_ports(&pkg, base.domain.as_deref())
@@ -353,7 +413,8 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         .collect();
     let problems = preflight::decide(&facts, &ports);
     if args.plan {
-        let apps: Vec<&str> = pkg.services.iter().map(|s| s.name.as_str()).collect();
+        let asked = new.as_ref().map_or(&pkg, |(p, _)| p);
+        let apps: Vec<&str> = asked.services.iter().map(|s| s.name.as_str()).collect();
         let plan = serde_json::json!({
             "apps": apps,
             "folder": base.data_root,
@@ -377,9 +438,16 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
 
     // What will happen (installer R3).
     if !args.quiet {
+        let what: Vec<String> = match &new {
+            Some((p, _)) => vec![format!("{} {}", p.name, p.version)],
+            None => all
+                .iter()
+                .map(|(p, _)| format!("{} {}", p.name, p.version))
+                .collect(),
+        };
         println!(
-            "Odiseus will install {} {} on this server:",
-            pkg.name, pkg.version
+            "Odiseus will install {} on this server:",
+            what.join(" and ")
         );
         if !facts.docker_installed {
             println!("  - install Docker and its Compose plugin from Ubuntu");
@@ -392,14 +460,17 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             "  - keep media and downloads in {}",
             base.data_root.display()
         );
-        println!(
-            "  - start {}",
-            pkg.services
-                .iter()
-                .map(|s| s.name.as_str())
+        let start = |adds: bool| {
+            let names = pkg.services.iter().map(|s| s.name.as_str());
+            names
+                .filter(|n| !adds || !is_there(n))
                 .collect::<Vec<_>>()
                 .join(", ")
-        );
+        };
+        println!("  - start {}", start(adds));
+        if adds && before.as_ref().is_some_and(|b| !b.services.is_empty()) {
+            println!("  - leave the apps that are already here as they are");
+        }
     }
     if !args.yes && !confirm() {
         println!("Nothing was changed.");
@@ -434,12 +505,11 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     };
     let places = places(&base);
     let ready = same_name(&base)
+        .and_then(|()| check_none_is_lost(&base, &state, &all))
         .and_then(|()| check_no_update_needed(&state, &pkg))
         .and_then(|()| {
             // Another install may have ended while the person was being asked.
-            let there = package::check_dir(&places.package_dir());
-            let loses_apps = pkg.services.is_empty() && there.is_ok_and(|p| !p.services.is_empty());
-            let same = !loses_apps
+            let same = to_install(name, &base)?.0 == all
                 && first_apps == (!pkg.services.is_empty() && no_apps_yet(&base))
                 && device_before == std::fs::read(&device_file).ok()
                 && layout(args.data_root.as_ref())?.0.data_root == base.data_root;
@@ -455,22 +525,19 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         .and_then(|()| finish_interrupted(&base))
         // Before the package, so that a cut never leaves apps without their folder and disk.
         .and_then(|()| keep_data_root(&base, facts.device_now.filter(|_| first_apps)))
-        .and_then(|()| backup::save_package(&places.package_dir(), &pkg_text));
+        .and_then(|()| match &before {
+            Some(p) => note_folders(&mut state, p, &base),
+            None => Ok(()),
+        })
+        .and_then(|()| match &new {
+            Some(new) => installed::save(&places.package_dir(), new),
+            None => Ok(()),
+        })
+        .and_then(|()| finish_removal(&base, &mut state, &pkg))
+        .and_then(|()| note_packages(&mut state, &all));
     if let Err(e) = ready {
         eprintln!("{e}");
         return ExitCode::from(1);
-    }
-    for s in &pkg.services {
-        if let Err(e) = state.add_service_use(
-            &pkg.name,
-            &pkg.version.to_string(),
-            &s.name,
-            &s.app,
-            &s.image,
-        ) {
-            eprintln!("{e}");
-            return ExitCode::from(1);
-        }
     }
 
     let off = match state.off() {
@@ -569,6 +636,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             if let Err(e) = std::fs::write(&installed, "") {
                 eprintln!("NOTE: {}: {e}", installed.display());
             }
+            let _ = std::fs::remove_file(installed.with_file_name(REMOVING));
             if partial {
                 println!(
                     "Finished with manual operations; skipped steps were not checked or applied."
@@ -598,6 +666,172 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     }
 }
 
+/// The package that is being removed, until nothing of it is left running.
+const REMOVING: &str = "removing.toml";
+
+/// Takes a package away, but for the apps that another one uses. Its data stays (spec:
+/// several-packages, R6). Repeating it carries on.
+fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let places = places(&base);
+    let dir = places.package_dir();
+    let going = base.state().join(REMOVING);
+    let db = base.state().join("odiseus.db");
+    if !db.exists() {
+        return Err("nothing is installed, or this needs sudo".into());
+    }
+    let look = || -> Result<_, String> {
+        let there = there(&base)?;
+        let (gone, rest): (Vec<_>, Vec<_>) = there.into_iter().partition(|(p, _)| p.name == name);
+        let Some((gone, _)) = gone.into_iter().next() else {
+            let names: Vec<&str> = rest.iter().map(|(p, _)| p.name.as_str()).collect();
+            return Err(format!(
+                "the package `{name}` is not installed. Installed: {}",
+                names.join(", ")
+            ));
+        };
+        if rest.is_empty() {
+            return Err(format!(
+                "`{name}` is the only package. To turn its apps off: sudo odiseus stop <service>"
+            ));
+        }
+        Ok((gone, installed::together(&rest)))
+    };
+    let half = std::fs::read_to_string(&going).ok();
+    let half = half.and_then(|t| package::check(&t).ok());
+    if half.is_some_and(|p| p.name == name) {
+        println!("Going on with what was left of removing `{name}`.");
+    } else {
+        let (gone, rest) = look()?;
+        let mine = apps_of(&gone, &rest);
+        let shared: Vec<&str> = gone
+            .services
+            .iter()
+            .map(|s| s.name.as_str())
+            .filter(|n| !mine.contains(n))
+            .collect();
+        for app in &mine {
+            let edited = std::fs::read_to_string(base.override_file()).unwrap_or_default();
+            if edited
+                .lines()
+                .any(|l| l.trim_end().trim_start() == format!("{app}:"))
+            {
+                return Err(format!(
+                    "your {} has settings for `{app}`. Take them out first, or Docker would refuse all the apps. Nothing was changed.",
+                    base.override_file().display()
+                ));
+            }
+        }
+        println!("Odiseus will remove `{name}`:");
+        if !mine.is_empty() {
+            println!("  - take away {}", mine.join(", "));
+        }
+        if !shared.is_empty() {
+            println!(
+                "  - leave {}, which another package uses",
+                shared.join(", ")
+            );
+        }
+        println!(
+            "  - delete none of their data: settings in {}, and your files in {}",
+            base.apps().display(),
+            base.data_root.display()
+        );
+        let kept = gone.folders.iter().find(|f| f.is_kept());
+        let kept = kept.filter(|k| !rest.folders.iter().any(|f| f.role == k.role));
+        if let Some(f) = kept {
+            println!(
+                "  - stop making the second copy of {}. The copies that there are stay",
+                base.data_root.join(&f.default).display()
+            );
+        }
+        if !yes && !confirm() {
+            println!("Nothing was changed.");
+            return Ok(ExitCode::from(1));
+        }
+        let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+        finish_interrupted(&base)?;
+        let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+        if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+            return Err(update::unfinished_message(&u));
+        }
+        if going.exists() {
+            return Err(format!(
+                "another package was left half removed. First: sudo odiseus install {}",
+                dir.display()
+            ));
+        }
+        if look()? != (gone, rest) {
+            return Err("this server changed meanwhile. Run the same command again".into());
+        }
+        // From here on it is not one of the packages, and whatever runs next finishes this.
+        installed::take_out(&dir, name, &going)?;
+    }
+    let done = install(
+        &dir.to_string_lossy(),
+        InstallArgs {
+            yes: true,
+            quiet: true,
+            ..InstallArgs::default()
+        },
+    );
+    if done == ExitCode::SUCCESS {
+        println!(
+            "Done: `{name}` is not running any more. Installing it again finds its data where it was."
+        );
+    }
+    Ok(done)
+}
+
+/// The apps of `gone` that `rest` does not have.
+fn apps_of<'a>(gone: &'a package::Package, rest: &package::Package) -> Vec<&'a str> {
+    let names = gone.services.iter().map(|s| s.name.as_str());
+    names
+        .filter(|n| !rest.services.iter().any(|r| r.name == *n))
+        .collect()
+}
+
+/// Takes away the containers of a package that is not one of the installed ones any more.
+fn finish_removal(base: &Layout, state: &mut State, rest: &package::Package) -> Result<(), String> {
+    let Ok(text) = std::fs::read_to_string(base.state().join(REMOVING)) else {
+        return Ok(());
+    };
+    let gone = package::check(&text)
+        .map_err(|_| format!("{} is damaged", base.state().join(REMOVING).display()))?;
+    let limit = std::time::Duration::from_secs(120);
+    for app in apps_of(&gone, rest) {
+        let name = compose::container(app);
+        for args in [&["stop", "-t", "60", &name][..], &["rm", "-f", &name]] {
+            match odiseus::system::run("docker", args, None, limit) {
+                Ok(o) if o.ok() || o.stderr.contains("No such container") => {}
+                Ok(o) => return Err(format!("Docker refused: {}", o.stderr.trim())),
+                // Then it runs nothing, and the steps say what happens to Docker.
+                Err(odiseus::system::RunError::NotFound(_)) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        // One that was turned off is not off when it comes back.
+        let start = gone.services.iter().find(|s| s.name == app);
+        let start = start
+            .map(|s| format!("{}.start", s.app))
+            .unwrap_or_default();
+        let record = state.operation(&start).map_err(|e| e.to_string())?;
+        if record.is_some_and(|r| r.state == OpState::Manual) {
+            state.set_manual(&start, false).map_err(|e| e.to_string())?;
+        }
+    }
+    // Unless it is being installed again already.
+    if !installed::read(&places(base).package_dir())?
+        .iter()
+        .any(|(p, _)| p.name == gone.name)
+    {
+        state
+            .remove_package(&gone.name)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Where the disk of the data folder is mounted.
 const DATA_MOUNT: &str = "data-root-mount";
 
@@ -622,7 +856,7 @@ fn keep_data_root(base: &Layout, device: Option<u64>) -> Result<(), String> {
 
 /// Only Caddy is installed, for the name of the server.
 fn no_apps_yet(base: &Layout) -> bool {
-    package::check_dir(&places(base).package_dir()).is_ok_and(|p| p.services.is_empty())
+    installed::server(&places(base).package_dir()).is_ok_and(|p| p.services.is_empty())
 }
 
 /// The folders of this server. The data folder is the one given, or the one it was
@@ -859,7 +1093,7 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
 /// What `backup now` leaves running: the copy of the folders that cannot be downloaded again.
 fn photos_copy() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
-    let pkg = package::check_dir(&places(&base).package_dir())
+    let pkg = installed::server(&places(&base).package_dir())
         .map_err(|_| "nothing is installed yet, or this needs sudo")?;
     let folders = large::folders(&base, &pkg);
     if folders.is_empty() {
@@ -934,7 +1168,7 @@ fn photos_moved() -> Result<ExitCode, String> {
 
 /// Do the installed apps have photos?
 fn has_photos(base: &Layout) -> bool {
-    let pkg = package::check_dir(&places(base).package_dir());
+    let pkg = installed::server(&places(base).package_dir());
     pkg.is_ok_and(|p| !large::folders(base, &p).is_empty())
 }
 
@@ -970,7 +1204,7 @@ fn make_backup(
         return Err(update::unfinished_message(&u));
     }
     let outdated = "run `odiseus install <package>` once with the installed package first";
-    let pkg = package::check_dir(&places.package_dir()).map_err(|_| outdated.to_owned())?;
+    let pkg = installed::server(&places.package_dir()).map_err(|_| outdated.to_owned())?;
     for s in &pkg.services {
         let image = state.service_image(&s.name).map_err(|e| e.to_string())?;
         if image.as_ref() != Some(&s.image) {
@@ -985,7 +1219,10 @@ fn make_backup(
         std::time::Duration::from_secs(5),
     )
     .map_err(|e| e.to_string())?;
-    let operations = state.operations().map_err(|e| e.to_string())?;
+    let mut operations = state.operations().map_err(|e| e.to_string())?;
+    // Without the apps that were removed: the server that is restored will not have them.
+    let ours = plan::plan(&pkg);
+    operations.retain(|(id, _)| ours.iter().any(|o| o.id == id));
     let mut edited = Vec::new();
     for (id, path) in [
         ("host.compose_file", base.compose_file()),
@@ -1266,13 +1503,7 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         // What `install` knows of an installed server, so that whatever runs next goes on with
         // this folder and these versions.
         keep_data_root(&base, facts.device_now)?;
-        let p = &found.package;
-        for s in &p.services {
-            state
-                .add_service_use(&p.name, &p.version.to_string(), &s.name, &s.app, &s.image)
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        note_packages(&mut state, &found.packages)
     })?;
     drop(run_lock);
     for path in kept {
@@ -1301,8 +1532,19 @@ fn settle_package(base: &Layout, held: Option<&lock::RunLock>) -> Result<(), Str
         return Ok(());
     };
     let db = base.state().join("odiseus.db");
-    let copy = package::read_dir(&places.package_dir());
-    if copy.is_ok_and(|(_, t)| t == text) || !db.exists() {
+    let dir = places.package_dir();
+    let there = there(base)?;
+    let mut others = there.clone();
+    others.retain(|(p, _)| p.name != pkg.name);
+    for s in &pkg.services {
+        for one in installed::sharing(&others, &pkg.name, &s.name, &s.image)? {
+            others.retain(|(p, _)| p.name != one.0.name);
+            others.push(one);
+        }
+    }
+    others.retain(|one| !there.contains(one));
+    let kept = there.iter().any(|(p, t)| p.name == pkg.name && *t == text);
+    if (kept && others.is_empty()) || !db.exists() {
         return Ok(());
     }
     let own;
@@ -1321,10 +1563,34 @@ fn settle_package(base: &Layout, held: Option<&lock::RunLock>) -> Result<(), Str
         right &= state.service_image(&s.name).map_err(e)?.as_ref() == Some(&s.image);
     }
     match right {
-        true => backup::save_package(&places.package_dir(), &text),
+        true => {
+            for one in &others {
+                installed::save(&dir, one)?;
+            }
+            installed::save(&dir, &(pkg, text))
+        }
         // That update went back, or was never made.
         false => Ok(()),
     }
+}
+
+/// The first versions of Odiseus kept no copy of the package. Another one installed over it
+/// would take its apps away.
+fn check_none_is_lost(base: &Layout, state: &State, all: &[installed::One]) -> Result<(), String> {
+    let going = std::fs::read_to_string(base.state().join(REMOVING)).ok();
+    let going = going.and_then(|t| package::check(&t).ok());
+    for name in state.packages().map_err(|e| e.to_string())? {
+        let known = all
+            .iter()
+            .map(|(p, _)| &p.name)
+            .chain(going.iter().map(|p| &p.name));
+        if !known.into_iter().any(|n| *n == name) {
+            return Err(format!(
+                "this server has the package `{name}`, but not its copy. Install that one again first (sudo odiseus install <package>), and then this one"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `install` never changes the image of an installed app (update-one-app R8).
@@ -1333,7 +1599,20 @@ fn check_no_update_needed(state: &State, pkg: &package::Package) -> Result<(), S
         return Err(update::unfinished_message(&u));
     }
     for s in &pkg.services {
-        if let Some(image) = state.service_image(&s.name).map_err(|e| e.to_string())?
+        let e = |e: odiseus::state::StateError| e.to_string();
+        let image = state.service_image(&s.name).map_err(e)?;
+        if image.is_none()
+            && let Some(last) = state.last_image(&s.name).map_err(e)?
+            && update::app_version(&last) > update::app_version(&s.image)
+        {
+            return Err(format!(
+                "`{}` was here before as {}, and its data cannot go back to {}",
+                s.name,
+                update::short_image(&last),
+                update::short_image(&s.image)
+            ));
+        }
+        if let Some(image) = image
             && image != s.image
         {
             return Err(format!(
@@ -1353,6 +1632,8 @@ fn update_app(service: &str, name: &str, args: InstallArgs) -> Result<ExitCode, 
         let lines: Vec<String> = problems.iter().map(|p| format!("{name}: {p}")).collect();
         lines.join("\n")
     })?;
+    let (base, _) = layout(args.data_root.as_ref())?;
+    let (pkg, text) = installed::keeping(&there(&base)?, &(pkg, text), true)?;
     if service == "all" {
         update_all(&pkg, &text, args)
     } else {
@@ -1408,17 +1689,19 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
     if changes.is_empty() {
         // A cut after the last app may have left the copy of the package behind.
         let places = places(&base);
-        let copy = package::read_dir(&places.package_dir());
-        if installed == pkg.version.to_string()
-            && !copy.is_ok_and(|(p, _)| p.version == pkg.version)
-        {
+        let same = |(p, _): &installed::One| p.name == pkg.name && p.version == pkg.version;
+        if installed == pkg.version.to_string() && !there(&base)?.iter().any(same) {
             let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-            backup::save_package(&places.package_dir(), text)?;
+            installed::save(&places.package_dir(), &(pkg.clone(), text.to_owned()))?;
         }
         println!("Every app is already on the version of this package.");
         return Ok(ExitCode::SUCCESS);
     }
-    let plan = plan::plan(pkg);
+    // With the steps of the other packages that need the same apps.
+    let mut others = there(&base)?;
+    others.retain(|(p, _)| p.name != pkg.name);
+    others.push((pkg.clone(), text.to_owned()));
+    let plan = plan::plan(&installed::together(&others));
     for (app, _, _) in &changes {
         update::relevant(&plan, app, &manual).map_err(|e| format!("{e}\nNothing was changed."))?;
     }
@@ -1500,10 +1783,22 @@ fn update_one(
     if args.finish && unfinished.is_none() {
         return Err("there is no unfinished update any more. Nothing was changed.".into());
     }
-    let (request, old) = update::prepare(&state, &pkg, service).map_err(|e| match &unfinished {
-        Some(u) => update::unfinished_message(u),
-        None => format!("{e}\nNothing was changed."),
-    })?;
+    // What the other packages say of this app, once it is updated.
+    let before = there(&base)?;
+    let image = pkg.services.iter().find(|s| s.name == service);
+    let sharing = match image {
+        Some(s) => installed::sharing(&before, &pkg.name, service, &s.image)?,
+        None => Vec::new(),
+    };
+    let mut others = before;
+    others.retain(|(p, _)| !sharing.iter().any(|(s, _)| s.name == p.name));
+    others.extend(sharing.iter().cloned());
+    let whole = installed::together(&installed::with(&others, &(pkg.clone(), pkg_text.clone()))?);
+    let (request, old) =
+        update::prepare(&state, &pkg, &whole, service).map_err(|e| match &unfinished {
+            Some(u) => update::unfinished_message(u),
+            None => format!("{e}\nNothing was changed."),
+        })?;
 
     let (from, to) = (
         update::short_image(&request.old_image).to_owned(),
@@ -1527,7 +1822,7 @@ fn update_one(
             .map_err(|e| format!("cannot keep a copy of the package: {e}\nNothing was changed."))?;
     }
     let off = state.off().map_err(|e| e.to_string())?;
-    let host = ServerHost::new(request.clone(), old, pkg, base, Arc::clone(&secrets), off)?;
+    let host = ServerHost::new(request.clone(), old, whole, base, Arc::clone(&secrets), off)?;
     let command = format!("update {service}");
     let run = state.start_run(&command).map_err(|e| e.to_string())?;
     let result = update::run(&host, &mut state, &request, args.rollback);
@@ -1551,7 +1846,14 @@ fn update_one(
             return Ok(ExitCode::SUCCESS);
         }
         update::Outcome::Updated { id } => {
-            if let Err(e) = backup::save_package(&places.package_dir(), &pkg_text) {
+            let dir = places.package_dir();
+            let mut kept = sharing
+                .iter()
+                .try_for_each(|one| installed::save(&dir, one));
+            if kept.is_ok() {
+                kept = installed::save(&dir, &(pkg, pkg_text));
+            }
+            if let Err(e) = kept {
                 eprintln!("WARNING: could not keep a copy of the package: {e}");
             }
             host.say(&format!(
@@ -1690,7 +1992,7 @@ fn can_change_name(base: &Layout, run_lock: &lock::RunLock) -> Result<(), String
         return Err(update::unfinished_message(&u));
     }
     // Then `install` would leave Caddy as it is, and the name would only seem changed.
-    let pkg = package::check_dir(&places(base).package_dir())
+    let pkg = installed::server(&places(base).package_dir())
         .map_err(|_| "cannot read the installed package".to_owned())?;
     let plan = plan::plan(&pkg);
     let records = state.operations().map_err(|e| e.to_string())?;
@@ -1744,7 +2046,7 @@ fn only_caddy(base: &Layout) -> Result<bool, String> {
     let dir = places(base).package_dir();
     {
         let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-        if !dir.join("package.toml").exists() {
+        if there(base)?.is_empty() {
             backup::save_package(&dir, package::EMPTY)?;
         }
     }
@@ -1866,7 +2168,7 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
         }
     }
 
-    let pkg = package::check_dir(&places(&base).package_dir())
+    let pkg = installed::server(&places(&base).package_dir())
         .map_err(|_| "the installed package cannot be read")?;
     let mut wrong = 0;
     println!();
@@ -2059,7 +2361,7 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
         }
     };
     let package_dir = places.package_dir();
-    let pkg = package::check_dir(&package_dir).map_err(|_| {
+    let pkg = installed::server(&package_dir).map_err(|_| {
         "run `odiseus install <package>` once with the installed package first (and the same `--data-root`, if you used it)".to_owned()
     })?;
     if let Some(s) = service
@@ -2277,7 +2579,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
     }
     let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
     finish_interrupted(&base)?;
-    let pkg = package::check_dir(&places.package_dir())
+    let pkg = installed::server(&places.package_dir())
         .map_err(|_| "cannot read the installed package".to_owned())?;
     // The steps are named after the app, and the container after the service.
     let service = pkg.services.iter().find(|s| s.name == app);

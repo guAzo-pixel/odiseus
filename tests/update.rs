@@ -452,7 +452,7 @@ const RADARR_NEW: &str = "lscr.io/linuxserver/radarr:99.0.0-ls1@sha256:1";
 fn prepare_accepts_one_newer_app_and_rebuilds_the_old_package() {
     let (_d, s, p) = installed();
     let new = newer(&p, "radarr", RADARR_NEW);
-    let (request, old) = prepare(&s, &new, "radarr").unwrap();
+    let (request, old) = prepare(&s, &new, &new, "radarr").unwrap();
     assert_eq!(request.new_image, RADARR_NEW);
     assert_eq!(request.package_version, "0.3.0");
     assert_eq!(old.services, p.services);
@@ -463,7 +463,7 @@ fn prepare_refuses_everything_else() {
     let (_d, mut s, p) = installed();
     let new = newer(&p, "radarr", RADARR_NEW);
     let refused = |s: &State, p: &Package, service: &str, why: &str| {
-        let e = prepare(s, p, service).unwrap_err();
+        let e = prepare(s, p, p, service).unwrap_err();
         assert!(e.contains(why), "{e}");
     };
     refused(&s, &p, "radarr", "already on");
@@ -523,5 +523,8 @@ fn prepare_refuses_everything_else() {
     s2.register_operations(&["host.docker"]).unwrap();
     refused(&s2, &new, "radarr", "adds a step");
     s.set_manual("radarr.start", true).unwrap();
-    assert!(prepare(&s, &new, "radarr").is_ok(), "checked later, by R2");
+    assert!(
+        prepare(&s, &new, &new, "radarr").is_ok(),
+        "checked later, by R2"
+    );
 }
