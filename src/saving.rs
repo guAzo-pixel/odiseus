@@ -79,6 +79,9 @@ pub struct Plan {
     /// Oldest first. Only these are ever deleted.
     #[serde(default)]
     pub made: Vec<Made>,
+    /// The copies of the large folders, if this server has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large: Option<crate::large::Large>,
 }
 
 impl Plan {
@@ -231,6 +234,7 @@ pub fn schedule(
         if folder != plan.folder {
             // The ones in the other folder are the user's now.
             plan.made.clear();
+            plan.large = None;
         }
         plan.mount = mount_of(&folder)?;
         plan.folder = folder;

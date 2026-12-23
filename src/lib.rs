@@ -6,6 +6,7 @@ pub mod cloudflare;
 pub mod compose;
 pub mod doctor;
 pub mod engine;
+pub mod large;
 pub mod lock;
 pub mod media;
 pub mod names;

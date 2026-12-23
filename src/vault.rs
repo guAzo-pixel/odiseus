@@ -59,6 +59,11 @@ impl Copy {
     pub fn whole(&self) -> bool {
         self.tags.iter().any(|t| t == WHOLE)
     }
+
+    /// Was it made right after this backup of the apps?
+    pub fn follows(&self, backup: &str) -> bool {
+        self.tags.contains(&after(backup))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +74,12 @@ pub struct Saved {
     pub added: u64,
     /// Files that could not be read, so they are not in this copy.
     pub unread: Vec<String>,
+}
+
+/// The tag that ties a copy to the backup of the apps made just before.
+fn after(backup: &str) -> String {
+    // A comma would make two tags.
+    format!("after-{}", backup.replace(',', "_"))
 }
 
 /// How a folder came back.
@@ -218,8 +229,9 @@ impl Vault {
         crate::names::put(&self.folder.join(KEY), out, None)
     }
 
-    /// Copies what is new in `folders`. A run that was cut before is carried on.
-    pub fn save(&self, folders: &[PathBuf]) -> Result<Saved, String> {
+    /// Copies what is new in `folders`. A run that was cut before is carried on. `backup` is
+    /// the name of the backup of the apps that goes with it.
+    pub fn save(&self, folders: &[PathBuf], backup: Option<&str>) -> Result<Saved, String> {
         for f in folders {
             // An empty place where a disk should be is for the caller to see.
             if !f.is_absolute() || !real_dir(f)? {
@@ -231,7 +243,12 @@ impl Vault {
         }
         self.check_place()?;
         self.unlock()?;
-        let mut args = vec!["backup", "--json", "--host", HOST, "--tag", PARTIAL, "--"];
+        let mut args = vec!["backup", "--json", "--host", HOST, "--tag", PARTIAL];
+        let tag = backup.map(after);
+        if let Some(tag) = &tag {
+            args.extend(["--tag", tag]);
+        }
+        args.push("--");
         let names: Vec<_> = folders.iter().map(|f| f.to_string_lossy()).collect();
         args.extend(names.iter().map(|f| &**f));
         let o = self.restic(&args, LONG)?;
@@ -247,7 +264,8 @@ impl Vault {
             saved.unread.push(f.display().to_string());
         }
         if saved.unread.is_empty() {
-            self.good(&["tag", "--set", WHOLE, &saved.id], SHORT)?;
+            let args = ["tag", "--remove", PARTIAL, "--add", WHOLE, &saved.id];
+            self.good(&args, SHORT)?;
             // With its tag, it has another id.
             let all = self.copies()?;
             let whole = all
@@ -566,11 +584,11 @@ mod tests {
         let id = t.vault.open(None).unwrap();
         assert_eq!(t.vault.open(Some(&id)).unwrap(), id);
         let folders = [t.photos.clone()];
-        let first = t.vault.save(&folders).unwrap();
+        let first = t.vault.save(&folders, None).unwrap();
         assert!(first.total == 800_000 && first.unread.is_empty());
         write(&t.photos, 4, 4);
         fs::remove_file(t.photos.join("2026/0.jpg")).unwrap();
-        let second = t.vault.save(&folders).unwrap();
+        let second = t.vault.save(&folders, None).unwrap();
         assert!(second.added < first.added / 2, "{second:?} {first:?}");
         t.vault.forget_old(true).unwrap();
         t.vault.check_part("1/1").unwrap();
@@ -608,7 +626,7 @@ mod tests {
     fn the_key_of_the_user_opens_the_copies_elsewhere() {
         let t = vault();
         let id = t.vault.open(None).unwrap();
-        t.vault.save(std::slice::from_ref(&t.photos)).unwrap();
+        t.vault.save(std::slice::from_ref(&t.photos), None).unwrap();
         let (key, recipient) = saving::new_key();
         t.vault.give_key(&id, &recipient).unwrap();
         let disk = t.dir.path().join("disk");
@@ -639,7 +657,7 @@ mod tests {
                 .unwrap_err()
                 .contains("not the one")
         );
-        t.vault.save(std::slice::from_ref(&t.photos)).unwrap();
+        t.vault.save(std::slice::from_ref(&t.photos), None).unwrap();
         let repo = t.dir.path().join("disk").join(REPO);
         let config = fs::read(repo.join("config")).unwrap();
         fs::remove_file(repo.join("config")).unwrap();
@@ -665,7 +683,7 @@ mod tests {
         let t = vault();
         t.vault.open(None).unwrap();
         let folders = std::slice::from_ref(&t.photos);
-        let whole = t.vault.save(folders).unwrap();
+        let whole = t.vault.save(folders, None).unwrap();
         // As one that was cut, or could not read a file.
         let photos = t.photos.to_string_lossy();
         for i in 0..3 {
@@ -682,18 +700,22 @@ mod tests {
         // Another set of folders does not count against this one.
         let more = t.dir.path().join("more");
         fs::create_dir(&more).unwrap();
-        t.vault.save(&[t.photos.clone(), more]).unwrap();
-        t.vault.save(folders).unwrap();
+        t.vault
+            .save(&[t.photos.clone(), more], Some("b.age"))
+            .unwrap();
+        t.vault.save(folders, None).unwrap();
         t.vault.forget_old(false).unwrap();
         let copies = t.vault.copies().unwrap();
-        assert!(copies.iter().any(|c| c.whole() && c.paths.len() == 2));
+        let both: Vec<_> = copies.iter().filter(|c| c.paths.len() == 2).collect();
+        assert!(both.len() == 1 && both[0].whole() && both[0].follows("b.age"));
+        assert!(!copies.iter().any(|c| c.follows("other.age")));
     }
 
     #[test]
     fn damage_is_found_by_reading() {
         let t = vault();
         t.vault.open(None).unwrap();
-        t.vault.save(std::slice::from_ref(&t.photos)).unwrap();
+        t.vault.save(std::slice::from_ref(&t.photos), None).unwrap();
         let data = t.dir.path().join("disk").join(REPO).join("data");
         let big = files(&data)
             .into_iter()
@@ -736,7 +758,7 @@ mod tests {
         let t = vault();
         t.vault.open(None).unwrap();
         let folders = std::slice::from_ref(&t.photos);
-        t.vault.save(folders).unwrap();
+        t.vault.save(folders, None).unwrap();
         let data = t.dir.path().join("disk").join(REPO).join("data");
         // The list of 2026 is here. The one of the next year goes to another file.
         let list = files(&data)
@@ -745,7 +767,7 @@ mod tests {
             .unwrap();
         fs::create_dir(t.photos.join("2027")).unwrap();
         fs::write(t.photos.join("2027/new.jpg"), "a new photo").unwrap();
-        t.vault.save(folders).unwrap();
+        t.vault.save(folders, None).unwrap();
         let size = fs::metadata(&list).unwrap().len();
         fs::remove_file(&list).unwrap();
         fs::write(&list, vec![7; size as usize]).unwrap();
