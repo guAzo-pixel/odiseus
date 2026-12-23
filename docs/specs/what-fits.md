@@ -25,9 +25,9 @@ apps fit in the memory of this machine, and what to do if they do not.
 
 ## Acceptance criteria
 - [x] R1, R2 Tests: the official packages, one by one and together, in machines of 2, 4, 6 and 8 GB.
-- [ ] R3 Lab: with the memory of a machine of 4 GB, the second package stops and nothing changes.
+- [x] R3 Lab: with the memory of a machine of 4 GB, the second package stops and nothing changes.
 - [x] R4 The panel at the width of a phone.
-- [ ] R5 Lab: with both installed and 4 GB, repair, update and restore work.
+- [x] R5 Lab: with both installed and 4 GB, repair, update and restore work.
 
 ## Open questions
 - None.
