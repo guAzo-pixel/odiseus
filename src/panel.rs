@@ -23,7 +23,7 @@ use webauthn_rs::prelude::{
 };
 
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
-use crate::{compose, installed, names, package, saving};
+use crate::{compose, installed, names, package, saving, tunnel};
 
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
@@ -134,7 +134,20 @@ pub struct Panel {
     jobs: Arc<Jobs>,
     strangers: Arc<Semaphore>,
     known: Arc<Semaphore>,
+    tunnel: Arc<Mutex<Watched>>,
 }
+
+/// The tunnel as it was a moment ago. Asking it can take long, and the page does not wait.
+#[derive(Default)]
+struct Watched {
+    last: Option<(Instant, tunnel::Seen)>,
+    asking: bool,
+}
+
+/// The tunnel is asked again after this, while somebody looks.
+const ASK_AGAIN: Duration = Duration::from_secs(3);
+/// What it said before this says nothing about now.
+const FORGET: Duration = Duration::from_secs(20);
 
 /// What the page is told when something is refused. The page has the words.
 #[derive(Debug, PartialEq, Eq)]
@@ -266,6 +279,7 @@ impl Panel {
             jobs,
             strangers: Arc::new(Semaphore::new(AT_ONCE)),
             known: Arc::new(Semaphore::new(AT_ONCE)),
+            tunnel: Arc::default(),
         }
     }
 
@@ -339,13 +353,75 @@ impl Panel {
         Self::recent(&live, token, now)?;
         let link = Self::new_link(&mut live, domain, false, now)?;
         log("a link to add a device was made in the panel");
-        let code = qrcode::QrCode::new(&link).map_err(|e| No::Failed(e.to_string()))?;
+        Self::with_code(&link)
+    }
+
+    /// A link and its QR.
+    fn with_code(link: &str) -> Result<Value, No> {
+        let code = qrcode::QrCode::new(link).map_err(|e| No::Failed(e.to_string()))?;
         let dark: String = code
             .to_colors()
             .iter()
             .map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' })
             .collect();
         Ok(json!({ "link": link, "width": code.width(), "dark": dark }))
+    }
+
+    /// How the access from outside home is. Null: off.
+    fn outside(&self) -> Result<Value, No> {
+        let (seen, address) = match tunnel::read(self.root()) {
+            Ok(None) => {
+                self.watched().last = None;
+                return Ok(Value::Null);
+            }
+            Ok(Some(on)) => (self.watch(), Some(on.address)),
+            // Turning it on writes it again. The rest of the page still works.
+            Err(_) => (Some(tunnel::Seen::Stopped), None),
+        };
+        let mut said = seen
+            .as_ref()
+            .map_or(json!({ "stage": "asking" }), |s| json!(s));
+        said["address"] = json!(address);
+        said["site"] = json!(tunnel::SITE);
+        if let Some(tunnel::Seen::SignIn { link: Some(link) }) = &seen {
+            // Only which one it is. Whoever has it decides whose network this server is in.
+            said["link"] = json!(compose::fingerprint(link));
+        }
+        Ok(said)
+    }
+
+    fn watched(&self) -> MutexGuard<'_, Watched> {
+        self.tunnel.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the tunnel said last, and asks it again for the next time.
+    fn watch(&self) -> Option<tunnel::Seen> {
+        let mut w = self.watched();
+        w.last.take_if(|(at, _)| at.elapsed() > FORGET);
+        if !w.asking
+            && w.last
+                .as_ref()
+                .is_none_or(|(at, _)| at.elapsed() > ASK_AGAIN)
+        {
+            w.asking = true;
+            let shared = Arc::clone(&self.tunnel);
+            std::thread::spawn(move || {
+                let seen = tunnel::look();
+                let mut w = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                w.last = Some((Instant::now(), seen));
+                w.asking = false;
+            });
+        }
+        w.last.as_ref().map(|(_, seen)| seen.clone())
+    }
+
+    /// The link to sign in to Tailscale. Only for who has just proved who they are.
+    fn tunnel_link(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+        Self::recent(&self.live_of(domain), token, at)?;
+        match self.watch() {
+            Some(tunnel::Seen::SignIn { link: Some(link) }) => Self::with_code(&link),
+            _ => Err(No::Failed("there is no link to sign in now".into())),
+        }
     }
 
     fn link_is_good(live: &Live, link: &str, now: Instant) -> bool {
@@ -734,6 +810,10 @@ enum Want {
     },
     /// A backup now, where the schedule says.
     Save {},
+    /// The access from outside home.
+    Outside {
+        on: bool,
+    },
 }
 
 /// An update that was cut goes on with the package it began with: this one only has to have
@@ -765,6 +845,7 @@ impl From<Want> for Order {
                 data_root: disk,
             },
             Want::Save {} => Order::Save {},
+            Want::Outside { on } => Order::Outside { on },
             Want::Stop { app } => Order::Stop { app },
             Want::Start { app } => Order::Start { app },
             Want::Update { package } => Order::Update {
@@ -884,7 +965,8 @@ impl Panel {
             "offers": self.offers(),
             "tight": self.tight(),
             "users": self.users(),
-            "backup": self.backup()?
+            "backup": self.backup()?,
+            "outside": self.outside()?
         }))
     }
 
@@ -1225,6 +1307,10 @@ impl Panel {
 
     fn ask_for(&self, domain: &str, token: Option<&str>, w: Want, at: Instant) -> Result<(), No> {
         let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
+        // It opens a way in, so only for who has just proved who they are.
+        if matches!(w, Want::Outside { on: true }) {
+            Self::recent(&self.live_of(domain), token, at)?;
+        }
         // Only what the page offers.
         if let Want::Plan { package, .. } | Want::Install { package, .. } | Want::Update { package } =
             &w
@@ -1481,6 +1567,14 @@ pub fn router(panel: Arc<Panel>) -> Router {
             post(|State(p): Shared, Extension(v): Who| {
                 apart(p, v, |p, d, t| {
                     Ok(Json(p.password(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/outside/link",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.tunnel_link(d, t, Instant::now())?).into_response())
                 })
             }),
         )
@@ -1910,12 +2004,16 @@ mod tests {
             ("/api/codes", json!({})),
             ("/api/device/link", json!({})),
             ("/api/password", json!({})),
+            ("/api/outside/link", json!({})),
             ("/api/backup/key", json!({})),
             ("/api/device/remove", remove.clone()),
             ("/api/leave", json!({ "all": true })),
         ] {
             assert_eq!(b.send(&p, path, Some(body)).await, (403, NO("again")));
         }
+        let outside = json!({ "do": "outside", "on": true });
+        let got = b.send(&p, "/api/do", Some(outside)).await;
+        assert_eq!(got, (403, NO("again")), "it opens a way in");
         assert_eq!(b.enter(&p).await.0, 200);
 
         // Removing a device closes the sessions of the others.
@@ -1957,6 +2055,7 @@ mod tests {
             ("/api/leave", json!({ "all": true })),
             ("/api/do", json!({ "do": "repair" })),
             ("/api/password", json!({})),
+            ("/api/outside/link", json!({})),
             ("/api/backup/key", json!({})),
             ("/api/backup/photos/stop", json!({})),
         ] {

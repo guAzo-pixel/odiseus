@@ -38,6 +38,8 @@ pub enum Kind {
     Update,
     /// The name or its certificates.
     Name,
+    /// The access from outside home.
+    Outside,
     /// A backup that was cut left the apps stopped.
     Backup,
     /// There is no recent backup.

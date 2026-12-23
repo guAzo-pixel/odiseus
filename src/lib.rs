@@ -23,6 +23,7 @@ pub mod server;
 pub mod service;
 pub mod state;
 pub mod system;
+pub mod tunnel;
 pub mod update;
 pub mod vault;
 
