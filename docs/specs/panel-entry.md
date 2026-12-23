@@ -57,7 +57,7 @@ This step has no buttons that change the server: they come after the door.
 - [x] R1-R5, R10 In a real browser against the lab, with a virtual passkey, in phone size.
 - [x] R8 Lab: no new network port, and the panel comes back after a restart of the service, of
   Caddy and of the server.
-- [ ] R1 Marcos, with his phone.
+- [x] R1 Marcos, with his phone.
 
 ## Open questions
 - For Marcos: is 12 hours right for a session?

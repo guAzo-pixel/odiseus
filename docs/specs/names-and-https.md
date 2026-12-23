@@ -57,7 +57,8 @@ with no ports open to the internet and nothing to install on the devices. The pa
 ## Acceptance criteria
 - [x] R2, R3, R5 Tests against a fake DuckDNS and a local ACME server (Pebble): first
   certificate, renewal, wrong token, and DuckDNS or the authority down.
-- [ ] R1, R3, R8 Lab: a real name, first with the staging authority and then the real one.
+- [x] R1, R3, R8 Lab: a real name with the real authority. The staging one was not used: the local
+  one of the tests had taken its place.
 - [x] R11 Tests and lab against a fake Cloudflare: a name in use, a wrong token, set, and off.
 - [ ] R11 A real domain at Cloudflare.
 - [ ] R8 From Marcos's PC and phone: every app opens by name with a padlock.

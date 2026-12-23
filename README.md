@@ -2,21 +2,26 @@
 
 Odiseus is a tool to install and manage a home server on Ubuntu Server, simply and securely.
 
-> Status: the published version is v0.1.1. It installs the Multimedia package, updates an app, backs
-> up and restores, and explains what is wrong, from the terminal. The web panel, HTTPS names and
-> scheduled encrypted backups of v0.2 are in this repository and not published yet: see the
-> [roadmap](docs/roadmap.md). It is tested on virtual machines only.
+> Status: v0.3 installs the Multimedia and Photos packages from a web panel, gives the server a name
+> with HTTPS, and makes encrypted backups. It works at home only: access from outside comes next, see
+> the [roadmap](docs/roadmap.md). It is tested on virtual machines only, so keep another copy of your
+> photos.
 
 ## Try it
-On a spare or virtual machine with Ubuntu Server 26.04 (amd64) and 10 GB free:
+On a spare or virtual machine with Ubuntu Server 26.04 (amd64). One package needs 4 GB of memory;
+both, 8 GB. For the name, make a free one at [DuckDNS](https://www.duckdns.org) and have its token
+at hand:
 
 ```sh
 curl -fsSL https://github.com/guAzo-pixel/odiseus/releases/latest/download/install.sh | sudo sh
-sudo odiseus install multimedia
+sudo odiseus name set <name>.duckdns.org
+sudo odiseus panel link
 ```
 
 The first command adds the `odiseus` program and starts its service; repeat it to update Odiseus.
-The second one says what it will do and asks first.
+The second one gives the server its name, with HTTPS and without opening any port to the internet.
+The third one shows a link and a QR code to enter the panel from your phone or computer, at home.
+There you choose what to install. Everything can also be done from the terminal: `odiseus --help`.
 
 ## What makes it different
 - **Truly free.** AGPL-3.0, no paid tiers, no app limits.
@@ -24,7 +29,7 @@ The second one says what it will do and asks first.
   Jellyfin, the *arr apps and a download client) already wired together and working.
 - **Your files are yours.** Services are plain Docker Compose files that experts can edit;
   Odiseus never overwrites your changes without asking.
-- **Names, not ports.** Every service gets a name with HTTPS through Caddy, without opening ports to the internet (v0.2).
+- **Names, not ports.** Every service gets a name with HTTPS through Caddy, without opening ports to the internet.
 - **Secure by default, never forced.** Passwords and 2FA are strongly recommended, not imposed.
 - **A tool, not a distro.** It runs on top of Ubuntu Server and can live alongside other services.
 
