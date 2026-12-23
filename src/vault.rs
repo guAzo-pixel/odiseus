@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::preflight::free_bytes;
 use crate::saving;
 use crate::system::{self, Output};
 use crate::update::{exists, make_private_dir, real_dir, rename, sync};
@@ -51,6 +52,14 @@ pub struct Copy {
     /// The id that it had before its tag changed.
     #[serde(default)]
     original: Option<String>,
+    /// Older versions of restic do not write it.
+    #[serde(default)]
+    summary: Option<Summary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Summary {
+    total_bytes_processed: u64,
 }
 
 impl Copy {
@@ -337,8 +346,8 @@ impl Vault {
         Ok(all)
     }
 
-    /// Is this path of a copy a file? Nothing if it is not there, or the copy is damaged there.
-    pub fn is_file(&self, copy: &Copy, path: &Path) -> Option<bool> {
+    /// Is this path of a copy a file? Nothing if it is not there.
+    pub fn is_file(&self, copy: &Copy, path: &Path) -> Result<Option<bool>, String> {
         #[derive(Deserialize)]
         struct Node {
             path: PathBuf,
@@ -346,9 +355,12 @@ impl Vault {
         }
         let name = path.to_string_lossy();
         let args = ["ls", "--json", "--no-lock", &copy.id, &name];
-        let o = self.restic(&args, SHORT).ok()?;
+        let o = self.restic(&args, SHORT)?;
         let mut nodes = o.stdout.lines().flat_map(serde_json::from_str::<Node>);
-        nodes.find(|n| n.path == path).map(|n| n.r#type != "dir")
+        match nodes.find(|n| n.path == path) {
+            None if !o.ok() => Err(format!("could not look in that copy: {}", why(&o))),
+            found => Ok(found.map(|n| n.r#type != "dir")),
+        }
     }
 
     /// Brings `from`, a folder as it was in `copy`, to `to`, which must be empty or not exist.
@@ -400,6 +412,20 @@ impl Vault {
             // From a run that was cut: it all is still in the copy.
             fs::remove_dir_all(&beside).map_err(|e| format!("{}: {e}", beside.display()))?;
         }
+        let whole = only.is_none() && copy.paths == [from];
+        if let Some(size) = copy.summary.as_ref().filter(|_| whole) {
+            let (needed, free) = (size.total_bytes_processed, free_bytes(parent));
+            if free < needed {
+                let gb = |n: u64| n as f64 / 1e9;
+                return Err(format!(
+                    "{} takes {:.1} GB, and the disk of {} has {:.1} GB free",
+                    from.display(),
+                    gb(needed),
+                    parent.display(),
+                    gb(free)
+                ));
+            }
+        }
         make_private_dir(&beside)?;
         let what = format!("{}:{}", copy.id, from.display());
         let target = beside.to_string_lossy();
@@ -422,11 +448,21 @@ impl Vault {
             stderr,
         };
         let o = self.restic(&args, LONG).unwrap_or_else(failed);
+        if o.stderr.contains("no space left on device") {
+            // Nothing is wrong with the copy, and this would keep the disk full.
+            fs::remove_dir_all(&beside).map_err(|e| format!("{}: {e}", beside.display()))?;
+            return Err(format!("the disk of {} is full", parent.display()));
+        }
         if !o.ok() && is_empty(&beside)? {
             let _ = fs::remove_dir(&beside);
             return Err(why(&o));
         }
-        let Some([uid, gid, mode]) = of_folder.filter(|_| o.ok()) else {
+        if let Some([uid, gid, mode]) = of_folder {
+            let failed = |e: std::io::Error| format!("{}: {e}", beside.display());
+            std::os::unix::fs::chown(&beside, Some(uid), Some(gid)).map_err(failed)?;
+            fs::set_permissions(&beside, fs::Permissions::from_mode(mode)).map_err(failed)?;
+        }
+        if !o.ok() || of_folder.is_none() {
             // Most of it may be good, and it may be the last time that this disk is read.
             let mut n = 1;
             let folder = loop {
@@ -437,15 +473,14 @@ impl Vault {
                 n += 1;
             };
             rename(&beside, &folder)?;
+            settle(&folder)
+                .map_err(|e| format!("{e}. What came back is in {}", folder.display()))?;
             let lost = match o.ok() {
                 true => vec!["who may see the folder itself".into()],
                 false => lost(&o),
             };
             return Ok(Back::Some { folder, lost });
-        };
-        let failed = |e: std::io::Error| format!("{}: {e}", beside.display());
-        std::os::unix::fs::chown(&beside, Some(uid), Some(gid)).map_err(failed)?;
-        fs::set_permissions(&beside, fs::Permissions::from_mode(mode)).map_err(failed)?;
+        }
         settle(&beside)?;
         // The system refuses this if somebody put something there meanwhile.
         fs::rename(&beside, to).map_err(|e| format!("{}: {e}", not_empty()))?;
@@ -686,15 +721,27 @@ mod tests {
         fs::write(&odd, "odd").unwrap();
         t.vault.save(&folders, None).unwrap();
         let last = t.vault.copies().unwrap().pop().unwrap();
-        assert_eq!(t.vault.is_file(&last, &odd), Some(true));
-        assert_eq!(t.vault.is_file(&last, &t.photos.join("2026")), Some(false));
-        assert_eq!(t.vault.is_file(&last, &t.photos.join("none")), None);
+        assert_eq!(t.vault.is_file(&last, &odd), Ok(Some(true)));
+        assert_eq!(
+            t.vault.is_file(&last, &t.photos.join("2026")),
+            Ok(Some(false))
+        );
+        assert_eq!(t.vault.is_file(&last, &t.photos.join("none")), Ok(None));
         let one = t.dir.path().join("one");
         let year = t.photos.join("2026");
         let name = Some("a[1]*$x.jpg");
         let back = t.vault.bring_back(&last, &year, name, &one, &|_| Ok(()));
         assert_eq!(back.unwrap(), Back::All);
         assert_eq!(files(&one), [one.join("a[1]*$x.jpg")]);
+
+        // More than what fits.
+        let mut huge = last.clone();
+        huge.summary.as_mut().unwrap().total_bytes_processed = u64::MAX;
+        let big = t.dir.path().join("big");
+        let e = t
+            .vault
+            .bring_back(&huge, &t.photos, None, &big, &|_| Ok(()));
+        assert!(e.unwrap_err().contains("free") && !big.exists());
 
         // Never over something, whatever way it is written.
         let around = t.dir.path().join("missing/../back");
