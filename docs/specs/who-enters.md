@@ -14,7 +14,7 @@ one button. Whoever was not chosen opens nothing.
 - R2 For each person the administrator chooses apps. It holds for all their devices.
 - R3 Any device can be blocked and unblocked, also the administrator's. It opens nothing while blocked.
 - R4 A change holds from the next request, with nothing to restart. What was already being sent, such
-  as a film, ends by itself.
+  as a film, ends by itself, and a connection that stays open is cut within an hour.
 - R5 Caddy asks Odiseus about each request that comes through the tunnel, by a socket that nothing
   else uses. If Odiseus does not answer, nobody enters from outside. At home nothing changes.
 - R6 Who comes is decided by the address that the tunnel gives, never by something the device says. An
@@ -24,7 +24,7 @@ one button. Whoever was not chosen opens nothing.
   person. Inviting is done on the website of Tailscale: Odiseus has no key of the account.
 - R9 Giving access asks for the passkey again if the last time is not recent. Taking it away does not.
 - R10 What was chosen is only for the network it was chosen in. If the server signs in with another
-  account, nothing of it holds.
+  account, nobody keeps their apps. What was blocked stays blocked.
 - R11 If what was chosen cannot be read, nobody enters from outside, because someone in it may
   be blocked. The panel says it and offers to start over.
 
@@ -38,8 +38,8 @@ one button. Whoever was not chosen opens nothing.
 - History (step 4), access at certain hours, and asking for access from the refused device.
 
 ## Acceptance criteria
-- [ ] R1-R3, R6, R10, R11 Tests with recorded answers of Tailscale.
-- [ ] R1-R7 Lab: a device of the administrator and one of another person, before choosing, after, and
+- [x] R1-R3, R6, R10, R11 Tests with recorded answers of Tailscale.
+- [x] R1-R7 Lab: a device of the administrator and one of another person, before choosing, after, and
   blocked; Odiseus stopped; home meanwhile.
 - [ ] R8, R9 In a browser at the width of a phone.
 - [ ] With Marcos: a second phone with another account.

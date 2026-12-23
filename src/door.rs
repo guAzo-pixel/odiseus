@@ -29,7 +29,7 @@ pub const PANEL: &str = "_panel";
 /// The tunnel is asked again after this, without making anybody wait.
 const ASK_AGAIN: Duration = Duration::from_secs(10);
 /// What it said before this is not believed any more.
-const FORGET: Duration = Duration::from_secs(60);
+const FORGET: Duration = Duration::from_secs(20);
 /// An unknown device cannot make us ask more often.
 const PAUSE: Duration = Duration::from_secs(2);
 
@@ -103,10 +103,11 @@ fn net(status: &Value) -> Option<Net> {
 /// What the administrator chose.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Rules {
-    /// The network it was chosen in: in another one these numbers are other people.
+    /// The network where `people` was chosen: in another one these numbers are other people.
     net: String,
     /// The apps that each person opens.
     people: BTreeMap<String, BTreeSet<String>>,
+    /// These stay whatever the network is called now, and also while they are not in it.
     blocked: BTreeSet<String>,
 }
 
@@ -124,9 +125,9 @@ fn answer<'a>(net: &'a Net, rules: Option<&Rules>, address: IpAddr, app: &str) -
     let (Some(device), Some(rules)) = (device, rules) else {
         return Answer::Unknown;
     };
-    let chosen = rules.net == net.name;
-    let blocked = chosen && rules.blocked.contains(&device.id);
-    let apps = rules.people.get(&device.person).filter(|_| chosen);
+    let blocked = rules.blocked.contains(&device.id);
+    let apps = rules.people.get(&device.person);
+    let apps = apps.filter(|_| rules.net == net.name);
     let may =
         device.person == net.owner || app != PANEL && apps.is_some_and(|apps| apps.contains(app));
     match may && !blocked {
@@ -149,7 +150,9 @@ pub struct Door {
     file: PathBuf,
     known: Mutex<Known>,
     /// Only one asks the tunnel at a time: it can take long.
-    turn: tokio::sync::Mutex<()>,
+    turn: Arc<tokio::sync::Mutex<()>>,
+    /// Whoever changes the rules holds it, and not `known`, while the disk writes.
+    changing: Mutex<()>,
     ask: Box<Ask>,
 }
 
@@ -158,7 +161,8 @@ impl Door {
         Door {
             file,
             known: Mutex::default(),
-            turn: tokio::sync::Mutex::default(),
+            turn: Arc::default(),
+            changing: Mutex::default(),
             ask,
         }
     }
@@ -196,36 +200,39 @@ impl Door {
             if at.elapsed() > ASK_AGAIN {
                 let door = Arc::clone(self);
                 tokio::spawn(async move {
-                    if let Ok(_turn) = door.turn.try_lock() {
-                        door.refresh().await;
+                    if let Ok(turn) = Arc::clone(&door.turn).try_lock_owned() {
+                        door.refresh(turn).await;
                     }
                 });
             }
             return Some(net);
         }
-        let _turn = self.turn.lock().await;
+        let turn = Arc::clone(&self.turn).lock_owned().await;
         if last().is_none() {
-            self.refresh().await;
+            self.refresh(turn).await;
         }
         self.last().map(|(_, net)| net)
     }
 
-    /// Call it in your turn.
-    async fn refresh(self: &Arc<Self>) {
-        {
-            let mut known = self.known();
-            if known.asked.is_some_and(|at| at.elapsed() < PAUSE) {
-                return;
-            }
-            known.asked = Some(Instant::now());
-        }
+    /// The turn ends with the question, also if who asked for it has left.
+    async fn refresh(self: &Arc<Self>, turn: tokio::sync::OwnedMutexGuard<()>) {
         let door = Arc::clone(self);
         let asked = tokio::task::spawn_blocking(move || {
-            if let Some(status) = (door.ask)() {
-                door.learn(&status);
+            let _turn = turn;
+            let asked = door.known().asked;
+            if asked.is_none_or(|at| at.elapsed() >= PAUSE) {
+                door.ask_now();
+                door.known().asked = Some(Instant::now());
             }
         });
         let _ = asked.await;
+    }
+
+    /// It can take long.
+    fn ask_now(&self) {
+        if let Some(status) = (self.ask)() {
+            self.learn(&status);
+        }
     }
 
     /// For the panel: who there is and what they open. Null: not known yet.
@@ -235,7 +242,10 @@ impl Door {
         };
         let rules = self.rules(&mut self.known());
         let damaged = rules.is_none();
-        let rules = rules.filter(|r| r.net == net.name).unwrap_or_default();
+        let mut rules = rules.unwrap_or_default();
+        if rules.net != net.name {
+            rules.people.clear();
+        }
         let mut people: Vec<Value> = Vec::new();
         let mut ids: Vec<&String> = net.devices.iter().map(|d| &d.person).collect();
         // The administrator goes first.
@@ -260,41 +270,47 @@ impl Door {
         json!({ "people": people, "damaged": damaged })
     }
 
-    /// Changes what was chosen. `change` says if it can be done, with the owner of the network.
-    fn change(&self, change: impl FnOnce(&mut Rules, &Net) -> bool) -> Result<bool, String> {
-        let (_, net) = self.last().ok_or("the tunnel does not say who there is")?;
-        let mut known = self.known();
-        let mut rules = self
-            .rules(&mut known)
-            .ok_or("what was chosen cannot be read")?;
-        if rules.net != net.name {
-            rules = Rules {
-                net: net.name.clone(),
-                ..Rules::default()
-            };
+    /// Changes what was chosen. `change` says if it can be done. `late`: what was known of the
+    /// network is enough, however old.
+    fn change(
+        &self,
+        late: bool,
+        change: impl FnOnce(&mut Rules, &Net) -> bool,
+    ) -> Result<bool, String> {
+        let _alone = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = self.known().net.clone();
+        // Nobody asks while a person only reads the page.
+        if self.last().is_none() {
+            self.ask_now();
         }
-        // Of who is not there any more, to not grow for ever.
-        rules
-            .blocked
-            .retain(|id| net.devices.iter().any(|d| d.id == *id));
+        let net = self.last().or(before.filter(|_| late));
+        let (_, net) = net.ok_or("the tunnel does not say who there is")?;
+        let rules = self.rules(&mut self.known());
+        let mut rules = rules.ok_or("what was chosen cannot be read")?;
+        if rules.net != net.name {
+            rules.net = net.name.clone();
+            rules.people.clear();
+        }
         if !change(&mut rules, &net) {
             return Ok(false);
         }
         write_json(&self.file, &rules)?;
-        known.rules = Some(Some(rules));
+        self.known().rules = Some(Some(rules));
         Ok(true)
     }
 
     /// Would this person open something that they do not open now?
     pub fn gives(&self, person: &str, apps: &BTreeSet<String>) -> bool {
+        let net = self.last().map(|(_, net)| net);
         let rules = self.rules(&mut self.known());
+        let rules = rules.filter(|r| net.is_some_and(|n| n.name == r.net));
         let now = rules.as_ref().and_then(|r| r.people.get(person));
         !apps.is_subset(now.unwrap_or(&BTreeSet::new()))
     }
 
     /// False: there is no such person, or it is the administrator.
     pub fn choose(&self, person: &str, apps: BTreeSet<String>) -> Result<bool, String> {
-        self.change(|rules, net| {
+        self.change(false, |rules, net| {
             if person == net.owner || !net.devices.iter().any(|d| d.person == person) {
                 return false;
             }
@@ -308,7 +324,7 @@ impl Door {
 
     /// False: there is no such device.
     pub fn block(&self, device: &str, blocked: bool) -> Result<bool, String> {
-        self.change(|rules, net| {
+        self.change(blocked, |rules, net| {
             match blocked {
                 true => rules.blocked.insert(device.to_owned()),
                 false => rules.blocked.remove(device),
@@ -319,9 +335,9 @@ impl Door {
 
     /// Forgets what was chosen, also when it cannot be read.
     pub fn start_over(&self) -> Result<(), String> {
-        let mut known = self.known();
+        let _alone = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         write_json(&self.file, &Rules::default())?;
-        known.rules = None;
+        self.known().rules = None;
         Ok(())
     }
 
@@ -506,14 +522,41 @@ mod tests {
         let d = door(&dir);
         d.learn(&status());
         d.choose("22", apps(&["immich"])).unwrap();
+        d.block("n2", true).unwrap();
+        assert!(!d.gives("22", &apps(&["immich"])));
         let mut other = status();
         other["CurrentTailnet"]["MagicDNSSuffix"] = json!("tail2.ts.net");
         d.learn(&other);
         assert_eq!(ask(&d, "100.64.0.3", "immich").await.0, 403);
+        assert!(d.gives("22", &apps(&["immich"])), "it is given again");
+        // A phone that was lost is still lost, also after a change, and after it was away.
+        assert_eq!(ask(&d, "100.64.0.2", "immich").await.0, 403);
+        let peers = other["Peer"].as_object_mut().unwrap();
+        let lost = peers.remove("k2").unwrap();
+        d.learn(&other);
+        d.choose("22", apps(&["jellyfin"])).unwrap();
+        other["Peer"]["k2"] = lost;
+        d.learn(&other);
+        assert_eq!(ask(&d, "100.64.0.2", "immich").await.0, 403);
         // Signed out: there is nobody.
         d.learn(&json!({"BackendState": "NeedsLogin", "Self": {"UserID": 0}}));
         assert_eq!(d.list(), Value::Null);
-        assert!(d.block("n3", true).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_device_can_be_blocked_with_what_was_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = Arc::new(Door::new(dir.path().join("x"), Box::new(|| None)));
+        assert!(d.block("n2", true).is_err(), "nothing was ever known");
+        d.learn(&status());
+        // As if the page had been open for a while.
+        d.known().net.as_mut().unwrap().0 -= FORGET;
+        assert!(d.choose("22", apps(&["immich"])).is_err());
+        assert!(d.block("n2", false).is_err());
+        assert!(d.block("n2", true).unwrap());
+        // And if the tunnel answers, everything.
+        let d = door(&dir);
+        assert!(d.choose("22", apps(&["immich"])).unwrap());
     }
 
     #[tokio::test]

@@ -492,6 +492,8 @@ pub fn caddy_config(package: &Package, domain: Option<&str>, outside: bool) -> S
             let mut routes = routes.clone();
             for (route, app) in routes.iter_mut().zip(names) {
                 let handle = route["handle"].as_array_mut().expect("written above");
+                // Or one that stays open would outlive a block.
+                handle[0]["stream_timeout"] = "1h".into();
                 handle.insert(0, ask_the_door(&app));
             }
             servers.insert(
@@ -758,6 +760,8 @@ mod caddy_tests {
             let handle = route["handle"].as_array_mut().unwrap();
             if handle.len() == 2 {
                 let ask = handle.remove(0);
+                let app = handle[0].as_object_mut().unwrap();
+                assert_eq!(app.remove("stream_timeout"), Some("1h".into()));
                 let dial = &ask["upstreams"][0]["dial"];
                 assert_eq!(dial, "unix//run/odiseus-panel/door.sock");
                 let app = &ask["headers"]["request"]["set"]["X-Odiseus-App"][0];

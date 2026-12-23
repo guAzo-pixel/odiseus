@@ -123,7 +123,7 @@ const words = {
     who_pick: "Choose apps", who_pick_why: "They will open these from anywhere, with all their devices. Each app still asks for a user: make one for them inside it.", who_save: "Save",
     who_now: "connected now", who_seen: "last seen", who_block: "Block", who_allow: "Allow", who_blocked: "Blocked",
     who_block_sure: "This device will open nothing of your server through the tunnel. If you have lost it, remove it on the website of Tailscale too. Go on?",
-    who_damaged: "What you had chosen about who comes in cannot be read, so nobody comes in from outside.", who_over: "Start over",
+    who_damaged: "What you had chosen about who comes in cannot be read, so nobody comes in from outside.", who_over: "Start over", who_over_sure: "Your devices come in again, also the ones that you had blocked, and other people open nothing until you choose. Go on?",
     who_add: "Add a phone, a computer or a person", who_mine: "One of yours", who_mine_steps: ["Point its camera at this, or look for Tailscale in its store, and install it.", "Sign in with the same account as this server and turn it on.", "It appears here, and the addresses are the same as always."],
     who_other: "Another person", who_other_steps: ["Open the website with the button below, choose \"Invite external users\" and write their email.", "They accept, install Tailscale and sign in with their own account.", "They appear here. Until you choose their apps they open nothing."], who_invite: "Invite on the website of Tailscale",
     away_open: "Open Tailscale", away_as: "Signed in as",
@@ -260,7 +260,7 @@ const words = {
     who_pick: "Elegir aplicaciones", who_pick_why: "Podrá abrirlas desde cualquier sitio, con todos sus dispositivos. Cada aplicación le seguirá pidiendo un usuario: créaselo dentro de ella.", who_save: "Guardar",
     who_now: "conectado ahora", who_seen: "visto por última vez:", who_block: "Bloquear", who_allow: "Permitir", who_blocked: "Bloqueado",
     who_block_sure: "Este dispositivo no abrirá nada de tu servidor por el túnel. Si lo has perdido, quítalo también en la web de Tailscale. ¿Seguir?",
-    who_damaged: "No se puede leer lo que habías elegido sobre quién entra, así que nadie entra desde fuera.", who_over: "Empezar de nuevo",
+    who_damaged: "No se puede leer lo que habías elegido sobre quién entra, así que nadie entra desde fuera.", who_over: "Empezar de nuevo", who_over_sure: "Volverán a entrar tus dispositivos, también los que tenías bloqueados, y las demás personas no abrirán nada hasta que elijas. ¿Seguir?",
     who_add: "Añadir un móvil, un ordenador o a una persona", who_mine: "Uno tuyo", who_mine_steps: ["Apunta con su cámara a esto, o busca Tailscale en su tienda, e instálalo.", "Entra con la misma cuenta que este servidor y actívalo.", "Aparece aquí, y las direcciones son las de siempre."],
     who_other: "Otra persona", who_other_steps: ["Abre la web con el botón de abajo, elige \"Invite external users\" y escribe su correo.", "Esa persona acepta, instala Tailscale y entra con su propia cuenta.", "Aparece aquí. Hasta que elijas sus aplicaciones no abre nada."], who_invite: "Invitar en la web de Tailscale",
     away_open: "Abrir Tailscale", away_as: "Cuenta:",
@@ -561,7 +561,7 @@ function status(apps) {
     const o = s.outside, parts = [];
     if (!o.who) return [make("progress")];
     const tell = (body) => async () => { await call("/api/outside/who", body); drawn = ""; await refresh(); };
-    if (o.who.damaged) return [make("p", { class: "bad" }, t.who_damaged), make("div", { class: "buttons" }, button(t.who_over, tell({ what: "startover" })))];
+    if (o.who.damaged) return [make("p", { class: "bad" }, t.who_damaged), make("div", { class: "buttons" }, button(t.who_over, async () => { if (confirm(t.who_over_sure)) await tell({ what: "startover" })(); }))];
     const pick = (p) => {
       thinking = "who";
       const boxes = [...apps.keys()].map((a) => [a, make("input", { type: "checkbox", checked: p.apps.includes(a) })]);
@@ -592,7 +592,7 @@ function status(apps) {
   }
   function away(s) {
     // While somebody reads what will be done, nothing closes it.
-    if (thinking === "who" && s.outside?.stage === "ready" || thinking && !s.busy && !s.outside) return;
+    if (thinking === "who" && ["ready", "asking"].includes(s.outside?.stage) || thinking && !s.busy && !s.outside) return;
     thinking = false;
     const o = s.outside, parts = [make("h2", {}, t.away)], buttons = [];
     const say = (text, kind = "") => parts.push(make("p", { class: kind }, text));
