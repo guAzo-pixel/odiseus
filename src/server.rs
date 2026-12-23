@@ -1958,7 +1958,7 @@ impl ServerRunner {
                 let ip = self.ip(service);
                 if ip.is_ok_and(|ip| media::Immich::new(&ip).admin_enters(&pw) == Ok(false)) {
                     return Ok(Apply::Refused(
-                        "Immich does not accept the login of Odiseus: somebody made its first account or changed the password. To keep yours: sudo odiseus manual immich.ready on, and then the same command again".into(),
+                        "Immich does not accept the login of Odiseus: somebody made its first account or changed the password. Put back the one that `sudo odiseus password` shows. If it was installed already, you can keep yours: sudo odiseus manual immich.ready on, and then the same command again".into(),
                     ));
                 }
                 Ok(Apply::Ok)

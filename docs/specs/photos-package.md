@@ -57,7 +57,7 @@ saved at home. The second copy of [photo-backups](photo-backups.md) begins by it
 ## Acceptance criteria
 - [x] R1, R2 Tests: the Compose file has only Caddy's ports, and no password.
 - [x] R5 Tests: with both packages, no app of Multimedia sees the photos.
-- [ ] R3, R4 Lab: installed from nothing; the first account made by hand before; the password
+- [x] R3, R4 Lab: installed from nothing; the first account made by hand before; the password
   changed after.
 - [x] R6, R7 Lab: photos uploaded through Immich's own interface; the server wiped and restored; the
   same photos in Immich, and none missing.
@@ -65,9 +65,9 @@ saved at home. The second copy of [photo-backups](photo-backups.md) begins by it
   and it is known which files it does not show.
 - [x] R5 Lab: beside Multimedia, and after removing Photos, no app sees the photos.
 - [x] R7, R11 Lab: off, on, repair, and an update from Immich 3.2.0 to 4.0.1.
-- [ ] R5 Lab: an app that was off when Photos was installed does not see the photos when it is
+- [x] R5 Lab: an app that was off when Photos was installed does not see the photos when it is
   turned on; one that runs by hand stops the installation.
-- [ ] R6 Lab: an override that moves the photos stops their second copy, which says so; the apps are
+- [x] R6 Lab: an override that moves the photos stops their second copy, which says so; the apps are
   saved all the same.
 - [ ] R10 Lab: a file of 2 GB through the name with HTTPS.
 - [ ] R9 With Marcos: a real phone.
