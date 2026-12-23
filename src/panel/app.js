@@ -34,6 +34,7 @@ const words = {
     e_busy: "Odiseus is already doing something. Wait for it to end.",
     all_good: "Everything is fine", some_bad: (n) => (n === 1 ? "One thing needs a look" : `${n} things need a look`),
     looking: "Looking at your server…", never: "I have not been able to look at your server yet",
+    unsure: "I do not know how your server is now",
     look_failed: "The last look could not finish", looked: "Last look:", look: "Look again", details: "Details",
     server: "The server", caddy: "The entrance to the apps",
     kinds: {
@@ -46,6 +47,7 @@ const words = {
       stopped: ["it is stopped", ""], silent: ["it is on, but it does not answer", ""],
       missing: ["a part of its setup is missing", ""], unfinished: ["its setup was not finished", ""],
       changed: ["somebody changed a setting outside Odiseus", ""],
+      gone: ["something that Odiseus had set up was removed", ""],
       newer: ["this version of Odiseus has something to adjust", ""],
       unknown: ["it could not be checked", "See Details."],
     },
@@ -59,7 +61,7 @@ const words = {
     yours: "Left to you", yours_why: "Odiseus does not check or repair these parts.",
     doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", other: "Working…" },
     step: (s) => `Step ${s.at} of ${s.of}: ${s.about}`, close_ok: "You can close this page: it goes on.",
-    work_done: "Done.", work_failed: "It could not finish. Below is what is still wrong.",
+    work_done: "Done.", work_failed: "It could not finish. Below is what is still wrong.", work_failed_fine: "The last thing asked for could not finish, but nothing is wrong now.",
     states: { right: "Works", wrong: "Needs a look", waiting: "Waits for another part", manual: "Partly left to you" },
   },
   es: {
@@ -96,6 +98,7 @@ const words = {
     e_busy: "Odiseus ya está haciendo algo. Espera a que termine.",
     all_good: "Todo va bien", some_bad: (n) => (n === 1 ? "Hay una cosa que mirar" : `Hay ${n} cosas que mirar`),
     looking: "Mirando tu servidor…", never: "Todavía no he podido mirar tu servidor",
+    unsure: "Ahora mismo no sé cómo está tu servidor",
     look_failed: "La última revisión no pudo terminar", looked: "Última revisión:", look: "Volver a mirar", details: "Detalles",
     server: "El servidor", caddy: "La entrada a las aplicaciones",
     kinds: {
@@ -108,6 +111,7 @@ const words = {
       stopped: ["está parada", ""], silent: ["está encendida, pero no responde", ""],
       missing: ["falta una parte de su configuración", ""], unfinished: ["su configuración no llegó a terminar", ""],
       changed: ["alguien cambió un ajuste fuera de Odiseus", ""],
+      gone: ["alguien quitó algo que Odiseus había preparado", ""],
       newer: ["esta versión de Odiseus tiene algo que ajustar", ""],
       unknown: ["no se ha podido comprobar", "Mira Detalles."],
     },
@@ -121,7 +125,7 @@ const words = {
     yours: "A tu cargo", yours_why: "Odiseus no comprueba ni repara estas partes.",
     doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", other: "Trabajando…" },
     step: (s) => `Paso ${s.at} de ${s.of}: ${s.about}`, close_ok: "Puedes cerrar esta página: el trabajo sigue.",
-    work_done: "Hecho.", work_failed: "No ha podido terminar. Debajo está lo que sigue mal.",
+    work_done: "Hecho.", work_failed: "No ha podido terminar. Debajo está lo que sigue mal.", work_failed_fine: "Lo último que se pidió no pudo terminar, pero ahora no hay nada mal.",
     states: { right: "Funciona", wrong: "Necesita atención", waiting: "Espera a otra parte", manual: "En parte a tu cargo" },
   },
 };
@@ -287,8 +291,8 @@ const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.c
 // How the server is. It draws itself again while something is being done.
 function status(apps) {
   const box = make("section", { class: "status" });
-  let drawn = "", clock, seen = false;
-  const want = (order) => async () => { await call("/api/do", order); seen = false; await refresh(); };
+  let drawn = "", clock, seen = false, tired = false;
+  const want = (order) => async () => { await call("/api/do", order); seen = order.do !== "look"; tired = false; await refresh(); };
 
   const matter = (m) => {
     const [what, hint] = t.kinds[m.kind] ?? t.kinds.unknown;
@@ -301,7 +305,7 @@ function status(apps) {
     } else if (a.do === "decide") {
       note = t.keep_why;
       if (a.replace) buttons.push(button(t.replace, async () => {
-        if (confirm(t.replace_sure)) await want({ do: "replace", id: a.id })();
+        if (confirm(t.replace_sure)) await want({ do: "replace", id: a.id, seen: a.seen })();
       }));
       buttons.push(button(t.keep, want({ do: "keep", id: a.id })));
     } else if (a.do === "words" && !hint) note = t.see;
@@ -311,7 +315,8 @@ function status(apps) {
   };
 
   function draw(s) {
-    const r = s.report, parts = [];
+    // After a look that failed, the one before says nothing about now.
+    const r = s.look_failed == null ? s.report : null, parts = [];
     if (s.busy) {
       const step = s.looking ? null : s.work?.step;
       parts.push(make("h1", {}, s.looking ? t.looking : t.doing[s.work?.order.do] ?? t.doing.other));
@@ -320,8 +325,8 @@ function status(apps) {
       if (!s.looking) parts.push(make("p", { class: "soft" }, t.close_ok));
     } else {
       const bad = r?.matters ?? [];
-      parts.push(make("h1", { class: !r || bad.length ? "warn" : "good" }, !r ? t.never : bad.length ? t.some_bad(bad.length) : t.all_good));
-      if (seen && s.work) parts.push(make("p", { class: s.work.state === "done" ? "soft" : "bad" }, s.work.state === "done" ? t.work_done : t.work_failed));
+      parts.push(make("h1", { class: !r || bad.length ? "warn" : "good" }, !r ? (s.looked ? t.unsure : t.never) : bad.length ? t.some_bad(bad.length) : t.all_good));
+      if (s.work && (seen || (s.work.recent && s.work.state !== "done"))) parts.push(make("p", { class: s.work.state === "done" ? "soft" : "bad" }, s.work.state === "done" ? t.work_done : bad.length || !r ? t.work_failed : t.work_failed_fine));
       if (s.look_failed != null) parts.push(make("p", { class: "bad" }, t.look_failed));
       parts.push(make("ul", {}, ...bad.map(matter)));
       if (bad.some((m) => m.action.do === "repair")) {
@@ -333,18 +338,24 @@ function status(apps) {
       const when = s.looked && new Date(s.looked * 1000).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" });
       parts.push(make("div", { class: "buttons" }, button(t.look, want({ do: "look" }))));
       if (when) parts.push(make("p", { class: "soft" }, `${t.looked} ${when}`));
+      // As in the terminal, with its own titles.
+      const list = (title, lines) => (lines?.length ? [title, ...lines.map((l) => `  ${l}`), ""] : []);
       const said = [
-        s.look_failed,
-        s.work && s.work.state !== "done" && (seen || bad.length) ? s.work.said : null,
-        ...(bad.length ? bad.flatMap((m) => [m.fact, `  → ${m.remedy}`]) : []),
-        ...(bad.length ? r.guesses : []),
-      ].filter(Boolean).join("\n");
+        ...(s.look_failed != null ? [s.look_failed] : []),
+        ...(s.work && s.work.state !== "done" && (seen || s.work.recent) ? [s.work.said] : []),
+        ...(bad.length ? [...list("Checked:", r.checked), ...list("Probable cause (a guess, not checked):", r.guesses), ...list("What to do:", r.to_do)] : []),
+      ].join("\n").trim();
       if (said) parts.push(make("details", {}, make("summary", {}, t.details), make("pre", {}, said)));
     }
     box.replaceChildren(...parts);
-    for (const [name, state] of r?.apps ?? []) {
-      const app = apps.get(name);
-      if (!app) continue;
+    const states = new Map(r?.apps ?? []);
+    for (const [name, app] of apps) {
+      const state = states.get(name);
+      if (!state) {
+        app.className = "app";
+        app.querySelector("small").textContent = "";
+        continue;
+      }
       app.className = `app ${state}`;
       app.querySelector("small").textContent = t.states[state];
     }
@@ -355,8 +366,10 @@ function status(apps) {
     let s;
     try {
       s = await call("/api/state");
-      if (s.old) {
-        await call("/api/do", { do: "look" }).catch((e) => { if (e.message !== "busy") throw e; });
+      if (s.old && !tired) {
+        // Once: if it cannot even begin, a person has to ask again.
+        tired = true;
+        await call("/api/do", { do: "look" }).then(() => { tired = false; }, (e) => { if (e.message === "enter") throw e; });
         s = await call("/api/state");
       }
     } catch (e) {

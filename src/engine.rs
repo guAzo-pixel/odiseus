@@ -118,6 +118,33 @@ pub struct Drift {
     pub current: String,
     pub wanted: String,
     pub overwrite_supported: bool,
+    /// Stands for exactly what is there now: consent given to one change is not for another.
+    pub seen: String,
+}
+
+/// A short name for what was observed. It says nothing about it.
+pub fn seen(observed: &Known) -> String {
+    use sha2::{Digest, Sha256};
+    let text = format!("{:?}\n{:?}", observed.resource_id, observed.fingerprint);
+    let hash = Sha256::digest(text.as_bytes());
+    hash.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Odiseus made it and it is gone: the user removed or renamed it (R2).
+pub fn if_gone(found: Check, was: Option<OpState>, op: &Operation, only_runs: bool) -> Check {
+    if found != Check::Missing
+        || only_runs
+        || !matches!(was, Some(OpState::Done | OpState::Changed))
+    {
+        return found;
+    }
+    Check::Changed {
+        field: "(the whole resource)".into(),
+        current: "not found".into(),
+        wanted: format!("present ({})", op.find_by),
+        secret: false,
+        observed: Known::default(),
+    }
 }
 
 /// Time limits and pauses (R7).
@@ -335,6 +362,7 @@ impl Engine<'_> {
                     current,
                     wanted,
                     overwrite_supported: self.runner.supports_overwrite(op),
+                    seen: seen(&observed),
                 };
                 let stopped = self.stop(
                     op,
@@ -444,19 +472,7 @@ impl Engine<'_> {
             // Cut while applying last time: it may still appear (R6).
             c = self.settle(op, &known);
         }
-        if c == Check::Missing
-            && matches!(was, Some(OpState::Done | OpState::Changed))
-            && !self.runner.only_runs(op)
-        {
-            // Odiseus made it and it is gone: the user removed or renamed it (R2).
-            c = Check::Changed {
-                field: "(the whole resource)".into(),
-                current: "not found".into(),
-                wanted: format!("present ({})", op.find_by),
-                secret: false,
-                observed: Known::default(),
-            };
-        }
+        c = if_gone(c, was, op, self.runner.only_runs(op));
         if !matches!(c, Check::Missing | Check::Incomplete) {
             return self.finish(op, c, true);
         }

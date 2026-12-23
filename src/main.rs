@@ -177,6 +177,8 @@ struct InstallArgs {
     rollback: bool,
     /// Only for `install`: put back this operation's setting, though somebody changed it.
     replace: Option<String>,
+    /// With `replace`: the change that the person saw.
+    seen: Option<String>,
 }
 
 impl InstallArgs {
@@ -193,6 +195,7 @@ impl InstallArgs {
                 "--replace" => {
                     a.replace = Some((*it.next().ok_or("--replace needs an operation")?).to_owned())
                 }
+                "--seen" => a.seen = Some((*it.next().ok_or("--seen needs a value")?).to_owned()),
                 other => return Err(format!("unknown option {other}")),
             }
         }
@@ -388,6 +391,15 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         std::io::stdin().is_terminal(),
         std::io::stdout().is_terminal(),
     );
+    if let Some(id) = &args.replace
+        && !ops
+            .iter()
+            .any(|o| o.id == id && runner.supports_overwrite(o))
+    {
+        eprintln!("`{id}` is not something that Odiseus can put back.");
+        return ExitCode::from(1);
+    }
+    let mut replaced = false;
     let result = engine::run_with_choices(
         &ops,
         runner,
@@ -395,7 +407,15 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         Timing::default(),
         &redact,
         &mut |drift| {
-            if args.replace.as_deref() == Some(drift.operation) && drift.overwrite_supported {
+            if args.replace.as_deref() == Some(drift.operation) {
+                replaced = true;
+                if args.seen.as_ref().is_some_and(|s| *s != drift.seen) {
+                    eprintln!(
+                        "`{}` was changed again since you looked at it.",
+                        drift.operation
+                    );
+                    return Choice::Stop;
+                }
                 return Choice::Overwrite;
             }
             drift_choice(
@@ -406,6 +426,9 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             )
         },
     );
+    if let Some(id) = args.replace.as_ref().filter(|_| !replaced) {
+        println!("NOTE: `{id}` was not put back: it was already right, or nobody got to it.");
+    }
     let mut partial = false;
     if let Ok(report) = &result {
         partial = !report.manual.is_empty() || !report.skipped.is_empty();
@@ -1398,10 +1421,9 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
     Ok(ExitCode::from(u8::from(r.problems > 0)))
 }
 
-/// Waits until `app` answers, or for two minutes.
-fn answers(base: &Layout, pkg: package::Package, app: &str) -> Result<bool, String> {
+/// Waits until the step `ready` is right, or for two minutes.
+fn answers(base: &Layout, pkg: package::Package, ready: &str) -> Result<bool, String> {
     let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
-    let ready = format!("{app}.ready");
     let op = plan::plan(&pkg).into_iter().find(|o| o.id == ready);
     let Some(op) = op else {
         return Ok(true);
@@ -1429,19 +1451,38 @@ fn answers(base: &Layout, pkg: package::Package, app: &str) -> Result<bool, Stri
 fn restart_command(app: &str) -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let places = places(&base);
+    let db = base.state().join("odiseus.db");
+    if !db.exists() {
+        return Err("nothing is installed, or this needs sudo".into());
+    }
+    let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+    places.check_no_cut_restore()?;
+    finish_interrupted(&places)?;
     let pkg = package::check_dir(&places.package_dir())
-        .map_err(|_| "nothing is installed, or this needs sudo".to_owned())?;
-    if app != compose::CADDY && !pkg.services.iter().any(|s| s.name == app) {
+        .map_err(|_| "cannot read the installed package".to_owned())?;
+    // The steps are named after the app, and the container after the service.
+    let service = pkg.services.iter().find(|s| s.name == app);
+    if service.is_none() && app != compose::CADDY {
         return Err(format!("`{app}` is not installed"));
     }
-    let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-    places.check_no_cut_restore()?;
+    let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        return Err(update::unfinished_message(&u));
+    }
+    let start = service.map_or("host.caddy_start".into(), |s| format!("{}.start", s.app));
+    let record = state.operation(&start).map_err(|e| e.to_string())?;
+    if record.is_some_and(|r| r.state == OpState::Manual) {
+        return Err(format!("`{start}` is manual, so Odiseus leaves it to you"));
+    }
+    let ready = service.map(|s| format!("{}.ready", s.app));
     let name = compose::container(app);
     println!("Restarting {app}.");
     let limit = std::time::Duration::from_secs(180);
     match odiseus::system::run("docker", &["restart", "-t", "60", &name], None, limit) {
         Ok(o) if o.ok() => {
-            if app != compose::CADDY && !answers(&base, pkg, app)? {
+            if let Some(ready) = ready
+                && !answers(&base, pkg, &ready)?
+            {
                 return Err(format!(
                     "{app} was restarted, but it does not answer yet. Look again in some minutes"
                 ));
@@ -1667,6 +1708,7 @@ mod tests {
                     quiet: false,
                     rollback: false,
                     replace: None,
+                    seen: None,
                 }
             ))
         );
@@ -1717,6 +1759,7 @@ mod tests {
             current: "current fingerprint".into(),
             wanted: "wanted fingerprint".into(),
             overwrite_supported: true,
+            seen: String::new(),
         }
     }
 

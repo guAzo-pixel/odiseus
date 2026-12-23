@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::adapters::{HOST, Operation};
 use crate::compose;
-use crate::engine::{Check, Known, Runner, Timing, timed};
+use crate::engine::{self, Check, Known, Runner, Timing, timed};
 use crate::state::{OpRecord, OpState};
 use crate::system;
 use crate::update::explain;
@@ -50,6 +50,8 @@ pub enum Kind {
     Unfinished,
     /// Somebody changed it.
     Changed,
+    /// Odiseus made it, and somebody took it away.
+    Gone,
     /// This Odiseus wants it otherwise.
     Newer,
     Unknown,
@@ -67,10 +69,12 @@ pub enum Action {
     Update {
         app: String,
     },
-    /// Keep somebody's change, or put back what Odiseus had, if it can.
+    /// Keep somebody's change, or put back what Odiseus had, if it can. `seen` stands for the
+    /// change that was looked at: a later one needs another yes.
     Decide {
         id: String,
         replace: bool,
+        seen: String,
     },
     /// Give this operation back to Odiseus; then it can repair.
     Release {
@@ -101,6 +105,9 @@ pub struct Line {
     pub cannot_overwrite: bool,
     /// Of what is wrong.
     pub kind: Kind,
+    /// `install` would go on and correct it without asking.
+    pub repairs: bool,
+    pub seen: String,
 }
 
 /// The first manual operation that keeps `install` from running `op`.
@@ -156,6 +163,14 @@ fn needed(id: &str) -> bool {
 
 fn is_container(id: &str) -> bool {
     id == "host.caddy_start" || id.ends_with(".start")
+}
+
+/// Names and paths come from the apps: they must not look like lines of ours.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(500)
+        .collect()
 }
 
 /// `ops` and everything they depend on, in plan order.
@@ -236,6 +251,8 @@ pub fn check(
         });
         let mut cannot_overwrite = false;
         let mut kind = Kind::Unknown;
+        let mut repairs = false;
+        let mut seen = String::new();
         let status = if record.is_some_and(|r| r.state == OpState::Manual) {
             Status::Manual
         } else if let Some(b) = broken {
@@ -249,7 +266,18 @@ pub fn check(
             let r = Arc::clone(runner);
             let found = timed(limit, move || r.check(op, &known))
                 .unwrap_or_else(|_| Check::CannotCheck("the check did not answer in time".into()));
+            let gone = found == Check::Missing;
+            let was = record.map(|r| r.state);
+            let found = engine::if_gone(found, was, op, runner.only_runs(op));
             let missing = found == Check::Missing;
+            if let Check::Changed { observed, .. } = &found {
+                seen = engine::seen(observed);
+            }
+            repairs = match &found {
+                Check::Missing | Check::Incomplete => true,
+                Check::PlannedUpdate { .. } => runner.moves_forward(op),
+                _ => false,
+            };
             cannot_overwrite =
                 matches!(found, Check::Changed { .. }) && !runner.supports_overwrite(op);
             kind = match &found {
@@ -257,6 +285,7 @@ pub fn check(
                 Check::Missing if op.id.ends_with(".ready") => Kind::Silent,
                 Check::Missing => Kind::Missing,
                 Check::Incomplete => Kind::Unfinished,
+                Check::Changed { .. } if gone => Kind::Gone,
                 Check::Changed { .. } => Kind::Changed,
                 Check::PlannedUpdate { .. } => Kind::Newer,
                 Check::Correct { .. } | Check::CannotCheck(_) => Kind::Unknown,
@@ -270,7 +299,7 @@ pub fn check(
                 Err(_) if missing && op.id.ends_with(".ready") => {
                     Status::Wrong("the app does not answer, or refuses Odiseus's password".into())
                 }
-                Err(why) => Status::Wrong(redact(&why)),
+                Err(why) => Status::Wrong(one_line(&redact(&why))),
             }
         };
         let (about, what) = describe(op.id);
@@ -282,6 +311,8 @@ pub fn check(
             cannot_overwrite,
             status,
             kind,
+            repairs,
+            seen,
         });
     }
     lines
@@ -318,6 +349,8 @@ pub fn through_caddy(
             cannot_overwrite: false,
             status,
             kind: Kind::Silent,
+            repairs: true,
+            seen: String::new(),
         });
     }
 }
@@ -595,8 +628,16 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
 /// What really helps: `install` does nothing for an app that is up but silent, nor for
 /// what depends on a manual operation.
 fn remedy(facts: &Facts, l: &Line, repair: &str) -> (Action, String) {
-    let restart = || Action::Restart {
-        app: l.about.clone(),
+    // An app that answers, but not through Caddy: it is Caddy that is wrong.
+    let app = match l.id.ends_with(".port") {
+        true => compose::CADDY.to_owned(),
+        false => l.about.clone(),
+    };
+    let restart = || Action::Restart { app: app.clone() };
+    let decide = |replace| Action::Decide {
+        id: l.id.clone(),
+        replace,
+        seen: l.seen.clone(),
     };
     let container = if l.id.ends_with(".port") {
         Some(compose::container(compose::CADDY))
@@ -631,9 +672,8 @@ fn remedy(facts: &Facts, l: &Line, repair: &str) -> (Action, String) {
         }
         // Its data is in a folder outside the container.
         Some((n, _)) if l.cannot_overwrite && l.held_by.is_none() => {
-            let id = l.id.clone();
             return (
-                Action::Decide { id, replace: false },
+                decide(false),
                 format!(
                     "if you did not change that container on purpose: sudo docker rm -f {n}   (its data stays), then: {repair}"
                 ),
@@ -652,22 +692,19 @@ fn remedy(facts: &Facts, l: &Line, repair: &str) -> (Action, String) {
             ),
         ),
         (None, _) if l.cannot_overwrite => (
-            Action::Decide {
-                id: l.id.clone(),
-                replace: false,
-            },
+            decide(false),
             format!(
                 "put `{0}` back as it was in the app, or keep your change with `sudo odiseus manual {0} on`",
                 l.id
             ),
         ),
         // `install` would ask.
-        (None, _) if l.kind == Kind::Changed => (
-            Action::Decide {
-                id: l.id.clone(),
-                replace: true,
-            },
-            repair_text(repair),
+        (None, _) if matches!(l.kind, Kind::Changed | Kind::Gone) => {
+            (decide(true), repair_text(repair))
+        }
+        (None, _) if !l.repairs => (
+            Action::Words,
+            "correct what it says above, then run `odiseus doctor` again".into(),
         ),
         (None, _) => (Action::Repair, repair_text(repair)),
     }
@@ -858,6 +895,38 @@ mod tests {
     }
 
     #[test]
+    fn what_a_person_took_away_or_cannot_be_checked_is_not_repaired_alone() {
+        let runner: Arc<dyn Runner> = Arc::new(Double {
+            wrong: vec![("jellyfin.libraries", Check::Missing)],
+        });
+        let done = OpRecord {
+            state: OpState::Done,
+            resource_id: None,
+            fingerprint: None,
+            last_error: None,
+        };
+        let plan = crate::plan::plan(&package());
+        let id = plan.iter().find(|o| o.id.starts_with("jellyfin.librar"));
+        let id = id.unwrap().id;
+        let runner = match id {
+            "jellyfin.libraries" => runner,
+            id => Arc::new(Double {
+                wrong: vec![(id, Check::Missing)],
+            }),
+        };
+        let records = BTreeMap::from([(id.to_owned(), done)]);
+        let lines = check(&runner, &records, &plan, None, &|s| s.into());
+        let r = report(&Facts::default(), &lines, "fix");
+        assert_eq!(r.matters[0].kind, Kind::Gone);
+        assert!(matches!(r.matters[0].action, Action::Decide { .. }));
+
+        let odd = Check::CannotCheck("a\n  → sudo rm -rf /".into());
+        let r = report(&Facts::default(), &look(vec![(id, odd)], &[], None), "fix");
+        assert_eq!(r.matters[0].action, Action::Words);
+        assert!(!r.matters[0].fact.contains('\n'));
+    }
+
+    #[test]
     fn an_edited_file_does_not_hide_the_apps() {
         let changed = Check::Changed {
             field: "compose.yaml".into(),
@@ -882,6 +951,7 @@ mod tests {
         let decide = |replace| Action::Decide {
             id: "host.compose_file".into(),
             replace,
+            seen: engine::seen(&Known::default()),
         };
         // The double cannot overwrite; the real one can, for this file.
         assert_eq!(r.matters[0].action, decide(false));

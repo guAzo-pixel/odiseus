@@ -77,9 +77,10 @@ pub enum Order {
     Release {
         id: String,
     },
-    /// Puts back what Odiseus had, over somebody's change.
+    /// Puts back what Odiseus had, over the change that was seen.
     Replace {
         id: String,
+        seen: String,
     },
 }
 
@@ -128,9 +129,13 @@ impl Order {
             Order::Restart { app: name } => vec!["restart".into(), app(name)?],
             Order::Keep { id } => vec!["manual".into(), operation(id)?, "on".into()],
             Order::Release { id } => vec!["manual".into(), operation(id)?, "off".into()],
-            Order::Replace { id } => {
+            Order::Replace { id, seen } => {
                 let mut args = repair();
+                if !plain(seen, "") {
+                    return Err("that is not a change that was seen".into());
+                }
                 args.extend(["--replace".into(), operation(id)?]);
+                args.extend(["--seen".into(), seen.clone()]);
                 args
             }
         };
@@ -322,7 +327,19 @@ impl Jobs {
             order,
             started: now(),
         };
-        write_json(&dir.join("job.json"), &begun).map_err(Refused::Failed)?;
+        // Looks are many, and only the last one matters: they must not push the others out.
+        let (looks, others): (Vec<u64>, Vec<u64>) = ids.iter().partition(|id| {
+            let begun = read_json::<Begun>(&self.dir.join(id.to_string()).join("job.json"));
+            begun.is_some_and(|b| b.order == Order::Doctor {})
+        });
+        let old_looks = looks.iter().rev().skip(KEPT_LOOKS);
+        for old in others.iter().rev().skip(KEPT_JOBS - 1).chain(old_looks) {
+            let _ = fs::remove_dir_all(self.dir.join(old.to_string()));
+        }
+        if let Err(e) = write_json(&dir.join("job.json"), &begun) {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(Refused::Failed(e));
+        }
         let launched = (self.launch)(id).and_then(|()| {
             let deadline = Instant::now() + Duration::from_secs(10);
             while !dir.join("output").exists() {
@@ -344,15 +361,6 @@ impl Jobs {
             };
             let _ = write_json(&dir.join("result.json"), &ended);
             return Err(Refused::Failed(e));
-        }
-        // Looks are many, and only the last one matters: they must not push the others out.
-        let (looks, others): (Vec<u64>, Vec<u64>) = ids.iter().partition(|id| {
-            let begun = read_json::<Begun>(&self.dir.join(id.to_string()).join("job.json"));
-            begun.is_some_and(|b| b.order == Order::Doctor {})
-        });
-        let old_looks = looks.iter().rev().skip(KEPT_LOOKS);
-        for old in others.iter().rev().skip(KEPT_JOBS - 1).chain(old_looks) {
-            let _ = fs::remove_dir_all(self.dir.join(old.to_string()));
         }
         self.read_all()
             .into_iter()
@@ -667,7 +675,9 @@ mod tests {
             r#"{"do":"restart","app":"--help"}"#,
             r#"{"do":"restart","app":"a b"}"#,
             r#"{"do":"keep","id":"../x"}"#,
-            r#"{"do":"replace","id":"--yes"}"#,
+            r#"{"do":"replace","id":"--yes","seen":"00"}"#,
+            r#"{"do":"replace","id":"host.compose_file"}"#,
+            r#"{"do":"replace","id":"host.compose_file","seen":"--yes"}"#,
             r#"{"do":"repair","package":"/tmp/mine"}"#,
         ] {
             assert!(args(bad).is_err(), "{bad}");

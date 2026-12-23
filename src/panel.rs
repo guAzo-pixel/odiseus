@@ -675,7 +675,7 @@ enum Want {
     Restart { app: String },
     Keep { id: String },
     Release { id: String },
-    Replace { id: String },
+    Replace { id: String, seen: String },
 }
 
 impl From<Want> for Order {
@@ -686,13 +686,15 @@ impl From<Want> for Order {
             Want::Restart { app } => Order::Restart { app },
             Want::Keep { id } => Order::Keep { id },
             Want::Release { id } => Order::Release { id },
-            Want::Replace { id } => Order::Replace { id },
+            Want::Replace { id, seen } => Order::Replace { id, seen },
         }
     }
 }
 
 /// A look older than this is made again when somebody opens the panel.
 const LOOK_LIFE: u64 = 5 * 60;
+/// How a job ended is said for this long, also to who was not there.
+const RECENT_WORK: u64 = 10 * 60;
 /// Of what a job printed, for the details.
 const SHOWN: usize = 4000;
 
@@ -738,6 +740,7 @@ impl Panel {
             let said = output(j);
             json!({
                 "order": j.order, "state": j.state, "ended": j.ended,
+                "recent": j.ended.is_some_and(|e| e + RECENT_WORK > now()),
                 "step": step(&said), "said": tail(&said)
             })
         });
