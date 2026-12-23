@@ -3,7 +3,7 @@
 //! `run` is the order of the steps and what is recorded between them; it knows nothing
 //! about Docker. `ServerHost` carries the steps out. Tests use a double.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -191,7 +191,7 @@ fn switch(
     id: i64,
     resumed: bool,
 ) -> Result<Outcome, StateError> {
-    host.say("Starting the new version and checking it. This can take some minutes.");
+    host.say("Starting the new version and checking it. It has up to 15 minutes to answer.");
     let result = host
         .write_compose(Version::New)
         .and_then(|()| host.start(Version::New))
@@ -255,6 +255,68 @@ fn app_version(image: &str) -> Vec<u64> {
         .collect()
 }
 
+/// What a package changes: each app with its image now and after.
+pub fn changes(state: &State, package: &Package) -> Result<Vec<(String, String, String)>, String> {
+    let mut found = Vec::new();
+    for s in &package.services {
+        let now = state.service_image(&s.name).map_err(|e| e.to_string())?;
+        if let Some(now) = now.filter(|now| *now != s.image) {
+            found.push((s.name.clone(), now, s.image.clone()));
+        }
+    }
+    Ok(found)
+}
+
+const STEP: &str = "step";
+
+/// The text of `package` with only its first change, so that each app is updated on its own.
+/// Its version is between the installed one and the new one: 0.3.0-step.1, 0.3.0-step.2, 0.3.0.
+pub fn one_step(
+    text: &str,
+    package: &Package,
+    installed: &str,
+    changes: &[(String, String, String)],
+) -> Result<(Package, String), String> {
+    let bad = |e: String| format!("cannot divide this package in steps: {e}");
+    let [_, later @ ..] = changes else {
+        return Err("there is nothing to update".into());
+    };
+    if later.is_empty() {
+        return Ok((package.clone(), text.to_owned()));
+    }
+    if !package.version.pre.is_empty() {
+        return Err(bad(format!("its version is {}", package.version)));
+    }
+    let installed = semver::Version::parse(installed).map_err(|e| bad(e.to_string()))?;
+    let before = installed.pre.as_str().strip_prefix("step.");
+    let same = |v: &semver::Version| (v.major, v.minor, v.patch);
+    let n = before
+        .filter(|_| same(&installed) == same(&package.version))
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(0)
+        + 1;
+    let mut wanted = package.clone();
+    wanted.version.pre = semver::Prerelease::new(&format!("{STEP}.{n}")).expect("valid");
+    let quoted = |t: &str| format!("\"{t}\"");
+    let (old, new) = (package.version.to_string(), wanted.version.to_string());
+    let mut text = text.replacen(&quoted(&old), &quoted(&new), 1);
+    for (name, now, after) in later {
+        text = text.replacen(&quoted(after), &quoted(now), 1);
+        for s in wanted.services.iter_mut().filter(|s| s.name == *name) {
+            s.image.clone_from(now);
+        }
+    }
+    let got = crate::package::check(&text).map_err(|p| {
+        let all: Vec<String> = p.iter().map(ToString::to_string).collect();
+        bad(all.join("; "))
+    })?;
+    // The text is what is kept, so it must say exactly this.
+    if got != wanted {
+        return Err(bad("its text is written in an unexpected way".into()));
+    }
+    Ok((got, text))
+}
+
 /// Compares the new package with what is installed (R1). Returns the request and the
 /// package as it was: the new one with the old image.
 pub fn prepare(
@@ -294,7 +356,7 @@ pub fn prepare(
         .expect("same services");
     if !others.is_empty() {
         return Err(format!(
-            "this package also changes {}. This version of Odiseus updates one app at a time.",
+            "this package also changes {}. To update them all, one after another: odiseus update all <package>",
             others.join(", ")
         ));
     }
@@ -386,7 +448,9 @@ pub fn relevant(
     let mut left_out: HashSet<&str> = HashSet::new();
     let mut ops = Vec::new();
     for op in plan {
-        let mut before = op.depends_on.iter().chain(op.after);
+        // Skipped because an app is off, it holds nobody else.
+        let after = op.after.iter().filter(|d| manual.contains(**d));
+        let mut before = op.depends_on.iter().chain(after);
         if manual.contains(op.id) || before.any(|d| left_out.contains(d)) {
             left_out.insert(op.id);
         } else if op.id.starts_with("host.") || op.id.starts_with(&start) || op.id.ends_with(&end) {
@@ -800,6 +864,7 @@ impl ServerHost {
         new: Package,
         base: Layout,
         secrets: Arc<SecretStore>,
+        off: BTreeSet<String>,
     ) -> Result<Self, String> {
         let (uid, gid) = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
         let app = new
@@ -816,6 +881,7 @@ impl ServerHost {
                 // If Docker does not answer, do not take Caddy for stopped.
                 caddy_running: AtomicBool::new(true),
                 steps: None,
+                off: off.clone(),
             })
         };
         Ok(ServerHost {
@@ -1124,6 +1190,52 @@ mod tests {
         }
         assert!(!v.contains(&"sonarr.ready"));
         assert!(!v.contains(&"jellyfin.library.movies"));
+    }
+
+    #[test]
+    fn a_package_with_several_changes_goes_one_app_at_a_time() {
+        let text = include_str!("../packages/multimedia/package.toml");
+        let target = multimedia();
+        let old = |name: &str| {
+            let new = target.services.iter().find(|s| s.name == name).unwrap();
+            let tested = crate::adapters::ADAPTERS.iter().find(|a| a.app == name);
+            let old = tested
+                .unwrap()
+                .tested_images
+                .iter()
+                .find(|i| **i != new.image);
+            let old = old.expect("an older tested version").to_string();
+            (name.to_owned(), old, new.image.clone())
+        };
+        let changes = [old("sonarr"), old("radarr")];
+        let v = &target.version;
+        let (one, one_text) = one_step(text, &target, "0.1.0", &changes).unwrap();
+        assert_eq!(one.version.to_string(), format!("{v}-step.1"));
+        let image = |p: &Package, n: &str| {
+            let s = p.services.iter().find(|s| s.name == n).unwrap();
+            s.image.clone()
+        };
+        assert_eq!(image(&one, "sonarr"), changes[0].2);
+        assert_eq!(image(&one, "radarr"), changes[1].1);
+        assert_eq!(crate::package::check(&one_text).unwrap(), one);
+        let before = one.version.to_string();
+        // Cut there, with another change found: the numbers go on.
+        let (two, _) = one_step(text, &target, &before, &changes).unwrap();
+        assert!(two.version > one.version && target.version > two.version);
+        let (last, last_text) = one_step(text, &target, &before, &changes[1..]).unwrap();
+        assert_eq!((last, last_text.as_str()), (target.clone(), text));
+        // Steps of an older package do not count.
+        let (again, _) = one_step(text, &target, "0.0.9-step.7", &changes).unwrap();
+        assert_eq!(again.version, one.version);
+    }
+
+    #[test]
+    fn an_app_that_is_off_does_not_hold_the_update_of_another() {
+        let plan = crate::plan::plan(&multimedia());
+        let ops = relevant(&plan, "radarr", &manual(&["sonarr.start"])).unwrap();
+        let has = |id: &str| ops.iter().any(|o| o.id == id);
+        assert!(has("host.caddy_config") && has("host.caddy_ready"));
+        assert!(relevant(&plan, "sonarr", &manual(&["sonarr.start"])).is_err());
     }
 
     #[test]

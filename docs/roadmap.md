@@ -11,7 +11,7 @@ step, in this order.
 | 3 | Names and HTTPS: DuckDNS first, one's own domain too | [names-and-https](specs/names-and-https.md) | In progress |
 | 4 | Secure entry: passkeys and recovery codes | [panel-entry](specs/panel-entry.md) | In progress |
 | 5 | State: everything is fine, or what to look at, with a repair button | [panel-state](specs/panel-state.md) | Done |
-| 6 | Services: install, stop, start and update, showing first what will change. Also updates that touch several apps | - | - |
+| 6 | Services: install, stop, start and update, showing first what will change. Also updates that touch several apps | [panel-services](specs/panel-services.md) | Done |
 | 7 | Backups: scheduled, encrypted, and a warning when there is none | - | - |
 
 ## v0.1

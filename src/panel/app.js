@@ -40,7 +40,7 @@ const words = {
     kinds: {
       disk: ["the disk with your data is not connected", "Connect it and look again."],
       space: ["there is very little space left on the disk", "Delete something you do not need and look again."],
-      update: ["an update was left halfway", "Run on the server the command under Details to finish it."],
+      update: ["an update was left halfway", "You can finish it, or go back."],
       name: ["its name or its certificate needs attention", "Odiseus tries again by itself. If it stays so, see Details."],
       backup: ["a backup was cut and left the apps stopped", ""],
       port: ["another program uses a port that Odiseus needs", "Under Details you can see which one."],
@@ -59,10 +59,26 @@ const words = {
     replace_sure: "What was changed there is lost. Go on?", release: "Give it back to Odiseus",
     release_why: "It needs a part that is left to you.",
     yours: "Left to you", yours_why: "Odiseus does not check or repair these parts.",
-    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", other: "Working…" },
+    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", install: "Installing…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
     step: (s) => `Step ${s.at} of ${s.of}: ${s.about}`, close_ok: "You can close this page: it goes on.",
+    install: "Install Multimedia", install_title: "Your films and series at home",
+    install_why: "Seven apps that work together: ask for something, it is searched, downloaded, given subtitles, and watched.",
+    install_look: "See what it will do", will: "This is what will happen", will_apps: "These apps are installed, already connected:",
+    will_docker: "Docker is installed too.", will_where: "Films and downloads are kept in", will_free: "free",
+    will_time: "It takes a few minutes, as the apps are downloaded.", where: "Where to keep films and downloads",
+    where_why: "It cannot be changed later from here.", own_disk: "This server's own disk",
+    no_space: (have, need) => `There is not enough space there: ${have} free, and ${need} are needed.`,
+    prevented: "Something prevents it:", confirm: "Yes, go ahead", cancel: "Cancel",
+    app_open: "Open", app_off: "Turn off", app_on: "Turn on", app_manage: "Turn apps off or on",
+    off_sure: (a, by) => `Turn off ${a}? It stays off until you turn it on.${by ? ` These apps use it, and go on without it: ${by}.` : ""}`,
+    update_title: (n) => (n === 1 ? "There is a new version of one app" : `There are new versions of ${n} apps`),
+    update_why: "One after another: each app stops for a moment, its data is copied first, and it goes back by itself if the new version does not work.",
+    update_all: "Update", update_sure: "Update now? The apps stop for a moment, one at a time.",
+    update_end: "Finish the update", update_back: "Go back to the version before",
+    back_sure: "Go back to the version before? What the app saved since the update is kept aside.",
+    password: "See the password of the apps", password_why: "The same user and password open all of them.", user: "User", pass: "Password", hide: "Hide",
     work_done: "Done.", work_failed: "It could not finish. Below is what is still wrong.", work_failed_fine: "The last thing asked for could not finish, but nothing is wrong now.",
-    states: { right: "Works", wrong: "Needs a look", waiting: "Waits for another part", manual: "Partly left to you" },
+    states: { right: "Works", wrong: "Needs a look", waiting: "Waits for another part", manual: "Partly left to you", off: "Off" },
   },
   es: {
     enter: "Entrar", hello: "Tu servidor",
@@ -104,7 +120,7 @@ const words = {
     kinds: {
       disk: ["el disco con tus datos no está conectado", "Conéctalo y vuelve a mirar."],
       space: ["queda muy poco espacio en el disco", "Borra algo que no necesites y vuelve a mirar."],
-      update: ["una actualización se quedó a medias", "Para terminarla, ejecuta en el servidor la orden que hay en Detalles."],
+      update: ["una actualización se quedó a medias", "Puedes terminarla o volver atrás."],
       name: ["su nombre o su certificado necesita atención", "Odiseus lo vuelve a intentar solo. Si sigue igual, mira Detalles."],
       backup: ["una copia de seguridad se cortó y dejó las aplicaciones paradas", ""],
       port: ["otro programa usa un puerto que Odiseus necesita", "En Detalles puedes ver cuál es."],
@@ -123,10 +139,26 @@ const words = {
     replace_sure: "Se perderá lo que se cambió ahí. ¿Seguir?", release: "Devolvérselo a Odiseus",
     release_why: "Necesita una parte que está a tu cargo.",
     yours: "A tu cargo", yours_why: "Odiseus no comprueba ni repara estas partes.",
-    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", other: "Trabajando…" },
+    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", install: "Instalando…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
     step: (s) => `Paso ${s.at} de ${s.of}: ${s.about}`, close_ok: "Puedes cerrar esta página: el trabajo sigue.",
+    install: "Instalar Multimedia", install_title: "Tus películas y series en casa",
+    install_why: "Siete aplicaciones que trabajan juntas: pides algo, se busca, se descarga, se le ponen subtítulos y lo ves.",
+    install_look: "Ver qué va a hacer", will: "Esto es lo que va a pasar", will_apps: "Se instalan estas aplicaciones, ya conectadas entre sí:",
+    will_docker: "También se instala Docker.", will_where: "Las películas y descargas se guardan en", will_free: "libres",
+    will_time: "Tarda unos minutos, porque se descargan las aplicaciones.", where: "Dónde guardar películas y descargas",
+    where_why: "Después no se puede cambiar desde aquí.", own_disk: "El disco del propio servidor",
+    no_space: (have, need) => `Ahí no hay espacio suficiente: quedan ${have} libres y hacen falta ${need}.`,
+    prevented: "Hay algo que lo impide:", confirm: "Sí, adelante", cancel: "Cancelar",
+    app_open: "Abrir", app_off: "Apagar", app_on: "Encender", app_manage: "Apagar o encender aplicaciones",
+    off_sure: (a, by) => `¿Apagar ${a}? Seguirá apagada hasta que la enciendas.${by ? ` Estas aplicaciones la usan y seguirán sin ella: ${by}.` : ""}`,
+    update_title: (n) => (n === 1 ? "Hay una versión nueva de una aplicación" : `Hay versiones nuevas de ${n} aplicaciones`),
+    update_why: "Una detrás de otra: cada aplicación se para un momento, antes se copian sus datos, y vuelve sola a la versión anterior si la nueva no funciona.",
+    update_all: "Actualizar", update_sure: "¿Actualizar ahora? Las aplicaciones se paran un momento, de una en una.",
+    update_end: "Terminar la actualización", update_back: "Volver a la versión anterior",
+    back_sure: "¿Volver a la versión anterior? Lo que la aplicación guardó después de actualizar se conserva aparte.",
+    password: "Ver la contraseña de las aplicaciones", password_why: "El mismo usuario y contraseña abren todas.", user: "Usuario", pass: "Contraseña", hide: "Ocultar",
     work_done: "Hecho.", work_failed: "No ha podido terminar. Debajo está lo que sigue mal.", work_failed_fine: "Lo último que se pidió no pudo terminar, pero ahora no hay nada mal.",
-    states: { right: "Funciona", wrong: "Necesita atención", waiting: "Espera a otra parte", manual: "En parte a tu cargo" },
+    states: { right: "Funciona", wrong: "Necesita atención", waiting: "Espera a otra parte", manual: "En parte a tu cargo", off: "Apagada" },
   },
 };
 const lang = navigator.language.startsWith("es") ? "es" : "en";
@@ -290,8 +322,9 @@ const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.c
 
 // How the server is. It draws itself again while something is being done.
 function status(apps) {
-  const box = make("section", { class: "status" });
-  let drawn = "", clock, seen = false, tired = false;
+  const box = make("section", { class: "status" }), news = make("section", { class: "news" });
+  const turns = make("ul");
+  let drawn = "", clock, seen = false, tired = false, asked = false;
   const want = (order) => async () => { await call("/api/do", order); seen = order.do !== "look"; tired = false; await refresh(); };
 
   const matter = (m) => {
@@ -308,12 +341,41 @@ function status(apps) {
         if (confirm(`${a.id}\n\n${t.replace_sure}`)) await want({ do: "replace", id: a.id, seen: a.seen })();
       }));
       buttons.push(button(t.keep, want({ do: "keep", id: a.id })));
+    } else if (a.do === "update") {
+      buttons.push(button(t.update_end, want({ do: "update" })), button(t.update_back, async () => {
+        if (confirm(t.back_sure)) await want({ do: "rollback" })();
+      }));
     } else if (a.do === "words" && !hint) note = t.see;
     return make("li", { class: "matter" }, make("p", {}, make("b", {}, nameOf(m.about)), `: ${what}.`),
       a.id ? make("p", { class: "soft" }, make("code", {}, a.id)) : null,
       note ? make("p", { class: "soft" }, note) : null,
       buttons.length ? make("div", { class: "buttons" }, ...buttons) : null);
   };
+
+  const size = (b) => `${(b / 2 ** 30).toFixed(b < 2 ** 34 ? 1 : 0)} GB`;
+  // With no apps yet: what installing would do, and a yes.
+  function install(s) {
+    const ask = (disk) => async () => { asked = true; await want({ do: "plan", disk })(); };
+    if (!asked || !s.plan) return [make("h1", {}, t.install_title), make("p", {}, t.install_why), button(t.install_look, ask(null), "main")];
+    const p = s.plan, small = p.free < p.needed;
+    const pick = make("select", { onchange: () => run(pick, ask(pick.value || null)) },
+      make("option", { value: "" }, t.own_disk),
+      ...p.disks.map((d) => make("option", { value: d.path, selected: d.path === p.folder }, `${d.path} (${size(d.free)} ${t.will_free})`)));
+    const other = p.disks.some((d) => d.path === p.folder);
+    const stop = p.problems.length > 0;
+    return [
+      make("h1", {}, t.will), make("p", {}, t.will_apps, " ", make("b", {}, p.apps.map(capital).join(", ")), "."),
+      p.docker ? null : make("p", {}, t.will_docker),
+      p.disks.length ? make("label", {}, t.where, pick) : null,
+      make("p", {}, `${t.will_where} `, make("b", {}, p.folder), ` (${size(p.free)} ${t.will_free}). `, t.where_why),
+      small ? make("p", { class: "bad" }, t.no_space(size(p.free), size(p.needed))) : null,
+      stop && !small ? make("p", { class: "bad" }, t.prevented) : null,
+      stop && !small ? make("ul", {}, ...p.problems.map((x) => make("li", {}, x))) : null,
+      stop ? null : make("p", { class: "soft" }, t.will_time),
+      stop ? null : make("div", {}, button(t.confirm, want({ do: "install", disk: other ? p.folder : null }), "main")),
+      make("p", {}, button(t.cancel, async () => { asked = false; drawn = ""; await refresh(); })),
+    ].filter(Boolean);
+  }
 
   function draw(s) {
     // After a look that failed, the one before says nothing about now.
@@ -326,7 +388,7 @@ function status(apps) {
       if (!s.looking) parts.push(make("p", { class: "soft" }, t.close_ok));
     } else {
       const bad = r?.matters ?? [];
-      parts.push(make("h1", { class: !r || bad.length ? "warn" : "good" }, !r ? (s.looked ? t.unsure : t.never) : bad.length ? t.some_bad(bad.length) : t.all_good));
+      parts.push(make(apps.size ? "h1" : "h2", { class: !r || bad.length ? "warn" : "good" }, !r ? (s.looked ? t.unsure : t.never) : bad.length ? t.some_bad(bad.length) : t.all_good));
       if (s.work && (seen || (s.work.recent && s.work.state !== "done"))) parts.push(make("p", { class: s.work.state === "done" ? "soft" : "bad" }, s.work.state === "done" ? t.work_done : bad.length || !r ? t.work_failed : t.work_failed_fine));
       if (s.look_failed != null) parts.push(make("p", { class: "bad" }, t.look_failed));
       parts.push(make("ul", {}, ...bad.map(matter)));
@@ -349,6 +411,23 @@ function status(apps) {
       if (said) parts.push(make("details", {}, make("summary", {}, t.details), make("pre", {}, said)));
     }
     box.replaceChildren(...parts);
+    const extra = [];
+    if (!s.busy && !apps.size) extra.push(...install(s));
+    if (!s.busy && s.updates.length && !(r?.matters ?? []).some((m) => m.kind === "update")) {
+      extra.push(make("h2", {}, t.update_title(s.updates.length)),
+        make("ul", {}, ...s.updates.map((u) => make("li", {}, make("b", {}, capital(u.app)), make("br"), make("span", { class: "soft" }, `${u.from} → ${u.to}`)))),
+        make("p", { class: "soft" }, t.update_why),
+        button(t.update_all, async () => { if (confirm(t.update_sure)) await want({ do: "update" })(); }, "main"));
+    }
+    news.replaceChildren(...extra);
+    // The first apps are here: the page is another one now.
+    if (!s.busy && !apps.size && s.work?.order.do === "install" && s.work.state === "done" && seen) return void start();
+    turns.replaceChildren(...(s.busy ? [] : [...apps.keys()].map((name) => {
+      const off = new Map(r?.apps ?? []).get(name) === "off";
+      return make("li", { class: "row" }, make("span", {}, capital(name)), button(off ? t.app_on : t.app_off, async () => {
+        if (off || confirm(t.off_sure(capital(name), (s.users[name] ?? []).map(capital).join(", ")))) await want({ do: off ? "start" : "stop", app: name })();
+      }));
+    })));
     const states = new Map(r?.apps ?? []);
     for (const [name, app] of apps) {
       const state = states.get(name);
@@ -387,7 +466,7 @@ function status(apps) {
     }
     if (!s || s.busy) clock = setTimeout(refresh, s ? 1000 : 5000);
   }
-  return { box, refresh };
+  return { box, news, turns, refresh };
 }
 
 function home(s) {
@@ -400,10 +479,20 @@ function home(s) {
       await call("/api/device/remove", { id: d.id });
       await start();
     }));
+  // Gone from the page as soon as it is not needed.
+  const secret = make("div");
+  const password = button(t.password, async () => {
+    const { user, password } = await call("/api/password", {});
+    secret.replaceChildren(make("p", { class: "soft" }, t.password_why),
+      make("p", {}, `${t.user}: `, make("code", {}, user), make("br"), `${t.pass}: `, make("code", {}, password)),
+      button(t.hide, () => secret.replaceChildren()));
+  });
   show(
-    how.box,
+    s.apps.length ? how.box : how.news,
+    s.apps.length ? how.news : how.box,
     make("section", {}, make("h2", {}, t.apps), s.apps.length
-      ? make("div", { class: "apps" }, ...apps.values())
+      ? make("div", {}, make("div", { class: "apps" }, ...apps.values()),
+        make("details", {}, make("summary", {}, t.app_manage), how.turns), make("div", {}, password), secret)
       : make("p", {}, t.no_apps)),
     make("section", {}, make("h2", {}, t.devices), make("ul", {}, ...s.devices.map(device)),
       make("div", { class: "buttons" },

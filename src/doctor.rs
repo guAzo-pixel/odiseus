@@ -116,10 +116,12 @@ pub fn held_by(
     records: &BTreeMap<String, OpRecord>,
     op: &'static Operation,
 ) -> Option<String> {
+    let was_done = |id: &str| records.get(id).is_some_and(|r| r.state == OpState::Done);
     let mut needs: BTreeSet<&str> = BTreeSet::from([op.id]);
     for o in plan.iter().rev() {
         if needs.contains(o.id) {
-            needs.extend(o.depends_on.iter().chain(o.after));
+            let after = o.after.iter().filter(|d| !was_done(d));
+            needs.extend(o.depends_on.iter().chain(after));
         }
     }
     let manual = |id: &str| records.get(id).is_some_and(|r| r.state == OpState::Manual);
@@ -478,6 +480,8 @@ pub enum AppState {
     /// Something it needs is wrong.
     Waiting,
     Manual,
+    /// Turned off on purpose.
+    Off,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -529,6 +533,16 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
             remedy,
         });
     }
+    // Manual and not running: turned off. Manual and running: somebody else takes care of it.
+    let off: Vec<&str> = lines
+        .iter()
+        .filter(|l| l.status == Status::Manual && l.id.ends_with(".start"))
+        .filter(|l| {
+            let docker = facts.containers.get(&compose::container(&l.about));
+            facts.containers_listed && docker.is_none_or(|s| !s.starts_with("Up"))
+        })
+        .map(|l| l.id.as_str())
+        .collect();
     let mut abouts: Vec<&str> = Vec::new();
     for l in lines {
         if !abouts.contains(&l.about.as_str()) {
@@ -539,12 +553,17 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
         let of: Vec<&Line> = lines.iter().filter(|l| l.about == about).collect();
         let right = of.iter().filter(|l| l.status == Status::Right).count();
         if about != HOST && about != compose::CADDY {
-            let any = |f: fn(&Status) -> bool| of.iter().any(|l| f(&l.status));
-            let state = if any(|s| matches!(s, Status::Wrong(_))) {
+            let any = |f: &dyn Fn(&Status) -> bool| of.iter().any(|l| f(&l.status));
+            // What it does with an app that is off can wait: it is not broken.
+            let waits =
+                |s: &Status| matches!(s, Status::Blocked(by) if !off.contains(&by.as_str()));
+            let state = if off.contains(&format!("{about}.start").as_str()) {
+                AppState::Off
+            } else if any(&|s| matches!(s, Status::Wrong(_))) {
                 AppState::Wrong
-            } else if any(|s| matches!(s, Status::Blocked(_))) {
+            } else if any(&waits) {
                 AppState::Waiting
-            } else if right < of.len() {
+            } else if any(&|s| *s == Status::Manual) {
                 AppState::Manual
             } else {
                 AppState::Right
@@ -563,6 +582,9 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
         for l in of {
             match &l.status {
                 Status::Right => {}
+                Status::Manual if off.contains(&l.id.as_str()) => r.checked.push(format!(
+                    "off      {about}: turned off (to turn it on: sudo odiseus start {about})"
+                )),
                 Status::Manual => {
                     r.checked
                         .push(format!("manual   {about}: {} (left to you)", l.what));

@@ -47,6 +47,64 @@ pub const MIN_FREE_INSTALLED: u64 = 1024 * 1024 * 1024;
 pub const INSTALLED: &str = "installed";
 pub const MIN_COMPOSE: (u32, u32) = (2, 20);
 
+impl Facts {
+    pub fn min_free(&self) -> u64 {
+        if self.installed {
+            MIN_FREE_INSTALLED
+        } else {
+            MIN_FREE
+        }
+    }
+}
+
+/// Another disk where the films can go.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Disk {
+    pub path: String,
+    pub free: u64,
+}
+
+/// The disks that somebody mounted where people do, and that can be written.
+pub fn other_disks() -> Vec<Disk> {
+    let text = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let mut disks: Vec<Disk> = mounted_disks(&text)
+        .into_iter()
+        .map(|path| Disk {
+            free: free_bytes(Path::new(&path)),
+            path,
+        })
+        .collect();
+    disks.sort_by(|a, b| a.path.cmp(&b.path));
+    disks
+}
+
+/// `36 35 8:17 / /mnt/media rw,relatime shared:1 - ext4 /dev/sdb1 rw`. Paths with odd
+/// characters come escaped, and are left out.
+fn mounted_disks(mountinfo: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in mountinfo.lines() {
+        let Some((mount, device)) = line.split_once(" - ") else {
+            continue;
+        };
+        let mount: Vec<&str> = mount.split(' ').collect();
+        let device: Vec<&str> = device.split(' ').collect();
+        let (Some(root), Some(path), Some(how)) = (mount.get(3), mount.get(4), mount.get(5)) else {
+            continue;
+        };
+        let place = ["/mnt/", "/media/", "/srv/"];
+        let good = *root == "/"
+            && place.iter().any(|p| path.starts_with(p))
+            && how.split(',').any(|o| o == "rw")
+            && device.get(1).is_some_and(|d| d.starts_with("/dev/"))
+            && matches!(device.first(), Some(&"ext4" | &"xfs" | &"btrfs"))
+            && !path.contains('\\');
+        if good && !found.iter().any(|f| f == path) {
+            found.push((*path).to_owned());
+        }
+    }
+    found
+}
+
 /// Every reason not to go ahead, each with what to do. Empty means go.
 pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
     let mut p = Vec::new();
@@ -99,11 +157,7 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
             "The data folder {root} is not on the disk Odiseus installed to. Is the disk mounted?"
         ));
     }
-    let min_free = if f.installed {
-        MIN_FREE_INSTALLED
-    } else {
-        MIN_FREE
-    };
+    let min_free = f.min_free();
     if f.free_bytes < min_free {
         p.push(format!(
             "Only {} GB free for {root}; Odiseus needs at least {} GB.",
@@ -362,5 +416,19 @@ mod tests {
         assert!(decide(&f, &[]).is_empty());
         f.free_bytes = 1024;
         assert!(decide(&f, &[])[0].contains("at least 1 GB"));
+    }
+
+    #[test]
+    fn only_real_disks_that_people_mounted_are_offered() {
+        let text = "\
+22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw
+36 22 8:17 / /mnt/media rw,relatime shared:1 - ext4 /dev/sdb1 rw
+37 22 8:18 / /mnt/old ro,relatime shared:1 - ext4 /dev/sdc1 ro
+38 22 8:19 /films /srv/films rw shared:1 - ext4 /dev/sdb1 rw
+39 22 0:50 / /mnt/nas rw shared:1 - nfs4 nas:/x rw
+40 22 8:20 / /media/my\\040disk rw shared:1 - ext4 /dev/sdd1 rw
+41 22 8:21 / /boot/efi rw shared:1 - vfat /dev/sda1 rw
+";
+        assert_eq!(mounted_disks(text), ["/mnt/media"]);
     }
 }

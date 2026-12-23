@@ -27,8 +27,8 @@ command updates Odiseus.
 ## Out of scope
 - Odiseus updating itself, `apt` packages, arm64, and uninstalling.
 
-- A release that changes two or more apps: `odiseus update` refuses it for now. Step 6 of the
-  roadmap must lift that before such a release is published.
+- A release that changes two or more apps was refused at first. [Services in the panel](panel-services.md)
+  lifted that, with `odiseus update all`.
 
 ## Acceptance criteria
 - [x] R1 to R3: `scripts/test-install.sh`, also in CI: without root, a changed file, a cut at

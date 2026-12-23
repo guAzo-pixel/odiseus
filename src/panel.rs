@@ -1,7 +1,7 @@
 //! The door of the web panel (spec: docs/specs/panel-entry.md): passkeys, recovery codes and
 //! sessions. Caddy brings the visitors to its socket; nothing here opens a network port.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -672,11 +672,39 @@ impl Panel {
 enum Want {
     Look {},
     Repair {},
-    Restart { app: String },
-    Keep { id: String },
-    Release { id: String },
-    Replace { id: String, seen: String },
+    Restart {
+        app: String,
+    },
+    Keep {
+        id: String,
+    },
+    Release {
+        id: String,
+    },
+    Replace {
+        id: String,
+        seen: String,
+    },
+    /// What installing would do; `disk` is where the films would go.
+    Plan {
+        disk: Option<String>,
+    },
+    Install {
+        disk: Option<String>,
+    },
+    Stop {
+        app: String,
+    },
+    Start {
+        app: String,
+    },
+    /// Every app that has a newer version in this Odiseus. Also finishes one that was cut.
+    Update {},
+    Rollback {},
 }
+
+/// The only one there is.
+const PACKAGE: &str = "multimedia";
 
 impl From<Want> for Order {
     fn from(w: Want) -> Order {
@@ -687,6 +715,23 @@ impl From<Want> for Order {
             Want::Keep { id } => Order::Keep { id },
             Want::Release { id } => Order::Release { id },
             Want::Replace { id, seen } => Order::Replace { id, seen },
+            Want::Plan { disk } => Order::Plan {
+                package: PACKAGE.into(),
+                data_root: disk,
+            },
+            Want::Install { disk } => Order::Install {
+                package: PACKAGE.into(),
+                data_root: disk,
+            },
+            Want::Stop { app } => Order::Stop { app },
+            Want::Start { app } => Order::Start { app },
+            Want::Update {} => Order::Update {
+                service: "all".into(),
+                package: PACKAGE.into(),
+            },
+            Want::Rollback {} => Order::Rollback {
+                package: PACKAGE.into(),
+            },
         }
     }
 }
@@ -700,6 +745,25 @@ const SHOWN: usize = 4000;
 
 fn is_look(job: &Job) -> bool {
     job.order == Order::Doctor {}
+}
+
+fn users_in(plan: &[&crate::adapters::Operation]) -> BTreeMap<String, BTreeSet<String>> {
+    let app = |id: &str| id.split('.').next().unwrap_or(id).to_owned();
+    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for op in plan {
+        for used in op.depends_on.iter().map(|d| app(d)) {
+            if used != app(op.id) && used != "host" && app(op.id) != "host" {
+                found.entry(used).or_default().insert(app(op.id));
+            }
+        }
+    }
+    found
+}
+
+/// The JSON that a job printed, among other lines.
+fn said_json(output: &str) -> Option<Value> {
+    let line = output.lines().rev().find(|l| l.starts_with('{'))?;
+    serde_json::from_str(line).ok()
 }
 
 /// The last `[3/52] sonarr: container` that a job printed.
@@ -731,12 +795,11 @@ impl Panel {
         let good = jobs
             .iter()
             .rfind(|j| is_look(j) && j.state == JobState::Done);
-        let report = good.and_then(|j| {
-            let said = output(j);
-            let line = said.lines().rev().find(|l| l.starts_with('{'))?;
-            serde_json::from_str::<Value>(line).ok()
-        });
-        let work = jobs.iter().rfind(|j| !is_look(j)).map(|j| {
+        let report = good.and_then(|j| said_json(&output(j)));
+        let plan = jobs.iter().rfind(|j| matches!(j.order, Order::Plan { .. }));
+        let plan = plan.filter(|j| j.state == JobState::Done);
+        let plan = plan.and_then(|j| said_json(&output(j)));
+        let work = jobs.iter().rfind(|j| !j.order.only_looks()).map(|j| {
             let said = output(j);
             json!({
                 "order": j.order, "state": j.state, "ended": j.ended,
@@ -747,7 +810,7 @@ impl Panel {
         // One that failed is not repeated at once, or it would never end.
         let old = look.is_none_or(|l| {
             l.ended.unwrap_or(l.started) + LOOK_LIFE < now()
-                || jobs.last().is_some_and(|j| j.id != l.id)
+                || jobs.iter().any(|j| j.id > l.id && !j.order.only_looks())
         });
         let failed = look.filter(|l| matches!(l.state, JobState::Failed | JobState::Interrupted));
         Ok(json!({
@@ -757,8 +820,63 @@ impl Panel {
             "report": report,
             "looked": good.and_then(|j| j.ended),
             "look_failed": failed.map(|l| tail(&output(l)).to_owned()),
-            "work": work
+            "work": work,
+            "plan": plan,
+            "updates": self.updates(),
+            "users": self.users()
         }))
+    }
+
+    /// Which apps have a step that needs each app: what one is told before turning it off.
+    fn users(&self) -> BTreeMap<String, BTreeSet<String>> {
+        match package::check_dir(&self.state.join("package")) {
+            Ok(installed) => users_in(&crate::plan::plan(&installed)),
+            Err(_) => BTreeMap::new(),
+        }
+    }
+
+    /// The apps with a newer version in this Odiseus: name, version now and after.
+    fn updates(&self) -> Vec<Value> {
+        let new = package::official(PACKAGE).and_then(|t| package::check(t).ok());
+        let now = package::check_dir(&self.state.join("package")).ok();
+        let (Some(new), Some(now)) = (new, now) else {
+            return Vec::new();
+        };
+        if now.name != new.name || new.version <= now.version {
+            return Vec::new();
+        }
+        let version = |image: &str| {
+            let short = crate::update::short_image(image);
+            short.rsplit(':').next().unwrap_or(short).to_owned()
+        };
+        let mut found = Vec::new();
+        for s in &new.services {
+            if let Some(old) = now.services.iter().find(|o| o.name == s.name)
+                && old.image != s.image
+            {
+                found.push(
+                    json!({ "app": s.name, "from": version(&old.image), "to": version(&s.image) }),
+                );
+            }
+        }
+        found
+    }
+
+    /// The login that opens every app. Only for who has just proved who they are.
+    fn password(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+        let who = {
+            let live = self.live_of(domain);
+            Self::recent(&live, token, at)?;
+            Self::session(&live, token, at)?.who.clone()
+        };
+        let failed = |e: crate::secrets::SecretError| No::Failed(e.to_string());
+        let folder = self.state.with_file_name("secrets");
+        let owner = fs::metadata("/proc/self").map_err(|e| No::Failed(e.to_string()))?;
+        let owner = std::os::unix::fs::MetadataExt::uid(&owner);
+        let store = crate::secrets::SecretStore::open_existing(&folder, owner).map_err(failed)?;
+        let password = store.get("admin.password").map_err(failed)?;
+        log(&format!("{who:?} saw the password of the apps"));
+        Ok(json!({ "user": "admin", "password": password }))
     }
 
     fn ask_for(&self, domain: &str, token: Option<&str>, w: Want, at: Instant) -> Result<(), No> {
@@ -968,6 +1086,14 @@ pub fn router(panel: Arc<Panel>) -> Router {
             post(|State(p): Shared, Extension(v): Who, Json(w): Json<Want>| {
                 apart(p, v, move |p, d, t| {
                     p.ask_for(d, t, w, Instant::now()).map(|()| done())
+                })
+            }),
+        )
+        .route(
+            "/api/password",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.password(d, t, Instant::now())?).into_response())
                 })
             }),
         )
@@ -1335,6 +1461,7 @@ mod tests {
         for (path, body) in [
             ("/api/codes", json!({})),
             ("/api/device/link", json!({})),
+            ("/api/password", json!({})),
             ("/api/device/remove", remove.clone()),
             ("/api/leave", json!({ "all": true })),
         ] {
@@ -1380,6 +1507,7 @@ mod tests {
             ("/api/codes", json!({})),
             ("/api/leave", json!({ "all": true })),
             ("/api/do", json!({ "do": "repair" })),
+            ("/api/password", json!({})),
         ] {
             let got = stranger.send(&p, path, Some(body)).await;
             assert_eq!(got, (401, NO("enter")), "{path}");
@@ -1560,18 +1688,35 @@ mod tests {
         let mut b = Browser::new();
         b.add(&p, Some(&secret(&p.link().unwrap()))).await;
         for bad in [
-            json!({ "do": "install", "package": "multimedia" }),
+            json!({ "do": "install", "package": "/tmp/mine" }),
             json!({ "do": "backup", "folder": "/tmp" }),
             json!({ "do": "doctor" }),
             json!({ "do": "repair", "package": "/tmp/x" }),
             json!({ "do": "restart" }),
+            json!({ "do": "install", "disk": null, "data_root": "/" }),
         ] {
             let (status, _) = b.send(&p, "/api/do", Some(bad.clone())).await;
             assert_eq!(status, 422, "{bad}");
         }
-        let odd = json!({ "do": "restart", "app": "--help" });
-        assert_eq!(b.send(&p, "/api/do", Some(odd)).await.0, 500);
+        for odd in [
+            json!({ "do": "restart", "app": "--help" }),
+            json!({ "do": "stop", "app": "../x" }),
+            json!({ "do": "install", "disk": "/etc" }),
+        ] {
+            assert_eq!(b.send(&p, "/api/do", Some(odd)).await.0, 500);
+        }
         assert!(p.jobs.list().is_empty());
+    }
+
+    #[test]
+    fn before_turning_an_app_off_the_apps_that_use_it_are_known() {
+        let text = package::official(PACKAGE).unwrap();
+        let package = package::check(text).unwrap();
+        let users = users_in(&crate::plan::plan(&package));
+        assert!(users["sonarr"].contains("seerr"), "{users:?}");
+        assert!(users["qbittorrent"].contains("sonarr"), "{users:?}");
+        assert!(!users.contains_key("host"));
+        assert!(users.iter().all(|(app, by)| !by.contains(app)));
     }
 
     #[test]
