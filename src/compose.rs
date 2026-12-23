@@ -419,6 +419,26 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
     y
 }
 
+/// If it answers well, the request goes on. If not, that is what the device gets.
+fn ask_the_door(app: &str) -> serde_json::Value {
+    use crate::door::{APP, DEVICE, SOCKET};
+    serde_json::json!({
+        "handler": "reverse_proxy",
+        "upstreams": [{"dial": format!("unix/{}/{SOCKET}", crate::service::PANEL_DIR)}],
+        "transport": {"protocol": "http", "response_header_timeout": "20s"},
+        "rewrite": {"method": "GET", "uri": "/"},
+        "headers": {"request": {
+            "set": {DEVICE: ["{http.request.remote.host}"], APP: [app]},
+            // It decides without them, so it does not get them.
+            "delete": ["Cookie", "Authorization", "X-Api-Key"]
+        }},
+        "handle_response": [{
+            "match": {"status_code": [2]},
+            "routes": [{"handle": [{"handler": "vars"}]}]
+        }]
+    })
+}
+
 /// Caddy's JSON config: one HTTP server per app, proxying to it by service name. With a
 /// name, also HTTPS for all of them, and HTTP only to go there. `outside`: also a door for the
 /// tunnel, which says who comes.
@@ -466,6 +486,14 @@ pub fn caddy_config(package: &Package, domain: Option<&str>, outside: bool) -> S
         }));
         if outside {
             use crate::tunnel::{DOOR, DOOR_PORT, SUBNET};
+            // Each request, first, to who knows what that device opens.
+            let names = web_ports(package).into_iter().map(|(svc, _)| svc);
+            let names = names.chain([crate::door::PANEL.to_owned()]);
+            let mut routes = routes.clone();
+            for (route, app) in routes.iter_mut().zip(names) {
+                let handle = route["handle"].as_array_mut().expect("written above");
+                handle.insert(0, ask_the_door(&app));
+            }
             servers.insert(
                 "by_tunnel".into(),
                 serde_json::json!({
@@ -722,7 +750,34 @@ mod caddy_tests {
         assert_eq!(first["wrapper"], "proxy_protocol");
         assert_eq!(first["fallback_policy"], "reject");
         assert_eq!(first["allow"], serde_json::json!([crate::tunnel::SUBNET]));
-        assert_eq!(door["routes"], servers["by_name"]["routes"]);
+        // The same as at home, but asking first, with the name of the app. All but the last,
+        // which is for the names that nobody has.
+        let mut routes = door["routes"].as_array().unwrap().clone();
+        let mut asked = Vec::new();
+        for route in &mut routes {
+            let handle = route["handle"].as_array_mut().unwrap();
+            if handle.len() == 2 {
+                let ask = handle.remove(0);
+                let dial = &ask["upstreams"][0]["dial"];
+                assert_eq!(dial, "unix//run/odiseus-panel/door.sock");
+                let app = &ask["headers"]["request"]["set"]["X-Odiseus-App"][0];
+                let host = route["match"][0]["host"][0].as_str().unwrap();
+                asked.push((app.as_str().unwrap().to_owned(), host.to_owned()));
+            }
+        }
+        assert_eq!(serde_json::json!(routes), servers["by_name"]["routes"]);
+        assert_eq!(asked.len(), routes.len() - 1);
+        for (app, host) in asked {
+            let own = format!("{app}.h.duckdns.org");
+            assert_eq!(
+                host,
+                if app == "_panel" {
+                    "h.duckdns.org"
+                } else {
+                    &own
+                }
+            );
+        }
         assert_eq!(on, off, "at home nothing changes");
         // Nor without a name.
         assert!(!caddy_config(&pkg, None, true).contains("tunnel"));

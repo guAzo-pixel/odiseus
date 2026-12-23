@@ -5,6 +5,7 @@ pub mod backup;
 pub mod cloudflare;
 pub mod compose;
 pub mod doctor;
+pub mod door;
 pub mod engine;
 pub mod installed;
 pub mod large;

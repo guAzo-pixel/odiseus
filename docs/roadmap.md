@@ -5,9 +5,9 @@ Defined in [decision 0021](decisions/0021-scope-v04.md).
 
 | # | Step | Spec | State |
 | --- | --- | --- | --- |
-| 1 | The tunnel: the same addresses, away from home | [tunnel](specs/tunnel.md) | In progress |
-| 2 | Invite devices and remove them | | |
-| 3 | What each one reaches | | |
+| 1 | The tunnel: the same addresses, away from home | [tunnel](specs/tunnel.md) | Done |
+| 2 | Invite devices and remove them | [who-enters](specs/who-enters.md) | In progress |
+| 3 | What each one reaches | [who-enters](specs/who-enters.md) | In progress |
 | 4 | History: who connected and when | | |
 | 5 | Notices on the phone when a backup or a disk fails | | |
 

@@ -32,6 +32,10 @@ button:disabled { opacity: .55; cursor: default; }
 :focus-visible { outline: 3px solid var(--main); outline-offset: 2px; }
 label { display: block; margin-bottom: 1rem; }
 input, select, textarea { display: block; width: 100%; font: inherit; min-height: 48px; margin-top: .3rem; padding: .5rem .75rem; color: inherit; background: var(--ground); border: 1px solid var(--line); border-radius: 10px; }
+input[type="checkbox"] { display: inline-block; width: 1.4rem; min-height: 1.4rem; margin: 0 .7rem 0 0; accent-color: var(--main); }
+label.pick { display: flex; align-items: center; min-height: 48px; margin: 0; }
+.person { border-top: 1px solid var(--line); padding-top: .8rem; margin-bottom: 1rem; }
+.person p { margin-bottom: .5rem; overflow-wrap: anywhere; }
 ul { list-style: none; margin: 0 0 1rem; padding: 0; }
 li.row { display: flex; gap: 1rem; align-items: center; justify-content: space-between; padding: .6rem 0; border-bottom: 1px solid var(--line); }
 li.row span { overflow-wrap: anywhere; }

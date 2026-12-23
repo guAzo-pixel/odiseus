@@ -22,6 +22,7 @@ use webauthn_rs::prelude::{
     RegisterPublicKeyCredential, Url, Uuid, Webauthn, WebauthnBuilder,
 };
 
+use crate::door::Door;
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
 use crate::{compose, installed, names, package, saving, tunnel};
 
@@ -135,6 +136,7 @@ pub struct Panel {
     strangers: Arc<Semaphore>,
     known: Arc<Semaphore>,
     tunnel: Arc<Mutex<Watched>>,
+    door: Arc<Door>,
 }
 
 /// The tunnel as it was a moment ago. Asking it can take long, and the page does not wait.
@@ -148,6 +150,21 @@ struct Watched {
 const ASK_AGAIN: Duration = Duration::from_secs(3);
 /// What it said before this says nothing about now.
 const FORGET: Duration = Duration::from_secs(20);
+
+/// Who enters from outside.
+#[derive(Deserialize)]
+#[serde(tag = "what", rename_all = "lowercase", deny_unknown_fields)]
+enum Choice {
+    Person {
+        person: String,
+        apps: BTreeSet<String>,
+    },
+    Device {
+        device: String,
+        blocked: bool,
+    },
+    StartOver {},
+}
 
 /// What the page is told when something is refused. The page has the words.
 #[derive(Debug, PartialEq, Eq)]
@@ -271,7 +288,9 @@ struct Entry {
 
 impl Panel {
     pub fn new(file: PathBuf, state: PathBuf, jobs: Arc<Jobs>) -> Self {
+        let chosen = file.with_file_name("outside.json");
         Panel {
+            door: Arc::new(Door::new(chosen, Box::new(tunnel::status))),
             file,
             state,
             live: Mutex::default(),
@@ -281,6 +300,10 @@ impl Panel {
             known: Arc::new(Semaphore::new(AT_ONCE)),
             tunnel: Arc::default(),
         }
+    }
+
+    pub fn door(&self) -> Arc<Door> {
+        Arc::clone(&self.door)
     }
 
     fn live(&self) -> MutexGuard<'_, Live> {
@@ -383,6 +406,9 @@ impl Panel {
             .map_or(json!({ "stage": "asking" }), |s| json!(s));
         said["address"] = json!(address);
         said["site"] = json!(tunnel::SITE);
+        said["who"] = self.door.list();
+        said["get"] = Self::with_code(tunnel::GET)?;
+        said["invite"] = json!(tunnel::INVITE);
         if let Some(tunnel::Seen::SignIn { link: Some(link) }) = &seen {
             // Only which one it is. Whoever has it decides whose network this server is in.
             said["link"] = json!(compose::fingerprint(link));
@@ -404,9 +430,13 @@ impl Panel {
                 .is_none_or(|(at, _)| at.elapsed() > ASK_AGAIN)
         {
             w.asking = true;
-            let shared = Arc::clone(&self.tunnel);
+            let (shared, door) = (Arc::clone(&self.tunnel), Arc::clone(&self.door));
             std::thread::spawn(move || {
-                let seen = tunnel::look();
+                let status = tunnel::status();
+                if let Some(status) = &status {
+                    door.learn(status);
+                }
+                let seen = tunnel::look_at(status.as_ref());
                 let mut w = shared.lock().unwrap_or_else(PoisonError::into_inner);
                 w.last = Some((Instant::now(), seen));
                 w.asking = false;
@@ -422,6 +452,46 @@ impl Panel {
             Some(tunnel::Seen::SignIn { link: Some(link) }) => Self::with_code(&link),
             _ => Err(No::Failed("there is no link to sign in now".into())),
         }
+    }
+
+    /// What a person opens from outside, one device, or everything from the beginning.
+    fn choose(&self, domain: &str, token: Option<&str>, c: Choice, at: Instant) -> Result<(), No> {
+        let gives = match &c {
+            Choice::Person { person, apps } => self.door.gives(person, apps),
+            Choice::Device { blocked, .. } => !blocked,
+            Choice::StartOver {} => true,
+        };
+        let live = self.live_of(domain);
+        match gives {
+            true => Self::recent(&live, token, at)?,
+            false => Self::session(&live, token, at).map(|_| ())?,
+        }
+        drop(live);
+        let (done, what) = match c {
+            Choice::Person { person, apps } => {
+                let there = installed::read(&self.state.join("package")).unwrap_or_default();
+                let ports = |p| compose::web_ports(p).into_iter().map(|(name, _)| name);
+                let all: BTreeSet<String> = there.iter().flat_map(|(p, _)| ports(p)).collect();
+                let what = format!("{person} opens from outside: {apps:?}");
+                (
+                    apps.is_subset(&all) && self.door.choose(&person, apps).map_err(No::Failed)?,
+                    what,
+                )
+            }
+            Choice::Device { device, blocked } => (
+                self.door.block(&device, blocked).map_err(No::Failed)?,
+                format!("the device {device} is blocked outside: {blocked}"),
+            ),
+            Choice::StartOver {} => {
+                self.door.start_over().map_err(No::Failed)?;
+                (true, "who enters from outside starts over".into())
+            }
+        };
+        if !done {
+            return Err(No::Failed("that person, device or app is not there".into()));
+        }
+        log(&what);
+        Ok(())
     }
 
     fn link_is_good(live: &Live, link: &str, now: Instant) -> bool {
@@ -1571,6 +1641,16 @@ pub fn router(panel: Arc<Panel>) -> Router {
             }),
         )
         .route(
+            "/api/outside/who",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(c): Json<Choice>| {
+                    apart(p, v, move |p, d, t| {
+                        p.choose(d, t, c, Instant::now()).map(|()| done())
+                    })
+                },
+            ),
+        )
+        .route(
             "/api/outside/link",
             post(|State(p): Shared, Extension(v): Who| {
                 apart(p, v, |p, d, t| {
@@ -2005,6 +2085,7 @@ mod tests {
             ("/api/device/link", json!({})),
             ("/api/password", json!({})),
             ("/api/outside/link", json!({})),
+            ("/api/outside/who", json!({ "what": "startover" })),
             ("/api/backup/key", json!({})),
             ("/api/device/remove", remove.clone()),
             ("/api/leave", json!({ "all": true })),
@@ -2056,6 +2137,7 @@ mod tests {
             ("/api/do", json!({ "do": "repair" })),
             ("/api/password", json!({})),
             ("/api/outside/link", json!({})),
+            ("/api/outside/who", json!({ "what": "startover" })),
             ("/api/backup/key", json!({})),
             ("/api/backup/photos/stop", json!({})),
         ] {
