@@ -685,6 +685,132 @@ fn own_uid() -> Result<u32, String> {
     Ok(fs::metadata("/proc/self").map_err(|e| e.to_string())?.uid())
 }
 
+/// Only the way in to the panel is here: Caddy, without apps. A restore takes its place, so
+/// anything that a person may have put there makes it something else.
+pub fn only_the_door(places: &Places) -> bool {
+    let only = |dir: PathBuf, known: &dyn Fn(&str, &Path) -> bool| match fs::read_dir(&dir) {
+        Ok(mut all) => {
+            all.all(|e| e.is_ok_and(|e| known(&e.file_name().to_string_lossy(), &e.path())))
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    installed::read(&places.package_dir()).is_ok_and(|all| {
+        all.iter()
+            .all(|(p, _)| p.name == installed::BASE && p.services.is_empty())
+    }) && only(places.apps(), &|name, path| match name {
+        "caddy" | "compose.yaml" => true,
+        "compose.override.yaml" => {
+            fs::read_to_string(path).is_ok_and(|t| t == crate::server::EMPTY_OVERRIDE)
+        }
+        _ => false,
+    }) && only(places.secrets(), &|name, _| {
+        name == "admin.password" || crate::names::SECRETS.contains(&name)
+    })
+}
+
+const DOOR: &str = "before-restore";
+const DATABASE: [&str; 4] = [
+    "odiseus.db",
+    "odiseus.db-wal",
+    "odiseus.db-shm",
+    "odiseus.db-journal",
+];
+
+/// What the way in is made of. Its package goes last: until then it is still the way in.
+fn door_parts(places: &Places) -> Vec<PathBuf> {
+    let mut all = vec![places.apps(), places.secrets()];
+    all.extend(DATABASE.map(|name| places.state().join(name)));
+    all.push(places.package_dir());
+    all
+}
+
+/// Leaves this server without the way in, whose Caddy must be stopped.
+fn set_door_aside(places: &Places) -> Result<(), String> {
+    let aside = places.state().join(DOOR);
+    make_private_dir(&aside)?;
+    for from in door_parts(places).iter().filter(|p| p.exists()) {
+        let to = aside.join(from.file_name().expect("it has a name"));
+        // Of a cut one. What is in place is newer.
+        if real_dir(&to).unwrap_or(false) {
+            fs::remove_dir_all(&to).map_err(|e| e.to_string())?;
+        }
+        rename(from, &to)?;
+    }
+    sync(&places.root)
+}
+
+/// Undoes a restore that did not get to its end: what it had put in place goes, and the way in
+/// comes back. No app has used any of it, because every other command refuses to run. Is the way
+/// in there now?
+pub fn undo_cut(places: &Places) -> Result<bool, String> {
+    let cut = exists(&places.placing())?;
+    if cut {
+        for name in DATABASE {
+            let file = places.state().join(name);
+            if exists(&file)? {
+                fs::remove_file(&file).map_err(|e| e.to_string())?;
+            }
+        }
+        // Only the very folders that restore was moving; anything else is not ours.
+        let ours = fs::read_to_string(places.placing()).map_err(|e| e.to_string())?;
+        for dir in [places.apps(), places.secrets(), places.package_dir()] {
+            if real_dir(&dir)? && ours.lines().any(|l| identity(&dir).is_ok_and(|i| i == l)) {
+                fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+            }
+        }
+        sync(&places.root)?;
+    }
+    let aside = places.state().join(DOOR);
+    // With apps in place it is only what a restore that ended had no time to delete.
+    if real_dir(&aside)? && (cut || !exists(&places.package_dir())? || only_the_door(places)) {
+        // The parts of a database are of the same one.
+        let database = !exists(&places.state().join(DATABASE[0]))?;
+        for to in door_parts(places) {
+            let from = aside.join(to.file_name().expect("it has a name"));
+            let part = DATABASE.iter().any(|name| from.ends_with(name));
+            if exists(&from)? && !exists(&to)? && (database || !part) {
+                rename(&from, &to)?;
+            }
+        }
+        // Only if nothing had to stay there.
+        let _ = fs::remove_dir(&aside);
+        sync(&places.root)?;
+        sync(&places.state())?;
+    }
+    let door = only_the_door(places);
+    if cut {
+        if !door {
+            check_empty(places)?;
+        }
+        fs::remove_file(places.placing()).map_err(|e| e.to_string())?;
+        sync(&places.state())?;
+    }
+    Ok(door)
+}
+
+/// The backup whose files are in place, until its apps run: doing the same again goes on.
+const RESTORED: &str = "restored";
+
+/// Is it this backup what is in place, with its install not finished?
+pub fn is_in_place(places: &Places, file: &Path) -> bool {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+    !places.placing().exists()
+        && fs::read_to_string(places.state().join(RESTORED)).is_ok_and(|t| Some(t) == name)
+}
+
+pub fn note_in_place(places: &Places, file: &Path) -> Result<(), String> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    crate::names::put(&places.state().join(RESTORED), name.as_bytes(), None)
+}
+
+/// Its apps run: nothing of the restore is needed.
+pub fn forget_restore(places: &Places) {
+    let _ = fs::remove_file(places.state().join(RESTORED));
+    if !only_the_door(places) {
+        let _ = fs::remove_dir_all(places.state().join(DOOR));
+    }
+}
+
 /// Is there anything here that a restore would replace?
 fn check_empty(places: &Places) -> Result<(), String> {
     for (dir, name) in [
@@ -734,33 +860,9 @@ fn identity(dir: &Path) -> Result<String, String> {
 /// Unpacks `file` beside and verifies it (R6, R7). `state` must exist. Files of v0.1 have no
 /// key.
 pub fn unpack(places: &Places, file: &Path, key: Option<&str>) -> Result<Unpacked, String> {
-    if exists(&places.placing())? {
-        // A restore was cut while moving: what is in place came from a backup, and no
-        // app has used it yet, because every other command refuses to run. Start again.
-        for name in [
-            "odiseus.db",
-            "odiseus.db-wal",
-            "odiseus.db-shm",
-            "odiseus.db-journal",
-        ] {
-            let file = places.state().join(name);
-            if exists(&file)? {
-                fs::remove_file(&file).map_err(|e| e.to_string())?;
-            }
-        }
-        // Only the very folders that restore was moving; anything else is not ours.
-        let ours = fs::read_to_string(places.placing()).map_err(|e| e.to_string())?;
-        for dir in [places.apps(), places.secrets(), places.package_dir()] {
-            if real_dir(&dir)? && ours.lines().any(|l| identity(&dir).is_ok_and(|i| i == l)) {
-                fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-            }
-        }
-        sync(&places.root)?;
+    if !undo_cut(places)? {
         check_empty(places)?;
-        fs::remove_file(places.placing()).map_err(|e| e.to_string())?;
-        sync(&places.state())?;
     }
-    check_empty(places)?;
     if !fs::metadata(file).is_ok_and(|m| m.is_file()) {
         return Err(format!("{} is not a file", file.display()));
     }
@@ -890,6 +992,32 @@ pub fn place(
             fs::remove_file(&generated).map_err(|e| e.to_string())?;
         }
     }
+    let door = only_the_door(places);
+    if door {
+        // The certificates of this server: asking for others takes long, and there is a limit.
+        // And what its name lives on, which those of the old server are not.
+        let mut mine = vec![(places.apps(), apps.clone(), "caddy/data")];
+        mine.extend(crate::names::SECRETS.map(|s| (places.secrets(), from.join("secrets"), s)));
+        for (of, to, name) in mine {
+            let (mine, theirs) = (of.join(name), to.join(name));
+            if !exists(&mine)? {
+                continue;
+            }
+            if real_dir(&theirs)? {
+                fs::remove_dir_all(&theirs).map_err(|e| e.to_string())?;
+            }
+            let folder = theirs.parent().expect("it is in a folder");
+            fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+            command(
+                "cp",
+                &["-a", "--", &text(&mine), &text(&theirs)],
+                COPY_LIMIT,
+            )?;
+        }
+    }
+    if door {
+        set_door_aside(places)?;
+    }
     check_empty(places)?;
     sync(&from)?;
     let ours: Vec<String> = PARTS
@@ -916,6 +1044,7 @@ pub fn place(
     record()?;
     sync(&places.root)?;
     fs::remove_file(places.placing()).map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(places.state().join(DOOR));
     sync(&places.state())?;
     let _ = fs::remove_dir_all(&from);
     Ok(kept)
@@ -1281,6 +1410,66 @@ mod tests {
         place(&new, m, (m.uid, m.gid), || Ok(())).unwrap();
         assert!(new.secrets().join("admin.password").exists());
         new.check_no_cut_restore().unwrap();
+    }
+
+    #[test]
+    fn only_the_way_in_gives_its_place_and_its_certificates_stay() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, file) = make(d.path(), &[]);
+        let new = server(&d.path().join("new"));
+        save_package(&new.package_dir(), crate::package::EMPTY).unwrap();
+        fs::create_dir_all(new.apps().join("caddy/data/odiseus")).unwrap();
+        fs::write(new.apps().join("caddy/data/odiseus/cert.pem"), "mine").unwrap();
+        fs::create_dir(new.secrets()).unwrap();
+        fs::write(new.secrets().join("admin.password"), "of the door").unwrap();
+        fs::write(new.secrets().join("duckdns.token"), "of the name").unwrap();
+        // What a person wrote is not thrown away.
+        let mine = new.apps().join("compose.override.yaml");
+        fs::write(&mine, "mine").unwrap();
+        assert!(!only_the_door(&new) && unpack(&new, &file, Some(&keys().0)).is_err());
+        fs::write(&mine, crate::server::EMPTY_OVERRIDE).unwrap();
+        fs::create_dir(new.apps().join("radarr")).unwrap();
+        assert!(!only_the_door(&new) && unpack(&new, &file, Some(&keys().0)).is_err());
+        fs::remove_dir(new.apps().join("radarr")).unwrap();
+        fs::write(new.state().join("odiseus.db"), "door").unwrap();
+        fs::write(new.state().join("name.json"), "{}").unwrap();
+        assert!(only_the_door(&new));
+        let u = unpack(&new, &file, Some(&keys().0)).unwrap();
+        // Until everything is unpacked, the way in is still there.
+        assert!(only_the_door(&new) && new.state().join("odiseus.db").exists());
+        let m = &u.manifest;
+        let read = |p: PathBuf| fs::read_to_string(p).unwrap();
+        let whole = || {
+            assert!(only_the_door(&new));
+            assert_eq!(read(new.secrets().join("admin.password")), "of the door");
+            assert_eq!(read(new.state().join("odiseus.db")), "door");
+            assert_eq!(read(new.apps().join("caddy/data/odiseus/cert.pem")), "mine");
+        };
+        assert!(place(&new, m, (m.uid, m.gid), || Err("cut".into())).is_err());
+        assert!(!only_the_door(&new) && undo_cut(&new).unwrap());
+        whole();
+        // Cut after each of the moves that set it aside.
+        let aside = new.state().join(DOOR);
+        fs::create_dir_all(&aside).unwrap();
+        for part in door_parts(&new).iter().filter(|p| p.exists()) {
+            rename(part, &aside.join(part.file_name().unwrap())).unwrap();
+            assert!(undo_cut(&new).unwrap() && !aside.exists());
+            whole();
+            fs::create_dir_all(&aside).unwrap();
+        }
+        let u = unpack(&new, &file, Some(&keys().0)).unwrap();
+        let m = &u.manifest;
+        place(&new, m, (m.uid, m.gid), || note_in_place(&new, &file)).unwrap();
+        assert!(is_in_place(&new, &file) && !is_in_place(&new, Path::new("/mnt/other")));
+        forget_restore(&new);
+        assert!(!is_in_place(&new, &file));
+        assert_eq!(read(new.secrets().join("duckdns.token")), "of the name");
+        assert_eq!(read(new.apps().join("caddy/data/odiseus/cert.pem")), "mine");
+        assert_ne!(read(new.secrets().join("admin.password")), "of the door");
+        assert!(new.state().join("name.json").exists() && !only_the_door(&new));
+        assert!(!new.state().join(DOOR).exists());
+        // It has apps now.
+        assert!(unpack(&new, &file, Some(&keys().0)).is_err());
     }
 
     #[test]

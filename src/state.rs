@@ -417,6 +417,15 @@ impl State {
         Ok(())
     }
 
+    /// The operations that Odiseus finished, also those that were left to the user later.
+    pub fn finished(&self) -> Result<BTreeSet<String>, StateError> {
+        let mut st = self.db.prepare(
+            "SELECT id FROM operations WHERE state = 'done' OR (state = 'manual' AND manual_from = 'done')",
+        )?;
+        let ids = st.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    }
+
     /// The apps that are off, or that somebody else starts: their container is manual.
     pub fn off(&self) -> Result<BTreeSet<String>, StateError> {
         let all = self.operations()?;
@@ -834,6 +843,7 @@ mod tests {
             let record = s.operation("a").unwrap().unwrap();
             s.set_manual("a", true).unwrap();
             s.set_manual("a", true).unwrap();
+            assert_eq!(s.finished().unwrap().contains("a"), state == OpState::Done);
             s.register_operations(&["a", "b"]).unwrap();
             assert_eq!(s.operation("a").unwrap().unwrap().state, OpState::Manual);
             s.set_manual("a", false).unwrap();

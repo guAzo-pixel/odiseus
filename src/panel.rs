@@ -129,6 +129,8 @@ pub struct Panel {
     /// The state folder of Odiseus: the name and the installed package.
     state: PathBuf,
     live: Mutex<Live>,
+    /// Held while a key is put where the job looks for it.
+    bringing: Mutex<()>,
     jobs: Arc<Jobs>,
     strangers: Arc<Semaphore>,
     known: Arc<Semaphore>,
@@ -147,6 +149,8 @@ enum No {
     Key,
     Device,
     LastDevice,
+    /// That text is not the key of a backup.
+    BackupKey,
     /// Something is being done already.
     Busy,
     /// Something broke; the reason is in the log.
@@ -169,6 +173,7 @@ impl IntoResponse for No {
             No::Key => (StatusCode::CONFLICT, "key"),
             No::Device => (StatusCode::FORBIDDEN, "device"),
             No::LastDevice => (StatusCode::CONFLICT, "last_device"),
+            No::BackupKey => (StatusCode::CONFLICT, "backup_key"),
             No::Busy => (StatusCode::CONFLICT, "busy"),
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
@@ -257,6 +262,7 @@ impl Panel {
             file,
             state,
             live: Mutex::default(),
+            bringing: Mutex::default(),
             jobs,
             strangers: Arc::new(Semaphore::new(AT_ONCE)),
             known: Arc::new(Semaphore::new(AT_ONCE)),
@@ -1060,6 +1066,80 @@ impl Panel {
         Ok(())
     }
 
+    /// The backups on the disks that are connected, and where the films can go.
+    fn found(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+        // As `bring`, so that nobody writes the key to be told to enter again.
+        Self::recent(&self.live_of(domain), token, at)?;
+        let disks = crate::preflight::other_disks();
+        let at: Vec<PathBuf> = disks.iter().map(|d| (&d.path).into()).collect();
+        Ok(json!({
+            "found": saving::found(&at),
+            "own": crate::preflight::free_bytes(self.root()),
+            "disks": disks
+        }))
+    }
+
+    /// Brings a backup back. Only for who has just proved who they are: it can put anything here.
+    fn bring(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        b: Bring,
+        key_file: &Path,
+        at: Instant,
+    ) -> Result<(), No> {
+        let who = {
+            let live = self.live_of(domain);
+            Self::recent(&live, token, at)?;
+            Self::session(&live, token, at)?.who.clone()
+        };
+        if !installed::read(&self.state.join("package"))
+            .unwrap_or_default()
+            .iter()
+            .all(|(p, _)| p.services.is_empty())
+        {
+            return Err(No::Failed("a restore on a server with apps".into()));
+        }
+        if saving::check_key(&b.key).is_err() {
+            return Err(No::BackupKey);
+        }
+        let disks = crate::preflight::other_disks();
+        let at: Vec<PathBuf> = disks.iter().map(|d| (&d.path).into()).collect();
+        if !saving::found(&at).iter().any(|f| f.file == b.file) {
+            return Err(No::Failed("that backup is not there".into()));
+        }
+        if b.disk
+            .as_ref()
+            .is_some_and(|d| !disks.iter().any(|o| o.path == *d))
+        {
+            return Err(No::Failed("that disk is not mounted".into()));
+        }
+        // One at a time: the key of a job that runs is not replaced.
+        let _one = self.bringing.lock().unwrap_or_else(PoisonError::into_inner);
+        if self
+            .jobs
+            .list()
+            .iter()
+            .any(|j| j.state == JobState::Running)
+        {
+            return Err(No::Busy);
+        }
+        crate::names::put(key_file, b.key.as_bytes(), None).map_err(No::Failed)?;
+        let file = b.file.to_string_lossy().into_owned();
+        log(&format!("{who:?} asked to bring back {file}"));
+        let order = Order::Bring {
+            file,
+            data_root: b.disk,
+        };
+        self.jobs.begin(order).map(drop).map_err(|e| {
+            let _ = fs::remove_file(key_file);
+            match e {
+                Refused::Busy(_) => No::Busy,
+                Refused::Invalid(e) | Refused::Failed(e) => No::Failed(e),
+            }
+        })
+    }
+
     /// Where backups can go.
     fn places(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
         Self::session(&self.live_of(domain), token, at)?;
@@ -1322,6 +1402,15 @@ struct Schedule {
     disk: Option<String>,
 }
 
+/// Not `Debug`: it has the key.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bring {
+    file: PathBuf,
+    disk: Option<String>,
+    key: String,
+}
+
 #[derive(Deserialize)]
 struct NewDevice {
     name: String,
@@ -1418,6 +1507,25 @@ pub fn router(panel: Arc<Panel>) -> Router {
                     Ok(Json(p.places(d, t, Instant::now())?).into_response())
                 })
             }),
+        )
+        .route(
+            "/api/backup/found",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.found(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/backup/bring",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(b): Json<Bring>| {
+                    apart(p, v, move |p, d, t| {
+                        let key = Path::new(crate::service::KEY);
+                        p.bring(d, t, b, key, Instant::now()).map(|()| done())
+                    })
+                },
+            ),
         )
         .route(
             "/api/backup/every",
@@ -2053,6 +2161,28 @@ mod tests {
             assert_eq!(b.send(&p, "/api/do", Some(odd)).await.0, 500);
         }
         assert!(p.jobs.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_backup_is_not_brought_over_apps_nor_without_its_key() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        let (status, got) = b.send(&p, "/api/backup/found", Some(json!({}))).await;
+        assert_eq!((status, got["found"].is_array()), (200, true));
+        let path = "/api/backup/bring";
+        let (key, _) = saving::new_key();
+        let ask = |key: &str| json!({ "file": "/mnt/x/a.tar.age", "disk": null, "key": key });
+        let (status, why) = b.send(&p, path, Some(ask("hello"))).await;
+        assert_eq!((status, &why["error"]), (409, &json!("backup_key")));
+        // A file that is not one of those found.
+        assert_eq!(b.send(&p, path, Some(ask(&key))).await.0, 500);
+        let photos = package::official("photos").unwrap();
+        crate::backup::save_package(&d.path().join("package"), photos).unwrap();
+        assert_eq!(b.send(&p, path, Some(ask("hello"))).await.0, 500);
+        assert!(p.jobs.list().is_empty());
+        assert!(!Path::new(crate::service::KEY).exists());
     }
 
     #[test]

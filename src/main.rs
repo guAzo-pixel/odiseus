@@ -629,6 +629,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         }
         println!("NOTE: `{id}` was not put back: it was already right, or nobody got to it.");
     }
+    let here = places.clone();
     if let Err(e) = Containers::new(places).forget_running() {
         println!("NOTE: {e}");
     }
@@ -651,6 +652,9 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 eprintln!("NOTE: {}: {e}", installed.display());
             }
             let _ = std::fs::remove_file(installed.with_file_name(REMOVING));
+            if !pkg.services.is_empty() {
+                backup::forget_restore(&here);
+            }
             if partial {
                 println!(
                     "Finished with manual operations; skipped steps were not checked or applied."
@@ -1358,9 +1362,14 @@ fn make_backup(
             edited.push(id.to_owned());
         }
     }
+    let finished = state.finished().map_err(|e| e.to_string())?;
     let made = operations
         .iter()
         .filter(|(id, r)| {
+            // A login that was set and then left to the user: Caddy does not wait for it.
+            if r.state == OpState::Manual && finished.contains(id) {
+                return backup::lives_in_app_data(id) || adapters::LOGINS.contains(&id.as_str());
+            }
             backup::lives_in_app_data(id)
                 && (matches!(r.state, OpState::Done | OpState::Changed)
                     || r.state == OpState::Manual && r.fingerprint.is_some())
@@ -1495,11 +1504,53 @@ fn make_backup(
     Ok(ExitCode::SUCCESS)
 }
 
+/// The logins that were set on the old server and that this plan does not look at, because they,
+/// or something they need, are left to the user. Caddy must not wait for them.
+fn logins_already_set(
+    ops: &[&'static adapters::Operation],
+    manual: &[&str],
+    made: &[backup::Made],
+) -> Vec<&'static str> {
+    let mut held = std::collections::BTreeSet::new();
+    for op in ops {
+        if manual.contains(&op.id) || op.depends_on.iter().any(|d| held.contains(d)) {
+            held.insert(op.id);
+        }
+    }
+    let was = |id: &str| made.iter().any(|m| m.id == id);
+    let set = |id: &&str| {
+        let app = id.split('.').next().unwrap_or_default();
+        // An older Odiseus only wrote down what is in the data of the apps.
+        was(id) || was(&format!("{app}.first_run")) || was(&format!("{app}.config"))
+    };
+    let logins = adapters::LOGINS.iter().copied();
+    logins.filter(|id| held.contains(id)).filter(set).collect()
+}
+
 /// Brings a backup to a server without Odiseus, then runs the normal install on it.
 fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
+    // From the panel. Whatever happens next, it does not stay there.
+    let waiting = Path::new(odiseus::service::KEY);
+    let from_panel = args.key_file.as_deref() == Some(waiting);
+    let given_key = from_panel.then(|| {
+        let key = std::fs::read_to_string(waiting);
+        let _ = std::fs::remove_file(waiting);
+        key.map_err(|_| "the key is not there any more: ask for it again".to_owned())
+    });
+    let given_key = given_key.transpose()?;
     let (base, given) = layout(args.data_root.as_ref())?;
     let places = places(&base);
-    let facts = preflight::gather(&base.data_root, given, None, &base.state().join("lock"));
+    if backup::is_in_place(&places, file) {
+        println!("The files of that backup are in place already. Going on with its apps.");
+        let package = places.package_dir();
+        return Ok(install(
+            &package.to_string_lossy(),
+            InstallArgs { yes: true, ..args },
+        ));
+    }
+    let mut facts = preflight::gather(&base.data_root, given, None, &base.state().join("lock"));
+    // The apps are not here yet, with all the room that they need.
+    facts.installed &= !backup::only_the_door(&places);
     let check = |ports: &[u16]| match preflight::decide(&facts, ports) {
         p if p.is_empty() => Ok(()),
         p => Err(format!(
@@ -1536,6 +1587,7 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             }
             None
         }
+        (true, Some(_)) if given_key.is_some() => given_key,
         (true, Some(path)) => {
             Some(std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?)
         }
@@ -1593,7 +1645,8 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             return Err(e);
         }
     }
-    let ops: Vec<&str> = plan::plan(&found.package).iter().map(|o| o.id).collect();
+    let plan = plan::plan(&found.package);
+    let ops: Vec<&str> = plan.iter().map(|o| o.id).collect();
     // `host.*` describes the old server (R10).
     let manual: Vec<&str> = found
         .manifest
@@ -1607,7 +1660,20 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             println!("NOTE: `{id}` was manual, but this Odiseus does not have that step.");
         }
     }
-    let kept = backup::place(&places, &found.manifest, ids, || {
+    let logins = logins_already_set(&plan, &manual, &found.manifest.made);
+    let door = backup::only_the_door(&places);
+    if door {
+        println!("Closing the panel for a moment. It opens again with the apps.");
+        let caddy = compose::container(compose::CADDY);
+        let args = ["rm", "-f", &caddy];
+        let gone = odiseus::system::run("docker", &args, None, std::time::Duration::from_secs(120));
+        let gone = gone.map_err(|e| e.to_string())?;
+        // A restore that was cut may have closed it.
+        if !gone.ok() && !gone.stderr.contains("No such container") {
+            return Err(format!("cannot stop {caddy}. Nothing was put in place."));
+        }
+    }
+    let placed = backup::place(&places, &found.manifest, ids, || {
         let db = base.state().join("odiseus.db");
         let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
         state.register_operations(&ops).map_err(|e| e.to_string())?;
@@ -1620,6 +1686,11 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
                     .set_operation(&m.id, OpState::Done, resource, print, None)
                     .map_err(|e| e.to_string())?;
             }
+        }
+        for id in logins {
+            state
+                .set_operation(id, OpState::Done, None, None, None)
+                .map_err(|e| e.to_string())?;
         }
         for id in &manual {
             // It was finished before it was turned off, so it holds nobody back.
@@ -1635,8 +1706,35 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         // this folder and these versions.
         keep_data_root(&base, facts.device_now)?;
         keep_hidden(&base, &found.manifest.hidden)?;
-        note_packages(&mut state, &found.packages)
-    })?;
+        note_packages(&mut state, &found.packages)?;
+        backup::note_in_place(&places, file)
+    });
+    let kept = match placed {
+        Ok(kept) => kept,
+        Err(e) => {
+            backup::discard(&places);
+            // Without the panel nobody would see why.
+            if door && backup::undo_cut(&places)? {
+                drop(run_lock);
+                println!("The backup could not be put in place: {e}\nOpening the panel again.");
+                let (base, args) = (
+                    places.package_dir(),
+                    InstallArgs {
+                        yes: true,
+                        data_root: None,
+                        ..args
+                    },
+                );
+                if install(&base.to_string_lossy(), args) != ExitCode::SUCCESS {
+                    println!(
+                        "The panel did not open again. Try: sudo odiseus install {}",
+                        base.display()
+                    );
+                }
+            }
+            return Err(e);
+        }
+    };
     drop(run_lock);
     for path in kept {
         println!(
@@ -3377,6 +3475,30 @@ mod tests {
         assert_eq!(status_label(&record), "done");
         record.last_error = Some("CannotCheck(\"offline\")".into());
         assert_eq!(status_label(&record), "! FAILED (done)");
+    }
+
+    #[test]
+    fn a_login_left_to_the_user_does_not_keep_the_restored_server_closed() {
+        let pkg = package::check_dir(Path::new("packages/photos")).unwrap();
+        let plan = plan::plan(&pkg);
+        let made = |id: &str| backup::Made {
+            id: id.into(),
+            resource_id: None,
+            fingerprint: None,
+        };
+        let set = |manual: &[&str], ids: &[&str]| {
+            let made: Vec<_> = ids.iter().map(|id| made(id)).collect();
+            logins_already_set(&plan, manual, &made)
+        };
+        assert_eq!(set(&["immich.ready"], &["immich.ready"]), ["immich.ready"]);
+        assert_eq!(
+            set(&["immich.ready"], &["immich.first_run"]),
+            ["immich.ready"]
+        );
+        assert_eq!(set(&["immich.start"], &["immich.ready"]), ["immich.ready"]);
+        // Nobody ever set it, or it is looked at as always.
+        assert!(set(&["immich.ready"], &["sonarr.login"]).is_empty());
+        assert!(set(&[], &["immich.ready"]).is_empty());
     }
 
     #[test]
