@@ -897,6 +897,8 @@ impl Panel {
         if !self.state.join("package").exists() {
             return Ok(Value::Null);
         }
+        // Before the plan: one that ends meanwhile must not look like one that was cut.
+        let running = crate::large::progress(&self.state);
         let plan = saving::read(&self.state).unwrap_or_else(|e| {
             // The rest of the page still works.
             Some(saving::Plan {
@@ -917,25 +919,28 @@ impl Panel {
             "kept": saving::KEPT,
             "problem": plan.problem,
             "late": plan.late(now()),
-            "photos": self.photos(&plan)
+            "photos": self.photos(&plan, running)
         }))
     }
 
     /// The second copy of the photos. Nothing if no app keeps any.
-    fn photos(&self, plan: &saving::Plan) -> Value {
+    fn photos(&self, plan: &saving::Plan, running: Option<crate::vault::Progress>) -> Value {
         let installed = package::check_dir(&self.state.join("package"));
         if !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
             return Value::Null;
         }
         let large = plan.large.clone().unwrap_or_default();
-        let running = crate::large::progress(&self.state);
+        // Asked for a moment ago: it is about to begin.
+        let soon = large.owed.as_ref();
+        let soon = soon.is_some_and(|o| now().abs_diff(o.since) < 60) && running.is_none();
         json!({
             "last": (large.at > 0).then_some(large.at),
             "size": large.size,
             // While it runs, it says that it was cut.
-            "problem": large.problem.filter(|_| running.is_none()),
+            "problem": large.problem.filter(|_| running.is_none() && !soon),
             "damaged": large.damaged,
-            "running": running
+            "running": running,
+            "soon": soon
         })
     }
 
@@ -2045,11 +2050,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = panel(d.path());
         let mut plan = saving::Plan::default();
-        assert_eq!(p.photos(&plan), Value::Null);
+        assert_eq!(
+            p.photos(&plan, crate::large::progress(d.path())),
+            Value::Null
+        );
         let text = package::official(PACKAGE).unwrap();
         crate::backup::save_package(&d.path().join("package"), text).unwrap();
         assert_eq!(
-            p.photos(&plan),
+            p.photos(&plan, crate::large::progress(d.path())),
             Value::Null,
             "films can be downloaded again"
         );
@@ -2057,16 +2065,20 @@ mod tests {
         let text = format!("{text}{more}");
         crate::backup::save_package(&d.path().join("package"), &text).unwrap();
         plan.large.get_or_insert_default().owe(None, 1);
-        let said = p.photos(&plan);
+        let said = p.photos(&plan, crate::large::progress(d.path()));
         assert_eq!(
             (&said["last"], &said["running"]),
             (&Value::Null, &Value::Null)
         );
         assert!(said["problem"].is_string());
         let _held = crate::lock::acquire(&d.path().join("large.lock")).unwrap();
-        let said = p.photos(&plan);
-        assert_eq!(said["running"], json!({ "done": 0, "total": 0 }));
+        let said = p.photos(&plan, crate::large::progress(d.path()));
+        assert_eq!(said["running"]["total"], 0);
         assert_eq!(said["problem"], Value::Null, "it is being made");
+        plan.large.get_or_insert_default().owe(None, now());
+        let said = p.photos(&plan, None);
+        assert_eq!(said["soon"], true);
+        assert_eq!(said["problem"], Value::Null, "it is about to begin");
     }
 
     #[test]

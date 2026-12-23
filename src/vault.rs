@@ -624,6 +624,12 @@ fn lost(o: &Output) -> Vec<String> {
 pub struct Progress {
     pub done: u64,
     pub total: u64,
+    /// All is in the copy, and what is left is to check it.
+    #[serde(default)]
+    pub copied: bool,
+    /// Somebody runs it in a terminal, so it cannot be stopped from the panel.
+    #[serde(default)]
+    pub by_hand: bool,
 }
 
 /// What restic says while it copies, for hours: only its progress is not kept.
@@ -646,6 +652,7 @@ impl std::io::Write for Said<'_> {
                 Ok(v) if v["message_type"] == "status" => (self.tell)(Progress {
                     done: v["bytes_done"].as_u64().unwrap_or(0),
                     total: v["total_bytes"].as_u64().unwrap_or(0),
+                    ..Default::default()
                 }),
                 _ => self.kept.push_str(&line),
             }
@@ -749,7 +756,11 @@ mod tests {
             said.write_all(part).unwrap();
         }
         assert_eq!(said.kept, format!("{end}\n"));
-        let of = |done, total| Progress { done, total };
+        let of = |done, total| Progress {
+            done,
+            total,
+            ..Default::default()
+        };
         assert_eq!(told, [of(0, 0), of(4, 9)]);
     }
 

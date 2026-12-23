@@ -38,8 +38,8 @@ photo deleted by mistake, or all of them, can be brought back.
 - [ ] R2, R5 Lab: 100 GB in many files; a night with little new; a cut in the middle. Done with
   64,000 files and 8 GB, which is what fits in the lab.
 - [ ] R4 Lab: photos arrive during the copy; after restoring, none that the app shows is missing.
-- [x] R6 Lab: disk full, taken away, and changed for another one.
-- [x] R7 Lab: a few bytes changed in the copy are found.
+- [ ] R6 Lab: disk full, taken away, and changed for another one. Full and taken away are done.
+- [ ] R7 Lab: a few bytes changed in the copy are found.
 - [x] R10 Lab: the server is wiped and the photos come back with the user's key.
 - [ ] R10 A real phone and a real USB disk, with Marcos.
 

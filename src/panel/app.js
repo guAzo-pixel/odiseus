@@ -94,7 +94,7 @@ const words = {
     key_text: (d) => `Odiseus: key of the backups, ${d}\nTo use a backup in a new server: sudo odiseus restore <file> --key-file <this file>\nWhoever has this key can open them. Do not keep it next to the backups.`,
     photos: "Your photos", photos_last: (when, n) => `Copied ${when} (${n}).`, photos_first: "They are copied after the next backup. The first time can take hours.",
     photos_none: "Your photos have no second copy. If the disk fails, you lose them.", photos_off: "New photos are not being copied. If the disk fails, you lose them.", photos_own: "The copy of your photos is on the disk of the apps. If that disk fails you lose both: connect another one.",
-    photos_running: "Copying what is new.", photos_done: (a, b) => `${a} of ${b}`, photos_stop: "Stop it", photos_sure: "The next backup carries on from here. Stop it now?",
+    photos_running: "Copying what is new.", photos_ending: "Everything is copied. Checking the copies.", photos_done: (a, b) => `${a} of ${b}`, photos_stop: "Stop it", photos_sure: "The next backup carries on from here. Stop it now?",
     photos_problem: "The last copy of your photos did not end.", photos_damaged: "Part of the copies of your photos is damaged. Begin again on another disk.",
     e_key: "Those are not the last 6 characters of the key.",
     work_done: "Done.", work_failed: "It could not finish. Below is what is still wrong.", work_failed_fine: "The last thing asked for could not finish, but nothing is wrong now.",
@@ -194,7 +194,7 @@ const words = {
     key_text: (d) => `Odiseus: clave de las copias de seguridad, ${d}\nPara usar una copia en otro servidor: sudo odiseus restore <archivo> --key-file <este archivo>\nQuien tenga esta clave puede abrirlas. No la guardes junto a las copias.`,
     photos: "Tus fotos", photos_last: (when, n) => `Copiadas el ${when} (${n}).`, photos_first: "Se copian después de la próxima copia de seguridad. La primera vez puede tardar horas.",
     photos_none: "Tus fotos no tienen una segunda copia. Si el disco falla, las pierdes.", photos_off: "Las fotos nuevas no se están copiando. Si el disco falla, las pierdes.", photos_own: "La copia de tus fotos está en el mismo disco que las aplicaciones. Si ese disco falla pierdes las dos cosas: conecta otro.",
-    photos_running: "Copiando lo nuevo.", photos_done: (a, b) => `${a} de ${b}`, photos_stop: "Parar", photos_sure: "La próxima copia sigue desde aquí. ¿Parar ahora?",
+    photos_running: "Copiando lo nuevo.", photos_ending: "Ya está todo copiado. Comprobando las copias.", photos_done: (a, b) => `${a} de ${b}`, photos_stop: "Parar", photos_sure: "La próxima copia sigue desde aquí. ¿Parar ahora?",
     photos_problem: "La última copia de tus fotos no terminó.", photos_damaged: "Una parte de las copias de tus fotos está dañada. Empieza de nuevo en otro disco.",
     e_key: "Esos no son los 6 últimos caracteres de la clave.",
     work_done: "Hecho.", work_failed: "No ha podido terminar. Debajo está lo que sigue mal.", work_failed_fine: "Lo último que se pidió no pudo terminar, pero ahora no hay nada mal.",
@@ -439,10 +439,10 @@ function status(apps) {
     if (p.damaged) bad(t.photos_damaged);
     if (p.running) {
       const { done, total } = p.running;
-      parts.push(make("p", {}, t.photos_running), total ? make("progress", { max: total, value: done }) : make("progress"));
+      parts.push(make("p", {}, p.running.copied ? t.photos_ending : t.photos_running), total ? make("progress", { max: total, value: done }) : make("progress"));
       if (total) parts.push(make("p", {}, t.photos_done(size(done), size(total))));
       parts.push(make("p", { class: "soft" }, t.close_ok));
-      if (!busy) parts.push(make("div", { class: "buttons" }, button(t.photos_stop, async () => { if (confirm(t.photos_sure)) { await call("/api/backup/photos/stop", {}); await refresh(); } })));
+      if (!busy && !p.running.by_hand) parts.push(make("div", { class: "buttons" }, button(t.photos_stop, async () => { if (confirm(t.photos_sure)) { await call("/api/backup/photos/stop", {}); await refresh(); } })));
     } else if (p.last) parts.push(make("p", {}, t.photos_last(moment(p.last), size(p.size))));
     if (!b.key || b.every === "never") bad(p.last ? t.photos_off : t.photos_none);
     else {
@@ -570,7 +570,8 @@ function status(apps) {
     let s;
     try {
       s = await call("/api/state");
-      if (s.old && !tired) {
+      // Not each few minutes while the photos are copied and the page is open.
+      if (s.old && !tired && !(drawn && s.backup?.photos?.running)) {
         // Once: if it cannot even begin, a person has to ask again.
         tired = true;
         await call("/api/do", { do: "look" }).then(() => { tired = false; }, (e) => { if (e.message === "enter") throw e; });
@@ -588,7 +589,7 @@ function status(apps) {
       if (s) draw(s);
       else box.replaceChildren(make("p", { class: "bad", role: "alert" }, t.e_net), button(t.look, refresh));
     }
-    if (!s || s.busy || s.backup?.photos?.running) clock = setTimeout(refresh, s?.busy ? 1000 : 5000);
+    if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon) clock = setTimeout(refresh, s?.busy ? 1000 : 5000);
   }
   return { box, news, turns, copies, refresh };
 }

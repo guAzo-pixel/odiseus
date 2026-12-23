@@ -104,6 +104,9 @@ pub fn folders(base: &Layout, pkg: &Package) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Says that it was started here, and not in a terminal.
+const ALONE: &str = "--setenv=ODISEUS_ALONE=1";
+
 /// Starts it on its own, so that it goes on when the terminal closes.
 pub fn start(program: &str) -> Result<(), String> {
     let unit = format!("--unit={UNIT}");
@@ -111,7 +114,7 @@ pub fn start(program: &str) -> Result<(), String> {
     args.extend(["--description=Odiseus: copy of the large folders"]);
     // Whoever uses the server goes first.
     args.extend(["--property=Type=exec", "--property=IOSchedulingClass=idle"]);
-    args.extend(["--nice=10", "--setenv=HOME=/root", program]);
+    args.extend(["--nice=10", "--setenv=HOME=/root", ALONE, program]);
     args.extend(["photos", "copy"]);
     let o = system::run("systemd-run", &args, None, Duration::from_secs(20))
         .map_err(|e| e.to_string())?;
@@ -137,14 +140,19 @@ fn have_restic() -> Result<(), String> {
     let long = Duration::from_secs(900);
     // Its failure may be of another source: what matters is the next one.
     let _ = system::run("apt-get", &["update", "-q"], None, long);
-    let args = ["install", "-y", "-q", "--no-install-recommends", "restic"];
-    let o = system::run("apt-get", &args, None, long).map_err(|e| e.to_string())?;
+    // On its own: stopping the copy in the middle of this would leave the packages of the
+    // whole server half installed.
+    let args = ["--quiet", "--wait", "--collect"];
+    let apt = ["--setenv=DEBIAN_FRONTEND=noninteractive", "apt-get"];
+    let what = ["install", "-y", "-q", "--no-install-recommends", "restic"];
+    let args = [&args[..], &apt[..], &what[..]].concat();
+    let o = system::run("systemd-run", &args, None, long).map_err(|e| e.to_string())?;
     match o.ok() {
         true => Ok(()),
-        false => Err(format!(
-            "restic, which makes the copies, could not be installed: {}",
-            o.stderr.lines().last().unwrap_or("")
-        )),
+        false => Err(
+            "restic, which makes the copies, could not be installed. This says why: sudo apt install restic"
+                .into(),
+        ),
     }
 }
 
@@ -172,10 +180,21 @@ pub fn progress(state: &Path) -> Option<Progress> {
     Some(serde_json::from_str(&text).unwrap_or_default())
 }
 
+/// For the panel. It is not worth failing for it.
+fn tell(state: &Path, mut p: Progress) {
+    p.by_hand = std::env::var_os("ODISEUS_ALONE").is_none();
+    let text = serde_json::to_string(&p).unwrap_or_default();
+    let _ = names::put(&state.join(PROGRESS), text, None);
+}
+
 /// The user cuts it. The next backup carries on.
 pub fn stop(base: &Layout) -> Result<(), String> {
     if !is_running() {
-        return Err("no copy of your photos is running".into());
+        return Err(match progress(&base.state()) {
+            Some(_) => "this copy was started in a terminal: stop it there, with Ctrl+C",
+            None => "no copy of your photos is running",
+        }
+        .into());
     }
     let o = system::run("systemctl", &["stop", UNIT], None, Duration::from_secs(120))
         .map_err(|e| e.to_string())?;
@@ -183,13 +202,15 @@ pub fn stop(base: &Layout) -> Result<(), String> {
         return Err(o.stderr.trim().to_owned());
     }
     let plan = saving::read(&base.state())?.unwrap_or_default();
-    note(&plan.folder, base, |l| {
-        // It may have ended just before.
-        if l.problem.is_some() {
-            l.owed = None;
-            l.problem = Some("you stopped the last one. The next backup carries on".into());
-        }
-    })
+    note(&plan.folder, base, stopped)
+}
+
+fn stopped(l: &mut Large) {
+    // It may have ended just before.
+    if l.problem.is_some() {
+        l.owed = None;
+        l.problem = Some("you stopped the last one. The next backup carries on".into());
+    }
 }
 
 /// Copies what is new in `folders`, and writes down how it went. `ready` is what the caller
@@ -202,10 +223,18 @@ pub fn copy(
     now: impl Fn() -> u64,
 ) -> Result<(), String> {
     let state = base.state();
-    let _lock = lock::acquire(&state.join("large.lock"))
-        .map_err(|_| "the folders are being copied already")?;
+    // Whoever only looks at the lock holds it for an instant.
+    let mut tries = 0;
+    let _lock = loop {
+        match lock::acquire(&state.join("large.lock")) {
+            Ok(l) => break l,
+            Err(_) if tries < 10 => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => return Err("the folders are being copied already".into()),
+        }
+        tries += 1;
+    };
     let plan = saving::read(&state)?.ok_or("there is no key yet: sudo odiseus backup key")?;
-    let _ = std::fs::remove_file(state.join(PROGRESS));
+    tell(&state, Progress::default());
     let begun = now();
     note(&plan.folder, base, |l| {
         l.tried = begun;
@@ -214,6 +243,7 @@ pub fn copy(
     let result = ready
         .and_then(|()| have_restic())
         .and_then(|()| run(&plan, base, secrets, folders, &now));
+    let _ = std::fs::remove_file(state.join(PROGRESS));
     let problem = result.as_ref().err().cloned();
     note(&plan.folder, base, |l| {
         l.problem = problem;
@@ -276,15 +306,17 @@ fn run(
         .filter(|o| o.since.abs_diff(now()) < FRESH);
     let backup = fresh.and_then(|o| o.backup);
     let saved = {
-        // For the panel. It is not worth failing for it.
-        let mut tell = |p: Progress| {
-            let text = serde_json::to_string(&p).unwrap_or_default();
-            let _ = names::put(&state.join(PROGRESS), text, None);
-        };
+        let mut tell = |p: Progress| tell(&state, p);
         vault.save(folders, backup.as_deref(), &mut tell)
-    };
-    let _ = std::fs::remove_file(state.join(PROGRESS));
-    let saved = saved?;
+    }?;
+    // From here on it only checks and puts in order what there is.
+    tell(
+        &state,
+        Progress {
+            copied: true,
+            ..Default::default()
+        },
+    );
     if !saved.unread.is_empty() {
         return Err(format!(
             "{} could not be read, such as {}. The rest was copied",
@@ -681,6 +713,18 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn what_the_user_stops_waits_for_the_next_backup() {
+        let mut l = Large::default();
+        stopped(&mut l);
+        assert_eq!(l.problem, None, "it had ended well just before");
+        l.owe(None, 1);
+        l.damaged = true;
+        stopped(&mut l);
+        assert!(l.owed.is_none() && l.problem.unwrap().contains("next backup"));
+        assert!(l.damaged, "that is still true");
+    }
+
+    #[test]
     fn a_night_and_the_next_ones() {
         let d = tempfile::tempdir().unwrap();
         let mut base = Layout::standard(0, 0, "Etc/UTC");
@@ -725,7 +769,11 @@ mod tests {
         };
         assert_eq!(progress(&state), None);
         let held = lock::acquire(&state.join("large.lock")).unwrap();
-        let half = Progress { done: 1, total: 2 };
+        let half = Progress {
+            done: 1,
+            total: 2,
+            ..Default::default()
+        };
         assert_eq!(progress(&state), Some(Progress::default()));
         names::put(
             &state.join(PROGRESS),
