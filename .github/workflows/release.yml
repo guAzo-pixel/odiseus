@@ -8,6 +8,18 @@ on:
 permissions: {}
 
 jobs:
+  test:
+    # The system it is for, with its programs.
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test
+        run: sudo apt-get install -qq restic && cargo test --locked
+
   build:
     # Older than the servers it is for, so that its system library is old enough.
     runs-on: ubuntu-24.04
@@ -20,8 +32,6 @@ jobs:
           persist-credentials: false
       - name: The tag is in main
         run: git merge-base --is-ancestor HEAD origin/main
-      - name: Test
-        run: sudo apt-get install -qq restic && cargo test --locked
       - name: Build
         run: |
           version=$(sh scripts/build-release.sh | tail -n 1)
@@ -40,7 +50,7 @@ jobs:
 
   # Apart, so that nothing built or tested above can sign or publish.
   publish:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

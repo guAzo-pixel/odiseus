@@ -13,7 +13,7 @@ env:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -28,5 +28,12 @@ jobs:
         run: sudo apt-get install -qq restic && cargo test
       - name: Check official packages
         run: cargo run --quiet -- package check packages/multimedia
+
+  # Where a release is built.
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
       - name: Build and install as a release does
         run: sh scripts/build-release.sh && sh scripts/test-install.sh
