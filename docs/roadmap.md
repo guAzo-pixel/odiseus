@@ -1,5 +1,16 @@
 # Roadmap
 
+## v0.3: your photos at home
+Defined in [decision 0020](decisions/0020-scope-v03.md).
+
+| # | Step | Spec | State |
+| --- | --- | --- | --- |
+| 1 | Copies of large folders: only what is new | [photo-backups](specs/photo-backups.md) | In progress |
+| 2 | Several packages at once | | |
+| 3 | The Photos package: Immich, ready for the phone app | | |
+| 4 | What fits in this machine | | |
+| 5 | Bring back a backup from the panel | | |
+
 ## v0.2: your server from the browser
 Defined in [decision 0017](decisions/0017-scope-v02.md). Same rules as below: one spec for each
 step, in this order.
@@ -32,5 +43,5 @@ uses what the previous one found.
 | 8 | `odiseus doctor`: why a service does not load | [doctor](specs/doctor.md) | Done |
 
 ## Decisions still open (Marcos)
-- Remote access after v0.2: Tailscale or WireGuard.
+- Remote access after v0.3: Tailscale or WireGuard.
 - Who reviews the technical side before recommending it to other people.
