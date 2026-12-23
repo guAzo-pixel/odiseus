@@ -69,6 +69,34 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
+/// If a container could not start because another program had its port, Docker takes it out of
+/// its network. From then on it starts, says that it runs, and nobody can reach it, whatever
+/// is restarted. This puts it back, stopped. It does nothing to the ones that are well.
+pub fn reconnect(name: &str) -> Result<(), String> {
+    let format = "{{len .NetworkSettings.Networks}} {{.HostConfig.NetworkMode}} {{.State.Running}}";
+    let o = system::run("docker", &["inspect", "-f", format, name], None, secs(15));
+    let out = o.map_err(|e| e.to_string())?.stdout;
+    let runs = match out.trim() {
+        "0 odiseus_apps true" => true,
+        "0 odiseus_apps false" => false,
+        _ => return Ok(()),
+    };
+    if runs {
+        crate::update::command("docker", &["stop", "-t", "60", name], secs(120))?;
+    }
+    // The other apps know it by the name of its service.
+    let service = name.strip_prefix("odiseus-").unwrap_or(name);
+    let args = [
+        "network",
+        "connect",
+        "--alias",
+        service,
+        "odiseus_apps",
+        name,
+    ];
+    crate::update::command("docker", &args, secs(60)).map(|_| ())
+}
+
 pub struct ServerRunner {
     pub package: Arc<Package>,
     /// Layout without ids; ids are read from the `odiseus` user when needed.
@@ -619,7 +647,7 @@ impl ServerRunner {
             &[
                 "inspect",
                 "-f",
-                "{{.State.Running}} {{.Config.Image}} {{index .Config.Labels \"odiseus.config\"}}",
+                "{{.State.Running}} {{len .NetworkSettings.Networks}} {{.Config.Image}} {{index .Config.Labels \"odiseus.config\"}}",
                 &compose::container(service),
             ],
             None,
@@ -630,7 +658,8 @@ impl ServerRunner {
             return None;
         }
         let mut it = o.stdout.split_whitespace();
-        let runs = it.next() == Some("true");
+        // Without a network nobody reaches it: `reconnect` says how it gets so.
+        let runs = it.next() == Some("true") && it.next()? != "0";
         let image = it.next()?.to_owned();
         Some((runs, image, it.next().unwrap_or_default().to_owned()))
     }
@@ -1094,6 +1123,7 @@ impl ServerRunner {
             }
             "host.caddy_start" => {
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
+                reconnect(&compose::container(compose::CADDY))?;
                 let o = self.compose(
                     &l,
                     &["up", "-d", "--no-deps", "--quiet-pull", compose::CADDY],
@@ -1156,6 +1186,7 @@ impl ServerRunner {
                         Ok(Apply::Ok)
                     }
                     "start" => {
+                        reconnect(&compose::container(&service))?;
                         let o = self.compose(
                             &l,
                             &["up", "-d", "--no-deps", "--quiet-pull", &service],

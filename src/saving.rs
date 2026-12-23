@@ -26,7 +26,7 @@ const FOLDER: &str = "odiseus-backups";
 /// How many characters of the key a person types to show that it was saved.
 pub const PROOF: usize = 6;
 const DAY: u64 = 24 * 3600;
-const RETRY: u64 = 2 * 3600;
+pub const RETRY: u64 = 2 * 3600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,6 +86,21 @@ impl Plan {
         // Never the same day that it was chosen. And after a failure, not over and over: the
         // apps stop each time.
         wanted && past(self.since) < night && (tried < night || now >= tried + RETRY)
+    }
+
+    /// Something was written later than `now`, so the clock is wrong, or it was.
+    pub fn from_the_future(&self, now: u64) -> bool {
+        let last = self.made.last().map_or(0, |m| m.at);
+        last.max(self.tried).max(self.since) > now
+    }
+
+    /// Is `folder` on the same disk as the apps?
+    pub fn on_own_disk(&self, own: &Path) -> bool {
+        let disk = |p: &Path| fs::metadata(p).map(|m| std::os::unix::fs::MetadataExt::dev(&m));
+        match (disk(&self.folder), disk(own)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => self.folder.starts_with(own),
+        }
     }
 
     /// There should be a newer one.
@@ -489,6 +504,7 @@ mod tests {
         use_key(&state, &recipient).unwrap();
         schedule(&state, &own, None, every, 5).unwrap();
         let folder = folder(&read(&state).unwrap().unwrap()).unwrap();
+        assert!(read(&state).unwrap().unwrap().on_own_disk(&own));
         fs::write(folder.join("mine.txt"), "x").unwrap();
         for i in 0..KEPT as u64 + 3 {
             let file = folder.join(format!("b{i}"));
@@ -558,10 +574,10 @@ mod tests {
         // Written when the clock was years ahead.
         let mut p = plan(Every::Day, 9000 * DAY, &[9000 * DAY]);
         p.tried = 9000 * DAY;
-        assert!(p.due(now, night) && p.late(now));
+        assert!(p.due(now, night) && p.late(now) && p.from_the_future(now));
         // Turned on again today, with an old one there.
         let p = plan(Every::Day, now - 60, &[50 * DAY]);
-        assert!(!p.due(now, night) && !p.late(now));
+        assert!(!p.due(now, night) && !p.late(now) && !p.from_the_future(now));
         assert!(p.due(now + DAY, night + DAY));
     }
 }

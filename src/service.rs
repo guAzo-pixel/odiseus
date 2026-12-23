@@ -19,7 +19,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::backup::STOPPED_FOR_BACKUP;
+use crate::backup::{RESTORE_PLACING, STOPPED_FOR_BACKUP};
 use crate::panel::{self, Panel};
 use crate::{lock, package, saving, system};
 
@@ -635,8 +635,9 @@ pub fn serve() -> Result<(), String> {
     std::thread::spawn(move || {
         // Docker may still be starting.
         std::thread::sleep(FIRST_LOOK);
+        let mut resumes = Resumes::default();
         loop {
-            look_at_backups(&nights, &place, now());
+            look_at_backups(&nights, &place, now(), clock_is_right, &mut resumes);
             std::thread::sleep(BACKUP_PAUSE);
         }
     });
@@ -644,31 +645,62 @@ pub fn serve() -> Result<(), String> {
     listen(Path::new(SOCKET), &dir.join("panel.sock"), jobs, panel)
 }
 
+/// How often the apps that a cut backup left stopped were started. One of them may not be able
+/// to, and that is not solved by insisting.
+#[derive(Default)]
+struct Resumes {
+    tries: u32,
+    not_before: u64,
+}
+
+/// Did the clock ask another one? A server with a dead battery starts in another year.
+fn clock_is_right() -> bool {
+    let args = ["show", "-p", "NTPSynchronized", "--value"];
+    system::run("timedatectl", &args, None, Duration::from_secs(10))
+        .is_ok_and(|o| o.stdout.trim() == "yes")
+}
+
 /// A scheduled backup is a job like any other: one at a time, and the panel shows it. And if
 /// the light went out during one, the apps are still stopped: Docker does not start them.
-fn look_at_backups(jobs: &Jobs, state: &Path, now: u64) {
-    if lock::is_busy(&state.join("lock")) {
+fn look_at_backups(
+    jobs: &Jobs,
+    state: &Path,
+    now: u64,
+    clock_is_right: impl Fn() -> bool,
+    resumes: &mut Resumes,
+) {
+    if lock::is_busy(&state.join("lock")) || state.join(RESTORE_PLACING).exists() {
         return;
     }
-    let order = if state.join(STOPPED_FOR_BACKUP).exists() {
-        Order::Resume {}
-    } else {
-        let due = match saving::read(state) {
-            Ok(Some(plan)) => saving::last_night(now).is_some_and(|night| plan.due(now, night)),
-            Ok(None) => false,
+    let stopped = state.join(STOPPED_FOR_BACKUP).exists();
+    if !stopped {
+        *resumes = Resumes::default();
+    }
+    let due = || {
+        let plan = match saving::read(state) {
+            Ok(plan) => plan?,
             Err(e) => {
                 eprintln!("backups: {e}");
-                false
+                return None;
             }
         };
-        if !due {
-            return;
-        }
-        Order::Save {}
+        let night = saving::last_night(now)?;
+        let mut left = plan.clone();
+        left.forget_deleted();
+        // If somebody deleted them, another one, but not in the middle of the day.
+        let due = plan.due(now, night) || now < night + saving::RETRY && left.due(now, night);
+        (due && (!plan.from_the_future(now) || clock_is_right())).then_some(())
     };
-    let what = match order {
-        Order::Resume {} => "one was cut with the apps stopped, starting them",
-        _ => "the scheduled one",
+    let (order, what) = if stopped && now >= resumes.not_before {
+        resumes.tries += 1;
+        let wait = if resumes.tries < 3 { 0 } else { saving::RETRY };
+        resumes.not_before = now + wait;
+        let what = "one was cut with the apps stopped, starting them";
+        (Order::Resume {}, what)
+    } else if due().is_some() {
+        (Order::Save {}, "the scheduled one")
+    } else {
+        return;
     };
     match jobs.begin(order) {
         Ok(job) => eprintln!("backups: {what} is job {}", job.id),
@@ -929,13 +961,17 @@ mod tests {
         fs::create_dir_all(&state).unwrap();
         let now = now();
         let orders = |j: &Jobs| -> Vec<Order> { j.list().into_iter().map(|j| j.order).collect() };
+        let look = |j: &Jobs, now: u64, right: bool, r: &mut Resumes| {
+            look_at_backups(j, &state, now, || right, r);
+        };
+        let r = &mut Resumes::default();
         let new = |n: &str| Jobs::new(d.path().join(n), Box::new(|_| Ok(())));
         let j = new("a");
-        look_at_backups(&j, &state, now);
+        look(&j, now, true, r);
         assert!(orders(&j).is_empty(), "no key");
         saving::use_key(&state, &saving::new_key().1).unwrap();
         saving::schedule(&state, d.path(), None, saving::Every::Day, now).unwrap();
-        look_at_backups(&j, &state, now);
+        look(&j, now, true, r);
         assert!(orders(&j).is_empty(), "chosen just now");
         saving::change(&state, |p| {
             p.as_mut().unwrap().since = 5;
@@ -943,15 +979,45 @@ mod tests {
         })
         .unwrap();
         let busy = lock::acquire(&state.join("lock")).unwrap();
-        look_at_backups(&j, &state, now);
+        look(&j, now, true, r);
         assert!(orders(&j).is_empty(), "something is running");
         drop(busy);
-        look_at_backups(&j, &state, now);
+        look(&j, now, true, r);
         assert_eq!(orders(&j), [Order::Save {}]);
         fs::write(state.join(STOPPED_FOR_BACKUP), "").unwrap();
         let j = new("b");
-        look_at_backups(&j, &state, now);
+        look(&j, now, true, r);
         assert_eq!(orders(&j), [Order::Resume {}]);
+        // One of them cannot start: soon at first, and then only from time to time. The backups
+        // go on.
+        for (k, at, wanted) in [
+            ("c", 300, Order::Resume {}),
+            ("d", 600, Order::Resume {}),
+            ("e", 900, Order::Save {}),
+            ("f", 600 + saving::RETRY, Order::Resume {}),
+        ] {
+            let j = new(k);
+            look(&j, now + at, true, r);
+            assert_eq!(orders(&j), [wanted], "{k}");
+        }
+        // Nothing while a restore is half done.
+        fs::write(state.join(RESTORE_PLACING), "").unwrap();
+        let j = new("g");
+        look(&j, now + 99_999, true, r);
+        assert!(orders(&j).is_empty());
+        fs::remove_file(state.join(RESTORE_PLACING)).unwrap();
+        fs::remove_file(state.join(STOPPED_FOR_BACKUP)).unwrap();
+        // The clock starts years behind: wait until it knows the time.
+        saving::change(&state, |p| {
+            p.as_mut().unwrap().tried = now + 9_999;
+            Ok(())
+        })
+        .unwrap();
+        let j = new("h");
+        look(&j, now, false, r);
+        assert!(orders(&j).is_empty());
+        look(&j, now, true, r);
+        assert_eq!(orders(&j), [Order::Save {}]);
     }
 
     #[test]

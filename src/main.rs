@@ -701,7 +701,7 @@ fn backup_every(every: saving::Every, disk: Option<&str>) -> Result<ExitCode, St
             saving::KEPT
         ),
     }
-    if every != saving::Every::Never && disk.is_none() {
+    if every != saving::Every::Never && plan.on_own_disk(&base.root) {
         println!("WARNING: it is the disk of the apps. If it fails you lose both.");
     }
     Ok(ExitCode::SUCCESS)
@@ -715,8 +715,13 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
     let db = std::fs::metadata(state.join("odiseus.db"));
     db.map_err(|_| "nothing is installed yet, or this needs sudo")?;
     let run_lock = lock::acquire(&state.join("lock")).map_err(|e| e.to_string())?;
-    // First of all: what follows can fail, and a cut backup left the apps stopped.
-    finish_interrupted(&places(&base))?;
+    // First of all: what follows can fail, and a cut backup left the apps stopped. If one of
+    // them cannot start, the others are saved all the same.
+    let places = places(&base);
+    places.check_no_cut_restore()?;
+    if let Err(e) = Containers::new(places).recover() {
+        println!("NOTE: {e}");
+    }
     let plan = saving::read(&state)?
         .ok_or("backups are always encrypted, and there is no key yet: sudo odiseus backup key")?;
     let mut written = None;
@@ -1882,7 +1887,12 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
     }
     let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
     places.check_no_cut_restore()?;
-    finish_interrupted(&places)?;
+    let apps = Containers::new(places.clone());
+    match apps.recover() {
+        // Turning off the one that cannot start is a way out.
+        Err(e) if how == Turn::Off => println!("NOTE: {e}"),
+        other => other?,
+    }
     let pkg = package::check_dir(&places.package_dir())
         .map_err(|_| "cannot read the installed package".to_owned())?;
     // The steps are named after the app, and the container after the service.
@@ -1925,6 +1935,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             state.set_manual(&start, true).map_err(|e| e.to_string())?;
             println!("Turning {app} off.");
             docker(&["stop", "-t", "60", &name])?;
+            apps.leave_stopped(&name)?;
             println!("Done. It stays off until `sudo odiseus start {app}`.");
             return Ok(ExitCode::SUCCESS);
         }
@@ -1933,6 +1944,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             // First: if this is cut, a repair starts it.
             state.set_manual(&start, false).map_err(|e| e.to_string())?;
             println!("Turning {app} on.");
+            server::reconnect(&name)?;
             docker(&["start", &name]).map_err(|e| {
                 format!(
                     "{e}\nTo make it again, with its data: sudo odiseus install {}",
@@ -1950,6 +1962,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
                 same_data_disk(&base)?;
             }
             println!("Restarting {app}.");
+            server::reconnect(&name)?;
             docker(&["restart", "-t", "60", &name])?;
         }
     }

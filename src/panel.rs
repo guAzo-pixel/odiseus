@@ -904,7 +904,7 @@ impl Panel {
             "key": has_key,
             "every": plan.every,
             "folder": plan.folder,
-            "own_disk": plan.folder == self.root().join("backups"),
+            "own_disk": plan.on_own_disk(self.root()),
             "last": plan.made.last().map(|m| json!({ "at": m.at, "size": m.size })),
             "kept": saving::KEPT,
             "problem": plan.problem,

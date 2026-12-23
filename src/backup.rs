@@ -23,6 +23,8 @@ use crate::update::{
 
 /// In the state folder while a backup has the apps stopped.
 pub const STOPPED_FOR_BACKUP: &str = "stopped-for-backup";
+/// There while a restore puts things in place.
+pub const RESTORE_PLACING: &str = "restore-placing";
 const FORMAT: u32 = 1;
 /// Name of the file while it is being written.
 const PARTIAL: (&str, &str) = (".odiseus-backup-", ".partial");
@@ -107,7 +109,7 @@ impl Places {
     }
     /// Exists while a restore is moving files into place: they are only copies.
     fn placing(&self) -> PathBuf {
-        self.state().join("restore-placing")
+        self.state().join(RESTORE_PLACING)
     }
     /// The containers a backup stopped, one per line, until they run again.
     fn stopped(&self) -> PathBuf {
@@ -195,6 +197,25 @@ impl Containers {
             .collect())
     }
 
+    /// Writes down which ones have to run again, or that none has to.
+    fn remember(&self, names: &[String]) -> Result<(), String> {
+        let file = self.places.stopped();
+        if names.is_empty() {
+            return match fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            };
+        }
+        crate::names::put(&file, &names.join("\n"), None)
+    }
+
+    /// The user turned this one off, so nothing starts it later.
+    pub fn leave_stopped(&self, name: &str) -> Result<(), String> {
+        let mut names = self.remembered()?;
+        names.retain(|n| n != name);
+        self.remember(&names)
+    }
+
     /// Finishes what a killed backup left: call it before anything else.
     pub fn recover(&self) -> Result<(), String> {
         if !self.places.apps_left_stopped() {
@@ -218,13 +239,11 @@ impl Apps for Containers {
     fn stop(&self) -> Result<(), String> {
         let names = self.running()?;
         if !names.is_empty() {
-            let mut tmp =
-                tempfile::NamedTempFile::new_in(self.places.state()).map_err(|e| e.to_string())?;
-            std::io::Write::write_all(&mut tmp, names.join("\n").as_bytes())
-                .map_err(|e| e.to_string())?;
-            tmp.persist(self.places.stopped())
-                .map_err(|e| e.to_string())?;
-            sync(&self.places.state())?;
+            // With the ones that did not start after an earlier backup, if any.
+            let mut again = self.remembered()?;
+            again.retain(|n| !names.contains(n));
+            again.extend(names.iter().cloned());
+            self.remember(&again)?;
             let mut args = vec!["stop", "-t", "120"];
             args.extend(names.iter().map(String::as_str));
             command("docker", &args, MINUTES)?;
@@ -249,17 +268,26 @@ impl Apps for Containers {
         if !exists(&file)? {
             return Ok(());
         }
+        // One by one: the one that cannot start does not keep the others stopped, and the next
+        // time only that one is tried.
         let names = self.remembered()?;
-        if !names.is_empty() {
-            let mut args = vec!["start"];
-            args.extend(names.iter().map(String::as_str));
-            command("docker", &args, MINUTES)?;
-            let running = self.running()?;
-            if let Some(n) = names.iter().find(|n| !running.iter().any(|r| r == *n)) {
-                return Err(format!("{n} does not stay running"));
-            }
+        let mut why = Vec::new();
+        for name in &names {
+            let started = crate::server::reconnect(name)
+                .and_then(|()| command("docker", &["start", name], MINUTES));
+            why.extend(started.err());
         }
-        fs::remove_file(&file).map_err(|e| e.to_string())
+        let running = self.running()?;
+        let left: Vec<String> = names.into_iter().filter(|n| !running.contains(n)).collect();
+        self.remember(&left)?;
+        match left.is_empty() {
+            true => Ok(()),
+            false => Err(format!(
+                "{} did not start. {}",
+                left.join(", "),
+                why.join("; ")
+            )),
+        }
     }
 }
 
