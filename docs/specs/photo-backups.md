@@ -8,9 +8,11 @@ The user's photos have a second copy on another disk, made every night with only
 photo deleted by mistake, or all of them, can be brought back.
 
 ## Requirements
-- R1 A package says which of its folders cannot be downloaded again. Films are not among them.
+- R1 The role of a folder in a package says if it cannot be downloaded again: photos cannot, films
+  can. A package cannot leave it out.
 - R2 Those folders go to a restic repository beside the encrypted files of
-  [scheduled-backups](scheduled-backups.md): same disk, same time, one result for the user.
+  [scheduled-backups](scheduled-backups.md): same disk, and right after them. It runs on its own, so that hours of copying hold back
+  neither the panel nor the other commands.
 - R3 The user keeps one key for everything. It opens both kinds. The server keeps another one for the
   photos only, stored like its other secrets and never shown in logs or arguments.
 - R4 The app's database is saved in the same run and before the files, so that every photo that it

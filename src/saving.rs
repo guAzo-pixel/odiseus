@@ -3,6 +3,7 @@
 //! This server keeps only the half of the key that encrypts. The half that opens a backup is
 //! shown once and never written here.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -79,6 +80,12 @@ pub struct Plan {
     /// Oldest first. Only these are ever deleted.
     #[serde(default)]
     pub made: Vec<Made>,
+    /// The copies of the large folders, if this server has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large: Option<crate::large::Large>,
+    /// By repository of large folders, also the ones on other disks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, crate::large::Checked>,
 }
 
 impl Plan {
@@ -231,6 +238,11 @@ pub fn schedule(
         if folder != plan.folder {
             // The ones in the other folder are the user's now.
             plan.made.clear();
+            // Where the photos are does not change with it.
+            plan.large = plan.large.take().map(|l| crate::large::Large {
+                sources: l.sources,
+                ..Default::default()
+            });
         }
         plan.mount = mount_of(&folder)?;
         plan.folder = folder;
@@ -276,16 +288,25 @@ pub fn begins(state: &Path, now: u64) -> Result<(), String> {
 }
 
 /// After it, with the plan that it followed. `after` is what went wrong when
-/// the file was already good. The oldest ones go.
+/// the file was already good. The oldest ones go. `photos`: this server has some, and their copy
+/// comes next.
 pub fn ended(
     state: &Path,
     used: &Plan,
     result: Result<&Path, &str>,
     after: Option<&str>,
+    photos: bool,
     now: u64,
 ) -> Result<(), String> {
     change(state, |plan| {
         let Some(plan) = plan else { return Ok(()) };
+        if photos {
+            // The one in another folder does not go with the copies in this one.
+            let here = result.ok().filter(|_| plan.folder == used.folder);
+            let file = here.and_then(|p| p.file_name());
+            let file = file.map(|n| n.to_string_lossy().into_owned());
+            plan.large.get_or_insert_default().owe(file, now);
+        }
         if (&plan.folder, &plan.recipient) != (&used.folder, &used.recipient) {
             plan.problem = Some(
                 "the key or the place changed while the last backup was being made: make another"
@@ -309,14 +330,18 @@ pub fn ended(
             clean: after.is_none(),
         });
         plan.forget_deleted();
+        // The last one whose photos are all copied stays until there is another.
+        let pair = plan.large.as_ref().and_then(|l| l.pair.clone());
+        let is_pair = |m: &Made| {
+            let name = m.file.file_name().map(|n| n.to_string_lossy());
+            pair.is_some() && name.as_deref() == pair.as_deref()
+        };
         let extra = |made: &[Made]| {
             let of = |clean, kept| {
-                let mut same = made
-                    .iter()
-                    .enumerate()
-                    .filter(move |(_, m)| m.clean == clean);
-                let first = same.next()?.0;
-                (same.count() >= kept).then_some(first)
+                let same = (0..made.len()).filter(|i| made[*i].clean == clean);
+                let same: Vec<usize> = same.collect();
+                let more = same.len() > kept;
+                same.into_iter().find(|i| more && !is_pair(&made[*i]))
             };
             of(true, KEPT).or_else(|| of(false, KEPT_ODD))
         };
@@ -541,14 +566,14 @@ mod tests {
             begins(&state, 10 + i).unwrap();
             let used = read(&state).unwrap().unwrap();
             assert!(read(&state).unwrap().unwrap().problem.is_some());
-            ended(&state, &used, Ok(&file), None, 10 + i).unwrap();
+            ended(&state, &used, Ok(&file), None, false, 10 + i).unwrap();
         }
         let plan = read(&state).unwrap().unwrap();
         assert_eq!((plan.made.len(), &plan.problem), (KEPT, &None));
         let there = |n: &str| folder.join(n).exists();
         assert!(there("mine.txt") && there("b0") && there("b3") && there("b9"));
         assert!(!there("b1") && !there("b2"));
-        ended(&state, &plan, Err("no room"), None, 99).unwrap();
+        ended(&state, &plan, Err("no room"), None, false, 99).unwrap();
         let text = fs::read_to_string(file(&state)).unwrap();
         assert!(text.contains("no room"));
         assert!(!text.contains(&key) && !text.contains("SECRET"));
@@ -563,6 +588,7 @@ mod tests {
                 &now_,
                 Ok(&file),
                 Some("sonarr does not answer"),
+                false,
                 100,
             )
             .unwrap();
@@ -575,18 +601,46 @@ mod tests {
         }
         plan.forget_deleted();
 
+        // One stays instead of a newer one: the last whose photos are all copied.
+        let mut paired = read(&state).unwrap();
+        let of = paired.as_mut().unwrap();
+        of.large = Some(crate::large::Large {
+            pair: Some("b3".into()),
+            ..Default::default()
+        });
+        crate::names::put(
+            &super::file(&state),
+            serde_json::to_string(&paired).unwrap(),
+            None,
+        )
+        .unwrap();
+        let used = read(&state).unwrap().unwrap();
+        fs::write(folder.join("more"), "backup").unwrap();
+        ended(&state, &used, Ok(&folder.join("more")), None, true, 100).unwrap();
+        let now_ = read(&state).unwrap().unwrap();
+        assert!(there("b3") && !there("b4"));
+        assert_eq!(now_.made.iter().filter(|m| m.clean).count(), KEPT);
+        fs::write(folder.join("b4"), "backup").unwrap();
+        let owed = now_.large.unwrap().owed.unwrap();
+        assert_eq!(owed.backup.as_deref(), Some("more"));
+        change(&state, |p| {
+            *p = Some(plan.clone());
+            Ok(())
+        })
+        .unwrap();
+
         // Somebody deletes four: the ones that are left are not too many.
         for n in 3..7 {
             fs::remove_file(folder.join(format!("b{n}"))).unwrap();
         }
         fs::write(folder.join("new"), "backup").unwrap();
-        ended(&state, &plan, Ok(&folder.join("new")), None, 100).unwrap();
+        ended(&state, &plan, Ok(&folder.join("new")), None, false, 100).unwrap();
         assert!(there("b7") && there("b8") && there("b9"));
         assert_eq!(read(&state).unwrap().unwrap().made.len(), 4);
 
         // The key changes while one is being made.
         use_key(&state, &new_key().1).unwrap();
-        ended(&state, &plan, Ok(&folder.join("new")), None, 101).unwrap();
+        ended(&state, &plan, Ok(&folder.join("new")), None, false, 101).unwrap();
         let after = read(&state).unwrap().unwrap();
         assert_eq!(after.made.len(), 4);
         assert!(after.problem.unwrap().contains("make another"));

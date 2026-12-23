@@ -54,6 +54,13 @@ pub struct Folder {
     pub default: String,
 }
 
+impl Folder {
+    /// Does it have what nobody can download again?
+    pub fn is_kept(&self) -> bool {
+        adapters::KEPT_ROLES.contains(&self.role.as_str())
+    }
+}
+
 // ---- Raw shape, as written. Every field is optional so a missing key becomes a
 // ---- problem with a line instead of stopping the whole parse.
 

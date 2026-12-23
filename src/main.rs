@@ -13,7 +13,8 @@ use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
 use odiseus::{
-    adapters, lock, names, package, plan, preflight, saving, secrets::SecretStore, state::State,
+    adapters, large, lock, names, package, plan, preflight, saving, secrets::SecretStore,
+    state::State,
 };
 
 const USAGE: &str =
@@ -52,6 +53,8 @@ fn main() -> ExitCode {
         Ok(Command::Backup(dest)) => or_fail(backup_command(dest.map(Path::new))),
         Ok(Command::BackupUseKey(recipient)) => or_fail(backup_use_key(recipient)),
         Ok(Command::BackupResume) => or_fail(backup_resume()),
+        Ok(Command::PhotosCopy) => or_fail(photos_copy()),
+        Ok(Command::PhotosMoved) => or_fail(photos_moved()),
         Ok(Command::BackupKey) => or_fail(backup_key()),
         Ok(Command::BackupEvery(every, disk)) => or_fail(backup_every(every, disk)),
         Ok(Command::Restore(file, a)) => or_fail(restore_command(Path::new(file), a)),
@@ -102,6 +105,8 @@ enum Command<'a> {
     BackupKey,
     /// For the service: a cut left the apps stopped.
     BackupResume,
+    PhotosCopy,
+    PhotosMoved,
     /// For the panel, where the person already saw the key.
     BackupUseKey(&'a str),
     BackupEvery(saving::Every, Option<&'a str>),
@@ -140,6 +145,8 @@ impl<'a> Command<'a> {
             ["backup", "use-key", recipient] => Ok(Self::BackupUseKey(recipient)),
             ["backup", "resume"] => Ok(Self::BackupResume),
             ["backup", "now"] => Ok(Self::Backup(None)),
+            ["photos", "copy"] => Ok(Self::PhotosCopy),
+            ["photos", "moved"] => Ok(Self::PhotosMoved),
             ["backup", "every"] => Err("every what? day or week".into()),
             ["backup", "off"] => Ok(Self::BackupEvery(saving::Every::Never, None)),
             ["backup", "every", when @ ("day" | "week"), disk @ ..]
@@ -813,8 +820,52 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
         (None, Ok(_)) => Err("no file was written"),
     };
     let after = result.as_ref().err().map(String::as_str);
-    saving::ended(&state, &plan, ended, after, names::now())?;
+    let photos = has_photos(&base);
+    saving::ended(&state, &plan, ended, after, photos, names::now())?;
+    drop(run_lock);
+    // Also if the rest failed: they are not in it, and nobody can download them again.
+    if photos {
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        match large::start(&me.to_string_lossy()) {
+            Ok(()) => println!(
+                "Your photos are being copied now, and the first time can take hours. You can close this.\nHow it goes: sudo journalctl -u {} -f",
+                large::UNIT
+            ),
+            // It is written down as pending, and the service tries it again.
+            Err(e) => println!("NOTE: the copy of your photos did not start: {e}"),
+        }
+    }
     result
+}
+
+/// What `backup now` leaves running: the copy of the folders that cannot be downloaded again.
+fn photos_copy() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let pkg = package::check_dir(&places(&base).package_dir())
+        .map_err(|_| "nothing is installed yet, or this needs sudo")?;
+    let folders = large::folders(&base, &pkg);
+    if folders.is_empty() {
+        println!("The installed apps have no folder that needs this copy.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
+    let ready = data_disk_is_there(&base);
+    large::copy(&base, &secrets, &folders, ready, names::now)?;
+    println!("Done: what was new in your photos is copied.");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn photos_moved() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    large::moved(&base)?;
+    println!("Done: the next copy takes the photos from where they are now.");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Do the installed apps have photos?
+fn has_photos(base: &Layout) -> bool {
+    let pkg = package::check_dir(&places(base).package_dir());
+    pkg.is_ok_and(|p| !large::folders(base, &p).is_empty())
 }
 
 /// The secrets without which the apps of a backup would not work again.
@@ -934,6 +985,12 @@ fn make_backup(
             }
         }
     }
+    if !large::folders(&base, &pkg).is_empty()
+        && let Some(plan) = saving::read(&base.state())?
+        && let Err(e) = large::prepare(&secrets, &plan)
+    {
+        println!("NOTE: about the copy of your photos: {e}");
+    }
     let pkg = Arc::new(pkg);
     let runner = ServerRunner {
         package: Arc::clone(&pkg),
@@ -961,6 +1018,11 @@ fn make_backup(
         file.display(),
         base.data_root.display()
     );
+    if !large::folders(&base, &pkg).is_empty() {
+        println!(
+            "Your photos are not in that file either: `odiseus backup now` copies them apart."
+        );
+    }
     let device = |p: &Path| {
         std::fs::metadata(p)
             .ok()
@@ -1455,6 +1517,34 @@ fn backup_trouble(plan: &saving::Plan, now: u64) -> Option<Cause> {
         remedy: "make one now, and see what it says: sudo odiseus backup now".into(),
         action: Action::Words,
     })
+}
+
+/// The copy of the photos, whatever happened to the rest.
+fn photos_trouble(plan: &saving::Plan, running: bool) -> Vec<Cause> {
+    let Some(large) = &plan.large else {
+        return Vec::new();
+    };
+    let cause = |fact: String, remedy: &str| Cause {
+        kind: Kind::Copies,
+        fact,
+        remedy: remedy.into(),
+        action: Action::Words,
+    };
+    let damaged = large.damaged.then(|| {
+        cause(
+            "part of the copies of your photos is damaged, and cannot be brought back".into(),
+            "begin again on another disk: sudo odiseus backup every day <disk>",
+        )
+    });
+    // While it runs, it says that it was cut.
+    let why = large.problem.as_ref().filter(|_| !running);
+    let problem = why.map(|why| {
+        cause(
+            format!("the copy of your photos: {why}"),
+            "make one now, and see what it says: sudo odiseus photos copy",
+        )
+    });
+    damaged.into_iter().chain(problem).collect()
 }
 
 /// What doctor says about the name. Each with its remedy.
@@ -1965,6 +2055,9 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
     });
     if let Some(plan) = &saved {
         facts.first.extend(backup_trouble(plan, names::now()));
+        facts
+            .first
+            .extend(photos_trouble(plan, large::is_running()));
     }
     doctor::look_at_containers(&mut facts);
     let caddy = facts.caddy_runs();
@@ -2591,5 +2684,12 @@ mod tests {
         assert!(fact(&plan).ends_with("no room"));
         plan.every = saving::Every::Never;
         assert_eq!(backup_trouble(&plan, 99 * day), None);
+        // The photos are told all the same.
+        assert!(photos_trouble(&plan, false).is_empty());
+        plan.large.get_or_insert_default().owe(None, 1);
+        assert_eq!(photos_trouble(&plan, false).len(), 1);
+        assert!(photos_trouble(&plan, true).is_empty());
+        plan.large.as_mut().unwrap().damaged = true;
+        assert_eq!(photos_trouble(&plan, true).len(), 1);
     }
 }

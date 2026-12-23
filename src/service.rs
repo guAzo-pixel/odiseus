@@ -648,8 +648,10 @@ pub fn serve() -> Result<(), String> {
         // Docker may still be starting.
         std::thread::sleep(FIRST_LOOK);
         let mut resumes = Resumes::default();
+        let mut photos = 0;
         loop {
             look_at_backups(&nights, &place, now(), clock_is_right, &mut resumes);
+            look_at_photos(&place, now(), &mut photos, || crate::large::start(PROGRAM));
             std::thread::sleep(BACKUP_PAUSE);
         }
     });
@@ -663,6 +665,33 @@ pub fn serve() -> Result<(), String> {
 struct Resumes {
     tries: u32,
     not_before: u64,
+}
+
+/// A copy of the photos that was asked for and did not end, because it was cut or failed.
+fn look_at_photos(
+    state: &Path,
+    now: u64,
+    not_before: &mut u64,
+    start: impl Fn() -> Result<(), String>,
+) {
+    let Ok(Some(large)) = saving::read(state).map(|p| p.and_then(|p| p.large)) else {
+        return;
+    };
+    // The clock may have gone back.
+    let waits = |until: u64| now < until && until <= now + saving::RETRY;
+    if large.owed.is_none()
+        || waits(large.tried + saving::RETRY)
+        || waits(*not_before)
+        || lock::is_busy(&state.join("large.lock"))
+        || state.join(RESTORE_PLACING).exists()
+    {
+        return;
+    }
+    *not_before = now + saving::RETRY;
+    match start() {
+        Ok(()) => eprintln!("backups: the copy of the photos goes on"),
+        Err(e) => eprintln!("backups: the copy of the photos did not start: {e}"),
+    }
 }
 
 /// Did the clock ask another one? A server with a dead battery starts in another year.
@@ -965,6 +994,43 @@ mod tests {
         let all = j.list();
         assert_eq!(all.iter().filter(looks).count(), KEPT_LOOKS + 1);
         assert_eq!(all.len(), KEPT_JOBS - 1 + KEPT_LOOKS + 1);
+    }
+
+    #[test]
+    fn the_service_goes_on_with_a_copy_of_the_photos() {
+        let d = tempfile::tempdir().unwrap();
+        let started = std::cell::Cell::new(0);
+        let mut not_before = 0;
+        let mut look = |now| {
+            let start = || {
+                started.set(started.get() + 1);
+                Ok(())
+            };
+            look_at_photos(d.path(), now, &mut not_before, start);
+            started.get()
+        };
+        let t = 50 * saving::RETRY;
+        assert_eq!(look(t), 0);
+        saving::use_key(d.path(), &saving::new_key().1).unwrap();
+        let change = |f: &dyn Fn(&mut crate::large::Large)| {
+            saving::change(d.path(), |p| {
+                f(p.as_mut().unwrap().large.get_or_insert_default());
+                Ok(())
+            })
+            .unwrap();
+        };
+        change(&|_| {});
+        assert_eq!(look(t), 0, "nobody asked for one");
+        change(&|l| l.owe(None, t));
+        assert_eq!((look(t), look(t + 60)), (1, 1));
+        // It failed, or was cut, after beginning.
+        change(&|l| l.tried = t + 100);
+        assert_eq!(look(t + saving::RETRY + 50), 1);
+        assert_eq!(look(t + saving::RETRY + 100), 2);
+        // The clock went back.
+        assert_eq!(look(t / 2), 3);
+        change(&|l| l.owed = None);
+        assert_eq!(look(t * 2), 3);
     }
 
     #[test]

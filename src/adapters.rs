@@ -5,7 +5,9 @@
 //! installer (#7). Facts here come from docs/research/multimedia-wiring.md.
 
 /// Folder roles a package may declare.
-pub const FOLDER_ROLES: &[&str] = &["media.movies", "media.tv", "downloads"];
+pub const FOLDER_ROLES: &[&str] = &["media.movies", "media.tv", "downloads", "photos"];
+/// Of them, what cannot be downloaded again, so it always has a second copy.
+pub const KEPT_ROLES: &[&str] = &["photos"];
 
 /// How a secret reaches its app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
