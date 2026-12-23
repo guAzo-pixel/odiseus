@@ -6,8 +6,9 @@ Date: 2026-12-23. Approved by Marcos the same day.
 Photos go to a [restic](https://restic.net) repository on another disk. Settings and passwords stay
 in the age files of [0018](0018-backup-encryption.md).
 
-The repository has two keys: one that the server makes and keeps, and one that the user keeps
-outside the server.
+The server makes the password of the repository and keeps it. A copy of it lies beside the
+repository, encrypted for the key that the user keeps outside the server. So one key of the user
+opens everything, and the server never needs to see it.
 
 ## Why
 - It copies only what is new: see the [tests](../research/photo-backup.md).

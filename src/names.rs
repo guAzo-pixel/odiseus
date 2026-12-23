@@ -122,12 +122,12 @@ pub fn forget(state: &Path) -> Result<(), String> {
 }
 
 /// Writes a private file whole or not at all.
-pub fn put(path: &Path, text: &str, owner: Option<(u32, u32)>) -> Result<(), String> {
+pub fn put(path: &Path, text: impl AsRef<[u8]>, owner: Option<(u32, u32)>) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
     let dir = path.parent().expect("a file in a folder");
     // Private from the start (mode 600).
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
-    tmp.write_all(text.as_bytes()).map_err(failed)?;
+    tmp.write_all(text.as_ref()).map_err(failed)?;
     if let Some((uid, gid)) = owner {
         std::os::unix::fs::fchown(tmp.as_file(), Some(uid), Some(gid)).map_err(failed)?;
     }
