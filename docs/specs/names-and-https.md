@@ -35,6 +35,11 @@ with no ports open to the internet and nothing to install on the devices. The pa
 - R10 `odiseus name off` undoes it, and has to come before another name. Any of these commands, if
   it is cut, carries on when it is repeated. After restoring a backup on another server, the name stays with
   the old one until `odiseus name set` is run on the new one; the token is already there.
+- R11 **One's own domain, at Cloudflare.** The user chooses a name under it, such as
+  `home.example.com`, and gives a token that can only change the DNS of that domain. Odiseus adds
+  that name and `*.home.example.com`, with a comment that says they are its own, and only changes
+  or deletes those. If the name already leads somewhere, it refuses before changing anything, so a
+  website at the domain is never touched. The rest is as with DuckDNS.
 - R9 Without a name, everything works as in v0.1.
 
 ## What the user must know
@@ -43,13 +48,15 @@ with no ports open to the internet and nothing to install on the devices. The pa
 - DuckDNS is free and run by others. If it closes, the names stop and R7 remains.
 
 ## Out of scope
-- One's own domain: a second PR of this step, starting with Cloudflare.
+- Other companies for one's own domain: only Cloudflare for now.
 - Access from outside home, AdGuard Home, and certificates of our own authority.
 
 ## Acceptance criteria
 - [x] R2, R3, R5 Tests against a fake DuckDNS and a local ACME server (Pebble): first
   certificate, renewal, wrong token, and DuckDNS or the authority down.
 - [ ] R1, R3, R8 Lab: a real name, first with the staging authority and then the real one.
+- [x] R11 Tests and lab against a fake Cloudflare: a name in use, a wrong token, set, and off.
+- [ ] R11 A real domain at Cloudflare.
 - [ ] R8 From Marcos's PC and phone: every app opens by name with a padlock.
 - [x] R6, R7, R9 Lab: port 443 taken; the old addresses; a server without a name.
 

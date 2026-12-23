@@ -1,5 +1,5 @@
 //! A name with HTTPS for the home server (spec: docs/specs/names-and-https.md): the name at
-//! DuckDNS, the certificates from Let's Encrypt, and keeping both right.
+//! DuckDNS or a domain at Cloudflare, the certificates from Let's Encrypt, and keeping both right.
 
 use std::fs;
 use std::io::Write;
@@ -14,17 +14,18 @@ use instant_acme::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::cloudflare::{self, Cloudflare, Failed};
 use crate::compose::{CADDY, Layout, container};
 use crate::secrets::{SecretError, SecretStore};
 use crate::system;
 
-pub const TOKEN: &str = "duckdns.token";
+const DUCKDNS: &str = ".duckdns.org";
 const ACCOUNT: &str = "acme.account";
 /// How long to leave Let's Encrypt alone after a failure.
 const RETRY_AFTER: u64 = 6 * 3600;
 /// For all the certificates of one visit.
 const PATIENCE: Duration = Duration::from_secs(600);
-pub const REFUSED: &str = "DuckDNS refused: the name or the token is not right";
+const REFUSED: &str = "DuckDNS refused: the name or the token is not right";
 const NO_ACCOUNT: &str = "accountDoesNotExist";
 
 /// Where the name is between not being there and being there. Each command repeated
@@ -76,6 +77,7 @@ pub fn open_domain(state: &Path) -> Result<Option<String>, String> {
 /// The outside services. The lab replaces them with local ones.
 struct Outside {
     duckdns: String,
+    cloudflare: String,
     acme: String,
     /// Seconds for a new TXT value to be seen, and for the old one to be forgotten.
     dns_wait: [u64; 2],
@@ -87,6 +89,7 @@ impl Outside {
         let wait = var("ODISEUS_DNS_WAIT").and_then(|s| s.parse().ok());
         Outside {
             duckdns: var("ODISEUS_DUCKDNS").unwrap_or("https://www.duckdns.org".into()),
+            cloudflare: var("ODISEUS_CLOUDFLARE").unwrap_or(cloudflare::URL.to_owned()),
             acme: var("ODISEUS_ACME").unwrap_or(LetsEncrypt::Production.url().to_owned()),
             dns_wait: wait.map_or([30, 75], |w| [w, w]),
         }
@@ -135,25 +138,79 @@ pub(crate) fn put(path: &Path, text: &str, owner: Option<(u32, u32)>) -> Result<
         .map_err(failed)
 }
 
-/// `NAME.duckdns.org` from what a person writes.
+/// `NAME.duckdns.org`, or a domain of one's own, from what a person writes.
 pub fn domain(text: &str) -> Result<String, String> {
-    let text = text.trim().to_ascii_lowercase();
-    let label = text.strip_suffix(".duckdns.org").unwrap_or(&text);
-    let good = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-    if label.is_empty()
-        || label.len() > 63
-        || label.starts_with('-')
-        || label.ends_with('-')
-        || !label.chars().all(good)
-    {
-        return Err("write the name as in duckdns.org, such as myhouse.duckdns.org".into());
+    let text = text.trim().trim_end_matches('.').to_ascii_lowercase();
+    let good = |label: &str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    let label = text.strip_suffix(DUCKDNS).unwrap_or(&text);
+    if !label.contains('.') {
+        return if good(label) {
+            Ok(format!("{label}{DUCKDNS}"))
+        } else {
+            Err("write the name as in duckdns.org, such as myhouse.duckdns.org".into())
+        };
     }
-    Ok(format!("{label}.duckdns.org"))
+    let end = text.rsplit('.').next().unwrap_or_default();
+    // Room for `_acme-challenge.` and the names of the apps.
+    if text.len() > 200
+        || text.ends_with(DUCKDNS)
+        || text == "duckdns.org"
+        || !text.split('.').all(good)
+        || end.len() < 2
+        || end.chars().all(|c| c.is_ascii_digit())
+    {
+        return Err("write a name of duckdns.org, such as myhouse.duckdns.org, or one under your own domain at Cloudflare, such as home.example.com".into());
+    }
+    Ok(text)
 }
 
-/// A token goes in an address, so it must be only what DuckDNS gives.
-pub fn is_token(text: &str) -> bool {
-    text.len() >= 8 && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+/// Who answers for a name on the internet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    DuckDns,
+    Cloudflare,
+}
+
+impl Provider {
+    pub fn of(domain: &str) -> Self {
+        match domain.ends_with(DUCKDNS) {
+            true => Provider::DuckDns,
+            false => Provider::Cloudflare,
+        }
+    }
+
+    /// The secret with its token.
+    pub fn secret(self) -> &'static str {
+        match self {
+            Provider::DuckDns => "duckdns.token",
+            Provider::Cloudflare => "cloudflare.token",
+        }
+    }
+
+    pub fn site(self) -> &'static str {
+        match self {
+            Provider::DuckDns => "duckdns.org",
+            Provider::Cloudflare => "cloudflare.com",
+        }
+    }
+
+    /// The one of DuckDNS goes in an address, so it must be only what they give.
+    pub fn is_token(self, text: &str) -> bool {
+        match self {
+            Provider::DuckDns => {
+                text.len() >= 8 && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            }
+            Provider::Cloudflare => cloudflare::is_token(text),
+        }
+    }
 }
 
 /// This server's address on the home network. Never a public one (R2).
@@ -315,24 +372,76 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// A name, and who answers for it.
+struct Dns<'a> {
+    out: &'a Outside,
+    domain: &'a str,
+    token: &'a str,
+}
+
+impl Dns<'_> {
+    fn duck(&self) -> DuckDns<'_> {
+        DuckDns {
+            url: &self.out.duckdns,
+            label: self.domain.trim_end_matches(DUCKDNS),
+            token: self.token,
+        }
+    }
+
+    fn cloudflare(&self) -> Cloudflare<'_> {
+        Cloudflare {
+            url: &self.out.cloudflare,
+            token: self.token,
+        }
+    }
+
+    fn point(&self, address: Ipv4Addr) -> Result<(), Failed> {
+        match Provider::of(self.domain) {
+            Provider::DuckDns => {
+                let done = self.duck().update(&format!("ip={address}"));
+                // Without an answer, it may have been done.
+                done.map_err(|why| Failed {
+                    untouched: why == REFUSED,
+                    why,
+                })
+            }
+            Provider::Cloudflare => self.cloudflare().point(self.domain, address),
+        }
+    }
+
+    fn unpoint(&self) -> Result<(), String> {
+        match Provider::of(self.domain) {
+            Provider::DuckDns => self.duck().update("clear=true"),
+            Provider::Cloudflare => self.cloudflare().unpoint(self.domain),
+        }
+    }
+
+    /// The text that shows to Let's Encrypt whose name it is, or none.
+    fn prove(&self, value: Option<&str>) -> Result<(), String> {
+        match (Provider::of(self.domain), value) {
+            // Base64 for addresses: nothing to escape.
+            (Provider::DuckDns, Some(value)) => self.duck().update(&format!("txt={value}")),
+            (Provider::DuckDns, None) => self.duck().update("txt=&clear=true"),
+            (Provider::Cloudflare, _) => self.cloudflare().prove(self.domain, value),
+        }
+    }
+}
+
 /// Points the name to `address`. It also says if the name and the token are right.
-pub fn point(token: &str, domain: &str, address: Ipv4Addr) -> Result<(), String> {
-    duck(&Outside::from_env(), domain, token).update(&format!("ip={address}"))
+pub fn point(token: &str, domain: &str, address: Ipv4Addr) -> Result<(), Failed> {
+    let out = &Outside::from_env();
+    Dns { out, domain, token }.point(address)
+}
+
+fn token(secrets: &SecretStore, domain: &str) -> Result<String, String> {
+    let secret = Provider::of(domain).secret();
+    secrets.get(secret).map_err(|e| e.to_string())
 }
 
 /// The name stops pointing here.
 pub fn unpoint(secrets: &SecretStore, domain: &str) -> Result<(), String> {
-    let out = Outside::from_env();
-    let token = secrets.get(TOKEN).map_err(|e| e.to_string())?;
-    duck(&out, domain, &token).update("clear=true")
-}
-
-fn duck<'a>(out: &'a Outside, domain: &'a str, token: &'a str) -> DuckDns<'a> {
-    DuckDns {
-        url: &out.duckdns,
-        label: domain.trim_end_matches(".duckdns.org"),
-        token,
-    }
+    let (out, token) = (&Outside::from_env(), &token(secrets, domain)?);
+    Dns { out, domain, token }.unpoint()
 }
 
 /// Gets the certificates that are missing or near their end, if any. Each step is written
@@ -368,8 +477,11 @@ fn certify(
     wanted: &[String],
 ) -> Result<(), String> {
     let out = Outside::from_env();
-    let token = secrets.get(TOKEN).map_err(|e| e.to_string())?;
-    let duck = duck(&out, domain, &token);
+    let dns = Dns {
+        out: &out,
+        domain,
+        token: &token(secrets, domain)?,
+    };
     let dir = certs_dir(layout);
     let ids = (layout.uid, layout.gid);
     // Every time: an earlier run may have been cut in the middle of this.
@@ -389,12 +501,12 @@ fn certify(
                 "Asking Let's Encrypt for the certificate of {identifier}. It takes a minute or two."
             );
             let wait = Duration::from_secs(out.dns_wait[i.min(1)]);
-            let mut pem = certificate(&account, &duck, identifier, wait).await;
+            let mut pem = certificate(&account, &dns, identifier, wait).await;
             if !fresh && pem.as_ref().is_err_and(|e| e.contains(NO_ACCOUNT)) {
                 // Let's Encrypt forgot it, or it is of another authority. Nothing hangs on it.
                 account = self::account(&out, secrets, false).await?;
                 fresh = true;
-                pem = certificate(&account, &duck, identifier, wait).await;
+                pem = certificate(&account, &dns, identifier, wait).await;
             }
             let pem = pem?;
             if !is_for(&pem, identifier, now() as i64) {
@@ -413,7 +525,7 @@ fn certify(
             .unwrap_or_else(|_| Err("Let's Encrypt takes too long to answer".into()))
     });
     // The proof is not needed any more; if this fails it does no harm.
-    let _ = duck.update("txt=&clear=true");
+    let _ = dns.prove(None);
     result
 }
 
@@ -457,7 +569,7 @@ async fn account(out: &Outside, secrets: &SecretStore, saved: bool) -> Result<Ac
 /// identifier has an order of its own, one after another.
 async fn certificate(
     account: &Account,
-    duck: &DuckDns<'_>,
+    dns: &Dns<'_>,
     identifier: &str,
     wait: Duration,
 ) -> Result<String, String> {
@@ -476,16 +588,15 @@ async fn certificate(
         let mut challenge = authorization
             .challenge(ChallengeType::Dns01)
             .ok_or("Let's Encrypt does not offer to validate through DNS")?;
-        // Base64 for addresses: nothing to escape.
         let value = challenge.key_authorization().dns_value();
-        duck.update(&format!("txt={value}"))?;
+        dns.prove(Some(&value))?;
         tokio::time::sleep(wait).await;
         challenge.set_ready().await.map_err(acme)?;
     }
     let status = order.poll_ready(&patience).await.map_err(acme)?;
     if status != OrderStatus::Ready {
         return Err(format!(
-            "Let's Encrypt could not see the proof at DuckDNS for {identifier}"
+            "Let's Encrypt could not see the proof for {identifier}"
         ));
     }
     let key = order.finalize().await.map_err(acme)?;
@@ -578,10 +689,8 @@ pub fn care(
     let before = name.problem.take();
     let mut problem = None;
     if let Some(ip) = address.filter(|ip| Some(*ip) != name.address) {
-        let pointed = secrets
-            .get(TOKEN)
-            .map_err(|e| e.to_string())
-            .and_then(|token| point(&token, &name.domain, ip));
+        let pointed = token(secrets, &name.domain)
+            .and_then(|token| point(&token, &name.domain, ip).map_err(|e| e.why));
         match pointed {
             Ok(()) => name.address = Some(ip),
             Err(e) => problem = Some(e),
@@ -613,13 +722,21 @@ mod tests {
             "",
             ".duckdns.org",
             "a.b",
+            "duckdns.org",
+            "a.b.duckdns.org",
+            "home.example.com/x",
+            "192.168.1.20",
+            "home..example.com",
             "a&token=x",
             "-a",
             "a-",
-            "casa.example.org",
         ] {
             assert!(domain(bad).is_err(), "{bad}");
         }
+        assert_eq!(domain("Home.Example.com.").unwrap(), "home.example.com");
+        assert_eq!(Provider::of("home.example.com"), Provider::Cloudflare);
+        assert_eq!(Provider::of("home.duckdns.org"), Provider::DuckDns);
+        let is_token = |t: &str| Provider::DuckDns.is_token(t);
         assert!(is_token("0a1b2c3d-0000-0000-0000-000000000000"));
         for bad in ["", "short", "12345678&ip=1.1.1.1", "12345678\n"] {
             assert!(!is_token(bad), "{bad}");

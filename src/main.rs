@@ -33,7 +33,7 @@ usage:
   odiseus stop|start|restart <service>
   odiseus manual <operation-id> on|off
   odiseus password
-  odiseus name set <name>.duckdns.org
+  odiseus name set <name>.duckdns.org|<name>.<your domain at Cloudflare>
   odiseus name off
   odiseus panel link
   odiseus service install";
@@ -1436,15 +1436,20 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
     println!(
         "Odiseus will point {domain} to {address}, an address that only works at home, and get a\ncertificate from Let's Encrypt, whose terms you accept: https://letsencrypt.org/repository/\nThe name and that address are public. No port is opened to the internet."
     );
-    let saved = secrets.get(names::TOKEN).ok();
+    let provider = names::Provider::of(&domain);
+    let site = provider.site();
+    if provider == names::Provider::Cloudflare {
+        println!(
+            "It is made at Cloudflare with a token of yours. Make one for this domain only, with the permissions\nZone > Zone > Read and Zone > DNS > Edit: https://dash.cloudflare.com/profile/api-tokens"
+        );
+    }
+    let saved = secrets.get(provider.secret()).ok();
     let hint = match saved {
         Some(_) => " (Enter keeps the saved one)",
         None => "",
     };
     let typed = if std::io::stdin().is_terminal() {
-        rpassword::prompt_password(format!(
-            "Token of duckdns.org, it will not be shown{hint}: "
-        ))
+        rpassword::prompt_password(format!("Token of {site}, it will not be shown{hint}: "))
     } else {
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).map(|_| line)
@@ -1452,8 +1457,12 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
     .map_err(|e| e.to_string())?;
     let token = match (typed.trim(), saved) {
         ("", Some(saved)) => saved,
-        (typed, _) if names::is_token(typed) => typed.to_owned(),
-        _ => return Err("that is not a token of duckdns.org. Nothing was changed.".into()),
+        (typed, _) if provider.is_token(typed) => typed.to_owned(),
+        _ => {
+            return Err(format!(
+                "that is not a token of {site}. Nothing was changed."
+            ));
+        }
     };
     // Written down first, so that `name off` can undo it from here on.
     let mut name = before.clone().unwrap_or(names::Name::new(&domain));
@@ -1465,14 +1474,14 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
     if let Err(e) = names::point(&token, &domain, address) {
         match before {
             Some(n) => names::save(&base.state(), &n)?,
-            None if e == names::REFUSED => names::forget(&base.state())?,
+            None if e.untouched => names::forget(&base.state())?,
             // It may have been done without us hearing of it: `name off` can undo it.
             None => {}
         }
-        return Err(e);
+        return Err(e.why);
     }
     secrets
-        .replace(names::TOKEN, &token)
+        .replace(provider.secret(), &token)
         .map_err(|e| e.to_string())?;
     println!("{domain} points to {address}.");
     name.address = Some(address);
@@ -1534,8 +1543,9 @@ fn name_off() -> Result<ExitCode, String> {
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
     if let Err(e) = names::unpoint(&secrets, &name.domain) {
         println!(
-            "NOTE: {} still points here ({e}). You can take the address away at duckdns.org.",
-            name.domain
+            "NOTE: {} still points here ({e}). You can take the address away at {}.",
+            name.domain,
+            names::Provider::of(&name.domain).site()
         );
     }
     drop(run_lock);
