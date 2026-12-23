@@ -333,7 +333,7 @@ impl Vault {
                 to.display()
             ));
         }
-        let of_folder = self.of_folder(copy, from)?;
+        let of_folder = self.of_folder(copy, from);
         let mut beside = std::ffi::OsString::from(".odiseus-bringing-");
         beside.push(name);
         let beside = parent.join(beside);
@@ -352,7 +352,13 @@ impl Vault {
             "--target",
             &target,
         ];
-        let o = self.restic(&args, LONG)?;
+        // One that took too long, on a disk that is failing, also brought something.
+        let failed = |stderr| Output {
+            status: -1,
+            stdout: String::new(),
+            stderr,
+        };
+        let o = self.restic(&args, LONG).unwrap_or_else(failed);
         if !o.ok() && is_empty(&beside)? {
             let _ = fs::remove_dir(&beside);
             return Err(why(&o));
@@ -385,7 +391,7 @@ impl Vault {
 
     /// User, group and mode of a folder of a copy: restic only restores those of what is inside.
     /// Nothing if the copy is damaged there, which must not stop a restore.
-    fn of_folder(&self, copy: &Copy, path: &Path) -> Result<Option<[u32; 3]>, String> {
+    fn of_folder(&self, copy: &Copy, path: &Path) -> Option<[u32; 3]> {
         #[derive(Deserialize)]
         struct Node {
             path: PathBuf,
@@ -397,13 +403,14 @@ impl Vault {
         }
         const SET_GROUP: u32 = 1 << 22;
         let name = path.to_string_lossy();
-        let o = self.restic(&["ls", "--json", "--no-lock", &copy.id, &name], SHORT)?;
+        let args = ["ls", "--json", "--no-lock", &copy.id, &name];
+        let o = self.restic(&args, SHORT).ok()?;
         let nodes = o.stdout.lines().flat_map(serde_json::from_str::<Node>);
         let mut nodes = nodes.filter(|n| n.path == path && n.r#type == "dir");
-        Ok(nodes.next().map(|n| {
+        nodes.next().map(|n| {
             let group = if n.mode & SET_GROUP != 0 { 0o2000 } else { 0 };
             [n.uid, n.gid, n.mode & 0o777 | group]
-        }))
+        })
     }
 
     /// A run that was killed leaves its lock. The caller holds the one of Odiseus, so no other
