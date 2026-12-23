@@ -41,6 +41,8 @@ pub struct Facts {
     /// The memory of this machine, and what all its apps need, in MB. Zero is not known.
     pub memory: u64,
     pub memory_needed: u64,
+    /// It would fit if the packages that are here were not.
+    pub fits_alone: bool,
 }
 
 pub const MIN_FREE: u64 = 10 * 1024 * 1024 * 1024;
@@ -52,15 +54,16 @@ pub const MIN_COMPOSE: (u32, u32) = (2, 20);
 
 /// The size with which a machine of this memory is sold: the system sees a bit less.
 pub fn sold_as(mb: u64) -> u64 {
-    [2, 4, 6, 8, 12, 16, 24, 32, 48, 64]
+    [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64]
         .into_iter()
         .find(|gb| mb <= gb * 1024)
         .unwrap_or(mb / 1024)
 }
 
-/// The machine to buy for apps that need this memory: 6 GB is not one that is easy to find.
+/// The machine to buy for apps that need this memory. Those of 3 and 6 GB are hard to find.
 pub fn machine_for(mb: u64) -> u64 {
     match sold_as(mb) {
+        3 => 4,
         6 => 8,
         gb => gb,
     }
@@ -78,9 +81,10 @@ fn memory_in(meminfo: &str) -> Option<u64> {
     Some(kb / 1024)
 }
 
-/// Do apps that need `needed` work in a machine with `memory`?
+/// Do apps that need `needed` work in a machine with `memory`? By the sizes that the person is
+/// told, or a machine of 4 GB whose graphics take a part would need "one with 4 GB".
 pub fn fits(memory: u64, needed: u64) -> bool {
-    memory == 0 || needed <= memory
+    memory == 0 || needed == 0 || machine_for(needed) <= sold_as(memory)
 }
 
 impl Facts {
@@ -229,9 +233,13 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
     }
     if !fits(f.memory, f.memory_needed) {
         p.push(format!(
-            "This machine has {} GB of memory, and these apps need one with {} GB. Remove another package first (sudo odiseus remove <package>), or add memory to the machine.",
+            "This machine has {} GB of memory, and all its apps need one with {} GB. {}dd memory to the machine.",
             sold_as(f.memory),
-            machine_for(f.memory_needed)
+            machine_for(f.memory_needed),
+            match f.fits_alone {
+                true => "Remove another package first (sudo odiseus remove <package>), or a",
+                false => "A",
+            }
         ));
     }
     let min_free = f.min_free();
@@ -377,6 +385,7 @@ pub fn gather(
         memory: memory(),
         // Only for whoever adds apps: what is here already is never stopped by this.
         memory_needed: 0,
+        fits_alone: false,
     }
 }
 
@@ -405,6 +414,7 @@ mod tests {
             lock_busy: false,
             memory: 3800,
             memory_needed: 0,
+            fits_alone: false,
         }
     }
 
@@ -419,9 +429,13 @@ mod tests {
         // What the system sees in machines of 2, 4 (with part for its graphics), 6 and 8 GB.
         for (memory, one, both) in [
             (1950, false, false),
+            (3000, false, false),
+            (3100, true, false),
+            (3400, true, false),
             (3500, true, false),
             (3900, true, false),
             (5900, true, false),
+            (6041, true, false),
             (7100, true, true),
             (7800, true, true),
         ] {

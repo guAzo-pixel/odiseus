@@ -899,7 +899,7 @@ impl Panel {
     }
 
     /// The offered packages that this machine has no memory for, with the GB it has, the GB
-    /// they need with what is here, and if they would fit alone.
+    /// they need with what is here, and if there is something here.
     fn tight(&self) -> BTreeMap<&'static str, Value> {
         let there = installed::read(&self.state.join("package")).unwrap_or_default();
         self.tight_in(crate::preflight::memory(), &there)
@@ -917,9 +917,8 @@ impl Panel {
             };
             let all = need(here.iter().copied().chain(&new).collect());
             if !fits(memory, all) {
-                let alone = !here.is_empty() && fits(memory, need(new.iter().collect()));
-                let v =
-                    json!({ "has": sold_as(memory), "needs": machine_for(all), "alone": alone });
+                let with = !here.is_empty();
+                let v = json!({ "has": sold_as(memory), "needs": machine_for(all), "with": with });
                 found.insert(name, v);
             }
         }
@@ -2068,7 +2067,7 @@ mod tests {
         assert_eq!(p.offers(), ["multimedia"]);
         let there = installed::read(&dir).unwrap();
         let tight = p.tight_in(3900, &there);
-        let films_need = json!({ "has": 4, "needs": 8, "alone": true });
+        let films_need = json!({ "has": 4, "needs": 8, "with": true });
         assert_eq!(tight, BTreeMap::from([("multimedia", films_need)]));
         assert!(p.tight_in(7400, &there).is_empty());
         assert!(p.tight_in(3900, &[]).is_empty());

@@ -11,7 +11,8 @@ apps fit in the memory of this machine, and what to do if they do not.
 - R1 Each app has the memory it needs working, measured in the lab. A package needs the sum of its
   apps, and an app that two packages share counts once. The system has its own part.
 - R2 With that, a machine of 4 GB has Multimedia or Photos. Both need 8 GB. A machine has a bit less
-  than what it was sold with, and that is taken into account.
+  than what it was sold with, and that is taken into account. Swap does
+  not count.
 - R3 If the apps that are here and the new ones do not fit, installing stops before it changes
   anything, and says how much there is, how much is needed, and what can be done.
 - R4 The panel says so beside the package, instead of the button to install it.

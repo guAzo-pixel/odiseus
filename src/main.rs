@@ -408,6 +408,9 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     if adds {
         facts.memory_needed =
             odiseus::adapters::memory(pkg.services.iter().map(|s| s.app.as_str()));
+        let mine = new.iter().flat_map(|(p, _)| &p.services);
+        let mine = odiseus::adapters::memory(mine.map(|s| s.app.as_str()));
+        facts.fits_alone = mine < facts.memory_needed && preflight::fits(facts.memory, mine);
     }
     // Ports published by Odiseus's own Caddy, from an earlier run, are not a conflict.
     let caddy_running = caddy_runs();
