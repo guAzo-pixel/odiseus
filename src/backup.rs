@@ -816,7 +816,7 @@ fn verify(file: &Path, to: &Path, key: Option<&str>) -> Result<Unpacked, String>
 }
 
 /// Gives the old server's `odiseus` files to this server's user. Links are not followed.
-fn give(path: &Path, from: (u32, u32), to: (u32, u32)) -> Result<(), String> {
+pub fn give(path: &Path, from: (u32, u32), to: (u32, u32)) -> Result<(), String> {
     let bad = |e: std::io::Error| format!("{}: {e}", path.display());
     let m = fs::symlink_metadata(path).map_err(bad)?;
     let new = |now: u32, from: u32, to: u32| (now == from && from != to).then_some(to);

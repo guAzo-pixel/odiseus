@@ -11,8 +11,8 @@ photo deleted by mistake, or all of them, can be brought back.
 - R1 The role of a folder in a package says if it cannot be downloaded again: photos cannot, films
   can. A package cannot leave it out.
 - R2 Those folders go to a restic repository beside the encrypted files of
-  [scheduled-backups](scheduled-backups.md): same disk, and right after them. It runs on its own, so that hours of copying hold back
-  neither the panel nor the other commands.
+  [scheduled-backups](scheduled-backups.md): same disk, and right after them. It runs on its own,
+  so that hours of copying hold back neither the panel nor the other commands.
 - R3 The user keeps one key for everything. It opens both kinds. The server keeps another one for the
   photos only, stored like its other secrets and never shown in logs or arguments.
 - R4 The app's database is saved in the same run and before the files, so that every photo that it
@@ -27,7 +27,9 @@ photo deleted by mistake, or all of them, can be brought back.
 - R9 With a single disk, the panel says each time that the photos have no second copy.
 - R10 `odiseus restore` brings back everything on a new server. One folder or one photo of a given day
   can also be brought back, beside the present ones and never over them. If the copy is damaged,
-  what can be read comes back all the same, apart, with a list of what cannot.
+  what can be read comes back all the same, apart, with a list of what cannot. The photos come back
+  before the apps, from the copy that goes with that backup; without them it stops, unless
+  `--without-photos` is given. For one: `odiseus photos`, and `odiseus photos get`.
 
 ## Out of scope
 - Copies outside home, and films.
@@ -37,7 +39,7 @@ photo deleted by mistake, or all of them, can be brought back.
 - [ ] R4 Lab: photos arrive during the copy; after restoring, none that the app shows is missing.
 - [ ] R6 Lab: disk full, taken away, and changed for another one.
 - [ ] R7 Lab: a few bytes changed in the copy are found.
-- [ ] R10 Lab: the server is wiped and the photos come back with the user's key.
+- [x] R10 Lab: the server is wiped and the photos come back with the user's key.
 - [ ] R10 A real phone and a real USB disk, with Marcos.
 
 ## Answered by Marcos
