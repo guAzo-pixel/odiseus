@@ -333,7 +333,7 @@ impl Vault {
                 to.display()
             ));
         }
-        let (owner, mode) = self.of_folder(copy, from)?;
+        let of_folder = self.of_folder(copy, from)?;
         let mut beside = std::ffi::OsString::from(".odiseus-bringing-");
         beside.push(name);
         let beside = parent.join(beside);
@@ -353,11 +353,11 @@ impl Vault {
             &target,
         ];
         let o = self.restic(&args, LONG)?;
-        if !o.ok() {
-            if is_empty(&beside)? {
-                let _ = fs::remove_dir(&beside);
-                return Err(why(&o));
-            }
+        if !o.ok() && is_empty(&beside)? {
+            let _ = fs::remove_dir(&beside);
+            return Err(why(&o));
+        }
+        let Some([uid, gid, mode]) = of_folder.filter(|_| o.ok()) else {
             // Most of it may be good, and it may be the last time that this disk is read.
             let mut n = 1;
             let folder = loop {
@@ -368,11 +368,14 @@ impl Vault {
                 n += 1;
             };
             rename(&beside, &folder)?;
-            let lost = lost(&o);
+            let lost = match o.ok() {
+                true => vec!["who may see the folder itself".into()],
+                false => lost(&o),
+            };
             return Ok(Back::Some { folder, lost });
-        }
+        };
         let failed = |e: std::io::Error| format!("{}: {e}", beside.display());
-        std::os::unix::fs::chown(&beside, Some(owner.0), Some(owner.1)).map_err(failed)?;
+        std::os::unix::fs::chown(&beside, Some(uid), Some(gid)).map_err(failed)?;
         fs::set_permissions(&beside, fs::Permissions::from_mode(mode)).map_err(failed)?;
         // The system refuses this if somebody put something there meanwhile.
         fs::rename(&beside, to).map_err(|e| format!("{}: {e}", not_empty()))?;
@@ -380,8 +383,9 @@ impl Vault {
         Ok(Back::All)
     }
 
-    /// Who has a folder of a copy, and its mode: restic only restores those of what is inside.
-    fn of_folder(&self, copy: &Copy, path: &Path) -> Result<((u32, u32), u32), String> {
+    /// User, group and mode of a folder of a copy: restic only restores those of what is inside.
+    /// Nothing if the copy is damaged there, which must not stop a restore.
+    fn of_folder(&self, copy: &Copy, path: &Path) -> Result<Option<[u32; 3]>, String> {
         #[derive(Deserialize)]
         struct Node {
             path: PathBuf,
@@ -393,14 +397,13 @@ impl Vault {
         }
         const SET_GROUP: u32 = 1 << 22;
         let name = path.to_string_lossy();
-        let text = self.good(&["ls", "--json", "--no-lock", &copy.id, &name], SHORT)?;
-        let nodes = text.lines().flat_map(serde_json::from_str::<Node>);
+        let o = self.restic(&["ls", "--json", "--no-lock", &copy.id, &name], SHORT)?;
+        let nodes = o.stdout.lines().flat_map(serde_json::from_str::<Node>);
         let mut nodes = nodes.filter(|n| n.path == path && n.r#type == "dir");
-        let n = nodes
-            .next()
-            .ok_or_else(|| format!("{} is not a folder of that copy", path.display()))?;
-        let group = if n.mode & SET_GROUP != 0 { 0o2000 } else { 0 };
-        Ok(((n.uid, n.gid), n.mode & 0o777 | group))
+        Ok(nodes.next().map(|n| {
+            let group = if n.mode & SET_GROUP != 0 { 0o2000 } else { 0 };
+            [n.uid, n.gid, n.mode & 0o777 | group]
+        }))
     }
 
     /// A run that was killed leaves its lock. The caller holds the one of Odiseus, so no other
@@ -719,6 +722,37 @@ mod tests {
             }
             assert!(!to.exists());
         }
+    }
+
+    #[test]
+    fn a_damaged_list_of_one_folder_does_not_keep_the_others() {
+        let t = vault();
+        t.vault.open(None).unwrap();
+        let folders = std::slice::from_ref(&t.photos);
+        t.vault.save(folders).unwrap();
+        let data = t.dir.path().join("disk").join(REPO).join("data");
+        // The list of 2026 is here. The one of the next year goes to another file.
+        let list = files(&data)
+            .into_iter()
+            .min_by_key(|f| f.metadata().unwrap().len())
+            .unwrap();
+        fs::create_dir(t.photos.join("2027")).unwrap();
+        fs::write(t.photos.join("2027/new.jpg"), "a new photo").unwrap();
+        t.vault.save(folders).unwrap();
+        let size = fs::metadata(&list).unwrap().len();
+        fs::remove_file(&list).unwrap();
+        fs::write(&list, vec![7; size as usize]).unwrap();
+
+        // On another machine, that remembers nothing.
+        let at = |n: &str| t.dir.path().join(n);
+        let there = Vault::new(&at("disk"), &at("password"), &at("cache2"));
+        let copies = there.copies().unwrap();
+        let back = there.bring_back(copies.last().unwrap(), &t.photos, &at("back"));
+        let Back::Some { folder, lost } = back.unwrap() else {
+            panic!("it is not whole");
+        };
+        let photo = fs::read(folder.join("2027/new.jpg")).unwrap();
+        assert!(photo == b"a new photo" && !lost.is_empty());
     }
 
     #[test]
