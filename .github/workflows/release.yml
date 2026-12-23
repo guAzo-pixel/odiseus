@@ -21,7 +21,7 @@ jobs:
       - name: The tag is in main
         run: git merge-base --is-ancestor HEAD origin/main
       - name: Test
-        run: cargo test --locked
+        run: sudo apt-get install -qq restic && cargo test --locked
       - name: Build
         run: |
           version=$(sh scripts/build-release.sh | tail -n 1)
