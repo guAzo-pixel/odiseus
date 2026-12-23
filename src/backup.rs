@@ -206,7 +206,7 @@ impl Containers {
                 _ => Ok(()),
             };
         }
-        crate::names::put(&file, &names.join("\n"), None)
+        crate::names::put(&file, names.join("\n"), None)
     }
 
     /// The user turns this one off or on, so nothing starts it later.
