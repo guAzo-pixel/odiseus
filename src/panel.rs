@@ -753,8 +753,8 @@ impl From<Want> for Order {
                 service: "all".into(),
                 package: PACKAGE.into(),
             },
-            Want::Finish { app } => Order::Update {
-                service: app,
+            Want::Finish { app } => Order::Finish {
+                app,
                 package: PACKAGE.into(),
             },
             Want::Rollback { app } => Order::Rollback {
@@ -913,7 +913,7 @@ impl Panel {
             "every": plan.every,
             "folder": plan.folder,
             "own_disk": plan.on_own_disk(self.root()),
-            "last": plan.made.last().map(|m| json!({ "at": m.at, "size": m.size })),
+            "last": plan.made.last().map(|m| json!({ "at": m.at, "size": m.size, "clean": m.clean })),
             "kept": saving::KEPT,
             "problem": plan.problem,
             "late": plan.late(now())

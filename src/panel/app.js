@@ -88,7 +88,7 @@ const words = {
     copies_save: "Save", copies_change: "Change", copies_now: "Make one now", copies_off: "The backups by themselves are off.",
     copies_last: "Last one:", copies_first: "The first one will be made tonight.", copies_at: (e, f, n) => `${e}, in ${f}. The last ${n} are kept.`,
     copies_own: "They are on the disk of the apps. If that disk fails you lose both: connect another one.",
-    copies_problem: "The last backup could not be made.", copies_late: "There is no recent backup.",
+    copies_problem: "The last backup could not be made.", copies_odd: "The last backup is good, but some app did not work after it.", copies_late: "There is no recent backup.",
     copies_night: "Around four in the morning. The apps stop for a moment. If the server is off, it is made when it starts.",
     copies_back: "To use one in a new server, install Odiseus there and run: sudo odiseus restore <file>",
     key_text: (d) => `Odiseus: key of the backups, ${d}\nTo use a backup in a new server: sudo odiseus restore <file> --key-file <this file>\nWhoever has this key can open them. Do not keep it next to the backups.`,
@@ -184,7 +184,7 @@ const words = {
     copies_save: "Guardar", copies_change: "Cambiar", copies_now: "Hacer una ahora", copies_off: "Las copias automáticas están apagadas.",
     copies_last: "Última:", copies_first: "La primera se hará esta noche.", copies_at: (e, f, n) => `${e}, en ${f}. Se guardan las ${n} últimas.`,
     copies_own: "Están en el mismo disco que las aplicaciones. Si ese disco falla pierdes las dos cosas: conecta otro.",
-    copies_problem: "La última copia no se pudo hacer.", copies_late: "No hay ninguna copia reciente.",
+    copies_problem: "La última copia no se pudo hacer.", copies_odd: "La última copia está bien, pero después alguna aplicación no funcionaba.", copies_late: "No hay ninguna copia reciente.",
     copies_night: "Sobre las cuatro de la madrugada. Las aplicaciones se paran un momento. Si el servidor está apagado, se hace al encenderlo.",
     copies_back: "Para usar una en otro servidor, instala allí Odiseus y ejecuta: sudo odiseus restore <archivo>",
     key_text: (d) => `Odiseus: clave de las copias de seguridad, ${d}\nPara usar una copia en otro servidor: sudo odiseus restore <archivo> --key-file <este archivo>\nQuien tenga esta clave puede abrirlas. No la guardes junto a las copias.`,
@@ -434,7 +434,7 @@ function status(apps) {
     else if (b.every === "never") parts.push(make("p", { class: "bad" }, t.copies_off));
     else {
       parts.push(make("p", {}, b.last ? `${t.copies_last} ${moment(b.last.at)} (${size(b.last.size)})` : t.copies_first));
-      if (b.problem && !s.busy) parts.push(make("p", { class: "bad" }, t.copies_problem), make("details", {}, make("summary", {}, t.details), make("pre", {}, b.problem)));
+      if (b.problem && !s.busy) parts.push(make("p", { class: "bad" }, b.last?.clean === false ? t.copies_odd : t.copies_problem), make("details", {}, make("summary", {}, t.details), make("pre", {}, b.problem)));
       else if (b.late) parts.push(make("p", { class: "bad" }, t.copies_late));
       parts.push(make("p", { class: "soft link" }, t.copies_at(t.every[b.every], b.folder, b.kept)));
       if (b.own_disk) parts.push(make("p", { class: "bad" }, t.copies_own));

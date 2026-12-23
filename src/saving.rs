@@ -19,6 +19,8 @@ use crate::update::{make_private_dir, real_dir};
 
 /// Of the scheduled backups, how many stay.
 pub const KEPT: usize = 7;
+/// Of those after which some app did not work.
+const KEPT_ODD: usize = 3;
 /// The start of every file made with age.
 const MAGIC: &[u8] = b"age-encryption.org/v1";
 /// The folder on the chosen disk.
@@ -43,6 +45,14 @@ pub struct Made {
     pub file: PathBuf,
     pub at: u64,
     pub size: u64,
+    /// Every app worked after it. The ones that are not so are counted apart, and never take
+    /// the place of a good one.
+    #[serde(default = "yes")]
+    pub clean: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// `/srv/odiseus/state/backup.json`.
@@ -265,13 +275,13 @@ pub fn begins(state: &Path, now: u64) -> Result<(), String> {
     })
 }
 
-/// After it, with the plan that it followed. With a new good one that left the apps
-/// working (`clean`), the oldest go.
+/// After it, with the plan that it followed. `after` is what went wrong when
+/// the file was already good. The oldest ones go.
 pub fn ended(
     state: &Path,
     used: &Plan,
     result: Result<&Path, &str>,
-    clean: bool,
+    after: Option<&str>,
     now: u64,
 ) -> Result<(), String> {
     change(state, |plan| {
@@ -290,16 +300,28 @@ pub fn ended(
             }
             Ok(path) => path,
         };
-        plan.problem = None;
+        plan.problem = after.map(str::to_owned);
         let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
         plan.made.push(Made {
             file: path.to_owned(),
             at: now,
             size,
+            clean: after.is_none(),
         });
         plan.forget_deleted();
-        while clean && plan.made.len() > KEPT {
-            let old = plan.made.remove(0);
+        let extra = |made: &[Made]| {
+            let of = |clean, kept| {
+                let mut same = made
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, m)| m.clean == clean);
+                let first = same.next()?.0;
+                (same.count() >= kept).then_some(first)
+            };
+            of(true, KEPT).or_else(|| of(false, KEPT_ODD))
+        };
+        while let Some(at) = extra(&plan.made) {
+            let old = plan.made.remove(at);
             // Only the very file that Odiseus wrote there.
             let same =
                 fs::symlink_metadata(&old.file).is_ok_and(|m| m.is_file() && m.len() == old.size);
@@ -408,6 +430,7 @@ mod tests {
             file: "/x".into(),
             at: *at,
             size: 1,
+            clean: true,
         });
         Plan {
             every,
@@ -518,34 +541,52 @@ mod tests {
             begins(&state, 10 + i).unwrap();
             let used = read(&state).unwrap().unwrap();
             assert!(read(&state).unwrap().unwrap().problem.is_some());
-            ended(&state, &used, Ok(&file), i != 8, 10 + i).unwrap();
-            if i == 8 {
-                // The apps did not work after this one, so nothing older goes.
-                assert_eq!(read(&state).unwrap().unwrap().made.len(), KEPT + 1);
-            }
+            ended(&state, &used, Ok(&file), None, 10 + i).unwrap();
         }
         let plan = read(&state).unwrap().unwrap();
         assert_eq!((plan.made.len(), &plan.problem), (KEPT, &None));
         let there = |n: &str| folder.join(n).exists();
         assert!(there("mine.txt") && there("b0") && there("b3") && there("b9"));
         assert!(!there("b1") && !there("b2"));
-        ended(&state, &plan, Err("no room"), false, 99).unwrap();
+        ended(&state, &plan, Err("no room"), None, 99).unwrap();
         let text = fs::read_to_string(file(&state)).unwrap();
         assert!(text.contains("no room"));
         assert!(!text.contains(&key) && !text.contains("SECRET"));
+
+        // The apps do not work after some: they take no good one away, and they do not pile up.
+        let now_ = read(&state).unwrap().unwrap();
+        for i in 0..5 {
+            let file = folder.join(format!("odd{i}"));
+            fs::write(&file, "backup").unwrap();
+            ended(
+                &state,
+                &now_,
+                Ok(&file),
+                Some("sonarr does not answer"),
+                100,
+            )
+            .unwrap();
+        }
+        let mut plan = read(&state).unwrap().unwrap();
+        assert!(there("b3") && there("b9") && !there("odd1") && there("odd2") && there("odd4"));
+        assert_eq!(plan.problem.as_deref(), Some("sonarr does not answer"));
+        for i in 2..5 {
+            fs::remove_file(folder.join(format!("odd{i}"))).unwrap();
+        }
+        plan.forget_deleted();
 
         // Somebody deletes four: the ones that are left are not too many.
         for n in 3..7 {
             fs::remove_file(folder.join(format!("b{n}"))).unwrap();
         }
         fs::write(folder.join("new"), "backup").unwrap();
-        ended(&state, &plan, Ok(&folder.join("new")), true, 100).unwrap();
+        ended(&state, &plan, Ok(&folder.join("new")), None, 100).unwrap();
         assert!(there("b7") && there("b8") && there("b9"));
         assert_eq!(read(&state).unwrap().unwrap().made.len(), 4);
 
         // The key changes while one is being made.
         use_key(&state, &new_key().1).unwrap();
-        ended(&state, &plan, Ok(&folder.join("new")), true, 101).unwrap();
+        ended(&state, &plan, Ok(&folder.join("new")), None, 101).unwrap();
         let after = read(&state).unwrap().unwrap();
         assert_eq!(after.made.len(), 4);
         assert!(after.problem.unwrap().contains("make another"));

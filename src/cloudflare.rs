@@ -35,9 +35,12 @@ impl Failed {
     }
 }
 
-/// The comment of this server's records.
+/// The comment of this server's records, or nothing if it cannot be told from another one.
 pub fn mark() -> String {
-    let id = std::fs::read("/etc/machine-id").unwrap_or_default();
+    let id = std::fs::read_to_string("/etc/machine-id").unwrap_or_default();
+    if id.trim().len() != 32 {
+        return String::new();
+    }
     // Not the number itself: it is private to the machine.
     let id = Sha256::new()
         .chain_update("odiseus")
@@ -67,7 +70,9 @@ fn text<'v>(record: &'v Value, key: &str) -> &'v str {
 
 /// Made by Odiseus, on this server or on another one.
 fn ours(record: &Value) -> bool {
-    text(record, "comment").starts_with(COMMENT)
+    let id = text(record, "comment").strip_prefix(COMMENT);
+    let id = id.and_then(|t| t.strip_prefix(' '));
+    id.is_some_and(|i| i.len() == 8 && i.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 fn proof(domain: &str) -> String {
@@ -178,12 +183,17 @@ impl Cloudflare<'_> {
     }
 
     fn mine(&self, record: &Value) -> bool {
-        text(record, "comment") == self.mark
+        ours(record) && text(record, "comment") == self.mark
     }
 
     /// Points `domain`, and everything under it, to `address`. Never over what somebody else
-    /// put there.
-    pub fn point(&self, domain: &str, address: Ipv4Addr) -> Result<(), Failed> {
+    /// put there. Only with `take`, which is the user asking, over what another server of
+    /// theirs put.
+    pub fn point(&self, domain: &str, address: Ipv4Addr, take: bool) -> Result<(), Failed> {
+        if self.mark.is_empty() {
+            let why = "this server has no /etc/machine-id, which every Ubuntu has";
+            return Err(Failed::untouched(why.to_owned()));
+        }
         let address = address.to_string();
         let zone = self.zone(domain).map_err(Failed::untouched)?;
         let mut there = Vec::new();
@@ -194,6 +204,11 @@ impl Cloudflare<'_> {
                 return Err(Failed::untouched(format!(
                     "{name} already has a record of type {} at Cloudflare, and Odiseus does not change what it did not make. Use another name under your domain, or delete that record first",
                     text(other, "type")
+                )));
+            }
+            if !take && leads.iter().any(|r| !self.mine(r)) {
+                return Err(Failed::untouched(format!(
+                    "another server of yours has the name {name} now. If it should be this one: sudo odiseus name set {domain}"
                 )));
             }
             there.push((name, leads));
@@ -365,8 +380,10 @@ mod tests {
         };
         let before = seen(&all);
         let home = "home.example.com";
-        cf.point(home, Ipv4Addr::new(192, 168, 1, 20)).unwrap();
-        cf.point(home, Ipv4Addr::new(192, 168, 1, 21)).unwrap();
+        cf.point(home, Ipv4Addr::new(192, 168, 1, 20), true)
+            .unwrap();
+        cf.point(home, Ipv4Addr::new(192, 168, 1, 21), true)
+            .unwrap();
         cf.prove(home, Some("one")).unwrap();
         cf.prove(home, Some("two")).unwrap();
         assert_eq!(
@@ -384,14 +401,21 @@ mod tests {
         let new = Cloudflare {
             url: &url,
             token: TOKEN,
-            mark: format!("{COMMENT} other"),
+            mark: format!("{COMMENT} 0123abcd"),
         };
         cf.prove(home, None).unwrap();
-        new.point(home, Ipv4Addr::new(192, 168, 1, 21)).unwrap();
+        new.point(home, Ipv4Addr::new(192, 168, 1, 21), true)
+            .unwrap();
         let moved = seen(&all);
+        // Its timer does not take it back.
+        let e = cf
+            .point(home, Ipv4Addr::new(192, 168, 1, 9), false)
+            .unwrap_err();
+        assert!(e.untouched && e.why.contains("another server"), "{e:?}");
         cf.unpoint(home).unwrap();
         assert_eq!(seen(&all), moved);
-        cf.point(home, Ipv4Addr::new(192, 168, 1, 21)).unwrap();
+        cf.point(home, Ipv4Addr::new(192, 168, 1, 21), true)
+            .unwrap();
         cf.unpoint(home).unwrap();
         assert_eq!(seen(&all), before);
     }
@@ -409,7 +433,7 @@ mod tests {
                 mark: mark(),
                 token: TOKEN,
             };
-            let got = cf.point("example.com", Ipv4Addr::new(192, 168, 1, 20));
+            let got = cf.point("example.com", Ipv4Addr::new(192, 168, 1, 20), true);
             let e = got.unwrap_err();
             assert!(e.untouched && e.why.contains("does not change"), "{e:?}");
             assert_eq!(seen(&all).len(), 1);
@@ -425,7 +449,7 @@ mod tests {
                 token,
                 mark: mark(),
             }
-            .point(domain, Ipv4Addr::new(192, 168, 1, 20))
+            .point(domain, Ipv4Addr::new(192, 168, 1, 20), true)
             .unwrap_err()
         };
         let wrong = "sekret_0000000000000000000";
