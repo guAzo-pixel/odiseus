@@ -4,6 +4,7 @@
 //! nothing else waits for it.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -11,12 +12,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::compose::Layout;
 use crate::lock;
+use crate::names;
 use crate::package::Package;
 use crate::preflight;
 use crate::saving::{self, Plan};
 use crate::secrets::SecretStore;
 use crate::system::{self, RunError};
-use crate::vault::Vault;
+use crate::update::{exists, real_dir};
+use crate::vault::{self, Back, Copy, Vault, is_empty};
 
 /// The password of the copies, among the secrets of this server.
 pub const PASSWORD: &str = "large-folders.password";
@@ -242,14 +245,13 @@ fn run(
     let backup = fresh.and_then(|o| o.backup);
     let saved = vault.save(folders, backup.as_deref())?;
     if !saved.unread.is_empty() {
-        let some: Vec<&str> = saved.unread.iter().take(3).map(String::as_str).collect();
         return Err(format!(
             "{} could not be read, such as {}. The rest was copied",
             match saved.unread.len() {
                 1 => "1 file".to_owned(),
                 n => format!("{n} files"),
             },
-            some.join(", ")
+            some(&saved.unread)
         ));
     }
     let at = now();
@@ -360,6 +362,265 @@ fn disk_of(folder: &Path) -> Result<Disk, String> {
 pub fn moved(base: &Layout) -> Result<(), String> {
     let plan = saving::read(&base.state())?.unwrap_or_default();
     note(&plan.folder, base, |l| l.sources.clear())
+}
+
+/// The folders of a backup of the apps, on another server.
+pub struct Moved<'a> {
+    /// The backup, beside which the copies are.
+    pub file: &'a Path,
+    /// Where the old server had its data folder.
+    pub old_root: &'a Path,
+    pub old_user: (u32, u32),
+    pub new_user: (u32, u32),
+}
+
+/// The folders that a restore brought back, so that the second try knows its own.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct Brought {
+    backup: String,
+    /// Each one's number in its disk, and when it was made. They do not change with its name.
+    folders: BTreeMap<PathBuf, (u64, u64)>,
+}
+
+/// Brings back the photos that go with a backup, before the apps that name them. It never adds
+/// to a folder that has something else.
+pub fn bring_all(
+    base: &Layout,
+    pkg: &Package,
+    moved: &Moved,
+    key: &str,
+    say: &dyn Fn(&str),
+) -> Result<(), String> {
+    let from = std::fs::canonicalize(moved.file).map_err(|e| e.to_string())?;
+    let name = from.file_name().unwrap_or_default().to_string_lossy();
+    let record = base.state().join("photos-brought.json");
+    let text = std::fs::read_to_string(&record).unwrap_or_default();
+    let mut brought: Brought = serde_json::from_str(&text).unwrap_or_default();
+    if brought.backup != name {
+        brought = Brought {
+            backup: name.clone().into_owned(),
+            ..Default::default()
+        };
+    }
+    let mut wanted = Vec::new();
+    for f in pkg.folders.iter().filter(|f| f.is_kept()) {
+        let folder = f.default.trim_end_matches('/');
+        let to = base.data_root.join(folder);
+        if exists(&to)? && !is_empty(&to)? && brought.folders.get(&to) == Some(&number(&to)?) {
+            say(&format!("{} is back already.", to.display()));
+            continue;
+        }
+        if exists(&to)? && preflight::mount_of(&to).as_deref() == Some(&to) {
+            return Err(format!(
+                "a disk is mounted in {} itself, and it has to be in the folder above. Unmount it, or mount it in another place and choose that with --data-root",
+                to.display()
+            ));
+        }
+        if exists(&to)? && !is_empty(&to)? {
+            return Err(format!(
+                "{} already has files, and nothing is mixed with them. Move them to another place and run this again. Or, to go on with what there is: --without-photos",
+                to.display()
+            ));
+        }
+        wanted.push((moved.old_root.join(folder), to));
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let beside = from.parent().ok_or("the backup is not in a folder")?;
+    if !vault::is_there(beside) {
+        return Err(format!(
+            "the copies of your photos are not beside {}. Use the file in the folder where Odiseus wrote it, on the disk of the backups. To go on without your photos: --without-photos",
+            moved.file.display()
+        ));
+    }
+    have_restic()?;
+    // It opens every photo, so it is only here while this lasts.
+    let of = "bringing-photos-";
+    for old in std::fs::read_dir(base.state())
+        .map_err(|e| e.to_string())?
+        .flatten()
+    {
+        // One that was cut.
+        if old.file_name().to_string_lossy().starts_with(of) {
+            std::fs::remove_dir_all(old.path()).map_err(|e| e.to_string())?;
+        }
+    }
+    let private = tempfile::Builder::new()
+        .prefix(of)
+        .tempdir_in(base.state())
+        .map_err(|e| e.to_string())?;
+    let password = private.path().join("password");
+    let opened = vault::password(beside, key).map_err(|e| {
+        format!("the copies of your photos did not open: {e}. If you changed your key, they open with the last one: use a backup made after that")
+    })?;
+    names::put(&password, opened, None)?;
+    let vault = Vault::new(beside, &password, &private.path().join("cache"));
+    let copies = vault.copies()?;
+    for (from, to) in wanted {
+        let copy = choose(&copies, &from, &name)
+            .ok_or_else(|| format!("there is no copy of {}", from.display()))?;
+        if !copy.follows(&name) {
+            say(
+                "NOTE: the photos of the same night as this backup are not there. The newest copy is used: some photos may not be shown by the app, or be missing in it.",
+            );
+        }
+        if !copy.whole() {
+            say("NOTE: that copy lacks some file that could not be read then.");
+        }
+        say(&format!(
+            "Bringing back {}, as it was on {}. It can take hours.",
+            to.display(),
+            copy.day()
+        ));
+        make_way(&base.data_root, &to, moved.new_user)?;
+        brought.folders.remove(&to);
+        let settle = |dir: &Path| {
+            crate::backup::give(dir, moved.old_user, moved.new_user)?;
+            let m = std::fs::metadata(dir).map_err(|e| e.to_string())?;
+            if m.uid() == 0 && moved.new_user.0 != 0 {
+                // The copy does not say of whom it was.
+                own(dir, moved.new_user)?;
+            }
+            // Before it takes its name: a cut after that finds it here.
+            let mut now = brought.clone();
+            now.folders.insert(to.clone(), number(dir)?);
+            let text = serde_json::to_string(&now).map_err(|e| e.to_string())?;
+            names::put(&record, text, None)
+        };
+        match vault.bring_back(copy, &from, None, &to, &settle)? {
+            Back::All => {
+                brought.folders.insert(to.clone(), number(&to)?);
+            }
+            Back::Cut { folder, why } => {
+                return Err(format!(
+                    "bringing back {} was stopped before the end: {why}. Run the same command again. What came until then is in {}: delete it when you have the rest, or before if there is no room for both",
+                    to.display(),
+                    folder.display()
+                ));
+            }
+            Back::Some { folder, lost } => {
+                return Err(format!(
+                    "not all of {} came back. What did is in {}, and {} files are wrong or missing, such as {}. To go on with what there is, rename that folder to {} and run the same command again",
+                    to.display(),
+                    folder.display(),
+                    lost.len(),
+                    some(&lost),
+                    to.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The first one after the backup: the app names what was there then. If it is gone, the newest.
+fn choose<'a>(copies: &'a [Copy], folder: &Path, backup: &str) -> Option<&'a Copy> {
+    let of = |whole| {
+        let has = move |c: &&Copy| c.paths.iter().any(|p| p == folder) && c.whole() == whole;
+        copies.iter().filter(has)
+    };
+    let mut same = of(true).chain(of(false)).filter(|c| c.follows(backup));
+    same.next()
+        .or_else(|| of(true).next_back().or(of(false).next_back()))
+}
+
+fn number(folder: &Path) -> Result<(u64, u64), String> {
+    let bad = |e: std::io::Error| format!("{}: {e}", folder.display());
+    let m = std::fs::metadata(folder).map_err(bad)?;
+    let made = m
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    Ok((m.ino(), made.map_or(0, |t| t.as_nanos() as u64)))
+}
+
+fn own(dir: &Path, user: (u32, u32)) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let bad = |e: std::io::Error| format!("{}: {e}", dir.display());
+    std::os::unix::fs::chown(dir, Some(user.0), Some(user.1)).map_err(bad)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o775)).map_err(bad)
+}
+
+/// The folders above `to`, as an install makes them.
+fn make_way(root: &Path, to: &Path, user: (u32, u32)) -> Result<(), String> {
+    let above = to.ancestors().skip(1).take_while(|p| p.starts_with(root));
+    let above: Vec<&Path> = above.collect();
+    for dir in above.into_iter().rev() {
+        if real_dir(dir)? {
+            continue;
+        }
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        own(dir, user)?;
+    }
+    Ok(())
+}
+
+/// The vault of this server, as its last copy left it.
+fn own_vault(base: &Layout) -> Result<Vault, String> {
+    let plan = saving::read(&base.state())?.unwrap_or_default();
+    let known = plan.large.as_ref().map(|l| l.id.clone());
+    let id = known
+        .filter(|i| !i.is_empty())
+        .ok_or("there is no copy of your photos yet: sudo odiseus backup now")?;
+    let vault = Vault::new(
+        &saving::folder(&plan)?,
+        &base.secrets().join(PASSWORD),
+        &base.state().join("large-cache"),
+    );
+    vault.open(Some(&id))?;
+    Ok(vault)
+}
+
+/// The copies that there are, newest first.
+pub fn list(base: &Layout) -> Result<Vec<Copy>, String> {
+    let mut all = own_vault(base)?.copies()?;
+    all.reverse();
+    Ok(all)
+}
+
+/// Brings one folder or one photo of a given copy to a new folder, beside the present ones.
+pub fn bring_one(base: &Layout, id: &str, what: &Path, to: &Path) -> Result<Back, String> {
+    let vault = own_vault(base)?;
+    let copies = vault.copies()?;
+    let mut found = copies
+        .iter()
+        .filter(|c| !id.is_empty() && c.id.starts_with(id));
+    let copy = match (found.next(), found.next()) {
+        (Some(copy), None) => copy,
+        (None, _) => return Err(format!("there is no copy {id}. See: sudo odiseus photos")),
+        _ => {
+            return Err(format!(
+                "{id} is the start of several copies: write more of it"
+            ));
+        }
+    };
+    // As the user sees it, inside the data folder. The copy may be of a server that had it in
+    // another place.
+    let known = copy.paths.iter().find_map(|folder| {
+        let mut starts = what.ancestors().filter(|s| *s != Path::new(""));
+        let start = starts.find(|s| s.is_relative() && folder.ends_with(s))?;
+        Some(folder.join(what.strip_prefix(start).ok()?))
+    });
+    let what = known.unwrap_or_else(|| base.data_root.join(what));
+    let file = vault
+        .is_file(copy, &what)?
+        .ok_or_else(|| format!("{} is not in that copy", what.display()))?;
+    let (Some(parent), Some(name)) = (what.parent(), what.file_name()) else {
+        return Err(format!("{} is not a file or a folder", what.display()));
+    };
+    let name = name.to_string_lossy();
+    let nothing = |_: &Path| Ok(());
+    match file {
+        true => vault.bring_back(copy, parent, Some(&name), to, &nothing),
+        false => vault.bring_back(copy, &what, None, to, &nothing),
+    }
+}
+
+/// Three of them, to know what it is about.
+pub fn some(all: &[String]) -> String {
+    let three: Vec<&str> = all.iter().take(3).map(String::as_str).collect();
+    three.join(", ")
 }
 
 /// Writes in the plan, if it still is about the same folder.
@@ -549,5 +810,83 @@ mod tests {
         go(12 * WEEK + 5).unwrap();
         assert!(!large().damaged && large().problem.is_none());
         assert_eq!(check(), good(12 * WEEK + 5, part + 1));
+
+        // One photo, beside the ones that there are.
+        let copies = list(&base).unwrap();
+        let new = d.path().join("one");
+        let what = Path::new("photos/a.jpg");
+        let back = bring_one(&base, &copies[0].id[..8], what, &new).unwrap();
+        assert_eq!(back, Back::All);
+        assert_eq!(fs::read(new.join("a.jpg")).unwrap(), b"a photo");
+        assert!(bring_one(&base, "zz", what, &new).is_err());
+        // Also if the data was in another place when it was made.
+        let mut elsewhere = base.clone();
+        elsewhere.data_root = d.path().join("data3");
+        let new2 = d.path().join("one2");
+        bring_one(&elsewhere, &copies[0].id, what, &new2).unwrap();
+        assert!(new2.join("a.jpg").exists());
+        assert!(bring_one(&base, "", what, &new).is_err());
+
+        // Another server, with its data in another place, and the disk of the backups.
+        let pkg = crate::package::Package {
+            name: "p".into(),
+            version: semver::Version::new(1, 0, 0),
+            description: String::new(),
+            services: Vec::new(),
+            folders: vec![crate::package::Folder {
+                role: "photos".into(),
+                default: "photos".into(),
+            }],
+            connections: Vec::new(),
+        };
+        let mut there = base.clone();
+        there.root = d.path().join("srv2");
+        there.data_root = d.path().join("data2/deep");
+        fs::create_dir_all(there.state()).unwrap();
+        let file = to.join("odiseus-backup-1.tar.age");
+        fs::write(&file, "apps").unwrap();
+        let gid = std::os::unix::fs::MetadataExt::gid(&fs::metadata(&photos).unwrap());
+        let moved = |file| Moved {
+            file,
+            old_root: &base.data_root,
+            old_user: (me, gid),
+            new_user: (me, gid),
+        };
+        let bring = |file, key| bring_all(&there, &pkg, &moved(file), key, &|_| {});
+        // The file alone is not enough, and says so.
+        let alone = d.path().join("alone.age");
+        fs::write(&alone, "apps").unwrap();
+        assert!(
+            bring(&alone, &other)
+                .unwrap_err()
+                .contains("--without-photos")
+        );
+        assert!(bring(&file, &key).is_err(), "it was for the first key");
+        bring(&file, &other).unwrap();
+        let photo = there.data_root.join("photos/a.jpg");
+        assert_eq!(fs::read(&photo).unwrap(), b"a photo");
+        // Again: what is there stays. And the password does not, also if it was cut.
+        fs::create_dir(there.state().join("bringing-photos-x")).unwrap();
+        fs::remove_dir_all(there.data_root.join("photos")).unwrap();
+        bring(&file, &other).unwrap();
+        assert_eq!(fs::read(&photo).unwrap(), b"a photo");
+        fs::write(&photo, "newer").unwrap();
+        bring(&file, &other).unwrap();
+        assert_eq!(fs::read(&photo).unwrap(), b"newer");
+        assert_eq!(fs::read_dir(there.state()).unwrap().count(), 1);
+        // Files of somebody else are neither mixed nor taken for the photos.
+        let photos = there.data_root.join("photos");
+        fs::rename(&photos, d.path().join("moved")).unwrap();
+        fs::create_dir(&photos).unwrap();
+        fs::write(photos.join("b.jpg"), "other").unwrap();
+        let e = bring(&file, &other).unwrap_err();
+        assert!(e.contains("already has files"), "{e}");
+        // The same folder with its name back is known.
+        fs::remove_dir_all(&photos).unwrap();
+        fs::rename(d.path().join("moved"), &photos).unwrap();
+        bring(&file, &other).unwrap();
+        let another = to.join("odiseus-backup-2.tar.age");
+        fs::write(&another, "apps").unwrap();
+        assert!(bring(&another, &other).is_err(), "it is of another backup");
     }
 }

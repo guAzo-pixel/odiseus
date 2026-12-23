@@ -12,6 +12,7 @@ use odiseus::engine::{self, Check, Choice, Drift, Known, Outcome, Runner, Timing
 use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
+use odiseus::vault::Back;
 use odiseus::{
     adapters, large, lock, names, package, plan, preflight, saving, secrets::SecretStore,
     state::State,
@@ -28,7 +29,9 @@ usage:
   odiseus backup <folder>|now
   odiseus backup every day|week [<disk>]
   odiseus backup off
-  odiseus restore <file> [--yes] [--data-root <path>] [--key-file <path>]
+  odiseus restore <file> [--yes] [--data-root <path>] [--key-file <path>] [--without-photos]
+  odiseus photos
+  odiseus photos get <copy> <photo or folder> <new folder>
   odiseus status
   odiseus doctor [service]
   odiseus stop|start|restart <service>
@@ -53,6 +56,8 @@ fn main() -> ExitCode {
         Ok(Command::Backup(dest)) => or_fail(backup_command(dest.map(Path::new))),
         Ok(Command::BackupUseKey(recipient)) => or_fail(backup_use_key(recipient)),
         Ok(Command::BackupResume) => or_fail(backup_resume()),
+        Ok(Command::Photos) => or_fail(photos()),
+        Ok(Command::PhotosGet(id, what, to)) => or_fail(photos_get(id, what, to)),
         Ok(Command::PhotosCopy) => or_fail(photos_copy()),
         Ok(Command::PhotosMoved) => or_fail(photos_moved()),
         Ok(Command::BackupKey) => or_fail(backup_key()),
@@ -106,6 +111,8 @@ enum Command<'a> {
     /// For the service: a cut left the apps stopped.
     BackupResume,
     PhotosCopy,
+    Photos,
+    PhotosGet(&'a str, &'a str, &'a str),
     PhotosMoved,
     /// For the panel, where the person already saw the key.
     BackupUseKey(&'a str),
@@ -137,7 +144,9 @@ impl<'a> Command<'a> {
             [] | ["--version"] | ["-V"] => Ok(Self::Version),
             ["package", "check", dir] => Ok(Self::PackageCheck(dir)),
             ["install", dir, rest @ ..] => match InstallArgs::parse(rest)? {
-                a if a.key_file.is_some() => Err("--key-file is only for restore".into()),
+                a if a.key_file.is_some() || a.without_photos => {
+                    Err("--key-file and --without-photos are only for restore".into())
+                }
                 a if a.rollback || a.finish => Err("that is only for update".into()),
                 a => Ok(Self::Install(dir, a)),
             },
@@ -145,6 +154,8 @@ impl<'a> Command<'a> {
             ["backup", "use-key", recipient] => Ok(Self::BackupUseKey(recipient)),
             ["backup", "resume"] => Ok(Self::BackupResume),
             ["backup", "now"] => Ok(Self::Backup(None)),
+            ["photos"] => Ok(Self::Photos),
+            ["photos", "get", id, what, to] => Ok(Self::PhotosGet(id, what, to)),
             ["photos", "copy"] => Ok(Self::PhotosCopy),
             ["photos", "moved"] => Ok(Self::PhotosMoved),
             ["backup", "every"] => Err("every what? day or week".into()),
@@ -228,6 +239,8 @@ struct InstallArgs {
     seen: Option<String>,
     /// Only for `install`: say what it would do, as JSON for the panel, and stop.
     plan: bool,
+    /// Only for `restore`: the user knows that the photos do not come.
+    without_photos: bool,
     /// Only for `restore`: the file with the key, instead of asking for it.
     key_file: Option<PathBuf>,
 }
@@ -244,6 +257,7 @@ impl InstallArgs {
                 }
                 "--rollback" => a.rollback = true,
                 "--finish" => a.finish = true,
+                "--without-photos" => a.without_photos = true,
                 "--plan" => a.plan = true,
                 "--key-file" => {
                     a.key_file = Some(PathBuf::from(it.next().ok_or("--key-file needs a path")?))
@@ -855,6 +869,51 @@ fn photos_copy() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The copies of the photos.
+fn photos() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let copies = large::list(&base)?;
+    for c in &copies {
+        let lacks = if c.whole() {
+            ""
+        } else {
+            "  some file is missing in it"
+        };
+        println!("{}  {}{lacks}", &c.id[..8.min(c.id.len())], c.day());
+    }
+    if let Some(c) = copies.first() {
+        let id = &c.id[..8.min(c.id.len())];
+        println!(
+            "To bring something back: sudo odiseus photos get {id} photos/<name> <new folder>"
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn photos_get(id: &str, what: &str, to: &str) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let to = std::path::absolute(to).map_err(|e| e.to_string())?;
+    match large::bring_one(&base, id, Path::new(what), &to)? {
+        Back::All => {
+            println!("Done: it is in {}.", to.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Back::Cut { folder, why } => Err(format!(
+            "it was stopped before the end: {why}. Run it again. What came until then is in {}",
+            folder.display()
+        )),
+        Back::Some { folder, lost } => {
+            println!(
+                "The copy is damaged. What came back is in {}, and {} files are wrong or missing, such as {}.",
+                folder.display(),
+                lost.len(),
+                large::some(&lost)
+            );
+            Ok(ExitCode::from(1))
+        }
+    }
+}
+
 fn photos_moved() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     large::moved(&base)?;
@@ -1071,7 +1130,7 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
     };
     check(&[])?;
     println!(
-        "Odiseus will restore the apps, settings and passwords in {}.\nFilms, series and downloads are not in a backup. Copy them to {} BEFORE going on: apps can forget files they do not find.",
+        "Odiseus will restore the apps, settings and passwords in {}, and your photos if they are beside it.\nFilms, series and downloads are not in a backup. Copy them to {} BEFORE going on: apps can forget files they do not find.",
         file.display(),
         base.data_root.display()
     );
@@ -1141,6 +1200,20 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         }
     }
     let ids = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
+    // Before the apps that name them. A cut here starts again with nothing in place.
+    if !args.without_photos && !large::folders(&base, &found.package).is_empty() {
+        let moved = large::Moved {
+            file,
+            old_root: Path::new(old_data),
+            old_user: (found.manifest.uid, found.manifest.gid),
+            new_user: ids,
+        };
+        let key = key.as_deref().unwrap_or_default();
+        if let Err(e) = large::bring_all(&base, &found.package, &moved, key, &|s| println!("{s}")) {
+            backup::discard(&places);
+            return Err(e);
+        }
+    }
     let ops: Vec<&str> = plan::plan(&found.package).iter().map(|o| o.id).collect();
     // `host.*` describes the old server (R10).
     let manual: Vec<&str> = found
@@ -2514,6 +2587,7 @@ mod tests {
                     quiet: false,
                     rollback: false,
                     finish: false,
+                    without_photos: false,
                     replace: None,
                     seen: None,
                     plan: false,
