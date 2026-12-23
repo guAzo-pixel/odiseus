@@ -113,7 +113,7 @@ const LOGIN: &str = "the Forms login accepts the admin user and password";
 pub const HOST: &str = "host";
 
 /// No app is reachable through Caddy before its login is set (installer R10).
-const LOGINS: &[&str] = &[
+pub const LOGINS: &[&str] = &[
     "qbittorrent.ready",
     "sonarr.login",
     "radarr.login",
@@ -275,6 +275,7 @@ pub static ADAPTERS: &[Adapter] = &[
     Adapter {
         app: "sonarr",
         tested_images: &[
+            "lscr.io/linuxserver/sonarr:4.0.19.2979-ls324@sha256:82172b363f9eddc02aca544f880a044f2ceb9aaf190bc87e4454e2f705eb91d0",
             "lscr.io/linuxserver/sonarr:4.0.20.3014-ls326@sha256:f247545d23ba8b233d6604575347e48a623fe6ad75dda02348bf81917f3b5c06",
         ],
         folders: &["media.tv", "downloads"],

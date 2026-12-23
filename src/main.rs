@@ -12,7 +12,9 @@ use odiseus::engine::{self, Check, Choice, Drift, Known, Outcome, Runner, Timing
 use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
-use odiseus::{lock, names, package, plan, preflight, secrets::SecretStore, state::State};
+use odiseus::{
+    adapters, lock, names, package, plan, preflight, secrets::SecretStore, state::State,
+};
 
 const USAGE: &str =
     "<package> is `multimedia`, or a folder with a package.toml, such as ./my-package
@@ -20,12 +22,12 @@ usage:
   odiseus --version
   odiseus package check <package>
   odiseus install <package> [--yes] [--data-root <path>]
-  odiseus update <service> <package> [--yes] [--data-root <path>] [--rollback]
+  odiseus update <service>|all <package> [--yes] [--data-root <path>] [--rollback]
   odiseus backup <folder>
   odiseus restore <file> [--yes] [--data-root <path>]
   odiseus status
   odiseus doctor [service]
-  odiseus restart <service>
+  odiseus stop|start|restart <service>
   odiseus manual <operation-id> on|off
   odiseus password
   odiseus name set <name>.duckdns.org
@@ -48,7 +50,9 @@ fn main() -> ExitCode {
         Ok(Command::Restore(file, a)) => or_fail(restore_command(Path::new(file), a)),
         Ok(Command::Doctor(service)) => or_fail(doctor_command(service, false)),
         Ok(Command::Look) => or_fail(doctor_command(None, true)),
-        Ok(Command::Restart(app)) => or_fail(restart_command(app)),
+        Ok(Command::Restart(app)) => or_fail(turn(app, Turn::Again)),
+        Ok(Command::Stop(app)) => or_fail(turn(app, Turn::Off)),
+        Ok(Command::Start(app)) => or_fail(turn(app, Turn::On)),
         Ok(Command::Password) => password(),
         Ok(Command::ServiceInstall) => {
             or_fail(odiseus::service::install().map(|()| ExitCode::SUCCESS))
@@ -92,6 +96,8 @@ enum Command<'a> {
     /// Doctor, for the panel.
     Look,
     Restart(&'a str),
+    Stop(&'a str),
+    Start(&'a str),
     Password,
     ServiceInstall,
     PanelLink,
@@ -126,6 +132,8 @@ impl<'a> Command<'a> {
                 Ok(Self::Update(service, dir, InstallArgs::parse(rest)?))
             }
             ["doctor", "--json"] => Ok(Self::Look),
+            ["stop", app] if !app.starts_with('-') => Ok(Self::Stop(app)),
+            ["start", app] if !app.starts_with('-') => Ok(Self::Start(app)),
             ["restart", app] if !app.starts_with('-') => Ok(Self::Restart(app)),
             ["doctor"] => Ok(Self::Doctor(None)),
             ["doctor", service] if !service.starts_with('-') => Ok(Self::Doctor(Some(service))),
@@ -167,7 +175,7 @@ fn package_check(name: &str) -> ExitCode {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct InstallArgs {
     yes: bool,
     data_root: Option<PathBuf>,
@@ -179,6 +187,8 @@ struct InstallArgs {
     replace: Option<String>,
     /// With `replace`: the change that the person saw.
     seen: Option<String>,
+    /// Only for `install`: say what it would do, as JSON for the panel, and stop.
+    plan: bool,
 }
 
 impl InstallArgs {
@@ -192,6 +202,7 @@ impl InstallArgs {
                     a.data_root = Some(PathBuf::from(it.next().ok_or("--data-root needs a path")?))
                 }
                 "--rollback" => a.rollback = true,
+                "--plan" => a.plan = true,
                 "--replace" => {
                     a.replace = Some((*it.next().ok_or("--replace needs an operation")?).to_owned())
                 }
@@ -242,7 +253,10 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         }
     };
 
-    if let Err(e) = start_apps_left_stopped(&base) {
+    // Only looking changes nothing.
+    if !args.plan
+        && let Err(e) = start_apps_left_stopped(&base)
+    {
         eprintln!("{e}");
         return ExitCode::from(1);
     }
@@ -268,6 +282,20 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         })
         .collect();
     let problems = preflight::decide(&facts, &ports);
+    if args.plan {
+        let apps: Vec<&str> = pkg.services.iter().map(|s| s.name.as_str()).collect();
+        let plan = serde_json::json!({
+            "apps": apps,
+            "folder": base.data_root,
+            "free": facts.free_bytes,
+            "needed": facts.min_free(),
+            "docker": facts.docker_installed,
+            "problems": problems,
+            "disks": preflight::other_disks()
+        });
+        println!("{plan}");
+        return ExitCode::SUCCESS;
+    }
     if !problems.is_empty() {
         eprintln!("Odiseus cannot install yet:");
         for p in &problems {
@@ -374,6 +402,13 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         }
     }
 
+    let off = match state.off() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(1);
+        }
+    };
     let ops = plan::plan(&pkg);
     let pkg = Arc::new(pkg);
     let installed = base.state().join(preflight::INSTALLED);
@@ -383,6 +418,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         secrets: Arc::clone(&secrets),
         caddy_running: caddy_running.into(),
         steps: Some(ops.iter().map(|o| o.id).collect()),
+        off,
     });
     let redact = |s: &str| secrets.redact(s);
     let total = ops.len();
@@ -629,6 +665,7 @@ fn backup_command(dest: &Path) -> Result<ExitCode, String> {
         secrets: Arc::clone(&secrets),
         caddy_running: true.into(),
         steps: None,
+        off: Default::default(),
     };
     let apps = Containers::new(places.clone());
     update::check_data_folders(&runner, &apps.all()?)
@@ -764,6 +801,13 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             }
         }
         for id in &manual {
+            // It was finished before it was turned off, so it holds nobody back.
+            let ready = id.strip_suffix(".start").map(|app| format!("{app}.ready"));
+            if let Some(ready) = ready.filter(|r| ops.contains(&r.as_str())) {
+                state
+                    .set_operation(&ready, OpState::Done, None, None, None)
+                    .map_err(|e| e.to_string())?;
+            }
             state.set_manual(id, true).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -809,10 +853,114 @@ fn check_no_update_needed(state: &State, pkg: &package::Package) -> Result<(), S
 
 /// Updates one app, or finishes an update that was cut (spec: update-one-app).
 fn update_app(service: &str, name: &str, args: InstallArgs) -> Result<ExitCode, String> {
-    let (mut pkg, mut pkg_text) = package::read(name).map_err(|problems| {
+    let (pkg, text) = package::read(name).map_err(|problems| {
         let lines: Vec<String> = problems.iter().map(|p| format!("{name}: {p}")).collect();
         lines.join("\n")
     })?;
+    if service == "all" {
+        update_all(&pkg, &text, args)
+    } else {
+        update_one(service, pkg, text, &args)
+    }
+}
+
+/// Updates every app that the package changes, one after another, each on its own.
+fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<ExitCode, String> {
+    let (base, _) = layout(args.data_root.as_ref())?;
+    // What there is to do, read under the lock. `update_one` checks everything again.
+    let look = || -> Result<_, String> {
+        let db = base.state().join("odiseus.db");
+        if !db.exists() {
+            return Err("nothing is installed yet, or this needs sudo".into());
+        }
+        let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+        let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+        let e = |e: odiseus::state::StateError| e.to_string();
+        let installed = state.package_version(&pkg.name).map_err(e)?;
+        let installed =
+            installed.ok_or_else(|| format!("the package `{}` is not installed", pkg.name))?;
+        let changes = update::changes(&state, pkg)?;
+        let records = state.operations().map_err(e)?;
+        let manual = records.iter().filter(|(_, r)| r.state == OpState::Manual);
+        let manual = manual.map(|(id, _)| id.clone()).collect();
+        Ok((
+            state.unfinished_update().map_err(e)?,
+            installed,
+            changes,
+            manual,
+        ))
+    };
+    let yes = InstallArgs {
+        yes: true,
+        ..args.clone()
+    };
+    let (unfinished, mut installed, mut changes, manual) = look()?;
+    if args.rollback && unfinished.is_none() {
+        return Err("there is no unfinished update to go back from".into());
+    }
+    if let Some(u) = unfinished {
+        // It asks for itself, and with the package it began with.
+        let code = update_one(&u.service, pkg.clone(), text.to_owned(), &args)?;
+        if args.rollback || code != ExitCode::SUCCESS {
+            return Ok(code);
+        }
+        (_, installed, changes, _) = look()?;
+    }
+    if changes.is_empty() {
+        // A cut after the last app may have left the copy of the package behind.
+        let places = places(&base);
+        let copy = package::read_dir(&places.package_dir());
+        if installed == pkg.version.to_string()
+            && !copy.is_ok_and(|(p, _)| p.version == pkg.version)
+        {
+            let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+            backup::save_package(&places.package_dir(), text)?;
+        }
+        println!("Every app is already on the version of this package.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let plan = plan::plan(pkg);
+    for (app, _, _) in &changes {
+        update::relevant(&plan, app, &manual).map_err(|e| format!("{e}\nNothing was changed."))?;
+    }
+    println!("Odiseus will update, one after another:");
+    for (app, now, after) in &changes {
+        let (now, after) = (update::short_image(now), update::short_image(after));
+        println!("  {app}\n    from {now}\n    to   {after}");
+    }
+    println!(
+        "Each app stops for a moment, its data is copied first, and it goes back if the new version does not work."
+    );
+    if !args.yes && !confirm() {
+        println!("Nothing was changed.");
+        return Ok(ExitCode::from(1));
+    }
+    let of = changes.len();
+    for at in 1..=of {
+        let (_, installed, changes, _) = look()?;
+        let Some((app, _, _)) = changes.first() else {
+            break;
+        };
+        println!("[{at}/{of}] {app}: update");
+        let (step, step_text) = update::one_step(text, pkg, &installed, &changes)?;
+        let code = update_one(app, step, step_text, &yes)?;
+        if code != ExitCode::SUCCESS {
+            if at < of {
+                eprintln!("The apps after `{app}` were not touched.");
+            }
+            return Ok(code);
+        }
+    }
+    println!("Done: every app is on the version of this package.");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn update_one(
+    service: &str,
+    mut pkg: package::Package,
+    mut pkg_text: String,
+    args: &InstallArgs,
+) -> Result<ExitCode, String> {
     let (base, given) = layout(args.data_root.as_ref())?;
     start_apps_left_stopped(&base)?;
     // The same rules as an install: root, this Ubuntu, the right data disk, no other run.
@@ -874,7 +1022,8 @@ fn update_app(service: &str, name: &str, args: InstallArgs) -> Result<ExitCode, 
         backup::save_package(&places.update_package_dir(), &pkg_text)
             .map_err(|e| format!("cannot keep a copy of the package: {e}\nNothing was changed."))?;
     }
-    let host = ServerHost::new(request.clone(), old, pkg, base, Arc::clone(&secrets))?;
+    let off = state.off().map_err(|e| e.to_string())?;
+    let host = ServerHost::new(request.clone(), old, pkg, base, Arc::clone(&secrets), off)?;
     let command = format!("update {service}");
     let run = state.start_run(&command).map_err(|e| e.to_string())?;
     let result = update::run(&host, &mut state, &request, args.rollback);
@@ -883,7 +1032,17 @@ fn update_app(service: &str, name: &str, args: InstallArgs) -> Result<ExitCode, 
     state.end_run(run, &text).map_err(|e| e.to_string())?;
     let copy = |id: i64, what: &str| host.copies().dir(id).join(what).display().to_string();
     let again = "Run the same command again";
+    // Going back is what was asked for: it is not a failure.
+    let back = args.rollback
+        && matches!(
+            result,
+            update::Outcome::Cancelled(_) | update::Outcome::RolledBack { .. }
+        );
     match result {
+        _ if back => {
+            println!("Done: `{service}` is back on {from}, with its data as it was.");
+            return Ok(ExitCode::SUCCESS);
+        }
         update::Outcome::Updated { id } => {
             if let Err(e) = backup::save_package(&places.package_dir(), &pkg_text) {
                 eprintln!("WARNING: could not keep a copy of the package: {e}");
@@ -1386,6 +1545,7 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
     let secrets = Arc::new(secrets);
     let ports = odiseus::compose::web_ports(&pkg);
     let plan = plan::plan(&pkg);
+    let off = state.off().map_err(|e| e.to_string())?;
     let records = state
         .operations()
         .map_err(|e| e.to_string())?
@@ -1397,6 +1557,7 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
         secrets: Arc::clone(&secrets),
         caddy_running: caddy.into(),
         steps: None,
+        off,
     });
     let runner: Arc<dyn Runner> = Arc::clone(&server) as Arc<dyn Runner>;
     let mut lines = doctor::check(&runner, &records, &plan, service, &|s| secrets.redact(s));
@@ -1433,8 +1594,13 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
     Ok(ExitCode::from(u8::from(r.problems > 0)))
 }
 
-/// Waits until the step `ready` is right, or for two minutes.
-fn answers(base: &Layout, pkg: package::Package, ready: &str) -> Result<bool, String> {
+/// Waits until the step `ready` is right, or for some seconds.
+fn answers(
+    base: &Layout,
+    pkg: package::Package,
+    ready: &str,
+    seconds: u64,
+) -> Result<bool, String> {
     let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
     let op = plan::plan(&pkg).into_iter().find(|o| o.id == ready);
     let Some(op) = op else {
@@ -1446,8 +1612,9 @@ fn answers(base: &Layout, pkg: package::Package, ready: &str) -> Result<bool, St
         secrets: Arc::new(secrets),
         caddy_running: true.into(),
         steps: None,
+        off: Default::default(),
     };
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     loop {
         if let Check::Correct { .. } = runner.check(op, &Known::default()) {
             return Ok(true);
@@ -1459,8 +1626,31 @@ fn answers(base: &Layout, pkg: package::Package, ready: &str) -> Result<bool, St
     }
 }
 
-/// For an app that is up but silent, or that was stopped.
-fn restart_command(app: &str) -> Result<ExitCode, String> {
+/// Without its disk, an app would start with an empty library.
+fn same_data_disk(base: &Layout) -> Result<(), String> {
+    let recorded = std::fs::read_to_string(base.state().join("data-root-device")).ok();
+    let recorded: Option<u64> = recorded.and_then(|s| s.trim().parse().ok());
+    let now = std::fs::metadata(&base.data_root).ok();
+    let now = now.map(|m| std::os::unix::fs::MetadataExt::dev(&m));
+    match recorded.is_some() && recorded != now {
+        true => Err(format!(
+            "the disk with {} is not mounted, or it is another disk. Nothing was changed.",
+            base.data_root.display()
+        )),
+        false => Ok(()),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Off,
+    On,
+    Again,
+}
+
+/// Turns an app off or on, or both (spec: panel-services). Off is its container in manual
+/// mode and stopped, so nothing else in Odiseus starts it.
+fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let places = places(&base);
     let db = base.state().join("odiseus.db");
@@ -1474,37 +1664,100 @@ fn restart_command(app: &str) -> Result<ExitCode, String> {
         .map_err(|_| "cannot read the installed package".to_owned())?;
     // The steps are named after the app, and the container after the service.
     let service = pkg.services.iter().find(|s| s.name == app);
-    if service.is_none() && app != compose::CADDY {
+    if service.is_none() && !(app == compose::CADDY && how == Turn::Again) {
         return Err(format!("`{app}` is not installed"));
     }
-    let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
     if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
         return Err(update::unfinished_message(&u));
     }
-    let start = service.map_or("host.caddy_start".into(), |s| format!("{}.start", s.app));
+    let step = |what: &str| service.map(|s| format!("{}.{what}", s.app));
+    let start = step("start").unwrap_or_else(|| "host.caddy_start".into());
+    let ready = step("ready");
     let record = state.operation(&start).map_err(|e| e.to_string())?;
-    if record.is_some_and(|r| r.state == OpState::Manual) {
-        return Err(format!("`{start}` is manual, so Odiseus leaves it to you"));
-    }
-    let ready = service.map(|s| format!("{}.ready", s.app));
+    let off = record.is_some_and(|r| r.state == OpState::Manual);
     let name = compose::container(app);
-    println!("Restarting {app}.");
-    let limit = std::time::Duration::from_secs(180);
-    match odiseus::system::run("docker", &["restart", "-t", "60", &name], None, limit) {
-        Ok(o) if o.ok() => {
-            if let Some(ready) = ready
-                && !answers(&base, pkg, &ready)?
-            {
+    let docker = |args: &[&str]| -> Result<(), String> {
+        let limit = std::time::Duration::from_secs(180);
+        let o = odiseus::system::run("docker", args, None, limit).map_err(|e| e.to_string())?;
+        match o.ok() {
+            true => Ok(()),
+            false => Err(format!("Docker refused: {}", o.stderr.trim())),
+        }
+    };
+    match how {
+        Turn::Off => {
+            // Before its login is set, only Odiseus's order of the steps keeps it closed.
+            let all = state.operations().map_err(|e| e.to_string())?;
+            let mine = step("").unwrap_or_default();
+            let done = |r: &OpRecord| {
+                matches!(r.state, OpState::Done | OpState::Manual | OpState::Changed)
+            };
+            if !off && all.iter().any(|(id, r)| id.starts_with(&mine) && !done(r)) {
                 return Err(format!(
-                    "{app} was restarted, but it does not answer yet. Look again in some minutes"
+                    "`{app}` is not completely installed yet. Finish that first: sudo odiseus install {}",
+                    places.package_dir().display()
                 ));
             }
-            println!("Done.");
-            Ok(ExitCode::SUCCESS)
+            state.set_manual(&start, true).map_err(|e| e.to_string())?;
+            println!("Turning {app} off.");
+            docker(&["stop", "-t", "60", &name])?;
+            println!("Done. It stays off until `sudo odiseus start {app}`.");
+            return Ok(ExitCode::SUCCESS);
         }
-        Ok(o) => Err(format!("Docker did not restart it: {}", o.stderr.trim())),
-        Err(e) => Err(e.to_string()),
+        Turn::On => {
+            same_data_disk(&base)?;
+            // First: if this is cut, a repair starts it.
+            state.set_manual(&start, false).map_err(|e| e.to_string())?;
+            println!("Turning {app} on.");
+            docker(&["start", &name]).map_err(|e| {
+                format!(
+                    "{e}\nTo make it again, with its data: sudo odiseus install {}",
+                    places.package_dir().display()
+                )
+            })?;
+        }
+        Turn::Again if off => {
+            return Err(format!(
+                "`{app}` is off, or left to you. To turn it on and give it back: sudo odiseus start {app}"
+            ));
+        }
+        Turn::Again => {
+            if app != compose::CADDY {
+                same_data_disk(&base)?;
+            }
+            println!("Restarting {app}.");
+            docker(&["restart", "-t", "60", &name])?;
+        }
     }
+    // Nobody checked it while it was off: without its login it must not stay open.
+    let login_of = |id: &&str| {
+        let mine = step("").is_some_and(|app| id.starts_with(&app));
+        let left = state.operation(id).ok().flatten();
+        mine && left.is_none_or(|r| r.state != OpState::Manual)
+    };
+    let logins = adapters::LOGINS.iter().copied().filter(login_of);
+    let checks: Vec<&str> = ready.as_deref().into_iter().chain(logins).collect();
+    if how == Turn::On {
+        // Also when it does not answer: it may do so later, with nobody looking.
+        let right = |id: &&str| matches!(answers(&base, pkg.clone(), id, 120), Ok(true));
+        if let Some(id) = checks.into_iter().find(|id| !right(id)) {
+            state.set_manual(&start, true).map_err(|e| e.to_string())?;
+            docker(&["stop", "-t", "60", &name])?;
+            return Err(format!(
+                "`{app}` is off again, because `{id}` is not right: it does not answer, or its login is not the one that Odiseus set.\nIf you changed the login yourself: sudo odiseus manual {id} on, and then sudo odiseus start {app}\nTo let Odiseus set it up: sudo odiseus manual {start} off, and then sudo odiseus install {}",
+                places.package_dir().display()
+            ));
+        }
+    } else if let Some(ready) = &ready
+        && !answers(&base, pkg.clone(), ready, 120)?
+    {
+        return Err(format!(
+            "{app} was started, but it does not answer yet. Look again in some minutes"
+        ));
+    }
+    println!("Done.");
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Shows stored state only; opening an old DB can migrate it, so take the lock too.
@@ -1721,6 +1974,7 @@ mod tests {
                     rollback: false,
                     replace: None,
                     seen: None,
+                    plan: false,
                 }
             ))
         );

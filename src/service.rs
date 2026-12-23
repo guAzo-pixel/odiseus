@@ -39,7 +39,7 @@ const UNITS: [(&str, &str); 3] = [
     ("odiseus-care.timer", include_str!("odiseus-care.timer")),
 ];
 const KEPT_JOBS: usize = 20;
-const KEPT_LOOKS: usize = 2;
+const KEPT_LOOKS: usize = 4;
 /// The copy of the package of this server.
 const INSTALLED_PACKAGE: &str = "/srv/odiseus/state/package";
 /// The code of a job whose program never ran, as shells say it.
@@ -54,10 +54,31 @@ pub enum Order {
     /// Installs, or repairs what is installed.
     Install {
         package: String,
+        /// Another disk for the films and downloads. Only before there are apps.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_root: Option<String>,
     },
+    /// What `Install` would do. The output of the job is JSON.
+    Plan {
+        package: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_root: Option<String>,
+    },
+    /// `service` can be `all`.
     Update {
         service: String,
         package: String,
+    },
+    /// Takes back an update that was cut.
+    Rollback {
+        app: String,
+        package: String,
+    },
+    Stop {
+        app: String,
+    },
+    Start {
+        app: String,
     },
     Backup {
         folder: String,
@@ -85,6 +106,11 @@ pub enum Order {
 }
 
 impl Order {
+    /// It only looks, and only its last answer matters.
+    pub fn only_looks(&self) -> bool {
+        matches!(self, Order::Doctor {} | Order::Plan { .. })
+    }
+
     /// The arguments of the same command in a terminal. Asking for it is the consent.
     pub fn args(&self) -> Result<Vec<String>, String> {
         let official = |name: &str| match package::official(name) {
@@ -111,9 +137,26 @@ impl Order {
             ]
         };
         let args = match self {
-            Order::Install { package } => {
-                vec!["install".into(), official(package)?, "--yes".into()]
+            Order::Install { package, data_root } | Order::Plan { package, data_root } => {
+                let how = match self {
+                    Order::Plan { .. } => "--plan",
+                    _ => "--yes",
+                };
+                let mut args = vec!["install".into(), official(package)?, how.into()];
+                if let Some(disk) = data_root {
+                    args.extend(["--data-root".into(), other_disk(disk)?]);
+                }
+                args
             }
+            Order::Rollback { app: name, package } => vec![
+                "update".into(),
+                app(name)?,
+                official(package)?,
+                "--rollback".into(),
+                "--yes".into(),
+            ],
+            Order::Stop { app: name } => vec!["stop".into(), app(name)?],
+            Order::Start { app: name } => vec!["start".into(), app(name)?],
             Order::Update { service, package } => {
                 let package = official(package)?;
                 vec!["update".into(), app(service)?, package, "--yes".into()]
@@ -140,6 +183,21 @@ impl Order {
             }
         };
         Ok(args)
+    }
+}
+
+/// Where people mount disks. `install` checks that one is really mounted there.
+fn other_disk(path: &str) -> Result<String, String> {
+    let known = ["/mnt/", "/media/", "/srv/"];
+    let clean = !path.contains(|c: char| c.is_control())
+        && path
+            .split('/')
+            .skip(1)
+            .all(|p| !matches!(p, "" | "." | ".."));
+    if clean && known.iter().any(|k| path.starts_with(k)) {
+        Ok(path.to_owned())
+    } else {
+        Err("the disk must be mounted under /mnt, /media or /srv".into())
     }
 }
 
@@ -334,7 +392,7 @@ impl Jobs {
         // Looks are many, and only the last one matters: they must not push the others out.
         let (looks, others): (Vec<u64>, Vec<u64>) = ids.iter().partition(|id| {
             let begun = read_json::<Begun>(&self.dir.join(id.to_string()).join("job.json"));
-            begun.is_some_and(|b| b.order == Order::Doctor {})
+            begun.is_some_and(|b| b.order.only_looks())
         });
         let old_looks = looks.iter().rev().skip(KEPT_LOOKS);
         for old in others.iter().rev().skip(KEPT_JOBS - 1).chain(old_looks) {
@@ -668,6 +726,9 @@ mod tests {
             r#"{"do":"doctor","service":"radarr"}"#,
             r#"{"do":"install","package":"/tmp/mine"}"#,
             r#"{"do":"install","package":"multimedia","data_root":"/"}"#,
+            r#"{"do":"install","package":"multimedia","data_root":"/mnt/../etc"}"#,
+            r#"{"do":"plan","package":"multimedia","data_root":"--yes"}"#,
+            r#"{"do":"stop","app":"--help"}"#,
             r#"{"do":"update","service":"--rollback","package":"multimedia"}"#,
             r#"{"do":"update","service":"","package":"multimedia"}"#,
             r#"{"do":"backup","folder":"--help"}"#,

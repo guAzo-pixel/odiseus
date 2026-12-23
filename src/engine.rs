@@ -549,6 +549,14 @@ impl Engine<'_> {
         let mut manual = Vec::new();
         let mut skipped = Vec::new();
         let mut outcome = Outcome::Completed;
+        let records = self.state.operations()?;
+        // Done before and only skipped now, because an app it needs is off: that order was
+        // kept already.
+        let was_done: HashSet<&str> = records
+            .iter()
+            .filter(|(_, r)| r.state == OpState::Done)
+            .map(|(id, _)| id.as_str())
+            .collect();
         for op in plan {
             if self
                 .state
@@ -562,7 +570,12 @@ impl Engine<'_> {
             let dependencies: Vec<&str> = op
                 .depends_on
                 .iter()
-                .chain(op.after.iter().filter(|d| included.contains(**d)))
+                .chain(
+                    op.after
+                        .iter()
+                        .filter(|d| included.contains(**d))
+                        .filter(|d| !(blocked.contains(**d) && was_done.contains(**d))),
+                )
                 .copied()
                 .collect();
             if let Some(d) = dependencies.iter().find(|d| blocked.contains(**d)) {

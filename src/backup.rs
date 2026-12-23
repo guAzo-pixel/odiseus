@@ -262,7 +262,20 @@ impl Apps for Containers {
 /// Keeps a package in `dir`, one of the folders of `Places`, for later commands.
 pub fn save_package(dir: &Path, text: &str) -> Result<(), String> {
     make_private_dir(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    // Beside: with anything else in it, the folder is not a package. An older Odiseus that was
+    // killed may have left something.
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let cut = entry.file_name().to_string_lossy().starts_with(".tmp");
+        if cut && entry.file_type().is_ok_and(|t| t.is_file()) {
+            fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+        }
+    }
+    let beside = dir.parent().ok_or("the package needs a folder")?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".package-")
+        .tempfile_in(beside)
+        .map_err(|e| e.to_string())?;
     std::io::Write::write_all(&mut tmp, text.as_bytes()).map_err(|e| e.to_string())?;
     tmp.as_file().sync_all().map_err(|e| e.to_string())?;
     tmp.persist(dir.join("package.toml"))

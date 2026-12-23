@@ -78,6 +78,8 @@ pub struct ServerRunner {
     pub caddy_running: AtomicBool,
     /// The operations of this run, to say how it goes. None: say nothing.
     pub steps: Option<Vec<&'static str>>,
+    /// Apps that are off: Caddy cannot reach them, and that is right.
+    pub off: std::collections::BTreeSet<String>,
 }
 
 fn inspect(path: &Path) -> Result<Option<fs::Metadata>, String> {
@@ -795,6 +797,10 @@ impl ServerRunner {
             }
             "host.caddy_ready" => {
                 for (svc, port) in compose::web_ports(&self.package) {
+                    let app = self.package.services.iter().find(|s| s.name == svc);
+                    if app.is_some_and(|s| self.off.contains(&s.app)) {
+                        continue;
+                    }
                     let Some((status, right)) = self.through_caddy(&svc, port) else {
                         return Ok(Check::Missing);
                     };

@@ -1,5 +1,6 @@
 //! Odiseus's memory of what it installed (spec: state-and-steps, R10 to R13).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -217,6 +218,12 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// The app that this operation says is off.
+pub fn off(id: &str, record: &OpRecord) -> Option<String> {
+    let app = id.strip_suffix(".start")?;
+    (record.state == OpState::Manual).then(|| app.to_owned())
+}
+
 pub struct State {
     db: Connection,
 }
@@ -395,6 +402,12 @@ impl State {
             )?;
         }
         Ok(())
+    }
+
+    /// The apps that are off, or that somebody else starts: their container is manual.
+    pub fn off(&self) -> Result<BTreeSet<String>, StateError> {
+        let all = self.operations()?;
+        Ok(all.iter().filter_map(|(id, r)| off(id, r)).collect())
     }
 
     /// Sets an operation's state. Absent identity fields keep their stored value;
