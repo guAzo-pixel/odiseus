@@ -38,6 +38,11 @@ pub struct Facts {
     pub compose_version: Option<(u32, u32)>,
     /// Another Odiseus run holds the lock.
     pub lock_busy: bool,
+    /// The memory of this machine, and what all its apps need, in MB. Zero is not known.
+    pub memory: u64,
+    pub memory_needed: u64,
+    /// It would fit if the packages that are here were not.
+    pub fits_alone: bool,
 }
 
 pub const MIN_FREE: u64 = 10 * 1024 * 1024 * 1024;
@@ -46,6 +51,41 @@ pub const MIN_FREE_INSTALLED: u64 = 1024 * 1024 * 1024;
 /// File in the state folder that says that an install finished here once.
 pub const INSTALLED: &str = "installed";
 pub const MIN_COMPOSE: (u32, u32) = (2, 20);
+
+/// The size with which a machine of this memory is sold: the system sees a bit less.
+pub fn sold_as(mb: u64) -> u64 {
+    [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64]
+        .into_iter()
+        .find(|gb| mb <= gb * 1024)
+        .unwrap_or(mb / 1024)
+}
+
+/// The machine to buy for apps that need this memory. Those of 3 and 6 GB are hard to find.
+pub fn machine_for(mb: u64) -> u64 {
+    match sold_as(mb) {
+        3 => 4,
+        6 => 8,
+        gb => gb,
+    }
+}
+
+/// The memory of this machine, in MB.
+pub fn memory() -> u64 {
+    let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    memory_in(&text).unwrap_or(0)
+}
+
+fn memory_in(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let kb: u64 = line.split_whitespace().next()?.parse().ok()?;
+    Some(kb / 1024)
+}
+
+/// Do apps that need `needed` work in a machine with `memory`? By the sizes that the person is
+/// told, or a machine of 4 GB whose graphics take a part would need "one with 4 GB".
+pub fn fits(memory: u64, needed: u64) -> bool {
+    memory == 0 || needed == 0 || machine_for(needed) <= sold_as(memory)
+}
 
 impl Facts {
     pub fn min_free(&self) -> u64 {
@@ -191,6 +231,17 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
             "The data folder {root} is not on the disk Odiseus installed to. Is the disk mounted?"
         ));
     }
+    if !fits(f.memory, f.memory_needed) {
+        p.push(format!(
+            "This machine has {} GB of memory, and all its apps need one with {} GB. {}dd memory to the machine.",
+            sold_as(f.memory),
+            machine_for(f.memory_needed),
+            match f.fits_alone {
+                true => "Remove another package first (sudo odiseus remove <package>), or a",
+                false => "A",
+            }
+        ));
+    }
     let min_free = f.min_free();
     if f.free_bytes < min_free {
         p.push(format!(
@@ -331,6 +382,10 @@ pub fn gather(
             .filter(|o| o.ok())
             .and_then(|o| parse_compose_version(&o.stdout)),
         lock_busy: crate::lock::is_busy(lock_path),
+        memory: memory(),
+        // Only for whoever adds apps: what is here already is never stopped by this.
+        memory_needed: 0,
+        fits_alone: false,
     }
 }
 
@@ -357,7 +412,47 @@ mod tests {
             docker_installed: false,
             compose_version: None,
             lock_busy: false,
+            memory: 3800,
+            memory_needed: 0,
+            fits_alone: false,
         }
+    }
+
+    #[test]
+    fn a_machine_of_4_has_one_package_and_one_of_8_has_both() {
+        let read = |name| crate::package::check(crate::package::official(name).unwrap()).unwrap();
+        let (films, photos) = (read("multimedia"), read("photos"));
+        let need = |all: &[&crate::package::Package]| {
+            let services = all.iter().flat_map(|p| &p.services);
+            crate::adapters::memory(services.map(|s| s.app.as_str()))
+        };
+        // What the system sees in machines of 2, 4 (with part for its graphics), 6 and 8 GB.
+        for (memory, one, both) in [
+            (1950, false, false),
+            (3000, false, false),
+            (3100, true, false),
+            (3400, true, false),
+            (3500, true, false),
+            (3900, true, false),
+            (5900, true, false),
+            (6041, true, false),
+            (7100, true, true),
+            (7800, true, true),
+        ] {
+            assert_eq!(fits(memory, need(&[&films])), one, "{memory}");
+            assert_eq!(fits(memory, need(&[&photos])), one, "{memory}");
+            assert_eq!(fits(memory, need(&[&films, &photos])), both, "{memory}");
+        }
+        assert_eq!(need(&[&films, &films]), need(&[&films]), "shared");
+        assert_eq!(need(&[]), 0);
+        assert_eq!((sold_as(3500), sold_as(7424)), (4, 8));
+        assert_eq!(machine_for(need(&[&films])), 4);
+        assert_eq!(machine_for(need(&[&films, &photos])), 8);
+        assert_eq!(
+            memory_in("MemTotal:        7602432 kB\nMemFree: 1 kB\n"),
+            Some(7424)
+        );
+        assert!(fits(0, 9000), "not known");
     }
 
     #[test]
@@ -370,6 +465,7 @@ mod tests {
         type Change = Box<dyn Fn(&mut Facts)>;
         let cases: Vec<(Change, &str)> = vec![
             (Box::new(|f| f.is_root = false), "must run as root"),
+            (Box::new(|f| f.memory_needed = 6000), "4 GB of memory"),
             (
                 Box::new(|f| f.os_version = "24.04".into()),
                 "Ubuntu Server 26.04 only",

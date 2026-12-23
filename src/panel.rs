@@ -876,6 +876,7 @@ impl Panel {
             "plan": plan,
             "updates": self.updates(),
             "offers": self.offers(),
+            "tight": self.tight(),
             "users": self.users(),
             "backup": self.backup()?
         }))
@@ -895,6 +896,33 @@ impl Panel {
         let mut all = package::OFFICIAL.to_vec();
         all.retain(|name| !there.iter().any(|(p, _)| p.name == *name));
         all
+    }
+
+    /// The offered packages that this machine has no memory for, with the GB it has, the GB
+    /// they need with what is here, and if there is something here.
+    fn tight(&self) -> BTreeMap<&'static str, Value> {
+        let there = installed::read(&self.state.join("package")).unwrap_or_default();
+        self.tight_in(crate::preflight::memory(), &there)
+    }
+
+    fn tight_in(&self, memory: u64, there: &[installed::One]) -> BTreeMap<&'static str, Value> {
+        use crate::preflight::{fits, machine_for, sold_as};
+        let here: Vec<&package::Service> = there.iter().flat_map(|(p, _)| &p.services).collect();
+        let mut found = BTreeMap::new();
+        for name in self.offers() {
+            let new = package::official(name).and_then(|t| package::check(t).ok());
+            let new = new.map(|p| p.services).unwrap_or_default();
+            let need = |apps: Vec<&package::Service>| {
+                crate::adapters::memory(apps.iter().map(|s| s.app.as_str()))
+            };
+            let all = need(here.iter().copied().chain(&new).collect());
+            if !fits(memory, all) {
+                let with = !here.is_empty();
+                let v = json!({ "has": sold_as(memory), "needs": machine_for(all), "with": with });
+                found.insert(name, v);
+            }
+        }
+        found
     }
 
     /// The apps with a newer version in this Odiseus: package, name, version now and after.
@@ -2037,6 +2065,13 @@ mod tests {
         let dir = d.path().join("package");
         crate::backup::save_package(&dir, package::official("photos").unwrap()).unwrap();
         assert_eq!(p.offers(), ["multimedia"]);
+        let there = installed::read(&dir).unwrap();
+        let tight = p.tight_in(3900, &there);
+        let films_need = json!({ "has": 4, "needs": 8, "with": true });
+        assert_eq!(tight, BTreeMap::from([("multimedia", films_need)]));
+        assert!(p.tight_in(7400, &there).is_empty());
+        assert!(p.tight_in(3900, &[]).is_empty());
+        assert_eq!(p.tight_in(1900, &[])["multimedia"]["needs"], 4);
         assert!(p.updates().is_empty());
         assert_eq!(package_of("immich"), "photos");
         assert_eq!(package_of("radarr"), films.name);
