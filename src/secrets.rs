@@ -175,6 +175,14 @@ impl SecretStore {
         self.sync()
     }
 
+    /// Forgets a value that a person gave and is of no use.
+    pub fn remove(&self, name: &str) -> Result<(), SecretError> {
+        match std::fs::remove_file(self.path(name)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(e)),
+            _ => self.sync(),
+        }
+    }
+
     /// Writes durably: temporary file created with mode 600, flushed, renamed, folder flushed.
     fn write(&self, name: &str, value: &str) -> Result<(), SecretError> {
         let path = self.path(name)?;

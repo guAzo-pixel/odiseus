@@ -607,9 +607,9 @@ fn places(base: &Layout) -> Places {
 /// What an interrupted backup or restore left, before doing anything else.
 fn finish_interrupted(places: &Places) -> Result<(), String> {
     places.check_no_cut_restore()?;
-    if let Err(e) = Containers::new(places.clone()).recover() {
-        // One that cannot start must not keep the user from the command that repairs it.
-        println!("NOTE: {e}");
+    // One that cannot start must not keep the user from the command that repairs it.
+    if let Some(not_started) = Containers::new(places.clone()).recover()? {
+        println!("NOTE: {not_started}");
     }
     Ok(())
 }
@@ -671,7 +671,7 @@ fn backup_resume() -> Result<ExitCode, String> {
     let places = places(&base);
     let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
     places.check_no_cut_restore()?;
-    Containers::new(places).recover()?;
+    Containers::new(places).recover()?.map_or(Ok(()), Err)?;
     println!("The apps are running again.");
     Ok(ExitCode::SUCCESS)
 }
@@ -1220,6 +1220,9 @@ fn update_one(
     let command = format!("update {service}");
     let run = state.start_run(&command).map_err(|e| e.to_string())?;
     let result = update::run(&host, &mut state, &request, args.rollback);
+    if let Err(e) = Containers::new(places.clone()).forget_running() {
+        println!("NOTE: {e}");
+    }
     let result = result.map_err(|e| secrets.redact(&e.to_string()))?;
     let text = secrets.redact(&format!("{result:?}"));
     state.end_run(run, &text).map_err(|e| e.to_string())?;
@@ -1461,8 +1464,7 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
         std::io::stdin().read_line(&mut line).map(|_| line)
     }
     .map_err(|e| e.to_string())?;
-    let first = saved.is_none();
-    let token = match (typed.trim(), saved) {
+    let token = match (typed.trim(), saved.clone()) {
         ("", Some(saved)) => saved,
         (typed, _) if provider.is_token(typed) => typed.to_owned(),
         _ => {
@@ -1476,25 +1478,27 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
     if name.stage == names::Stage::Leaving {
         name.stage = names::Stage::Getting;
     }
-    let keep = || {
-        let kept = secrets.replace(provider.secret(), &token);
-        kept.map_err(|e| e.to_string())
-    };
-    if first {
-        keep()?;
-    }
+    // The token too: what is changed from here on is undone with it.
+    let secret = provider.secret();
+    secrets.replace(secret, &token).map_err(|e| e.to_string())?;
     names::save(&base.state(), &name)?;
-    // Only a token that works takes the place of the one before.
     if let Err(e) = names::point(&token, &domain, address) {
+        if e.untouched {
+            // Only a token that works takes the place of the one before.
+            match saved {
+                Some(old) => secrets.replace(secret, &old),
+                None => secrets.remove(secret),
+            }
+            .map_err(|e| e.to_string())?;
+        }
         match before {
             Some(n) => names::save(&base.state(), &n)?,
             None if e.untouched => names::forget(&base.state())?,
             // It may have been done without us hearing of it: `name off` can undo it.
-            None => keep()?,
+            None => {}
         }
         return Err(e.why);
     }
-    keep()?;
     println!("{domain} points to {address}.");
     name.address = Some(address);
 
@@ -1550,14 +1554,20 @@ fn name_off() -> Result<ExitCode, String> {
         println!("This server has no name.");
         return Ok(ExitCode::SUCCESS);
     };
-    let again = name.stage == names::Stage::Leaving;
-    name.stage = names::Stage::Leaving;
+    // `problem` says here that taking the address away failed once.
+    let failed_before = name.stage == names::Stage::Leaving && name.problem.is_some();
+    if name.stage != names::Stage::Leaving {
+        name.stage = names::Stage::Leaving;
+        name.problem = None;
+    }
     names::save(&base.state(), &name)?;
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
     let mut later = false;
     if let Err(e) = names::unpoint(&secrets, &name.domain) {
         // The second time it is left so: perhaps that company is not there any more.
-        later = !again && names::is_unreachable(&e);
+        later = !failed_before;
+        name.problem = Some(e.clone());
+        names::save(&base.state(), &name)?;
         println!(
             "NOTE: {} still points here ({e}). You can take the address away at {}.",
             name.domain,
@@ -1575,7 +1585,7 @@ fn name_off() -> Result<ExitCode, String> {
         println!("The apps no longer open by name, only by IP and port.");
         if later {
             println!(
-                "When there is internet, run this again to take the address away: sudo odiseus name off"
+                "Run this again to try once more to take the address away: sudo odiseus name off\nIf it fails again, Odiseus forgets the name all the same."
             );
             return Ok(ExitCode::from(1));
         }
@@ -1944,6 +1954,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             false => Err(format!("Docker refused: {}", o.stderr.trim())),
         }
     };
+    let apps = Containers::new(places.clone());
     match how {
         Turn::Off => {
             // Before its login is set, only Odiseus's order of the steps keeps it closed.
@@ -1958,16 +1969,18 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
                     places.package_dir().display()
                 ));
             }
+            // Before anything else: if this is cut, nothing turns it on again.
+            apps.leave_stopped(&name)?;
             state.set_manual(&start, true).map_err(|e| e.to_string())?;
             println!("Turning {app} off.");
-            // Before stopping it: if this is cut, nothing turns it on again.
-            Containers::new(places.clone()).leave_stopped(&name)?;
             docker(&["stop", "-t", "60", &name])?;
             println!("Done. It stays off until `sudo odiseus start {app}`.");
             return Ok(ExitCode::SUCCESS);
         }
         Turn::On => {
             same_data_disk(&base)?;
+            // Only this command, which looks at its login, starts it.
+            apps.leave_stopped(&name)?;
             // First: if this is cut, a repair starts it.
             state.set_manual(&start, false).map_err(|e| e.to_string())?;
             println!("Turning {app} on.");
@@ -1991,6 +2004,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             println!("Restarting {app}.");
             server::reconnect(&name)?;
             docker(&["restart", "-t", "60", &name])?;
+            apps.leave_stopped(&name)?;
         }
     }
     // Nobody checked it while it was off: without its login it must not stay open.

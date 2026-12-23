@@ -438,11 +438,6 @@ fn token(secrets: &SecretStore, domain: &str) -> Result<String, String> {
     secrets.get(secret).map_err(|e| e.to_string())
 }
 
-/// There was no answer, so it may work later.
-pub fn is_unreachable(why: &str) -> bool {
-    why.starts_with("cannot reach")
-}
-
 /// The name stops pointing here.
 pub fn unpoint(secrets: &SecretStore, domain: &str) -> Result<(), String> {
     let (out, token) = (&Outside::from_env(), &token(secrets, domain)?);
@@ -876,7 +871,6 @@ mod tests {
             assert!(!e.contains("sekret"), "{e}");
         }
         let e = ask("http://127.0.0.1:1").unwrap_err();
-        assert!(is_unreachable(&e) && !is_unreachable(REFUSED));
         assert!(!e.contains("sekret"), "{e}");
     }
 }
