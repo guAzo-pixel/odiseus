@@ -299,8 +299,12 @@ impl Door {
         Ok(true)
     }
 
-    /// Would this person open something that they do not open now?
+    /// Would this person open something that they do not open now? It can take long.
     pub fn gives(&self, person: &str, apps: &BTreeSet<String>) -> bool {
+        // An old list may be of another network.
+        if self.last().is_none() {
+            self.ask_now();
+        }
         let net = self.last().map(|(_, net)| net);
         let rules = self.rules(&mut self.known());
         let rules = rules.filter(|r| net.is_some_and(|n| n.name == r.net));
@@ -554,9 +558,11 @@ mod tests {
         assert!(d.choose("22", apps(&["immich"])).is_err());
         assert!(d.block("n2", false).is_err());
         assert!(d.block("n2", true).unwrap());
-        // And if the tunnel answers, everything.
+        // And if the tunnel answers, everything. Taking away gives nothing, also after a while.
         let d = door(&dir);
-        assert!(d.choose("22", apps(&["immich"])).unwrap());
+        assert!(d.choose("22", apps(&["immich", "seerr"])).unwrap());
+        d.known().net.as_mut().unwrap().0 -= FORGET;
+        assert!(!d.gives("22", &apps(&["immich"])));
     }
 
     #[tokio::test]

@@ -456,17 +456,15 @@ impl Panel {
 
     /// What a person opens from outside, one device, or everything from the beginning.
     fn choose(&self, domain: &str, token: Option<&str>, c: Choice, at: Instant) -> Result<(), No> {
+        Self::session(&self.live_of(domain), token, at).map(|_| ())?;
         let gives = match &c {
             Choice::Person { person, apps } => self.door.gives(person, apps),
             Choice::Device { blocked, .. } => !blocked,
             Choice::StartOver {} => true,
         };
-        let live = self.live_of(domain);
-        match gives {
-            true => Self::recent(&live, token, at)?,
-            false => Self::session(&live, token, at).map(|_| ())?,
+        if gives {
+            Self::recent(&self.live_of(domain), token, at)?;
         }
-        drop(live);
         let (done, what) = match c {
             Choice::Person { person, apps } => {
                 let there = installed::read(&self.state.join("package")).unwrap_or_default();
