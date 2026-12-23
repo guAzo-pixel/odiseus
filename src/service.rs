@@ -19,8 +19,9 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::backup::{RESTORE_PLACING, STOPPED_FOR_BACKUP};
 use crate::panel::{self, Panel};
-use crate::{lock, package, system};
+use crate::{lock, package, saving, system};
 
 pub const PROGRAM: &str = "/usr/local/bin/odiseus";
 pub const SOCKET: &str = "/run/odiseus/odiseus.sock";
@@ -38,6 +39,9 @@ const UNITS: [(&str, &str); 3] = [
     ("odiseus-care.service", include_str!("odiseus-care.service")),
     ("odiseus-care.timer", include_str!("odiseus-care.timer")),
 ];
+/// How often the service looks if it is time for a backup.
+const FIRST_LOOK: Duration = Duration::from_secs(30);
+const BACKUP_PAUSE: Duration = Duration::from_secs(5 * 60);
 const KEPT_JOBS: usize = 20;
 const KEPT_LOOKS: usize = 4;
 /// The copy of the package of this server.
@@ -83,6 +87,20 @@ pub enum Order {
     Backup {
         folder: String,
     },
+    /// To the folder of the schedule.
+    Save {},
+    /// Starts the apps that a cut backup left stopped.
+    Resume {},
+    /// Backups are for this key from now on. It is the half that only encrypts.
+    UseKey {
+        recipient: String,
+    },
+    /// When backups are made by themselves, and in which disk.
+    Every {
+        every: saving::Every,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk: Option<String>,
+    },
     /// Doctor. The output of the job is JSON: `doctor::Report`.
     Doctor {},
     /// Starts and completes what is missing, with the package that is installed.
@@ -109,6 +127,11 @@ impl Order {
     /// It only looks, and only its last answer matters.
     pub fn only_looks(&self) -> bool {
         matches!(self, Order::Doctor {} | Order::Plan { .. })
+    }
+
+    /// It may change how the server is, so the last look is old.
+    pub fn touches_apps(&self) -> bool {
+        !self.only_looks() && !matches!(self, Order::UseKey { .. } | Order::Every { .. })
     }
 
     /// The arguments of the same command in a terminal. Asking for it is the consent.
@@ -166,6 +189,26 @@ impl Order {
                     return Err("the folder must be a full path, such as /mnt/disk".into());
                 }
                 vec!["backup".into(), folder.clone()]
+            }
+            Order::Save {} => vec!["backup".into(), "now".into()],
+            Order::Resume {} => vec!["backup".into(), "resume".into()],
+            Order::UseKey { recipient } => {
+                if !plain(recipient, "") {
+                    return Err("that is not a key".into());
+                }
+                vec!["backup".into(), "use-key".into(), recipient.clone()]
+            }
+            Order::Every { every, disk } => {
+                let mut args = vec!["backup".to_owned()];
+                match every {
+                    saving::Every::Never => args.push("off".into()),
+                    saving::Every::Day => args.extend(["every".into(), "day".into()]),
+                    saving::Every::Week => args.extend(["every".into(), "week".into()]),
+                }
+                if let Some(disk) = disk.as_ref().filter(|_| *every != saving::Every::Never) {
+                    args.push(other_disk(disk)?);
+                }
+                args
             }
             Order::Doctor {} => vec!["doctor".into(), "--json".into()],
             Order::Repair {} => repair(),
@@ -588,8 +631,83 @@ pub fn serve() -> Result<(), String> {
         .map_err(|e| format!("{PANEL_DIR}: {e}"))?;
     let state = crate::compose::Layout::standard(0, 0, "Etc/UTC").state();
     let jobs = Arc::new(Jobs::new(JOBS.into(), Box::new(launch_with_systemd)));
+    let (nights, place) = (Arc::clone(&jobs), state.clone());
+    std::thread::spawn(move || {
+        // Docker may still be starting.
+        std::thread::sleep(FIRST_LOOK);
+        let mut resumes = Resumes::default();
+        loop {
+            look_at_backups(&nights, &place, now(), clock_is_right, &mut resumes);
+            std::thread::sleep(BACKUP_PAUSE);
+        }
+    });
     let panel = Panel::new(PANEL_FILE.into(), state, Arc::clone(&jobs));
     listen(Path::new(SOCKET), &dir.join("panel.sock"), jobs, panel)
+}
+
+/// How often the apps that a cut backup left stopped were started. One of them may not be able
+/// to, and that is not solved by insisting.
+#[derive(Default)]
+struct Resumes {
+    tries: u32,
+    not_before: u64,
+}
+
+/// Did the clock ask another one? A server with a dead battery starts in another year.
+fn clock_is_right() -> bool {
+    let args = ["show", "-p", "NTPSynchronized", "--value"];
+    system::run("timedatectl", &args, None, Duration::from_secs(10))
+        .is_ok_and(|o| o.stdout.trim() == "yes")
+}
+
+/// A scheduled backup is a job like any other: one at a time, and the panel shows it. And if
+/// the light went out during one, the apps are still stopped: Docker does not start them.
+fn look_at_backups(
+    jobs: &Jobs,
+    state: &Path,
+    now: u64,
+    clock_is_right: impl Fn() -> bool,
+    resumes: &mut Resumes,
+) {
+    if lock::is_busy(&state.join("lock")) || state.join(RESTORE_PLACING).exists() {
+        return;
+    }
+    let stopped = state.join(STOPPED_FOR_BACKUP).exists();
+    if !stopped {
+        *resumes = Resumes::default();
+    }
+    let due = || {
+        let plan = match saving::read(state) {
+            Ok(plan) => plan?,
+            Err(e) => {
+                eprintln!("backups: {e}");
+                return None;
+            }
+        };
+        let night = saving::last_night(now)?;
+        let mut left = plan.clone();
+        left.forget_deleted();
+        // If somebody deleted them, another one, but not in the middle of the day.
+        let due = plan.due(now, night) || now < night + saving::RETRY && left.due(now, night);
+        (due && (!plan.from_the_future(now) || clock_is_right())).then_some(())
+    };
+    let (order, what) = if stopped && now >= resumes.not_before {
+        resumes.tries += 1;
+        let wait = if resumes.tries < 3 { 0 } else { saving::RETRY };
+        resumes.not_before = now + wait;
+        let what = "one was cut with the apps stopped, starting them";
+        (Order::Resume {}, what)
+    } else if due().is_some() {
+        (Order::Save {}, "the scheduled one")
+    } else {
+        return;
+    };
+    match jobs.begin(order) {
+        Ok(job) => eprintln!("backups: {what} is job {}", job.id),
+        // Later, then.
+        Err(Refused::Busy(_)) => {}
+        Err(Refused::Invalid(e) | Refused::Failed(e)) => eprintln!("backups: {e}"),
+    }
 }
 
 /// `odiseus panel link`: the address that adds a device to the panel.
@@ -733,6 +851,9 @@ mod tests {
             r#"{"do":"update","service":"","package":"multimedia"}"#,
             r#"{"do":"backup","folder":"--help"}"#,
             r#"{"do":"backup","folder":"relative"}"#,
+            r#"{"do":"usekey","recipient":"--help"}"#,
+            r#"{"do":"every","every":"day","disk":"/etc"}"#,
+            r#"{"do":"every","every":"hour"}"#,
             r#"{"do":"restart","app":"--help"}"#,
             r#"{"do":"restart","app":"a b"}"#,
             r#"{"do":"keep","id":"../x"}"#,
@@ -831,6 +952,72 @@ mod tests {
         let all = j.list();
         assert_eq!(all.iter().filter(looks).count(), KEPT_LOOKS + 1);
         assert_eq!(all.len(), KEPT_JOBS - 1 + KEPT_LOOKS + 1);
+    }
+
+    #[test]
+    fn the_service_makes_the_backup_and_starts_what_a_cut_one_left_stopped() {
+        let d = tempfile::tempdir().unwrap();
+        let state = d.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let now = now();
+        let orders = |j: &Jobs| -> Vec<Order> { j.list().into_iter().map(|j| j.order).collect() };
+        let look = |j: &Jobs, now: u64, right: bool, r: &mut Resumes| {
+            look_at_backups(j, &state, now, || right, r);
+        };
+        let r = &mut Resumes::default();
+        let new = |n: &str| Jobs::new(d.path().join(n), Box::new(|_| Ok(())));
+        let j = new("a");
+        look(&j, now, true, r);
+        assert!(orders(&j).is_empty(), "no key");
+        saving::use_key(&state, &saving::new_key().1).unwrap();
+        saving::schedule(&state, d.path(), None, saving::Every::Day, now).unwrap();
+        look(&j, now, true, r);
+        assert!(orders(&j).is_empty(), "chosen just now");
+        saving::change(&state, |p| {
+            p.as_mut().unwrap().since = 5;
+            Ok(())
+        })
+        .unwrap();
+        let busy = lock::acquire(&state.join("lock")).unwrap();
+        look(&j, now, true, r);
+        assert!(orders(&j).is_empty(), "something is running");
+        drop(busy);
+        look(&j, now, true, r);
+        assert_eq!(orders(&j), [Order::Save {}]);
+        fs::write(state.join(STOPPED_FOR_BACKUP), "").unwrap();
+        let j = new("b");
+        look(&j, now, true, r);
+        assert_eq!(orders(&j), [Order::Resume {}]);
+        // One of them cannot start: soon at first, and then only from time to time. The backups
+        // go on.
+        for (k, at, wanted) in [
+            ("c", 300, Order::Resume {}),
+            ("d", 600, Order::Resume {}),
+            ("e", 900, Order::Save {}),
+            ("f", 600 + saving::RETRY, Order::Resume {}),
+        ] {
+            let j = new(k);
+            look(&j, now + at, true, r);
+            assert_eq!(orders(&j), [wanted], "{k}");
+        }
+        // Nothing while a restore is half done.
+        fs::write(state.join(RESTORE_PLACING), "").unwrap();
+        let j = new("g");
+        look(&j, now + 99_999, true, r);
+        assert!(orders(&j).is_empty());
+        fs::remove_file(state.join(RESTORE_PLACING)).unwrap();
+        fs::remove_file(state.join(STOPPED_FOR_BACKUP)).unwrap();
+        // The clock starts years behind: wait until it knows the time.
+        saving::change(&state, |p| {
+            p.as_mut().unwrap().tried = now + 9_999;
+            Ok(())
+        })
+        .unwrap();
+        let j = new("h");
+        look(&j, now, false, r);
+        assert!(orders(&j).is_empty());
+        look(&j, now, true, r);
+        assert_eq!(orders(&j), [Order::Save {}]);
     }
 
     #[test]

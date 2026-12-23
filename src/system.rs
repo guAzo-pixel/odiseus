@@ -119,6 +119,87 @@ pub fn run(
         stderr,
     })
 }
+
+/// Runs `program` with its output into `out`, or its input from `input`, without holding
+/// it in memory. The group is killed after `limit`.
+pub fn stream(
+    program: &str,
+    args: &[&str],
+    input: Option<&mut dyn Read>,
+    out: Option<&mut dyn Write>,
+    limit: Duration,
+) -> Result<Output, RunError> {
+    use std::os::unix::process::CommandExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let pipe = |yes| if yes { Stdio::piped() } else { Stdio::null() };
+    let mut child = Command::new(program)
+        .args(args)
+        .process_group(0)
+        .stdin(pipe(input.is_some()))
+        .stdout(pipe(out.is_some()))
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => RunError::NotFound(program.to_owned()),
+            _ => RunError::Io(format!("{program}: {e}")),
+        })?;
+    let group = format!("-{}", child.id());
+    let kill = move || {
+        let mut kill = Command::new("kill");
+        kill.args(["-KILL", "--", &group]).stderr(Stdio::null());
+        let _ = kill.status();
+    };
+    let mut err = child.stderr.take().expect("piped");
+    let late = AtomicBool::new(false);
+    let (over, wait) = std::sync::mpsc::channel::<()>();
+    let (copied, status, stderr) = thread::scope(|s| {
+        let kill = &kill;
+        s.spawn(|| {
+            let wait = wait;
+            if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                late.store(true, Ordering::SeqCst);
+                kill();
+            }
+        });
+        let said = s.spawn(move || {
+            let mut text = Vec::new();
+            let _ = err.read_to_end(&mut text);
+            String::from_utf8_lossy(&text).into_owned()
+        });
+        let mut copied = Ok(());
+        if let (Some(out), Some(mut from)) = (out, child.stdout.take()) {
+            copied = std::io::copy(&mut from, out).map(drop);
+        }
+        if let (Some(input), Some(mut to)) = (input, child.stdin.take()) {
+            copied = match std::io::copy(input, &mut to).map(drop) {
+                // It had enough. Read the rest, as its end may be wrong.
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                    std::io::copy(input, &mut std::io::sink()).map(drop)
+                }
+                other => other,
+            };
+        }
+        if copied.is_err() {
+            kill();
+        }
+        let status = child.wait();
+        drop(over);
+        (copied, status, said.join().unwrap_or_default())
+    });
+    if late.load(Ordering::SeqCst) {
+        return Err(RunError::TimedOut(program.to_owned()));
+    }
+    copied.map_err(|e| RunError::Io(e.to_string()))?;
+    Ok(Output {
+        status: status
+            .map_err(|e| RunError::Io(e.to_string()))?
+            .code()
+            .unwrap_or(-1),
+        stdout: String::new(),
+        stderr,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +260,23 @@ mod tests {
     fn missing_program_is_reported() {
         let e = run("odiseus-no-such-program", &[], None, Duration::from_secs(1)).unwrap_err();
         assert!(matches!(e, RunError::NotFound(_)));
+    }
+
+    #[test]
+    fn streams_both_ways_and_stops_what_takes_too_long() {
+        let long = Duration::from_secs(5);
+        let mut out = Vec::new();
+        let args = ["-c", "head -c 300000 /dev/zero; echo bad >&2; exit 2"];
+        let o = stream("sh", &args, None, Some(&mut out), long).unwrap();
+        assert_eq!((o.status, out.len(), o.stderr.trim()), (2, 300_000, "bad"));
+        let mut input = std::io::repeat(b'a').take(3_000_000);
+        let o = stream("head", &["-c", "10"], Some(&mut input), None, long).unwrap();
+        assert!(o.ok() && input.limit() == 0);
+        let begun = Instant::now();
+        let mut out = Vec::new();
+        let short = Duration::from_millis(200);
+        let e = stream("sleep", &["20"], None, Some(&mut out), short).unwrap_err();
+        assert_eq!(e, RunError::TimedOut("sleep".into()));
+        assert!(begun.elapsed() < long);
     }
 }

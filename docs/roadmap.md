@@ -12,7 +12,7 @@ step, in this order.
 | 4 | Secure entry: passkeys and recovery codes | [panel-entry](specs/panel-entry.md) | In progress |
 | 5 | State: everything is fine, or what to look at, with a repair button | [panel-state](specs/panel-state.md) | Done |
 | 6 | Services: install, stop, start and update, showing first what will change. Also updates that touch several apps | [panel-services](specs/panel-services.md) | Done |
-| 7 | Backups: scheduled, encrypted, and a warning when there is none | - | - |
+| 7 | Backups: scheduled, encrypted, and a warning when there is none | [scheduled-backups](specs/scheduled-backups.md) | Done |
 
 ## v0.1
 

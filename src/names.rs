@@ -119,7 +119,7 @@ pub fn forget(state: &Path) -> Result<(), String> {
 }
 
 /// Writes a private file whole or not at all.
-fn put(path: &Path, text: &str, owner: Option<(u32, u32)>) -> Result<(), String> {
+pub(crate) fn put(path: &Path, text: &str, owner: Option<(u32, u32)>) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
     let dir = path.parent().expect("a file in a folder");
     // Private from the start (mode 600).

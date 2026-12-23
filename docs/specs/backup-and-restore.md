@@ -21,8 +21,8 @@ same login, same settings, same connections.
   another folder.
 - R3 **Complete or absent.** The file gets its final name only when it is complete, on disk
   and compared with what was copied. An existing file is never replaced.
-- R4 **It holds passwords.** The file is readable only by root, and the command says it is
-  not encrypted. Warn when the disk cannot keep files private (FAT, exFAT). Warn when it is on the same disk as the apps.
+- R4 **It holds passwords.** The file is readable only by root. Since
+  [scheduled-backups](scheduled-backups.md) it is always encrypted. Warn when the disk cannot keep files private (FAT, exFAT). Warn when it is on the same disk as the apps.
 - R5 Refuse to back up while an update is unfinished or before anything is installed.
 - R6 **Restore only where there is nothing.** Refuse if this server already has Odiseus apps,
   secrets or state. An existing data folder is fine and is not touched.
@@ -39,7 +39,8 @@ same login, same settings, same connections.
   in manual mode or not, is kept beside as `<name>.from-backup-<date>` and reported.
 
 ## Out of scope
-- Scheduled backups, keeping only the last few, encryption, and remote destinations.
+- Scheduled backups, keeping only the last few, and encryption: see
+  [scheduled-backups](scheduled-backups.md). Remote destinations.
 - Backing up media, and restoring one app or over an existing install.
 
 ## Acceptance criteria
@@ -54,7 +55,7 @@ same login, same settings, same connections.
 - [x] Lab: kill Odiseus while the apps are stopped; the next command starts them.
 
 ## Open questions
-- Whether to encrypt the file (Marcos, before publishing to other people).
+- None. Encryption was decided in [0018](../decisions/0018-backup-encryption.md).
 
 Checked in the lab on 2026-12-22 with two VMs. A cut while files are being moved into place
 is covered by unit tests only: it lasts milliseconds and no kill in the lab landed on it.

@@ -88,7 +88,9 @@ fn mounted_disks(mountinfo: &str) -> Vec<String> {
         };
         let mount: Vec<&str> = mount.split(' ').collect();
         let device: Vec<&str> = device.split(' ').collect();
-        let (Some(root), Some(path), Some(how)) = (mount.get(3), mount.get(4), mount.get(5)) else {
+        // How the disk itself is, at the end: the service sees every mount as read-only.
+        let (Some(root), Some(path), Some(how)) = (mount.get(3), mount.get(4), device.get(2))
+        else {
             continue;
         };
         let place = ["/mnt/", "/media/", "/srv/"];
@@ -433,7 +435,7 @@ mod tests {
     fn only_real_disks_that_people_mounted_are_offered() {
         let text = "\
 22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw
-36 22 8:17 / /mnt/media rw,relatime shared:1 - ext4 /dev/sdb1 rw
+36 22 8:17 / /mnt/media ro,relatime shared:1 - ext4 /dev/sdb1 rw
 37 22 8:18 / /mnt/old ro,relatime shared:1 - ext4 /dev/sdc1 ro
 38 22 8:19 /films /srv/films rw shared:1 - ext4 /dev/sdb1 rw
 39 22 0:50 / /mnt/nas rw shared:1 - nfs4 nas:/x rw

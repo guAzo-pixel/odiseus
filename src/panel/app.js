@@ -42,6 +42,7 @@ const words = {
       space: ["there is very little space left on the disk", "Delete something you do not need and look again."],
       update: ["an update was left halfway", "You can finish it, or go back."],
       name: ["its name or its certificate needs attention", "Odiseus tries again by itself. If it stays so, see Details."],
+      copies: ["there is no recent backup", "Look below, under Backups."],
       backup: ["a backup was cut and left the apps stopped", ""],
       port: ["another program uses a port that Odiseus needs", "Under Details you can see which one."],
       stopped: ["it is stopped", ""], silent: ["it is on, but it does not answer", ""],
@@ -59,7 +60,7 @@ const words = {
     replace_sure: "What was changed there is lost. Go on?", release: "Give it back to Odiseus",
     release_why: "It needs a part that is left to you.",
     yours: "Left to you", yours_why: "Odiseus does not check or repair these parts.",
-    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", install: "Installing…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
+    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", save: "Making a backup…", resume: "Starting the apps again…", usekey: "Saving…", every: "Saving…", install: "Installing…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
     step: (s) => `Step ${s.at} of ${s.of}: ${s.about}`, close_ok: "You can close this page: it goes on.",
     install: "Install Multimedia", install_title: "Your films and series at home",
     install_why: "Seven apps that work together: ask for something, it is searched, downloaded, given subtitles, and watched.",
@@ -77,6 +78,21 @@ const words = {
     update_end: "Finish the update", update_back: "Go back to the version before",
     back_sure: "Go back to the version before? What the app saved since the update is kept aside.",
     password: "See the password of the apps", password_why: "The same user and password open all of them.", user: "User", pass: "Password", hide: "Hide",
+    copies: "Backups", copies_none: "You have no backups.",
+    copies_why: "A backup has the settings and passwords of your apps, not the films. It is encrypted with a key that only you keep: whoever takes this server or the disk cannot open it.",
+    copies_begin: "Prepare backups", key_title: "Save this key",
+    key_why: "It is shown only this time. Without it nobody can open your backups, not even Odiseus. Keep it outside this server, such as in your password manager.",
+    key_copy: "Copy", key_copied: "Copied", key_file: "Save as a file", key_end: "When you have it, write its last 6 characters", key_done: "I have it saved",
+    key_old: "The backups made until now still need the key before. Go on?", key_new: "Change the key",
+    copies_where: "Where to keep them", copies_every: "How often", every: { day: "Every night", week: "Every week", never: "Never" },
+    copies_save: "Save", copies_change: "Change", copies_now: "Make one now", copies_off: "The backups by themselves are off.",
+    copies_last: "Last one:", copies_first: "The first one will be made tonight.", copies_at: (e, f, n) => `${e}, in ${f}. The last ${n} are kept.`,
+    copies_own: "They are on the disk of the apps. If that disk fails you lose both: connect another one.",
+    copies_problem: "The last backup could not be made.", copies_late: "There is no recent backup.",
+    copies_night: "Around four in the morning. The apps stop for a moment. If the server is off, it is made when it starts.",
+    copies_back: "To use one in a new server, install Odiseus there and run: sudo odiseus restore <file>",
+    key_text: (d) => `Odiseus: key of the backups, ${d}\nTo use a backup in a new server: sudo odiseus restore <file> --key-file <this file>\nWhoever has this key can open them. Do not keep it next to the backups.`,
+    e_key: "Those are not the last 6 characters of the key.",
     work_done: "Done.", work_failed: "It could not finish. Below is what is still wrong.", work_failed_fine: "The last thing asked for could not finish, but nothing is wrong now.",
     states: { right: "Works", wrong: "Needs a look", waiting: "Waits for another part", manual: "Partly left to you", off: "Off" },
   },
@@ -122,6 +138,7 @@ const words = {
       space: ["queda muy poco espacio en el disco", "Borra algo que no necesites y vuelve a mirar."],
       update: ["una actualización se quedó a medias", "Puedes terminarla o volver atrás."],
       name: ["su nombre o su certificado necesita atención", "Odiseus lo vuelve a intentar solo. Si sigue igual, mira Detalles."],
+      copies: ["no hay una copia de seguridad reciente", "Mira más abajo, en Copias de seguridad."],
       backup: ["una copia de seguridad se cortó y dejó las aplicaciones paradas", ""],
       port: ["otro programa usa un puerto que Odiseus necesita", "En Detalles puedes ver cuál es."],
       stopped: ["está parada", ""], silent: ["está encendida, pero no responde", ""],
@@ -139,7 +156,7 @@ const words = {
     replace_sure: "Se perderá lo que se cambió ahí. ¿Seguir?", release: "Devolvérselo a Odiseus",
     release_why: "Necesita una parte que está a tu cargo.",
     yours: "A tu cargo", yours_why: "Odiseus no comprueba ni repara estas partes.",
-    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", install: "Instalando…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
+    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", save: "Haciendo una copia de seguridad…", resume: "Encendiendo las aplicaciones…", usekey: "Guardando…", every: "Guardando…", install: "Instalando…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
     step: (s) => `Paso ${s.at} de ${s.of}: ${s.about}`, close_ok: "Puedes cerrar esta página: el trabajo sigue.",
     install: "Instalar Multimedia", install_title: "Tus películas y series en casa",
     install_why: "Siete aplicaciones que trabajan juntas: pides algo, se busca, se descarga, se le ponen subtítulos y lo ves.",
@@ -157,6 +174,21 @@ const words = {
     update_end: "Terminar la actualización", update_back: "Volver a la versión anterior",
     back_sure: "¿Volver a la versión anterior? Lo que la aplicación guardó después de actualizar se conserva aparte.",
     password: "Ver la contraseña de las aplicaciones", password_why: "El mismo usuario y contraseña abren todas.", user: "Usuario", pass: "Contraseña", hide: "Ocultar",
+    copies: "Copias de seguridad", copies_none: "No tienes copias de seguridad.",
+    copies_why: "Una copia lleva los ajustes y contraseñas de tus aplicaciones, no las películas. Va cifrada con una clave que solo tienes tú: quien se lleve el servidor o el disco no puede abrirla.",
+    copies_begin: "Preparar las copias", key_title: "Guarda esta clave",
+    key_why: "Solo se enseña esta vez. Sin ella nadie puede abrir tus copias, ni siquiera Odiseus. Guárdala fuera de este servidor, por ejemplo en tu gestor de contraseñas.",
+    key_copy: "Copiar", key_copied: "Copiada", key_file: "Guardar en un archivo", key_end: "Cuando la tengas, escribe sus 6 últimos caracteres", key_done: "Ya la tengo guardada",
+    key_old: "Las copias hechas hasta ahora seguirán necesitando la clave anterior. ¿Seguir?", key_new: "Cambiar la clave",
+    copies_where: "Dónde guardarlas", copies_every: "Cada cuánto", every: { day: "Cada noche", week: "Cada semana", never: "Nunca" },
+    copies_save: "Guardar", copies_change: "Cambiar", copies_now: "Hacer una ahora", copies_off: "Las copias automáticas están apagadas.",
+    copies_last: "Última:", copies_first: "La primera se hará esta noche.", copies_at: (e, f, n) => `${e}, en ${f}. Se guardan las ${n} últimas.`,
+    copies_own: "Están en el mismo disco que las aplicaciones. Si ese disco falla pierdes las dos cosas: conecta otro.",
+    copies_problem: "La última copia no se pudo hacer.", copies_late: "No hay ninguna copia reciente.",
+    copies_night: "Sobre las cuatro de la madrugada. Las aplicaciones se paran un momento. Si el servidor está apagado, se hace al encenderlo.",
+    copies_back: "Para usar una en otro servidor, instala allí Odiseus y ejecuta: sudo odiseus restore <archivo>",
+    key_text: (d) => `Odiseus: clave de las copias de seguridad, ${d}\nPara usar una copia en otro servidor: sudo odiseus restore <archivo> --key-file <este archivo>\nQuien tenga esta clave puede abrirlas. No la guardes junto a las copias.`,
+    e_key: "Esos no son los 6 últimos caracteres de la clave.",
     work_done: "Hecho.", work_failed: "No ha podido terminar. Debajo está lo que sigue mal.", work_failed_fine: "Lo último que se pidió no pudo terminar, pero ahora no hay nada mal.",
     states: { right: "Funciona", wrong: "Necesita atención", waiting: "Espera a otra parte", manual: "En parte a tu cargo", off: "Apagada" },
   },
@@ -322,7 +354,7 @@ const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.c
 
 // How the server is. It draws itself again while something is being done.
 function status(apps) {
-  const box = make("section", { class: "status" }), news = make("section", { class: "news" });
+  const box = make("section", { class: "status" }), news = make("section", { class: "news" }), copies = make("section", { class: "news" });
   const turns = make("ul");
   let drawn = "", clock, seen = false, tired = false, asked = false;
   const want = (order) => async () => { await call("/api/do", order); seen = order.do !== "look"; tired = false; await refresh(); };
@@ -352,7 +384,70 @@ function status(apps) {
       buttons.length ? make("div", { class: "buttons" }, ...buttons) : null);
   };
 
-  const size = (b) => `${(b / 2 ** 30).toFixed(b < 2 ** 34 ? 1 : 0)} GB`;
+  const size = (b) => (b < 2 ** 30 ? `${Math.ceil(b / 2 ** 20)} MB` : `${(b / 2 ** 30).toFixed(b < 2 ** 34 ? 1 : 0)} GB`);
+  const moment = (s) => new Date(s * 1000).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" });
+
+  // While a person is choosing, or saving a key, what arrives does not redraw it.
+  let choosing = false;
+  const again = async () => { choosing = false; drawn = ""; await refresh(); };
+  async function newKey(b) {
+    const { key } = await call("/api/backup/key", {});
+    choosing = true;
+    const end = make("input", { maxlength: 12, autocomplete: "off", autocapitalize: "characters", spellcheck: false });
+    const copy = button(t.key_copy, async () => { await navigator.clipboard.writeText(key); copy.textContent = t.key_copied; });
+    copies.replaceChildren(make("h2", {}, t.key_title), make("p", {}, t.key_why),
+      make("p", { class: "link" }, make("code", {}, key)),
+      make("div", { class: "buttons" }, copy, button(t.key_file, async () => {
+        const text = `${t.key_text(new Date().toLocaleDateString(lang, { dateStyle: "long" })).replace(/^/gm, "# ")}\n${key}\n`;
+        const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+        make("a", { href: url, download: "odiseus-backup-key.txt" }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      })),
+      make("label", {}, t.key_end, end),
+      button(t.key_done, async () => { await call("/api/backup/key/keep", { end: end.value }); await (b.key && b.every !== "never" ? again() : choose(b)); }, "main"),
+      make("div", { class: "buttons" }, button(t.cancel, again)));
+  }
+  async function choose(b) {
+    const p = await call("/api/backup/places", {});
+    choosing = true;
+    const before = (d) => b?.folder.startsWith(`${d}/`) ?? false;
+    const where = make("select", {},
+      ...p.disks.map((d) => make("option", { value: d.path, selected: before(d.path) }, `${d.path} (${size(d.free)} ${t.will_free})`)),
+      make("option", { value: "", selected: b?.own_disk && b.every !== "never" }, `${t.own_disk} (${size(p.own)} ${t.will_free})`));
+    const every = make("select", {}, ...Object.entries(t.every).map(([value, text]) => make("option", { value, selected: value === b?.every }, text)));
+    if (!b || b.every === "never") every.value = "day";
+    const own = make("p", { class: "bad" }, t.copies_own);
+    const warn = () => { own.hidden = where.value !== "" || every.value === "never"; };
+    where.onchange = every.onchange = warn;
+    warn();
+    copies.replaceChildren(make("h2", {}, t.copies), make("label", {}, t.copies_where, where), own,
+      make("label", {}, t.copies_every, every), make("p", { class: "soft" }, t.copies_night),
+      button(t.copies_save, async () => { await call("/api/backup/every", { every: every.value, disk: where.value || null }); await again(); }, "main"),
+      make("div", { class: "buttons" }, button(t.cancel, again)));
+  }
+  function saved(s) {
+    const b = s.backup;
+    if (choosing) return;
+    if (!b) return copies.replaceChildren();
+    const parts = [make("h2", {}, t.copies)], buttons = [];
+    if (!b.key) parts.push(make("p", { class: "bad" }, t.copies_none), make("p", {}, t.copies_why));
+    else if (b.every === "never") parts.push(make("p", { class: "bad" }, t.copies_off));
+    else {
+      parts.push(make("p", {}, b.last ? `${t.copies_last} ${moment(b.last.at)} (${size(b.last.size)})` : t.copies_first));
+      if (b.problem && !s.busy) parts.push(make("p", { class: "bad" }, t.copies_problem), make("details", {}, make("summary", {}, t.details), make("pre", {}, b.problem)));
+      else if (b.late) parts.push(make("p", { class: "bad" }, t.copies_late));
+      parts.push(make("p", { class: "soft link" }, t.copies_at(t.every[b.every], b.folder, b.kept)));
+      if (b.own_disk) parts.push(make("p", { class: "bad" }, t.copies_own));
+      buttons.push(button(t.copies_now, want({ do: "save" })));
+    }
+    if (!b.key) buttons.push(button(t.copies_begin, () => newKey(b), "main"));
+    else {
+      buttons.push(button(t.copies_change, () => choose(b)), button(t.key_new, async () => { if (confirm(t.key_old)) await newKey(b); }));
+      parts.push(make("p", { class: "soft" }, t.copies_back));
+    }
+    if (!s.busy) parts.push(make("div", { class: "buttons" }, ...buttons));
+    copies.replaceChildren(...parts);
+  }
   // With no apps yet: what installing would do, and a yes.
   function install(s) {
     const ask = (disk) => async () => { asked = true; await want({ do: "plan", disk })(); };
@@ -378,6 +473,7 @@ function status(apps) {
   }
 
   function draw(s) {
+    saved(s);
     // After a look that failed, the one before says nothing about now.
     const r = s.look_failed == null && !(s.old && !s.busy) ? s.report : null, parts = [];
     if (s.busy) {
@@ -398,7 +494,7 @@ function status(apps) {
       }
       if (r?.manual.length) parts.push(make("h2", {}, t.yours), make("p", { class: "soft" }, t.yours_why),
         make("ul", {}, ...r.manual.map((id) => make("li", { class: "row" }, make("span", {}, id), button(t.release, want({ do: "release", id }))))));
-      const when = s.looked && new Date(s.looked * 1000).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" });
+      const when = s.looked && moment(s.looked);
       parts.push(make("div", { class: "buttons" }, button(t.look, want({ do: "look" }))));
       if (when) parts.push(make("p", { class: "soft" }, `${t.looked} ${when}`));
       // As in the terminal, with its own titles.
@@ -466,7 +562,7 @@ function status(apps) {
     }
     if (!s || s.busy) clock = setTimeout(refresh, s ? 1000 : 5000);
   }
-  return { box, news, turns, refresh };
+  return { box, news, turns, copies, refresh };
 }
 
 function home(s) {
@@ -499,6 +595,7 @@ function home(s) {
       ? make("div", {}, make("div", { class: "apps" }, ...apps.values()),
         make("details", {}, make("summary", {}, t.app_manage), how.turns), make("div", {}, password), secret)
       : make("p", {}, t.no_apps)),
+    how.copies,
     make("section", {}, make("h2", {}, t.devices), make("ul", {}, ...s.devices.map(device)),
       make("div", { class: "buttons" },
         button(t.add_other, async () => otherPage(await call("/api/device/link", {}))),

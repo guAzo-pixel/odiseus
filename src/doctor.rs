@@ -40,6 +40,8 @@ pub enum Kind {
     Name,
     /// A backup that was cut left the apps stopped.
     Backup,
+    /// There is no recent backup.
+    Copies,
     /// Another program has a port.
     Port,
     /// A container that does not run.
@@ -502,7 +504,9 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
         problems: facts.first.len() + facts.ports_taken.len(),
         ..Report::default()
     };
-    let first_cause = r.problems > 0;
+    // Without a recent backup, the rest can be repaired all the same.
+    let apart = facts.first.iter().filter(|c| c.kind == Kind::Copies);
+    let first_cause = r.problems > apart.count();
     let cut_update = facts.first.iter().any(|c| c.kind == Kind::Update);
     let mut to_do: Vec<String> = Vec::new();
     for c in &facts.first {
