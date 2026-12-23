@@ -25,10 +25,14 @@ pub const PROGRAM: &str = "/usr/local/bin/odiseus";
 pub const SOCKET: &str = "/run/odiseus/odiseus.sock";
 /// Only records of what was run. What Odiseus knows about the server is in /srv/odiseus.
 pub const JOBS: &str = "/var/lib/odiseus/jobs";
-/// The place for local programs: a file or drop-in in /etc/systemd/system wins over it, so
+/// The place for local programs' units: a file or drop-in in /etc/systemd/system wins over it, so
 /// a person's changes are never overwritten.
-const UNIT: &str = "/usr/local/lib/systemd/system/odiseus.service";
-const UNIT_TEXT: &str = include_str!("odiseus.service");
+const UNITS_DIR: &str = "/usr/local/lib/systemd/system";
+const UNITS: [(&str, &str); 3] = [
+    ("odiseus.service", include_str!("odiseus.service")),
+    ("odiseus-care.service", include_str!("odiseus-care.service")),
+    ("odiseus-care.timer", include_str!("odiseus-care.timer")),
+];
 const KEPT_JOBS: usize = 20;
 /// The code of a job whose program never ran, as shells say it.
 const NOT_RUN: i32 = 127;
@@ -479,20 +483,21 @@ pub fn install() -> Result<(), String> {
             "the service runs {PROGRAM}; install Odiseus there first"
         ));
     }
-    let unit = Path::new(UNIT);
-    let dir = unit.parent().expect("a full path");
-    let failed = |e: std::io::Error| format!("cannot write {UNIT}: {e}; run as root");
+    let dir = Path::new(UNITS_DIR);
+    let failed = |e: std::io::Error| format!("cannot write in {UNITS_DIR}: {e}; run as root");
     fs::create_dir_all(dir).map_err(failed)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
-    tmp.write_all(UNIT_TEXT.as_bytes()).map_err(failed)?;
-    tmp.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o644))
-        .map_err(failed)?;
-    tmp.persist(unit).map_err(|e| failed(e.error))?;
+    for (name, text) in UNITS {
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+        tmp.write_all(text.as_bytes()).map_err(failed)?;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o644))
+            .map_err(failed)?;
+        tmp.persist(dir.join(name)).map_err(|e| failed(e.error))?;
+    }
     for args in [
         &["daemon-reload"][..],
-        &["enable", "--quiet", "odiseus.service"],
-        &["restart", "odiseus.service"],
+        &["enable", "--quiet", "odiseus.service", "odiseus-care.timer"],
+        &["restart", "odiseus.service", "odiseus-care.timer"],
     ] {
         let out = system::run("systemctl", args, None, Duration::from_secs(60))
             .map_err(|e| e.to_string())?;

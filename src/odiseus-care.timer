@@ -1,0 +1,11 @@
+# Written by Odiseus, which replaces it on every update.
+[Unit]
+Description=Odiseus looks often, and goes outside only when something changed
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

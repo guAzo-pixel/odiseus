@@ -166,17 +166,33 @@ impl SecretStore {
         }
     }
 
+    /// Stores a value a person gives, in place of the one before.
+    pub fn replace(&self, name: &str, value: &str) -> Result<(), SecretError> {
+        let path = self.path(name)?;
+        self.prepare(value)?
+            .persist(path)
+            .map_err(|e| io(e.error))?;
+        self.sync()
+    }
+
     /// Writes durably: temporary file created with mode 600, flushed, renamed, folder flushed.
     fn write(&self, name: &str, value: &str) -> Result<(), SecretError> {
         let path = self.path(name)?;
+        self.prepare(value)?
+            .persist_noclobber(path)
+            .map_err(|e| io(e.error))?;
+        self.sync()
+    }
+
+    fn prepare(&self, value: &str) -> Result<tempfile::NamedTempFile, SecretError> {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir).map_err(io)?;
         tmp.write_all(value.as_bytes()).map_err(io)?;
         tmp.as_file().sync_all().map_err(io)?;
-        tmp.persist_noclobber(path).map_err(|e| io(e.error))?;
-        File::open(&self.dir)
-            .and_then(|d| d.sync_all())
-            .map_err(io)?;
-        Ok(())
+        Ok(tmp)
+    }
+
+    fn sync(&self) -> Result<(), SecretError> {
+        File::open(&self.dir).and_then(|d| d.sync_all()).map_err(io)
     }
 
     /// Replaces every stored secret value in `text` with `<secret>`. If the store cannot

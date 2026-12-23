@@ -1,0 +1,9 @@
+# Written by Odiseus, which replaces it on every update.
+[Unit]
+Description=Odiseus keeps the name and the certificates of this server right
+Documentation=https://github.com/guAzo-pixel/odiseus
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/odiseus name care
+TimeoutStartSec=30min

@@ -77,6 +77,7 @@ impl Runner for Fake {
             Some((_, value, _)) if known.fingerprint.as_deref() == Some(value.as_str()) => {
                 Check::PlannedUpdate {
                     field: "path".into(),
+                    observed: Known::default(),
                 }
             }
             Some((rid, value, _)) => Check::Changed {

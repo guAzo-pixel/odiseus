@@ -35,7 +35,7 @@ command updates Odiseus.
   every line, first install and repeated install.
 - [x] R4: test, and in the lab: updates killed at the copy and at the switch, then finished and
   undone while giving a newer package.
-- [ ] R1, R5 Lab: the published command on a clean Ubuntu Server 26.04.
+- [x] R1, R5 Lab: the published command on a clean Ubuntu Server 26.04.
 
 ## Open questions
 - None.

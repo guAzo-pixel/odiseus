@@ -94,7 +94,7 @@ fn exercise_host() {
     let secrets = SecretStore::open(&layout.secrets(), uid).unwrap();
     let package = package::check(include_str!("../packages/multimedia/package.toml")).unwrap();
     let compose = compose::generate(&package, &layout);
-    let caddy = compose::caddy_config(&package);
+    let caddy = compose::caddy_config(&package, None);
     let runner: Arc<dyn Runner> = Arc::new(ServerRunner {
         package: Arc::new(package),
         base: layout.clone(),

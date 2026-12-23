@@ -45,6 +45,8 @@ pub enum Check {
     /// a newer Odiseus wants something else. Applied by updates (#9).
     PlannedUpdate {
         field: String,
+        /// As in `Changed`.
+        observed: Known,
     },
     CannotCheck(String),
 }
@@ -83,6 +85,11 @@ pub trait Runner: Send + Sync + 'static {
     }
     /// Overwrite is opt-in per operation and is never the ordinary create path.
     fn supports_overwrite(&self, _op: &'static Operation) -> bool {
+        false
+    }
+    /// It is exactly as Odiseus left it, so nobody's work is lost by moving it to what
+    /// Odiseus wants now. Never for what holds an app's data or its version.
+    fn moves_forward(&self, _op: &'static Operation) -> bool {
         false
     }
     fn overwrite(&self, _op: &'static Operation, _observed: &Known) -> Apply {
@@ -353,7 +360,10 @@ impl Engine<'_> {
                     Choice::Stop => Ok(Some(stopped)),
                 }
             }
-            Check::PlannedUpdate { field } => {
+            Check::PlannedUpdate { observed, .. } if ask && self.runner.moves_forward(op) => {
+                self.overwrite(op, observed)
+            }
+            Check::PlannedUpdate { field, .. } => {
                 let field = (self.redact)(&field);
                 self.stop(op, Stop::PlannedUpdate { field }).map(Some)
             }
