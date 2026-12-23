@@ -837,8 +837,13 @@ impl Panel {
             })
         });
         // One that failed is not repeated at once, or it would never end.
+        // While the photos are copied the page asks all the time, for hours.
+        let life = match crate::large::progress(&self.state) {
+            Some(_) => 60 * 60,
+            None => LOOK_LIFE,
+        };
         let old = look.is_none_or(|l| {
-            l.ended.unwrap_or(l.started) + LOOK_LIFE < now()
+            l.ended.unwrap_or(l.started) + life < now()
                 || jobs.iter().any(|j| j.id > l.id && j.order.touches_apps())
         });
         let failed = look.filter(|l| matches!(l.state, JobState::Failed | JobState::Interrupted));
@@ -897,6 +902,8 @@ impl Panel {
         if !self.state.join("package").exists() {
             return Ok(Value::Null);
         }
+        // Before the plan: one that ends meanwhile must not look like one that was cut.
+        let running = crate::large::progress(&self.state);
         let plan = saving::read(&self.state).unwrap_or_else(|e| {
             // The rest of the page still works.
             Some(saving::Plan {
@@ -916,8 +923,30 @@ impl Panel {
             "last": plan.made.last().map(|m| json!({ "at": m.at, "size": m.size, "clean": m.clean })),
             "kept": saving::KEPT,
             "problem": plan.problem,
-            "late": plan.late(now())
+            "late": plan.late(now()),
+            "photos": self.photos(&plan, running)
         }))
+    }
+
+    /// The second copy of the photos. Nothing if no app keeps any.
+    fn photos(&self, plan: &saving::Plan, running: Option<crate::vault::Progress>) -> Value {
+        let installed = package::check_dir(&self.state.join("package"));
+        if !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
+            return Value::Null;
+        }
+        let large = plan.large.clone().unwrap_or_default();
+        // Asked for a moment ago: it is about to begin.
+        let soon = large.owed.as_ref();
+        let soon = soon.is_some_and(|o| now().abs_diff(o.since) < 60) && running.is_none();
+        json!({
+            "last": (large.at > 0).then_some(large.at),
+            "size": large.size,
+            // While it runs, it says that it was cut.
+            "problem": large.problem.filter(|_| running.is_none() && !soon),
+            "damaged": large.damaged,
+            "running": running,
+            "soon": soon
+        })
     }
 
     /// `/srv/odiseus`.
@@ -1005,6 +1034,12 @@ impl Panel {
             every: s.every,
             disk: s.disk,
         })
+    }
+
+    fn stop_photos(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<(), No> {
+        let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
+        log(&format!("{who:?} stopped the copy of the photos"));
+        self.done_now(Order::StopPhotos {})
     }
 
     /// The service itself cannot write in Odiseus's folders, so this is a job too, but one
@@ -1320,6 +1355,14 @@ pub fn router(panel: Arc<Panel>) -> Router {
                     })
                 },
             ),
+        )
+        .route(
+            "/api/backup/photos/stop",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    p.stop_photos(d, t, Instant::now()).map(|()| done())
+                })
+            }),
         )
         .route(
             "/api/enter/start",
@@ -1734,6 +1777,7 @@ mod tests {
             ("/api/do", json!({ "do": "repair" })),
             ("/api/password", json!({})),
             ("/api/backup/key", json!({})),
+            ("/api/backup/photos/stop", json!({})),
         ] {
             let got = stranger.send(&p, path, Some(body)).await;
             assert_eq!(got, (401, NO("enter")), "{path}");
@@ -1905,6 +1949,8 @@ mod tests {
         assert_eq!(s["report"]["problems"], 1);
         job(d.path(), 3, look, 0, now() - LOOK_LIFE - 1, "{}");
         assert_eq!(state(&mut b).await["old"], true);
+        let _held = crate::lock::acquire(&d.path().join("large.lock")).unwrap();
+        assert_eq!(state(&mut b).await["old"], false, "the photos are copied");
     }
 
     #[tokio::test]
@@ -1993,10 +2039,53 @@ mod tests {
         let said = fs::read_to_string(&asked).unwrap();
         assert!(said.starts_with("backup use-key age1"), "{said}");
         assert!(!said.contains(&key.to_lowercase()));
+        let stop = "/api/backup/photos/stop";
+        assert_eq!(b.send(&p, stop, Some(json!({}))).await.0, 200);
+        assert!(
+            fs::read_to_string(&asked)
+                .unwrap()
+                .ends_with("photos stop\n")
+        );
         for place in ["/etc", "/srv/odiseus", "/mnt/nothing"] {
             let odd = json!({ "every": "day", "disk": place });
             assert_eq!(b.send(&p, "/api/backup/every", Some(odd)).await.0, 500);
         }
+    }
+
+    #[test]
+    fn the_photos_are_told_only_if_there_are_any() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut plan = saving::Plan::default();
+        assert_eq!(
+            p.photos(&plan, crate::large::progress(d.path())),
+            Value::Null
+        );
+        let text = package::official(PACKAGE).unwrap();
+        crate::backup::save_package(&d.path().join("package"), text).unwrap();
+        assert_eq!(
+            p.photos(&plan, crate::large::progress(d.path())),
+            Value::Null,
+            "films can be downloaded again"
+        );
+        let more = "\n[[folder]]\nrole = \"photos\"\ndefault = \"photos\"\n";
+        let text = format!("{text}{more}");
+        crate::backup::save_package(&d.path().join("package"), &text).unwrap();
+        plan.large.get_or_insert_default().owe(None, 1);
+        let said = p.photos(&plan, crate::large::progress(d.path()));
+        assert_eq!(
+            (&said["last"], &said["running"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert!(said["problem"].is_string());
+        let _held = crate::lock::acquire(&d.path().join("large.lock")).unwrap();
+        let said = p.photos(&plan, crate::large::progress(d.path()));
+        assert_eq!(said["running"]["total"], 0);
+        assert_eq!(said["problem"], Value::Null, "it is being made");
+        plan.large.get_or_insert_default().owe(None, now());
+        let said = p.photos(&plan, None);
+        assert_eq!(said["soon"], true);
+        assert_eq!(said["problem"], Value::Null, "it is about to begin");
     }
 
     #[test]

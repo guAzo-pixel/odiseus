@@ -10,7 +10,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::preflight::free_bytes;
 use crate::saving;
@@ -132,14 +132,20 @@ impl Vault {
     }
 
     fn restic_in(&self, repo: &Path, args: &[&str], limit: Duration) -> Result<Output, String> {
+        let all = self.command(repo, "--quiet", args);
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        system::run("setpriv", &all, None, limit).map_err(|e| e.to_string())
+    }
+
+    fn command(&self, repo: &Path, how: &str, args: &[&str]) -> Vec<String> {
         let text = |p: &Path| p.to_string_lossy().into_owned();
         let (repo, password, cache) = (text(repo), text(&self.password), text(&self.cache));
         // If Odiseus is killed, it does not go on writing on its own.
-        let mut all = vec!["--pdeathsig", "KILL", "restic"];
-        all.extend(["--repo", &repo, "--password-file", &password]);
-        all.extend(["--cache-dir", &cache, "--quiet"]);
+        let mut all = vec!["--pdeathsig", "KILL", "env", "RESTIC_PROGRESS_FPS=0.2"];
+        all.extend(["restic", "--repo", &repo, "--password-file", &password]);
+        all.extend(["--cache-dir", &cache, how]);
         all.extend(args);
-        system::run("setpriv", &all, None, limit).map_err(|e| e.to_string())
+        all.into_iter().map(str::to_owned).collect()
     }
 
     fn good(&self, args: &[&str], limit: Duration) -> Result<String, String> {
@@ -250,8 +256,13 @@ impl Vault {
     }
 
     /// Copies what is new in `folders`. A run that was cut before is carried on. `backup` is
-    /// the name of the backup of the apps that goes with it.
-    pub fn save(&self, folders: &[PathBuf], backup: Option<&str>) -> Result<Saved, String> {
+    /// the name of the backup of the apps that goes with it. `tell` hears how much is done.
+    pub fn save(
+        &self,
+        folders: &[PathBuf],
+        backup: Option<&str>,
+        tell: &mut dyn FnMut(Progress),
+    ) -> Result<Saved, String> {
         for f in folders {
             // An empty place where a disk should be is for the caller to see.
             if !f.is_absolute() || !real_dir(f)? {
@@ -263,7 +274,7 @@ impl Vault {
         }
         self.check_place()?;
         self.unlock()?;
-        let mut args = vec!["backup", "--json", "--host", HOST, "--tag", PARTIAL];
+        let mut args = vec!["--host", HOST, "--tag", PARTIAL];
         let tag = backup.map(after);
         if let Some(tag) = &tag {
             args.extend(["--tag", tag]);
@@ -271,7 +282,16 @@ impl Vault {
         args.push("--");
         let names: Vec<_> = folders.iter().map(|f| f.to_string_lossy()).collect();
         args.extend(names.iter().map(|f| &**f));
-        let o = self.restic(&args, LONG)?;
+        let all = self.command(&self.repo(), "backup", &[&["--json"], &args[..]].concat());
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let mut said = Said {
+            line: Vec::new(),
+            kept: String::new(),
+            tell,
+        };
+        let mut o = system::stream("setpriv", &all, None, Some(&mut said), LONG)
+            .map_err(|e| e.to_string())?;
+        o.stdout = said.kept;
         if !o.ok() && o.status != NOT_ALL_READ {
             return Err(why(&o));
         }
@@ -599,6 +619,52 @@ fn lost(o: &Output) -> Vec<String> {
     lost
 }
 
+/// How much of a copy is done, in bytes. The total grows while restic is still looking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Progress {
+    pub done: u64,
+    pub total: u64,
+    /// All is in the copy, and what is left is to check it.
+    #[serde(default)]
+    pub copied: bool,
+    /// Somebody runs it in a terminal, so it cannot be stopped from the panel.
+    #[serde(default)]
+    pub by_hand: bool,
+}
+
+/// What restic says while it copies, for hours: only its progress is not kept.
+struct Said<'a> {
+    line: Vec<u8>,
+    kept: String,
+    tell: &'a mut dyn FnMut(Progress),
+}
+
+impl std::io::Write for Said<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        for b in bytes {
+            self.line.push(*b);
+            if *b != b'\n' {
+                continue;
+            }
+            let line = String::from_utf8_lossy(&self.line).into_owned();
+            self.line.clear();
+            match serde_json::from_str::<serde_json::Value>(&line) {
+                Ok(v) if v["message_type"] == "status" => (self.tell)(Progress {
+                    done: v["bytes_done"].as_u64().unwrap_or(0),
+                    total: v["total_bytes"].as_u64().unwrap_or(0),
+                    ..Default::default()
+                }),
+                _ => self.kept.push_str(&line),
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn saved(o: &Output) -> Option<Saved> {
     let lines = o.stdout.lines().chain(o.stderr.lines());
     let all: Vec<serde_json::Value> = lines.flat_map(serde_json::from_str).collect();
@@ -674,20 +740,49 @@ mod tests {
     }
 
     #[test]
+    fn its_progress_is_told_and_the_rest_is_kept() {
+        use std::io::Write;
+        let mut told = Vec::new();
+        let mut said = Said {
+            line: Vec::new(),
+            kept: String::new(),
+            tell: &mut |p| told.push(p),
+        };
+        let first = r#"{"message_type":"status","percent_done":0,"total_files":1}"#;
+        let then = r#"{"message_type":"status","total_bytes":9,"bytes_done":4}"#;
+        let end = r#"{"message_type":"summary","snapshot_id":"a"}"#;
+        // Cut anywhere.
+        for part in format!("{first}\n{then}\n{end}\n").as_bytes().chunks(7) {
+            said.write_all(part).unwrap();
+        }
+        assert_eq!(said.kept, format!("{end}\n"));
+        let of = |done, total| Progress {
+            done,
+            total,
+            ..Default::default()
+        };
+        assert_eq!(told, [of(0, 0), of(4, 9)]);
+    }
+
+    #[test]
     fn only_what_is_new_is_copied_and_all_comes_back() {
         let t = vault();
         let id = t.vault.open(None).unwrap();
         assert_eq!(t.vault.open(Some(&id)).unwrap(), id);
         let folders = [t.photos.clone()];
-        let first = t.vault.save(&folders, None).unwrap();
+        let first = t.vault.save(&folders, None, &mut |_| {}).unwrap();
         assert!(first.total == 800_000 && first.unread.is_empty());
         write(&t.photos, 4, 4);
         fs::remove_file(t.photos.join("2026/0.jpg")).unwrap();
-        let second = t.vault.save(&folders, None).unwrap();
+        let second = t.vault.save(&folders, None, &mut |_| {}).unwrap();
         assert!(second.added < first.added / 2, "{second:?} {first:?}");
         // The one of a backup stays although there is a newer one that day.
-        let paired = t.vault.save(&folders, Some("b,1.age")).unwrap().id;
-        let last = t.vault.save(&folders, None).unwrap();
+        let paired = t
+            .vault
+            .save(&folders, Some("b,1.age"), &mut |_| {})
+            .unwrap()
+            .id;
+        let last = t.vault.save(&folders, None, &mut |_| {}).unwrap();
         let is_there = || t.vault.copies().unwrap().iter().any(|c| c.id == paired);
         t.vault
             .forget_old(false, &["b,1.age", "other.age"])
@@ -725,7 +820,7 @@ mod tests {
         // Only one, whose name is also a pattern.
         let odd = t.photos.join("2026/a[1]*$x.jpg");
         fs::write(&odd, "odd").unwrap();
-        t.vault.save(&folders, None).unwrap();
+        t.vault.save(&folders, None, &mut |_| {}).unwrap();
         let last = t.vault.copies().unwrap().pop().unwrap();
         assert_eq!(t.vault.is_file(&last, &odd), Ok(Some(true)));
         assert_eq!(
@@ -771,7 +866,9 @@ mod tests {
     fn the_key_of_the_user_opens_the_copies_elsewhere() {
         let t = vault();
         let id = t.vault.open(None).unwrap();
-        t.vault.save(std::slice::from_ref(&t.photos), None).unwrap();
+        t.vault
+            .save(std::slice::from_ref(&t.photos), None, &mut |_| {})
+            .unwrap();
         let (key, recipient) = saving::new_key();
         t.vault.give_key(&id, &recipient).unwrap();
         let disk = t.dir.path().join("disk");
@@ -802,7 +899,9 @@ mod tests {
                 .unwrap_err()
                 .contains("not the one")
         );
-        t.vault.save(std::slice::from_ref(&t.photos), None).unwrap();
+        t.vault
+            .save(std::slice::from_ref(&t.photos), None, &mut |_| {})
+            .unwrap();
         let repo = t.dir.path().join("disk").join(REPO);
         let config = fs::read(repo.join("config")).unwrap();
         fs::remove_file(repo.join("config")).unwrap();
@@ -828,7 +927,7 @@ mod tests {
         let t = vault();
         t.vault.open(None).unwrap();
         let folders = std::slice::from_ref(&t.photos);
-        let whole = t.vault.save(folders, None).unwrap();
+        let whole = t.vault.save(folders, None, &mut |_| {}).unwrap();
         // As one that was cut, or could not read a file.
         let photos = t.photos.to_string_lossy();
         for i in 0..3 {
@@ -846,9 +945,9 @@ mod tests {
         let more = t.dir.path().join("more");
         fs::create_dir(&more).unwrap();
         t.vault
-            .save(&[t.photos.clone(), more], Some("b.age"))
+            .save(&[t.photos.clone(), more], Some("b.age"), &mut |_| {})
             .unwrap();
-        t.vault.save(folders, None).unwrap();
+        t.vault.save(folders, None, &mut |_| {}).unwrap();
         t.vault.forget_old(false, &[]).unwrap();
         let copies = t.vault.copies().unwrap();
         let both: Vec<_> = copies.iter().filter(|c| c.paths.len() == 2).collect();
@@ -860,7 +959,9 @@ mod tests {
     fn damage_is_found_by_reading() {
         let t = vault();
         t.vault.open(None).unwrap();
-        t.vault.save(std::slice::from_ref(&t.photos), None).unwrap();
+        t.vault
+            .save(std::slice::from_ref(&t.photos), None, &mut |_| {})
+            .unwrap();
         let data = t.dir.path().join("disk").join(REPO).join("data");
         let big = files(&data)
             .into_iter()
@@ -909,7 +1010,7 @@ mod tests {
         let t = vault();
         t.vault.open(None).unwrap();
         let folders = std::slice::from_ref(&t.photos);
-        t.vault.save(folders, None).unwrap();
+        t.vault.save(folders, None, &mut |_| {}).unwrap();
         let data = t.dir.path().join("disk").join(REPO).join("data");
         // The list of 2026 is here. The one of the next year goes to another file.
         let list = files(&data)
@@ -918,7 +1019,7 @@ mod tests {
             .unwrap();
         fs::create_dir(t.photos.join("2027")).unwrap();
         fs::write(t.photos.join("2027/new.jpg"), "a new photo").unwrap();
-        t.vault.save(folders, None).unwrap();
+        t.vault.save(folders, None, &mut |_| {}).unwrap();
         let size = fs::metadata(&list).unwrap().len();
         fs::remove_file(&list).unwrap();
         fs::write(&list, vec![7; size as usize]).unwrap();

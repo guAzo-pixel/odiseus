@@ -106,6 +106,8 @@ pub enum Order {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         disk: Option<String>,
     },
+    /// Cuts the copy of the photos that is running.
+    StopPhotos {},
     /// Doctor. The output of the job is JSON: `doctor::Report`.
     Doctor {},
     /// Starts and completes what is missing, with the package that is installed.
@@ -136,7 +138,11 @@ impl Order {
 
     /// It may change how the server is, so the last look is old.
     pub fn touches_apps(&self) -> bool {
-        !self.only_looks() && !matches!(self, Order::UseKey { .. } | Order::Every { .. })
+        !self.only_looks()
+            && !matches!(
+                self,
+                Order::UseKey { .. } | Order::Every { .. } | Order::StopPhotos {}
+            )
     }
 
     /// The arguments of the same command in a terminal. Asking for it is the consent.
@@ -222,6 +228,7 @@ impl Order {
                 }
                 args
             }
+            Order::StopPhotos {} => vec!["photos".into(), "stop".into()],
             Order::Doctor {} => vec!["doctor".into(), "--json".into()],
             Order::Repair {} => repair(),
             Order::Restart { app: name } => vec!["restart".into(), app(name)?],
