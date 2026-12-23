@@ -82,7 +82,10 @@ mod tests {
 
     #[test]
     fn plan_respects_dependencies_and_after() {
-        let p = plan(&multimedia());
+        let photos = crate::package::official("photos").unwrap();
+        let photos = crate::package::check(photos).unwrap();
+        let both = [multimedia(), photos].map(|p| (p, String::new()));
+        let p = plan(&crate::installed::together(&both));
         for (i, o) in p.iter().enumerate() {
             for d in o.depends_on.iter().chain(o.after.iter()) {
                 assert!(
@@ -95,6 +98,20 @@ mod tests {
         let init = position(&p, "seerr.initialize");
         assert!(position(&p, "seerr.connect.sonarr") < init);
         assert!(position(&p, "seerr.connect.radarr") < init);
+    }
+
+    #[test]
+    fn immich_waits_for_its_database_and_caddy_for_its_account() {
+        let text = crate::package::official("photos").unwrap();
+        let p = plan(&crate::package::check(text).unwrap());
+        for (first, then) in [
+            ("immich-db.ready", "immich.start"),
+            ("immich-cache.ready", "immich.start"),
+            ("immich-ml.ready", "immich.start"),
+            ("immich.ready", "host.caddy_config"),
+        ] {
+            assert!(position(&p, first) < position(&p, then), "{first}");
+        }
     }
 
     #[test]

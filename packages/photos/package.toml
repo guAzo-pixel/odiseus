@@ -1,0 +1,37 @@
+# Official Photos package for Odiseus.
+# Format: docs/specs/package-format.md. What it has to do: docs/specs/photos-package.md.
+
+[package]
+name = "photos"
+version = "0.1.0"
+description = "Keep the photos of your phone at home, with a second copy each night."
+min_odiseus = "0.1.0"
+
+# The photos themselves. Odiseus copies this folder to the disk of the backups.
+[[folder]]
+role = "photos"
+default = "photos"
+
+# What one opens, in the browser or with the Immich app.
+[[service]]
+name = "immich"
+app = "immich"
+image = "ghcr.io/immich-app/immich-server:v4.0.1@sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907"
+web_port = 2283
+
+# Which photos there are, whose they are, and the albums.
+[[service]]
+name = "immich-db"
+app = "immich-db"
+image = "ghcr.io/immich-app/postgres:19-vectorchord1.5.0@sha256:a1c18549fff597b92a7b7dbe25aac3f0a284195b2ca49d89a5fb15a1a226e0c3"
+
+[[service]]
+name = "immich-cache"
+app = "immich-cache"
+image = "docker.io/valkey/valkey:9@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7"
+
+# Finds faces and things in the photos.
+[[service]]
+name = "immich-ml"
+app = "immich-ml"
+image = "ghcr.io/immich-app/immich-machine-learning:v4.0.1@sha256:0d8d2f2fcb6da353f4b1ed033300f96748b4a22153bea0d7c47f95053637ccc5"

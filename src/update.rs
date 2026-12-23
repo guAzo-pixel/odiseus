@@ -459,6 +459,12 @@ pub fn relevant(
         ));
     }
     let (start, end) = (format!("{app}."), format!(".{app}"));
+    // Its database starts with it; and whoever needs this one must still work.
+    let keeper = format!("{}.", crate::adapters::keeper(app));
+    let user = crate::adapters::ADAPTERS
+        .iter()
+        .find(|a| crate::adapters::helpers(a.app).contains(&app))
+        .map(|a| format!("{}.ready", a.app));
     let mut left_out: HashSet<&str> = HashSet::new();
     let mut ops = Vec::new();
     for op in plan {
@@ -467,7 +473,12 @@ pub fn relevant(
         let mut before = op.depends_on.iter().chain(after);
         if manual.contains(op.id) || before.any(|d| left_out.contains(d)) {
             left_out.insert(op.id);
-        } else if op.id.starts_with("host.") || op.id.starts_with(&start) || op.id.ends_with(&end) {
+        } else if op.id.starts_with("host.")
+            || op.id.starts_with(&start)
+            || op.id.ends_with(&end)
+            || op.id.starts_with(&keeper)
+            || user.as_deref() == Some(op.id)
+        {
             ops.push(*op);
         }
     }
@@ -815,12 +826,11 @@ fn effective(config: &str, service: &str, mount: &str) -> Option<Effective> {
     })
 }
 
-fn check_mounted(service: &str, app: &str, live: &Path) -> Result<(), String> {
+fn check_mounted(service: &str, mount: &str, live: &Path) -> Result<(), String> {
     let format = "{{json .Mounts}}";
     let args = ["inspect", "-f", format, &compose::container(service)];
     let mounts = command("docker", &args, Duration::from_secs(30))?;
     let mounts: serde_json::Value = serde_json::from_str(&mounts).map_err(|e| e.to_string())?;
-    let mount = compose::config_mount(app);
     let live = live.to_string_lossy();
     let ok = mounts.as_array().is_some_and(|m| {
         m.iter()
@@ -843,7 +853,12 @@ pub fn check_data_folders(runner: &ServerRunner, existing: &[String]) -> Result<
     if !o.ok() {
         return Err("Docker Compose does not accept compose.yaml with your override".into());
     }
-    for s in &runner.package.services {
+    for s in runner
+        .package
+        .services
+        .iter()
+        .filter(|s| layout.is_saved(s))
+    {
         let live = layout.apps().join(&s.name);
         let mount = compose::config_mount(&s.app);
         let found = effective(&o.stdout, &s.name, mount);
@@ -855,8 +870,86 @@ pub fn check_data_folders(runner: &ServerRunner, existing: &[String]) -> Result<
             ));
         }
         if existing.contains(&compose::container(&s.name)) {
-            check_mounted(&s.name, &s.app, &live)?;
+            check_mounted(&s.name, mount, &live)?;
         }
+    }
+    Ok(())
+}
+
+/// The second copy is of the folder of the package, so Immich must keep the photos there.
+pub fn check_photos_folder(runner: &ServerRunner, existing: &[String]) -> Result<(), String> {
+    let layout = runner.layout().ok_or("the odiseus user does not exist")?;
+    let args = ["config", "--format", "json"];
+    let o = runner.compose(&layout, &args, Duration::from_secs(60))?;
+    if !o.ok() {
+        return Err("Docker Compose does not accept compose.yaml with your override".into());
+    }
+    photos_where(runner, &layout, &o.stdout, existing)
+}
+
+fn photos_where(
+    runner: &ServerRunner,
+    layout: &Layout,
+    config: &str,
+    existing: &[String],
+) -> Result<(), String> {
+    let immich = runner.package.services.iter().find(|s| s.app == "immich");
+    let folder = compose::photos_folder(&runner.package, layout);
+    let (Some(immich), Some(folder)) = (immich, folder) else {
+        return Ok(());
+    };
+    let found = effective(config, &immich.name, "/data");
+    if found.is_none_or(|f| Path::new(&f.source) != folder) {
+        return Err(format!(
+            "compose.override.yaml keeps the photos of `{}` out of {}; the copy would not have them",
+            immich.name,
+            folder.display()
+        ));
+    }
+    match existing.contains(&compose::container(&immich.name)) {
+        true => check_mounted(&immich.name, "/data", &folder),
+        false => Ok(()),
+    }
+}
+
+/// Do these compose files give the app that image, and its data in `live`? `updated` is its
+/// service, its app and the image. Whoever keeps its data starts with it, so it counts too.
+fn files_say(
+    config: &str,
+    updated: (&str, &str, &str),
+    keeper: &crate::package::Service,
+    live: &Path,
+) -> Result<(), String> {
+    let (service, app, wanted) = updated;
+    let mount = compose::config_mount(app);
+    let found = effective(config, service, mount)
+        .ok_or_else(|| format!("compose.override.yaml changes how {mount} is mounted"))?;
+    if found.exposed {
+        return Err(format!(
+            "compose.override.yaml publishes ports of `{service}` or changes its network; only Caddy may publish ports"
+        ));
+    }
+    if found.image != wanted {
+        return Err(format!(
+            "the compose files say {}, not {}",
+            short_image(&found.image),
+            short_image(wanted)
+        ));
+    }
+    let mount = compose::config_mount(&keeper.app);
+    let kept = effective(config, &keeper.name, mount)
+        .ok_or_else(|| format!("compose.override.yaml changes how {mount} is mounted"))?;
+    if Path::new(&kept.source) != live {
+        return Err(format!(
+            "compose.override.yaml moves this app's data out of {}; Odiseus would copy the wrong folder",
+            live.display()
+        ));
+    }
+    if keeper.name != service && (kept.exposed || kept.image != keeper.image) {
+        return Err(format!(
+            "compose.override.yaml changes the image, the ports or the network of `{}`, which this app needs. Take that out first",
+            keeper.name
+        ));
     }
     Ok(())
 }
@@ -868,6 +961,8 @@ pub struct ServerHost {
     layout: Layout,
     request: Request,
     app: String,
+    /// Whoever has its data: itself, or its database. They stop and start together.
+    keeper: crate::package::Service,
     copies: Copies,
 }
 
@@ -887,6 +982,9 @@ impl ServerHost {
             .find(|s| s.name == request.service)
             .map(|s| s.app.clone())
             .ok_or("unknown service")?;
+        let keeper = crate::adapters::keeper(&app);
+        let keeper = new.services.iter().find(|s| s.app == keeper);
+        let keeper = keeper.ok_or("its database is not in this package")?.clone();
         let runner = |package: Package| {
             Arc::new(ServerRunner {
                 package: Arc::new(package),
@@ -904,7 +1002,7 @@ impl ServerHost {
             copies: Copies {
                 root: base.state().join("updates"),
                 service: request.service.clone(),
-                live: base.app_config(&request.service),
+                live: base.app_folder(&keeper),
             },
             layout: Layout {
                 uid,
@@ -913,11 +1011,21 @@ impl ServerHost {
             },
             request,
             app,
+            keeper,
         })
     }
 
     pub fn copies(&self) -> &Copies {
         &self.copies
+    }
+
+    /// In the order in which they start.
+    fn together(&self) -> Vec<&str> {
+        let mut names = vec![self.keeper.name.as_str()];
+        if self.keeper.name != self.request.service {
+            names.push(&self.request.service);
+        }
+        names
     }
 
     fn runner(&self, version: Version) -> &Arc<ServerRunner> {
@@ -963,49 +1071,31 @@ impl ServerHost {
         if !o.ok() {
             return Err("Docker Compose does not accept compose.yaml with your override".into());
         }
-        let mount = compose::config_mount(&self.app);
-        let found = effective(&o.stdout, &self.request.service, mount)
-            .ok_or_else(|| format!("compose.override.yaml changes how {mount} is mounted"))?;
-        let wanted = match version {
+        let image = match version {
             Version::Old => &self.request.old_image,
             Version::New => &self.request.new_image,
         };
-        if found.exposed {
-            return Err(format!(
-                "compose.override.yaml publishes ports of `{}` or changes its network; only Caddy may publish ports",
-                self.request.service
-            ));
-        }
-        if found.image != *wanted {
-            return Err(format!(
-                "the compose files say {}, not {}",
-                short_image(&found.image),
-                short_image(wanted)
-            ));
-        }
-        if Path::new(&found.source) != self.copies.live {
-            return Err(format!(
-                "compose.override.yaml moves this app's data out of {}; Odiseus would copy the wrong folder",
-                self.copies.live.display()
-            ));
-        }
-        Ok(())
+        let updated = (
+            self.request.service.as_str(),
+            self.app.as_str(),
+            image.as_str(),
+        );
+        files_say(&o.stdout, updated, &self.keeper, &self.copies.live)
     }
 
     /// The running container must use that folder too: the override may be newer than it.
     fn check_mounted(&self) -> Result<(), String> {
-        check_mounted(&self.request.service, &self.app, &self.copies.live)
+        let mount = compose::config_mount(&self.keeper.app);
+        check_mounted(&self.keeper.name, mount, &self.copies.live)
     }
 
     /// Without its container, nothing can start the app on data being copied: not a
     /// restart policy, nor Docker coming back. `start` makes the container again.
     fn remove_container(&self) -> Result<(), String> {
-        let service = &self.request.service;
-        let o = self.old.compose(
-            &self.layout,
-            &["rm", "-f", service],
-            Duration::from_secs(60),
-        )?;
+        let services = self.together();
+        let args = [&["rm", "-f"], &services[..]].concat();
+        let limit = Duration::from_secs(60);
+        let o = self.old.compose(&self.layout, &args, limit)?;
         if !o.ok() {
             return Err(format!("cannot remove the container: {}", o.stderr.trim()));
         }
@@ -1014,29 +1104,32 @@ impl ServerHost {
             &["ps", "-a", "--format", "{{.Names}}"],
             Duration::from_secs(30),
         )?;
-        if left.lines().any(|l| l == compose::container(service)) {
+        let ours = |l: &str| services.iter().any(|s| l == compose::container(s));
+        if left.lines().any(ours) {
             return Err("the app's container is still there".into());
         }
         Ok(())
     }
 
     fn try_stop(&self) -> Result<(), String> {
-        let o = self.old.compose(
-            &self.layout,
-            &["stop", "-t", "120", &self.request.service],
-            Duration::from_secs(300),
-        )?;
-        if !o.ok() {
-            return Err(format!("the app did not stop: {}", o.stderr.trim()));
+        // The database last, so that nothing is left half said.
+        for service in self.together().iter().rev() {
+            let args = ["stop", "-t", "120", service];
+            let limit = Duration::from_secs(300);
+            let o = self.old.compose(&self.layout, &args, limit)?;
+            if !o.ok() {
+                return Err(format!("the app did not stop: {}", o.stderr.trim()));
+            }
         }
         // Copying a database in use would give a broken copy: make sure.
-        let name = compose::container(&self.request.service);
+        let names = self.together().into_iter().map(compose::container);
+        let names: Vec<String> = names.collect();
         let running = command(
             "docker",
             &["ps", "--format", "{{.Names}}"],
             Duration::from_secs(30),
         )?;
-        if running.lines().any(|l| l == name) {
+        if running.lines().any(|l| names.iter().any(|n| n == l)) {
             return Err("the app is still running".into());
         }
         Ok(())
@@ -1127,17 +1220,10 @@ impl Host for ServerHost {
 
     fn start(&self, version: Version) -> Result<(), String> {
         self.clean(self.check_effective(version))?;
-        let o = self.old.compose(
-            &self.layout,
-            &[
-                "up",
-                "-d",
-                "--no-deps",
-                "--quiet-pull",
-                &self.request.service,
-            ],
-            Duration::from_secs(960),
-        )?;
+        let services = self.together();
+        let args = [&["up", "-d", "--no-deps", "--quiet-pull"], &services[..]].concat();
+        let limit = Duration::from_secs(960);
+        let o = self.old.compose(&self.layout, &args, limit)?;
         if o.ok() {
             return Ok(());
         }
@@ -1204,6 +1290,71 @@ mod tests {
         }
         assert!(!v.contains(&"sonarr.ready"));
         assert!(!v.contains(&"jellyfin.library.movies"));
+    }
+
+    #[test]
+    fn the_files_must_give_the_version_and_the_database_that_were_copied() {
+        let config = |image: &str, db: &str, ports: &str| {
+            format!(
+                r#"{{"services":{{
+                "radarr":{{"image":"{image}","volumes":[{{"target":"/config","source":"/s/radarr"}}]}},
+                "immich":{{"image":"{image}","volumes":[{{"target":"/cache","source":"/s/cache"}}]}},
+                "immich-db":{{"image":"{db}","ports":[{ports}],
+                  "volumes":[{{"target":"/var/lib/postgresql/data","source":"/s/db"}}]}}}}}}"#
+            )
+        };
+        let service = |name: &str| {
+            let photos = include_str!("../packages/photos/package.toml");
+            let photos = crate::package::check(photos).unwrap();
+            let all = [multimedia().services, photos.services].concat();
+            all.into_iter().find(|s| s.name == name).unwrap()
+        };
+        // One that keeps its own data, whose package already has the new image.
+        let radarr = service("radarr");
+        let live = Path::new("/s/radarr");
+        for image in ["old", "new"] {
+            let files = config(image, "", "");
+            assert_eq!(
+                files_say(&files, ("radarr", "radarr", image), &radarr, live),
+                Ok(())
+            );
+        }
+        let files = config("old", "", "");
+        assert!(files_say(&files, ("radarr", "radarr", "new"), &radarr, live).is_err());
+        assert!(
+            files_say(
+                &files,
+                ("radarr", "radarr", "old"),
+                &radarr,
+                Path::new("/x")
+            )
+            .is_err()
+        );
+        // Immich starts its database too.
+        let db = service("immich-db");
+        let live = Path::new("/s/db");
+        let immich = ("immich", "immich", "new");
+        assert_eq!(
+            files_say(&config("new", &db.image, ""), immich, &db, live),
+            Ok(())
+        );
+        assert!(files_say(&config("new", "other", ""), immich, &db, live).is_err());
+        let open = config("new", &db.image, r#"{"target":5432}"#);
+        assert!(files_say(&open, immich, &db, live).is_err());
+    }
+
+    #[test]
+    fn immich_and_its_database_answer_for_each_other() {
+        let photos = crate::package::check(include_str!("../packages/photos/package.toml"));
+        let plan = crate::plan::plan(&photos.unwrap());
+        let of = |app: &str, m: &[&str]| -> Result<Vec<&str>, String> {
+            relevant(&plan, app, &manual(m)).map(|v| v.iter().map(|o| o.id).collect())
+        };
+        assert!(of("immich", &[]).unwrap().contains(&"immich-db.start"));
+        assert!(of("immich-db", &[]).unwrap().contains(&"immich.ready"));
+        assert!(of("immich-ml", &[]).unwrap().contains(&"immich.ready"));
+        // Nobody updates a database that is off.
+        assert!(of("immich", &["immich-db.start"]).is_err());
     }
 
     #[test]

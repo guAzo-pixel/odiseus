@@ -233,6 +233,64 @@ impl Jellyfin {
 
 /// Seerr keeps a session cookie, so each check or apply logs in on its own client.
 /// The cookie is kept by hand: an IP address as host is not matched by cookie stores.
+/// The mail that opens Immich, which asks for one. It is only a name: nothing is sent to it.
+pub const IMMICH_USER: &str = "admin@odiseus.local";
+
+pub struct Immich {
+    base: String,
+    agent: ureq::Agent,
+}
+
+impl Immich {
+    pub fn new(ip: &str) -> Self {
+        Immich {
+            base: format!("http://{ip}:2283/api"),
+            agent: agent(0),
+        }
+    }
+
+    /// Whoever makes the first account rules Immich.
+    pub fn has_admin(&self) -> Result<bool, String> {
+        let v = json_of(
+            self.agent
+                .get(&format!("{}/server/config", self.base))
+                .call(),
+        )?;
+        v["isInitialized"]
+            .as_bool()
+            .ok_or_else(|| "Immich does not say if it has an administrator".into())
+    }
+
+    pub fn make_admin(&self, password: &str) -> Result<(), String> {
+        self.agent
+            .post(&format!("{}/auth/admin-sign-up", self.base))
+            .send_json(json!({"email": IMMICH_USER, "password": password, "name": "admin"}))
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// Does the login of Odiseus open it, and as an administrator?
+    pub fn admin_enters(&self, password: &str) -> Result<bool, String> {
+        let login = self
+            .agent
+            .post(&format!("{}/auth/login", self.base))
+            .send_json(json!({"email": IMMICH_USER, "password": password}));
+        let session = match login {
+            Err(ureq::Error::Status(401, _)) => return Ok(false),
+            r => json_of(r)?,
+        };
+        // Or each look at it would leave one more open session.
+        if let Some(token) = session["accessToken"].as_str() {
+            let _ = self
+                .agent
+                .post(&format!("{}/auth/logout", self.base))
+                .set("Authorization", &format!("Bearer {token}"))
+                .call();
+        }
+        Ok(session["isAdmin"] == json!(true))
+    }
+}
+
 pub struct Seerr {
     base: String,
     agent: ureq::Agent,

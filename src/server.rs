@@ -36,6 +36,7 @@ pub fn app_port(app: &str) -> Option<u16> {
         "prowlarr" => 9696,
         "bazarr" => 6767,
         "qbittorrent" => 8080,
+        "immich" => 2283,
         _ => return None,
     })
 }
@@ -86,9 +87,9 @@ pub fn reconnect(name: &str) -> Result<(), String> {
     let format = "{{len .NetworkSettings.Networks}} {{.HostConfig.NetworkMode}} {{.State.Running}}";
     let o = system::run("docker", &["inspect", "-f", format, name], None, secs(15));
     let out = o.map_err(|e| e.to_string())?.stdout;
-    let runs = match out.trim() {
-        "0 odiseus_apps true" => true,
-        "0 odiseus_apps false" => false,
+    let words: Vec<&str> = out.split_whitespace().collect();
+    let (network, runs) = match words[..] {
+        ["0", n @ ("odiseus_apps" | "odiseus_immich"), runs] => (n, runs == "true"),
         _ => return Ok(()),
     };
     if runs {
@@ -96,15 +97,39 @@ pub fn reconnect(name: &str) -> Result<(), String> {
     }
     // The other apps know it by the name of its service.
     let service = name.strip_prefix("odiseus-").unwrap_or(name);
-    let args = [
-        "network",
-        "connect",
-        "--alias",
-        service,
-        "odiseus_apps",
-        name,
-    ];
+    let args = ["network", "connect", "--alias", service, network, name];
     crate::update::command("docker", &args, secs(60)).map(|_| ())
+}
+
+/// Is it running with folders that it must not see? Its container is older than them.
+pub fn sees_too_much(
+    package: &Package,
+    base: &Layout,
+    s: &crate::package::Service,
+) -> Result<bool, String> {
+    let hidden = compose::out_of_reach(package, &s.app, base);
+    if hidden.is_empty() {
+        return Ok(false);
+    }
+    let name = compose::container(&s.name);
+    let running = system::run("docker", &["ps", "--format", "{{.Names}}"], None, secs(30));
+    let running = match running {
+        Err(system::RunError::NotFound(_)) => return Ok(false),
+        Ok(o) if o.ok() => o.stdout,
+        // It would start again with Docker, as it was.
+        _ => {
+            return Err(
+                "Docker does not answer. Start it first: sudo systemctl start docker".into(),
+            );
+        }
+    };
+    if !running.lines().any(|n| n == name) {
+        return Ok(false);
+    }
+    let args = ["inspect", "-f", "{{json .HostConfig.Tmpfs}}", &name];
+    let there = crate::update::command("docker", &args, secs(30))?;
+    let there: Value = serde_json::from_str(&there).map_err(|e| e.to_string())?;
+    Ok(hidden.iter().any(|f| there.get(f).is_none()))
 }
 
 pub struct ServerRunner {
@@ -512,7 +537,7 @@ impl ServerRunner {
         Some((status, right))
     }
 
-    pub(crate) fn layout(&self) -> Option<Layout> {
+    pub fn layout(&self) -> Option<Layout> {
         let (uid, gid) = odiseus_ids()?;
         Some(Layout {
             uid,
@@ -554,21 +579,62 @@ impl ServerRunner {
         system::run("docker", &a, None, limit).map_err(|e| e.to_string())
     }
 
+    /// Starts one app as its settings are now: a container made from older ones is made again.
+    pub fn up(&self, l: &Layout, service: &str) -> Result<Apply, String> {
+        let app = self.package.services.iter().find(|s| s.name == service);
+        if app.is_some_and(|s| s.app == "immich")
+            && let Some(photos) = compose::photos_folder(&self.package, l)
+        {
+            let m = fs::metadata(&photos).map_err(|e| format!("{}: {e}", photos.display()))?;
+            if m.uid() != l.uid {
+                return Ok(Apply::Refused(format!(
+                    "{0} belongs to another user, so Immich could not save photos in it. If they are yours: sudo chown -R odiseus:odiseus {0}",
+                    photos.display()
+                )));
+            }
+        }
+        if app.is_some_and(|s| s.app == "immich") {
+            // One that was kept as it is during this same installation, for example.
+            for other in &self.package.services {
+                if sees_too_much(&self.package, l, other)? {
+                    return Ok(Apply::Refused(format!(
+                        "`{0}` runs with settings from before, and it would see the photos. Turn it off first: sudo odiseus stop {0}",
+                        other.name
+                    )));
+                }
+            }
+        }
+        let name = compose::container(service);
+        reconnect(&name)?;
+        let args = ["up", "-d", "--no-deps", "--quiet-pull", service];
+        let o = self.compose(l, &args, secs(900))?;
+        if o.ok() {
+            return Ok(Apply::Ok);
+        }
+        // Not the app's own log: it can hold passwords Odiseus does not know, and this text
+        // is kept.
+        Ok(Apply::Failed(self.secrets.redact(&format!(
+            "{service} did not start: {}\n`sudo docker logs --tail 50 {name}` shows what the app says",
+            o.stderr.trim()
+        ))))
+    }
+
     fn container_ip(&self, service: &str) -> Option<String> {
         let o = system::run(
             "docker",
             &[
                 "inspect",
                 "-f",
-                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
                 &compose::container(service),
             ],
             None,
             secs(15),
         )
         .ok()?;
-        let ip = o.stdout.trim().to_owned();
-        (o.ok() && !ip.is_empty()).then_some(ip)
+        // This server reaches all of its networks: any address is good.
+        let ip = o.stdout.split_whitespace().next()?.to_owned();
+        o.ok().then_some(ip)
     }
 
     /// Reads a secret. Only applies may create one (`create`); checks never do, so a
@@ -587,11 +653,28 @@ impl ServerRunner {
     }
 
     fn env_text(&self, service: &str, app: &str, create: bool) -> Result<String, String> {
+        if app.starts_with("immich") {
+            let db = self.service_for_app("immich-db").ok_or("no database")?;
+            let password = self.secret(&format!("{db}.password"), create)?;
+            let name = match app {
+                "immich-db" => "POSTGRES_PASSWORD",
+                _ => "DB_PASSWORD",
+            };
+            return Ok(format!("{name}={password}\n"));
+        }
         let key = self.secret(&format!("{service}.api_key"), create)?;
         let p = app.to_ascii_uppercase();
         Ok(format!(
             "{p}__AUTH__APIKEY={key}\n{p}__AUTH__METHOD=Forms\n{p}__AUTH__REQUIRED=Enabled\n"
         ))
+    }
+
+    fn folder_of(&self, service: &str) -> PathBuf {
+        let found = self.package.services.iter().find(|s| s.name == service);
+        match found {
+            Some(s) => self.base.app_folder(s),
+            None => self.base.app_config(service),
+        }
     }
 
     fn qbit_conf_path(&self, l: &Layout, service: &str) -> PathBuf {
@@ -685,6 +768,31 @@ impl ServerRunner {
         let Some(ip) = self.container_ip(service) else {
             return Ok(false);
         };
+        let inside = |command: &[&str]| {
+            let name = compose::container(service);
+            let args = [&["exec", &name], command].concat();
+            system::run("docker", &args, None, secs(20))
+        };
+        match app {
+            "immich-db" => {
+                // While it makes its files it already answers, but only to itself.
+                let user = compose::IMMICH_DB;
+                let ready = ["pg_isready", "-q", "-h", &ip, "-U", user];
+                // From inside it asks for no password, so this says that the database is there.
+                let ask = ["psql", "-U", user, "-d", user, "-w", "-tAc", "SELECT 1"];
+                return Ok(inside(&ready).is_ok_and(|o| o.ok())
+                    && inside(&ask).is_ok_and(|o| o.ok() && o.stdout.trim() == "1"));
+            }
+            "immich-cache" => {
+                let said = inside(&["valkey-cli", "ping"]);
+                return Ok(said.is_ok_and(|o| o.stdout.trim() == "PONG"));
+            }
+            "immich-ml" => {
+                let ask = Self::agent().get(&format!("http://{ip}:3003/ping"));
+                return Ok(ask.call().is_ok());
+            }
+            _ => {}
+        }
         let port = app_port(app).ok_or("unknown app")?;
         let base = format!("http://{ip}:{port}");
         let agent = Self::agent();
@@ -872,7 +980,7 @@ impl ServerRunner {
                 let what = id.rsplit('.').next().unwrap_or_default();
                 match what {
                     "folders" => {
-                        let dir = self.base.app_config(&service);
+                        let dir = self.folder_of(&service);
                         match check_dir(&dir)? {
                             Some(check) => Ok(check),
                             None => {
@@ -943,7 +1051,7 @@ impl ServerRunner {
                             .iter()
                             .find(|s| s.name == service)
                             .ok_or("unknown service")?;
-                        let label = compose::service_fingerprint(svc, &l);
+                        let label = compose::service_fingerprint(&self.package, svc, &l);
                         // Stopped is not an edit; stopped with other settings still is.
                         Ok(match self.container(&service) {
                             None => Check::Missing,
@@ -973,6 +1081,14 @@ impl ServerRunner {
                                 secret: false,
                                 observed: Known::default(),
                             },
+                            // As Odiseus left it, and it wants something else of it now: another
+                            // package came, or this Odiseus is newer.
+                            Some((_, _, lab)) if known.fingerprint.as_deref() == Some(&lab) => {
+                                Check::PlannedUpdate {
+                                    field: format!("container of {service}"),
+                                    observed: known.clone(),
+                                }
+                            }
                             Some((_, _, lab)) => Check::Changed {
                                 field: "container settings (odiseus.config label)".into(),
                                 current: lab,
@@ -1160,10 +1276,19 @@ impl ServerRunner {
                 let ids = Some((l.uid, l.gid));
                 match id.rsplit('.').next().unwrap_or_default() {
                     "folders" => {
-                        make_dir(&l.app_config(&service), 0o700, ids)?;
+                        let dir = self.folder_of(&service);
+                        if let Some(above) = dir.parent().filter(|d| *d != l.apps()) {
+                            make_dir(above, 0o755, None)?;
+                        }
+                        make_dir(&dir, 0o700, ids)?;
                         Ok(Apply::Ok)
                     }
                     "env" => {
+                        // Also when somebody made the first account by hand: then this one
+                        // does not enter, which is what has to be said.
+                        if app == "immich" {
+                            self.admin_password(true)?;
+                        }
                         create_private_file(
                             &l.env_file(&service),
                             &self.env_text(&service, &app, true)?,
@@ -1195,25 +1320,7 @@ impl ServerRunner {
                         }
                         Ok(Apply::Ok)
                     }
-                    "start" => {
-                        reconnect(&compose::container(&service))?;
-                        let o = self.compose(
-                            &l,
-                            &["up", "-d", "--no-deps", "--quiet-pull", &service],
-                            secs(900),
-                        )?;
-                        if o.ok() {
-                            Ok(Apply::Ok)
-                        } else {
-                            // Not the app's own log: it can hold passwords Odiseus does
-                            // not know, and this text is kept.
-                            Ok(Apply::Failed(self.secrets.redact(&format!(
-                                "{service} did not start: {}\n`sudo docker logs --tail 50 {}` shows what the app says",
-                                o.stderr.trim(),
-                                compose::container(&service)
-                            ))))
-                        }
-                    }
+                    "start" => self.up(&l, &service),
                     // Waiting is all there is to do: the engine's settle window checks again.
                     "ready" => Ok(Apply::Ok),
                     _ => Ok(Apply::Failed(format!("`{id}` is not implemented yet"))),
@@ -1489,7 +1596,7 @@ impl ServerRunner {
         service: &str,
         app: &str,
     ) -> Option<Result<Check, String>> {
-        if !matches!(app, "bazarr" | "jellyfin" | "seerr") {
+        if !matches!(app, "bazarr" | "jellyfin" | "seerr" | "immich") {
             return None;
         }
         let rest: Vec<&str> = op.id.split('.').skip(1).collect();
@@ -1584,6 +1691,26 @@ impl ServerRunner {
                 Ok(match j.token(&pw) {
                     // Ready means: admin logs in, is an administrator, anonymous is refused.
                     Ok(Some(t)) if j.admin_only(&t).unwrap_or(false) => correct("ready".into()),
+                    _ => Check::Missing,
+                })
+            })(),
+            ("immich", ["first_run"]) => (|| {
+                let i = match self.ip(service) {
+                    Ok(ip) => media::Immich::new(&ip),
+                    Err(e) => return unavailable(e),
+                };
+                Ok(match i.has_admin()? {
+                    true => correct("admin".into()),
+                    false => Check::Missing,
+                })
+            })(),
+            ("immich", ["ready"]) => (|| {
+                let Ok(ip) = self.ip(service) else {
+                    return Ok(Check::Missing);
+                };
+                let pw = self.admin_password(false)?;
+                Ok(match media::Immich::new(&ip).admin_enters(&pw) {
+                    Ok(true) => correct("ready".into()),
                     _ => Check::Missing,
                 })
             })(),
@@ -1771,7 +1898,7 @@ impl ServerRunner {
         service: &str,
         app: &str,
     ) -> Option<Result<Apply, String>> {
-        if !matches!(app, "bazarr" | "jellyfin" | "seerr") {
+        if !matches!(app, "bazarr" | "jellyfin" | "seerr" | "immich") {
             return None;
         }
         let rest: Vec<&str> = op.id.split('.').skip(1).collect();
@@ -1821,6 +1948,21 @@ impl ServerRunner {
                 Ok(Apply::Ok)
             })(),
             ("jellyfin", ["ready"]) => Ok(Apply::Ok),
+            ("immich", ["first_run"]) => (|| {
+                media::Immich::new(&self.ip(service)?).make_admin(&self.admin_password(true)?)?;
+                Ok(Apply::Ok)
+            })(),
+            ("immich", ["ready"]) => (|| {
+                let pw = self.admin_password(false)?;
+                // It answers, and says no: waiting would not change that.
+                let ip = self.ip(service);
+                if ip.is_ok_and(|ip| media::Immich::new(&ip).admin_enters(&pw) == Ok(false)) {
+                    return Ok(Apply::Refused(
+                        "Immich does not accept the login of Odiseus: somebody made its first account or changed the password. Put back the one that `sudo odiseus password` shows. If it was installed already, you can keep yours: sudo odiseus manual immich.ready on, and then the same command again".into(),
+                    ));
+                }
+                Ok(Apply::Ok)
+            })(),
             ("jellyfin", ["library", which]) => (|| {
                 let j = media::Jellyfin::new(&self.ip(service)?);
                 let token = j
@@ -1966,7 +2108,7 @@ impl Runner for ServerRunner {
         matches!(
             op.id,
             "host.layout" | "host.compose_file" | "host.caddy_config" | "host.caddy_start"
-        )
+        ) || op.id.ends_with(".start")
     }
 
     fn overwrite(&self, op: &'static Operation, observed: &Known) -> Apply {
@@ -1974,6 +2116,7 @@ impl Runner for ServerRunner {
         let result = (|| match op.id {
             // Only forward: `supports_overwrite` never offers it to a person.
             "host.layout" | "host.caddy_start" => self.apply_inner(op, None),
+            id if id.ends_with(".start") => self.apply_inner(op, None),
             "host.compose_file" | "host.caddy_config" => self.apply_inner(op, Some(observed)),
             "sonarr.download_client.qbittorrent" | "radarr.download_client.qbittorrent" => {
                 let (service, app) = self.service_of(op).ok_or("unknown service")?;
@@ -1995,7 +2138,7 @@ impl Runner for ServerRunner {
                 apply: secs(1200),
                 ..base
             })
-        } else if op.id == "jellyfin.first_run" {
+        } else if matches!(op.id, "jellyfin.first_run" | "immich.first_run") {
             // Jellyfin answers 503 for minutes on its first start, and again after the wizard.
             Some(Timing {
                 apply: secs(960),

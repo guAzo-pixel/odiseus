@@ -5,9 +5,9 @@ Defined in [decision 0020](decisions/0020-scope-v03.md).
 
 | # | Step | Spec | State |
 | --- | --- | --- | --- |
-| 1 | Copies of large folders: only what is new | [photo-backups](specs/photo-backups.md) | In progress |
-| 2 | Several packages at once | [several-packages](specs/several-packages.md) | |
-| 3 | The Photos package: Immich, ready for the phone app | | |
+| 1 | Copies of large folders: only what is new | [photo-backups](specs/photo-backups.md) | Done |
+| 2 | Several packages at once | [several-packages](specs/several-packages.md) | Done |
+| 3 | The Photos package: Immich, ready for the phone app | [photos-package](specs/photos-package.md) | In progress |
 | 4 | What fits in this machine | | |
 | 5 | Bring back a backup from the panel | | |
 

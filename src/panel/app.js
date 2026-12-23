@@ -62,11 +62,17 @@ const words = {
     yours: "Left to you", yours_why: "Odiseus does not check or repair these parts.",
     doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", save: "Making a backup…", resume: "Starting the apps again…", usekey: "Saving…", every: "Saving…", install: "Installing…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
     step: (s) => `Step ${s.at} of ${s.of}: ${s.about}`, close_ok: "You can close this page: it goes on.",
-    install: "Install Multimedia", install_title: "Your films and series at home",
-    install_why: "Seven apps that work together: ask for something, it is searched, downloaded, given subtitles, and watched.",
-    install_look: "See what it will do", will: "This is what will happen", will_apps: "These apps are installed, already connected:",
-    will_docker: "Docker is installed too.", will_where: "Films and downloads are kept in", will_free: "free",
-    will_time: "It takes a few minutes, as the apps are downloaded.", where: "Where to keep films and downloads",
+    packages: {
+      multimedia: { title: "Your films and series at home", why: "Seven apps that work together: ask for something, it is searched, downloaded, given subtitles, and watched.", where: "Films and downloads are kept in", ask: "Where to keep films and downloads" },
+      photos: { title: "Your photos at home", why: "Immich saves by itself the photos of your phone, and of your family's, and lets you search them by faces and by what is in them.", where: "Photos are kept in", ask: "Where to keep the photos" },
+    },
+    more: "You can add", will_stay: "The apps that you have keep their data. Some of them restart for a moment.",
+    parts: { "immich-db": "The database of Immich", "immich-cache": "The cache of Immich", "immich-ml": "The search of Immich" },
+    phone: "Connect your phone", phone_steps: (url, mail) => ["Connect the phone to the Wi-Fi of your home.", "Install the app called Immich from the store of your phone.", `As the address of the server, write ${url}`, `Enter with the user ${mail} and the password of the apps.`, "Touch the icon of the cloud, choose the albums to save and turn the copy on.", "For the family: in Immich, under Administration, make an account for each one."],
+    phone_warn: "Do not delete anything from Google Photos until you have got a photo back from the second copy.",
+    install_look: "See what it will do", will: "This is what will happen", will_apps: (n) => (n === 1 ? "This app is installed, ready to use:" : "These apps are installed, already connected:"),
+    will_docker: "Docker is installed too.", will_free: "free",
+    will_time: "It takes a few minutes, as the apps are downloaded.",
     where_why: "It cannot be changed later from here.", own_disk: "This server's own disk",
     no_space: (have, need) => `There is not enough space there: ${have} free, and ${need} are needed.`,
     prevented: "Something prevents it:", confirm: "Yes, go ahead", cancel: "Cancel",
@@ -162,11 +168,17 @@ const words = {
     yours: "A tu cargo", yours_why: "Odiseus no comprueba ni repara estas partes.",
     doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", save: "Haciendo una copia de seguridad…", resume: "Encendiendo las aplicaciones…", usekey: "Guardando…", every: "Guardando…", install: "Instalando…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
     step: (s) => `Paso ${s.at} de ${s.of}: ${s.about}`, close_ok: "Puedes cerrar esta página: el trabajo sigue.",
-    install: "Instalar Multimedia", install_title: "Tus películas y series en casa",
-    install_why: "Siete aplicaciones que trabajan juntas: pides algo, se busca, se descarga, se le ponen subtítulos y lo ves.",
-    install_look: "Ver qué va a hacer", will: "Esto es lo que va a pasar", will_apps: "Se instalan estas aplicaciones, ya conectadas entre sí:",
-    will_docker: "También se instala Docker.", will_where: "Las películas y descargas se guardan en", will_free: "libres",
-    will_time: "Tarda unos minutos, porque se descargan las aplicaciones.", where: "Dónde guardar películas y descargas",
+    packages: {
+      multimedia: { title: "Tus películas y series en casa", why: "Siete aplicaciones que trabajan juntas: pides algo, se busca, se descarga, se le ponen subtítulos y lo ves.", where: "Las películas y descargas se guardan en", ask: "Dónde guardar películas y descargas" },
+      photos: { title: "Tus fotos en casa", why: "Immich guarda solo las fotos de tu móvil y de los de tu familia, y te deja buscarlas por caras y por lo que sale en ellas.", where: "Las fotos se guardan en", ask: "Dónde guardar las fotos" },
+    },
+    more: "Puedes añadir", will_stay: "Las aplicaciones que ya tienes conservan sus datos. Algunas se reinician un momento.",
+    parts: { "immich-db": "La base de datos de Immich", "immich-cache": "La memoria rápida de Immich", "immich-ml": "El buscador de Immich" },
+    phone: "Conectar tu móvil", phone_steps: (url, mail) => ["Conecta el móvil al wifi de tu casa.", "Instala la aplicación Immich desde la tienda de tu móvil.", `Como dirección del servidor, escribe ${url}`, `Entra con el usuario ${mail} y la contraseña de las aplicaciones.`, "Toca el icono de la nube, elige los álbumes que quieres guardar y enciende la copia.", "Para tu familia: en Immich, en Administración, crea una cuenta para cada persona."],
+    phone_warn: "No borres nada de Google Fotos hasta que hayas recuperado una foto de la segunda copia.",
+    install_look: "Ver qué va a hacer", will: "Esto es lo que va a pasar", will_apps: (n) => (n === 1 ? "Se instala esta aplicación, lista para usar:" : "Se instalan estas aplicaciones, ya conectadas entre sí:"),
+    will_docker: "También se instala Docker.", will_free: "libres",
+    will_time: "Tarda unos minutos, porque se descargan las aplicaciones.",
     where_why: "Después no se puede cambiar desde aquí.", own_disk: "El disco del propio servidor",
     no_space: (have, need) => `Ahí no hay espacio suficiente: quedan ${have} libres y hacen falta ${need}.`,
     prevented: "Hay algo que lo impide:", confirm: "Sí, adelante", cancel: "Cancelar",
@@ -357,7 +369,7 @@ function lostPage() {
     make("p", {}, button(t.back, enterPage)));
 }
 
-const capital = (s) => (s === "qbittorrent" ? "qBittorrent" : s.charAt(0).toUpperCase() + s.slice(1));
+const capital = (s) => t.parts[s] ?? (s === "qbittorrent" ? "qBittorrent" : s.charAt(0).toUpperCase() + s.slice(1));
 const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.caddy : capital(about));
 
 // How the server is. It draws itself again while something is being done.
@@ -365,7 +377,7 @@ function status(apps) {
   const box = make("section", { class: "status" }), news = make("section", { class: "news" }), copies = make("section", { class: "news" });
   const turns = make("ul");
   let drawn = "", clock, seen = false, tired = false, asked = false;
-  const want = (order) => async () => { await call("/api/do", order); seen = order.do !== "look"; tired = false; await refresh(); };
+  const want = (order) => async () => { await call("/api/do", order); seen = !["look", "plan"].includes(order.do); tired = false; await refresh(); };
 
   const matter = (m) => {
     const [what, hint] = t.kinds[m.kind] ?? t.kinds.unknown;
@@ -476,26 +488,33 @@ function status(apps) {
     if (b.photos) parts.push(...photos(b, s.busy));
     copies.replaceChildren(...parts);
   }
-  // With no apps yet: what installing would do, and a yes.
+  // The packages that are not here yet: what installing one would do, and a yes.
   function install(s) {
-    const ask = (disk) => async () => { asked = true; await want({ do: "plan", disk })(); };
-    if (!asked || !s.plan) return [make("h1", {}, t.install_title), make("p", {}, t.install_why), button(t.install_look, ask(null), "main")];
-    const p = s.plan, small = p.free < p.needed;
-    const pick = make("select", { onchange: () => run(pick, ask(pick.value || null)) },
+    const ask = (name, disk) => async () => { asked = name; await want({ do: "plan", package: name, disk })(); };
+    const p = s.plan, first = !apps.size;
+    if (!asked || p?.package !== asked) {
+      const parts = s.offers.flatMap((name) => [make(first ? "h1" : "h3", {}, t.packages[name].title), make("p", {}, t.packages[name].why),
+        make("div", { class: "buttons" }, button(t.install_look, ask(name, null), first ? "main" : undefined))]);
+      return first || !parts.length ? parts : [make("h2", {}, t.more), ...parts];
+    }
+    const small = p.free < p.needed, about = t.packages[asked], mine = p.apps.filter((a) => !t.parts[a]);
+    const pick = make("select", { onchange: () => run(pick, ask(asked, pick.value || null)) },
       make("option", { value: "" }, t.own_disk),
       ...p.disks.map((d) => make("option", { value: d.path, selected: d.path === p.folder }, `${d.path} (${size(d.free)} ${t.will_free})`)));
-    const other = p.disks.some((d) => d.path === p.folder);
+    // With apps, the folder of the data is chosen already.
+    const other = first && p.disks.some((d) => d.path === p.folder);
     const stop = p.problems.length > 0;
     return [
-      make("h1", {}, t.will), make("p", {}, t.will_apps, " ", make("b", {}, p.apps.map(capital).join(", ")), "."),
+      make(first ? "h1" : "h2", {}, t.will), make("p", {}, t.will_apps(mine.length), " ", make("b", {}, mine.map(capital).join(", ")), "."),
+      first ? null : make("p", {}, t.will_stay),
       p.docker ? null : make("p", {}, t.will_docker),
-      p.disks.length ? make("label", {}, t.where, pick) : null,
-      make("p", {}, `${t.will_where} `, make("b", {}, p.folder), ` (${size(p.free)} ${t.will_free}). `, t.where_why),
+      first && p.disks.length ? make("label", {}, about.ask, pick) : null,
+      make("p", {}, `${about.where} `, make("b", {}, p.folder), ` (${size(p.free)} ${t.will_free}). `, first ? t.where_why : ""),
       small ? make("p", { class: "bad" }, t.no_space(size(p.free), size(p.needed))) : null,
       stop && !small ? make("p", { class: "bad" }, t.prevented) : null,
       stop && !small ? make("ul", {}, ...p.problems.map((x) => make("li", {}, x))) : null,
       stop ? null : make("p", { class: "soft" }, t.will_time),
-      stop ? null : make("div", {}, button(t.confirm, want({ do: "install", disk: other ? p.folder : null }), "main")),
+      stop ? null : make("div", {}, button(t.confirm, want({ do: "install", package: asked, disk: other ? p.folder : null }), "main")),
       make("div", { class: "buttons" }, button(t.cancel, async () => { asked = false; drawn = ""; await refresh(); })),
     ].filter(Boolean);
   }
@@ -536,16 +555,19 @@ function status(apps) {
     }
     box.replaceChildren(...parts);
     const extra = [];
-    if (!s.busy && !apps.size) extra.push(...install(s));
-    if (!s.busy && s.updates.length && !(r?.matters ?? []).some((m) => m.kind === "update")) {
-      extra.push(make("h2", {}, t.update_title(s.updates.length)),
-        make("ul", {}, ...s.updates.map((u) => make("li", {}, make("b", {}, capital(u.app)), make("br"), make("span", { class: "soft" }, `${u.from} → ${u.to}`)))),
-        make("p", { class: "soft" }, t.update_why),
-        button(t.update_all, async () => { if (confirm(t.update_sure)) await want({ do: "update" })(); }, "main"));
+    if (!s.busy && !(r?.matters ?? []).some((m) => m.kind === "update")) {
+      for (const name of new Set(s.updates.map((u) => u.package))) {
+        const mine = s.updates.filter((u) => u.package === name);
+        extra.push(make("h2", {}, t.update_title(mine.length)),
+          make("ul", {}, ...mine.map((u) => make("li", {}, make("b", {}, capital(u.app)), make("br"), make("span", { class: "soft" }, `${u.from} → ${u.to}`)))),
+          make("p", { class: "soft" }, t.update_why),
+          button(t.update_all, async () => { if (confirm(t.update_sure)) await want({ do: "update", package: name })(); }, "main"));
+      }
     }
+    if (!s.busy) extra.push(...install(s));
     news.replaceChildren(...extra);
-    // The first apps are here: the page is another one now.
-    if (!s.busy && !apps.size && s.work?.order.do === "install" && s.work.state === "done" && seen) return void start();
+    // New apps are here: the page is another one now.
+    if (!s.busy && s.work?.order.do === "install" && s.work.state === "done" && seen) return void start();
     turns.replaceChildren(...(s.busy ? [] : [...apps.keys()].map((name) => {
       const off = new Map(r?.apps ?? []).get(name) === "off";
       return make("li", { class: "row" }, make("span", {}, capital(name)), button(off ? t.app_on : t.app_off, async () => {
@@ -581,7 +603,7 @@ function status(apps) {
       s = null;
     }
     if (!box.isConnected && drawn) return;
-    if (s?.busy && !s.looking) seen = true;
+    if (s?.busy && s.work?.state === "running") seen = true;
     const now = JSON.stringify(s);
     if (now !== drawn) {
       drawn = now;
@@ -591,6 +613,14 @@ function status(apps) {
     if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon) clock = setTimeout(refresh, s?.busy ? 1000 : 5000);
   }
   return { box, news, turns, copies, refresh };
+}
+
+function phone(apps) {
+  const immich = apps.find((a) => a.name === "immich");
+  if (!immich) return null;
+  return make("details", {}, make("summary", {}, t.phone),
+    make("ol", {}, ...t.phone_steps(immich.url, "admin@odiseus.local").map((x) => make("li", {}, x))),
+    make("p", { class: "bad" }, t.phone_warn));
 }
 
 function home(s) {
@@ -609,9 +639,9 @@ function home(s) {
   const hide = () => { clearTimeout(hiding); secret.replaceChildren(); };
   addEventListener("visibilitychange", () => { if (document.hidden) hide(); });
   const password = button(t.password, async () => {
-    const { user, password } = await call("/api/password", {});
+    const { user, password, mail } = await call("/api/password", {});
     secret.replaceChildren(make("p", { class: "soft" }, t.password_why),
-      make("p", {}, `${t.user}: `, make("code", {}, user), make("br"), `${t.pass}: `, make("code", {}, password)),
+      make("p", {}, `${t.user}: `, make("code", {}, user), make("br"), ...(mail ? [`${t.user} (Immich): `, make("code", {}, mail), make("br")] : []), `${t.pass}: `, make("code", {}, password)),
       button(t.hide, hide));
     clearTimeout(hiding);
     hiding = setTimeout(hide, 60000);
@@ -621,7 +651,7 @@ function home(s) {
     s.apps.length ? how.news : how.box,
     make("section", {}, make("h2", {}, t.apps), s.apps.length
       ? make("div", {}, make("div", { class: "apps" }, ...apps.values()),
-        make("details", {}, make("summary", {}, t.app_manage), how.turns), make("div", {}, password), secret)
+        make("details", {}, make("summary", {}, t.app_manage), how.turns), phone(s.apps), make("div", {}, password), secret)
       : make("p", {}, t.no_apps)),
     how.copies,
     make("section", {}, make("h2", {}, t.devices), make("ul", {}, ...s.devices.map(device)),

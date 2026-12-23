@@ -53,9 +53,8 @@ without touching the apps, settings or data of the other. A service that both us
 - [x] R4 Tests: the same service in both; another image; another folder; the same name for another
   app.
 - [x] R5 Tests: an update of one package with another one there; an update of a shared service.
-- [x] R6 Tests: a shared service stays; the last package; one that had just been updated does not come
-  back.
-- [ ] R6 Lab: with an update unfinished.
+- [x] R6 Tests: a shared service stays; the last package.
+- [ ] R6 Lab: an update unfinished.
 - [x] R3, R6, R7 Lab: Multimedia and a second package that shares qBittorrent; a cut in the middle of
   each; removing it and installing it again with its settings still there.
 - [x] R1 Lab: a backup with two packages, restored on an empty server.

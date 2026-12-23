@@ -8,7 +8,7 @@ use std::sync::Arc;
 use odiseus::backup::{self, Containers, Places};
 use odiseus::compose::{self, Layout};
 use odiseus::doctor::{self, Action, Cause, Kind};
-use odiseus::engine::{self, Check, Choice, Drift, Known, Outcome, Runner, Timing};
+use odiseus::engine::{self, Apply, Check, Choice, Drift, Known, Outcome, Runner, Timing};
 use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
@@ -19,7 +19,7 @@ use odiseus::{
 };
 
 const USAGE: &str =
-    "<package> is `multimedia`, or a folder with a package.toml, such as ./my-package
+    "<package> is `multimedia` or `photos`, or a folder with a package.toml, such as ./my-package
 usage:
   odiseus --version
   odiseus package check <package>
@@ -328,7 +328,11 @@ fn to_install(
 fn there(base: &Layout) -> Result<Vec<installed::One>, String> {
     let dir = places(base).package_dir();
     // Without permission to look, `exists` says no: the checks of who runs this come later.
-    match std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some()) {
+    // One left half written by a cut does not count: it was the first one.
+    let half = |f: std::io::Result<std::fs::DirEntry>| {
+        f.is_ok_and(|f| f.file_name().to_string_lossy().starts_with(".tmp"))
+    };
+    match std::fs::read_dir(&dir).is_ok_and(|mut d| d.any(|f| !half(f))) {
         true => installed::read(&dir),
         false => Ok(Vec::new()),
     }
@@ -471,7 +475,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         };
         println!("  - start {}", start(adds));
         if adds && before.as_ref().is_some_and(|b| !b.services.is_empty()) {
-            println!("  - leave the apps that are already here as they are");
+            println!("  - keep the apps that are already here, with their data");
         }
     }
     if !args.yes && !confirm() {
@@ -525,6 +529,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             false => data_disk_is_there(&base),
         })
         .and_then(|()| finish_interrupted(&base))
+        .and_then(|()| check_reach(&base, &pkg, &state))
         // Before the package, so that a cut never leaves apps without their folder and disk.
         .and_then(|()| keep_data_root(&base, facts.device_now.filter(|_| first_apps)))
         .and_then(|()| match &before {
@@ -778,8 +783,12 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
                 dir.display()
             ));
         }
-        if look()? != (gone, rest) {
+        if look()? != (gone.clone(), rest.clone()) {
             return Err("this server changed meanwhile. Run the same command again".into());
+        }
+        // Its photos stay, and are still out of reach of the other apps.
+        if let Some(f) = kept {
+            keep_hidden(&base, std::slice::from_ref(&f.default))?;
         }
         // From here on it is not one of the packages, and whatever runs next finishes this.
         installed::take_out(&dir, name, &going)?;
@@ -910,8 +919,68 @@ fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
     // Without permission to read it, the command fails later and says so.
     if std::fs::read_dir(base.state()).is_ok() {
         base.domain = names::open_domain(&base.state())?;
+        base.hidden = hidden(&base)?;
     }
     Ok((base, other))
+}
+
+/// The folders that packages which were removed left with what cannot be downloaded again.
+const HIDDEN: &str = "hidden-folders";
+
+fn hidden(base: &Layout) -> Result<Vec<String>, String> {
+    let file = base.state().join(HIDDEN);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("cannot read {}: {e}", file.display())),
+    }
+}
+
+fn keep_hidden(base: &Layout, more: &[String]) -> Result<(), String> {
+    let mut all = hidden(base)?;
+    let before = all.len();
+    for f in more {
+        if !all.contains(f) {
+            all.push(f.clone());
+        }
+    }
+    match all.len() == before {
+        true => Ok(()),
+        false => names::put(&base.state().join(HIDDEN), all.join("\n"), None),
+    }
+}
+
+/// An app that the user keeps for himself is not made again, so it would go on seeing the
+/// folders that it must not see from now on.
+fn check_reach(base: &Layout, pkg: &package::Package, state: &State) -> Result<(), String> {
+    let records = state.operations().map_err(|e| e.to_string())?;
+    let records = records.into_iter().collect();
+    let plan = plan::plan(pkg);
+    for s in &pkg.services {
+        let start = format!("{}.start", s.app);
+        let start = plan.iter().copied().find(|o| o.id == start);
+        let held = start.and_then(|o| doctor::held_by(&plan, &records, o));
+        if let Some(held) = held
+            && server::sees_too_much(pkg, base, s)?
+        {
+            return Err(format!(
+                "`{0}` runs and is left to you ({held} is manual), so Odiseus cannot take your photos out of its reach. Turn it off first: sudo odiseus stop {0}. Then you can start it again, without another image or ports in compose.override.yaml",
+                s.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn runner(base: &Layout, pkg: package::Package, secrets: Arc<SecretStore>) -> ServerRunner {
+    ServerRunner {
+        package: Arc::new(pkg),
+        base: base.clone(),
+        secrets,
+        caddy_running: true.into(),
+        steps: None,
+        off: Default::default(),
+    }
 }
 
 fn places(base: &Layout) -> Places {
@@ -1125,7 +1194,11 @@ fn photos_copy() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
-    let ready = data_disk_is_there(&base);
+    let secrets = Arc::new(secrets);
+    let there = Containers::new(places(&base)).all().unwrap_or_default();
+    let ready = data_disk_is_there(&base).and_then(|()| {
+        update::check_photos_folder(&runner(&base, pkg, Arc::clone(&secrets)), &there)
+    });
     large::copy(&base, &secrets, &folders, ready, names::now)?;
     println!("Done: what was new in your photos is copied.");
     Ok(ExitCode::SUCCESS)
@@ -1205,8 +1278,22 @@ fn needed_secrets(pkg: &package::Package, made: impl Fn(&str) -> bool) -> Vec<St
             needed.extend([format!("{}.api_key", s.name), format!("{}.env", s.name)]);
         }
     }
+    if pkg.services.iter().any(|s| s.app == "immich-db") && made("immich-db.ready") {
+        for s in pkg.services.iter().filter(|s| s.app.starts_with("immich")) {
+            if compose::uses_env_file(&s.app) {
+                needed.push(format!("{}.env", s.name));
+            }
+            if s.app == "immich-db" {
+                needed.push(format!("{}.password", s.name));
+            }
+        }
+    }
     // These two take the password before their login counts as done.
-    let first = ["qbittorrent.config", "jellyfin.first_run"];
+    let first = [
+        "qbittorrent.config",
+        "jellyfin.first_run",
+        "immich.first_run",
+    ];
     if first.iter().chain(adapters::LOGINS).any(|id| made(id)) {
         needed.push("admin.password".into());
     }
@@ -1280,6 +1367,7 @@ fn make_backup(
     let about = backup::About {
         made,
         data_root: base.data_root.display().to_string(),
+        hidden: base.hidden.clone(),
         created: date.stdout.trim().to_owned(),
         uid,
         gid,
@@ -1307,7 +1395,15 @@ fn make_backup(
         let text = secrets.get(&name).map_err(lost)?;
         // The file that gives an app its key: an empty or old one would not be the app's.
         if let Some(service) = name.strip_suffix(".env") {
-            let key = secrets.get(&format!("{service}.api_key"));
+            let app = pkg.services.iter().find(|s| s.name == service);
+            // Immich and its database have the same one: the password of the database.
+            let key = match app.filter(|s| s.app.starts_with("immich")) {
+                Some(_) => {
+                    let db = pkg.services.iter().find(|s| s.app == "immich-db");
+                    secrets.get(&format!("{}.password", db.map_or("immich-db", |s| &s.name)))
+                }
+                None => secrets.get(&format!("{service}.api_key")),
+            };
             if !key.is_ok_and(|k| !k.trim().is_empty() && text.contains(k.trim())) {
                 return Err(format!(
                     "{name} in {} does not have the key of {service}, so a backup would not be complete.\nNothing was changed.",
@@ -1334,6 +1430,10 @@ fn make_backup(
     let apps = Containers::new(places.clone());
     update::check_data_folders(&runner, &apps.all()?)
         .map_err(|e| format!("{e}\nNothing was changed."))?;
+    // The photos have their own copy, which stops for this. The apps are saved all the same.
+    if let Err(e) = update::check_photos_folder(&runner, &apps.all()?) {
+        println!("WARNING: {e}");
+    }
     let running = apps.running()?;
     let run = state.start_run("backup").map_err(|e| e.to_string())?;
     let result = backup::backup(&places, &apps, dest, recipient, about, &|s| println!("{s}"));
@@ -1527,6 +1627,7 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         // What `install` knows of an installed server, so that whatever runs next goes on with
         // this folder and these versions.
         keep_data_root(&base, facts.device_now)?;
+        keep_hidden(&base, &found.manifest.hidden)?;
         note_packages(&mut state, &found.packages)
     })?;
     drop(run_lock);
@@ -1719,7 +1820,8 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
         // A cut after the last app may have left the copy of the package behind.
         let places = places(&base);
         let same = |(p, _): &installed::One| p.name == pkg.name && p.version == pkg.version;
-        if installed == pkg.version.to_string() && !there(&base)?.iter().any(same) {
+        let going = removing(&base).is_some_and(|p| p.name == pkg.name);
+        if installed == pkg.version.to_string() && !going && !there(&base)?.iter().any(same) {
             let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
             installed::save(&places.package_dir(), &(pkg.clone(), text.to_owned()))?;
         }
@@ -1881,6 +1983,13 @@ fn update_one(
     state.end_run(run, &text).map_err(|e| e.to_string())?;
     let copy = |id: i64, what: &str| host.copies().dir(id).join(what).display().to_string();
     let again = "Run the same command again";
+    let rolled = matches!(result, update::Outcome::RolledBack { .. });
+    let later = match rolled && ["immich", "immich-db"].contains(&service) {
+        true => {
+            " Photos that were uploaded after the update began are still in the folder, but Immich does not know them: upload them again."
+        }
+        false => "",
+    };
     // Going back is what was asked for: it is not a failure.
     let back = args.rollback
         && matches!(
@@ -1889,7 +1998,7 @@ fn update_one(
         );
     match result {
         _ if back => {
-            println!("Done: `{service}` is back on {from}, with its data as it was.");
+            println!("Done: `{service}` is back on {from}, with its data as it was.{later}");
             return Ok(ExitCode::SUCCESS);
         }
         update::Outcome::Updated { id } => {
@@ -1916,7 +2025,7 @@ fn update_one(
             )
         }
         update::Outcome::RolledBack { id, reason } => eprintln!(
-            "Not updated: {reason}\n`{service}` is back on {from}, with its data as it was. What the new version left is in {}.",
+            "Not updated: {reason}\n`{service}` is back on {from}, with its data as it was.{later} What the new version left is in {}.",
             copy(id, "failed")
         ),
         update::Outcome::Unfinished { id, reason } => eprintln!(
@@ -2573,14 +2682,7 @@ fn answers(
     let Some(op) = op else {
         return Ok(true);
     };
-    let runner = ServerRunner {
-        package: Arc::new(pkg),
-        base: base.clone(),
-        secrets: Arc::new(secrets),
-        caddy_running: true.into(),
-        steps: None,
-        off: Default::default(),
-    };
+    let runner = runner(base, pkg, Arc::new(secrets));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     loop {
         if let Check::Correct { .. } = runner.check(op, &Known::default()) {
@@ -2633,6 +2735,21 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
     if service.is_none() && !(app == compose::CADDY && how == Turn::Again) {
         return Err(format!("`{app}` is not installed"));
     }
+    if let Some(s) = service.filter(|s| how != Turn::Again && adapters::is_helper(&s.app)) {
+        let mut of = pkg.services.iter();
+        let of = of.find(|o| adapters::helpers(&o.app).contains(&s.app.as_str()));
+        return Err(format!(
+            "`{app}` only works for `{0}`, and goes with it: sudo odiseus stop|start {0}",
+            of.map_or("its app", |o| o.name.as_str())
+        ));
+    }
+    // Its database and the like, in the order in which they start.
+    let helpers: Vec<&package::Service> = service
+        .map(|s| adapters::helpers(&s.app))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|h| pkg.services.iter().find(|s| s.app == *h))
+        .collect();
     let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
     if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
         return Err(update::unfinished_message(&u));
@@ -2652,6 +2769,17 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
         }
     };
     let apps = Containers::new(places.clone());
+    // With its helpers, after it.
+    let turn_off = |state: &mut State| -> Result<(), String> {
+        let helpers = helpers.iter().rev().copied();
+        for s in service.into_iter().chain(helpers) {
+            state
+                .set_manual(&format!("{}.start", s.app), true)
+                .map_err(|e| e.to_string())?;
+            docker(&["stop", "-t", "60", &compose::container(&s.name)])?;
+        }
+        Ok(())
+    };
     match how {
         Turn::Off => {
             // Before its login is set, only Odiseus's order of the steps keeps it closed.
@@ -2671,6 +2799,14 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             state.set_manual(&start, true).map_err(|e| e.to_string())?;
             println!("Turning {app} off.");
             docker(&["stop", "-t", "60", &name])?;
+            for h in helpers.iter().rev() {
+                let name = compose::container(&h.name);
+                apps.leave_stopped(&name)?;
+                state
+                    .set_manual(&format!("{}.start", h.app), true)
+                    .map_err(|e| e.to_string())?;
+                docker(&["stop", "-t", "60", &name])?;
+            }
             println!("Done. It stays off until `sudo odiseus start {app}`.");
             return Ok(ExitCode::SUCCESS);
         }
@@ -2678,16 +2814,80 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             same_data_disk(&base)?;
             // Only this command, which looks at its login, starts it.
             apps.leave_stopped(&name)?;
-            // First: if this is cut, a repair starts it.
-            state.set_manual(&start, false).map_err(|e| e.to_string())?;
+            // First, and all of them: if this is cut, a repair starts them.
+            for app in helpers
+                .iter()
+                .map(|h| &h.app)
+                .chain(service.map(|s| &s.app))
+            {
+                state
+                    .set_manual(&format!("{app}.start"), false)
+                    .map_err(|e| e.to_string())?;
+            }
             println!("Turning {app} on.");
-            server::reconnect(&name)?;
-            docker(&["start", &name]).map_err(|e| {
-                format!(
-                    "{e}\nTo make it again, with its data: sudo odiseus install {}",
+            let secrets =
+                SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
+            let runner = runner(&base, pkg.clone(), Arc::new(secrets));
+            let layout = runner.layout().ok_or("the odiseus user does not exist")?;
+            // Not the container as it was left: other packages may have changed what it sees.
+            let up = |name: &str| match runner.up(&layout, name)? {
+                Apply::Ok => Ok(()),
+                Apply::Interrupted => Err("interrupted".to_owned()),
+                Apply::Failed(e) | Apply::Refused(e) | Apply::RestartFailed(e) => Err(format!(
+                    "{e}\nTo set it up again, with its data: sudo odiseus install {}",
                     places.package_dir().display()
-                )
-            })?;
+                )),
+            };
+            for s in helpers.iter().copied().chain(service) {
+                apps.leave_stopped(&compose::container(&s.name))?;
+                up(&s.name)?;
+                // With whatever compose.override.yaml says now, which nobody looked at.
+                let id = format!("{}.start", s.app);
+                let known = state.operation(&id).map_err(|e| e.to_string())?;
+                let known = known.map_or_else(Known::default, |r| Known {
+                    resource_id: r.resource_id,
+                    fingerprint: r.fingerprint,
+                });
+                let op = plan::plan(&pkg).into_iter().find(|o| o.id == id);
+                match op.map(|op| runner.check(op, &known)) {
+                    Some(Check::Changed { .. }) => {
+                        turn_off(&mut state)?;
+                        return Err(format!(
+                            "`{app}` is off again, because the container of `{}` is not as Odiseus makes it: compose.override.yaml may change its image or publish a port. Take that out, and then: sudo odiseus start {app}",
+                            s.name
+                        ));
+                    }
+                    // It may be another container than the one that `install` made.
+                    Some(Check::Correct {
+                        resource_id,
+                        fingerprint,
+                    }) => state
+                        .set_operation(
+                            &id,
+                            OpState::Done,
+                            resource_id.as_deref(),
+                            Some(&fingerprint),
+                            None,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    _ => {}
+                }
+                if s.name == app {
+                    break;
+                }
+                let id = format!("{}.ready", s.app);
+                let id = adapters::find(&s.app)
+                    .and_then(|a| a.operations.iter().find(|o| o.id == id))
+                    .map(|o| o.id);
+                if let Some(id) = id
+                    && !matches!(answers(&base, pkg.clone(), id, 120), Ok(true))
+                {
+                    return Err(format!(
+                        "`{}`, which `{app}` needs, does not answer",
+                        s.name
+                    ));
+                }
+            }
         }
         Turn::Again if off => {
             return Err(format!(
@@ -2705,21 +2905,28 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
         }
     }
     // Nobody checked it while it was off: without its login it must not stay open.
-    let login_of = |id: &&str| {
-        let mine = step("").is_some_and(|app| id.starts_with(&app));
-        let left = state.operation(id).ok().flatten();
-        mine && left.is_none_or(|r| r.state != OpState::Manual)
-    };
-    let logins = adapters::LOGINS.iter().copied().filter(login_of);
-    let checks: Vec<&str> = ready.as_deref().into_iter().chain(logins).collect();
+    let logins = adapters::LOGINS.iter().copied();
+    let logins = logins.filter(|id| step("").is_some_and(|app| id.starts_with(&app)));
+    let checks = ready.as_deref().into_iter().chain(logins);
+    // What the user said that is his own is not looked at.
+    let checks: Vec<&str> = checks
+        .filter(|id| {
+            let left = state.operation(id).ok().flatten();
+            left.is_none_or(|r| r.state != OpState::Manual)
+        })
+        .collect();
     if how == Turn::On {
         // Also when it does not answer: it may do so later, with nobody looking.
         let right = |id: &&str| matches!(answers(&base, pkg.clone(), id, 120), Ok(true));
         if let Some(id) = checks.into_iter().find(|id| !right(id)) {
-            state.set_manual(&start, true).map_err(|e| e.to_string())?;
-            docker(&["stop", "-t", "60", &name])?;
+            let id = id.to_owned();
+            turn_off(&mut state)?;
+            // Each of them was made manual, and `install` needs them all.
+            let give_back = helpers.iter().copied().chain(service);
+            let give_back = give_back.map(|s| format!("sudo odiseus manual {}.start off", s.app));
+            let give_back = give_back.collect::<Vec<_>>().join(", ");
             return Err(format!(
-                "`{app}` is off again, because `{id}` is not right: it does not answer, or its login is not the one that Odiseus set.\nIf you changed the login yourself: sudo odiseus manual {id} on, and then sudo odiseus start {app}\nTo let Odiseus set it up: sudo odiseus manual {start} off, and then sudo odiseus install {}",
+                "`{app}` is off again, because `{id}` is not right: it does not answer, or its login is not the one that Odiseus set.\nIf you changed the login yourself: sudo odiseus manual {id} on, and then sudo odiseus start {app}\nTo let Odiseus set it up: {give_back}, and then sudo odiseus install {}",
                 places.package_dir().display()
             ));
         }
@@ -2851,6 +3058,21 @@ fn finish_message(pkg: &package::Package, secrets: &SecretStore) {
         println!("  {svc:<12} http://{ip}:{port}");
     }
     println!("\nOne login opens all of them. User: admin");
+    if let Some(s) = pkg.services.iter().find(|s| s.app == "immich") {
+        let user = odiseus::media::IMMICH_USER;
+        println!(
+            "In {} the user is a mail, although nothing is sent to it: {user}",
+            s.name
+        );
+        let domain = names::read(&Layout::standard(0, 0, "Etc/UTC").state());
+        let address = match domain.ok().flatten() {
+            Some(n) if n.stage == names::Stage::Open => format!("https://{}.{}", s.name, n.domain),
+            _ => format!("http://{ip}:{}", s.web_port.unwrap_or_default()),
+        };
+        println!(
+            "On the phone: install the Immich app, write {address} and that user and password,\nand choose the albums to save in the cloud with a cloud icon. In its settings you can make\nan account for each one of the family."
+        );
+    }
     let marker = Layout::standard(0, 0, "Etc/UTC")
         .state()
         .join("password-shown");

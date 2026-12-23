@@ -27,6 +27,8 @@ pub const STOPPED_FOR_BACKUP: &str = "stopped-for-backup";
 /// There while a restore puts things in place.
 pub const RESTORE_PLACING: &str = "restore-placing";
 const FORMAT: u32 = 1;
+/// The one with `hidden`: an older Odiseus must say that it does not know it.
+const FORMAT_HIDDEN: u32 = 2;
 /// Name of the file while it is being written.
 const PARTIAL: (&str, &str) = (".odiseus-backup-", ".partial");
 const PARTS: [&str; 3] = ["package", "apps", "secrets"];
@@ -47,6 +49,10 @@ pub struct Manifest {
     pub made: Vec<Made>,
     /// Where the media was. It is not in the backup.
     pub data_root: String,
+    /// Folders that packages which were removed left, out of reach of the apps. An older
+    /// backup has none, and its digest must still be right.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
     /// Digest of this manifest (with this field empty) and of everything in `PARTS`.
     pub digest: String,
 }
@@ -496,6 +502,7 @@ pub struct About {
     pub edited: Vec<String>,
     pub made: Vec<Made>,
     pub data_root: String,
+    pub hidden: Vec<String>,
 }
 
 /// Writes `<dest>/odiseus-backup-<created>.tar.age`, for the key of `recipient`, and returns
@@ -596,7 +603,10 @@ pub fn backup(
         tidy(&to.join(part), true)?;
     }
     let mut manifest = Manifest {
-        format: FORMAT,
+        format: match about.hidden.is_empty() {
+            true => FORMAT,
+            false => FORMAT_HIDDEN,
+        },
         odiseus: env!("CARGO_PKG_VERSION").into(),
         created: about.created,
         uid: about.uid,
@@ -605,6 +615,7 @@ pub fn backup(
         edited: about.edited,
         made: about.made,
         data_root: about.data_root,
+        hidden: about.hidden,
         digest: String::new(),
     };
     manifest.digest = digest(to, &manifest)?;
@@ -779,9 +790,9 @@ fn verify(file: &Path, to: &Path, key: Option<&str>) -> Result<Unpacked, String>
         .map_err(|_| not_ours("it has no manifest".into()))?;
     let format: serde_json::Value =
         serde_json::from_str(&json).map_err(|e| not_ours(e.to_string()))?;
-    if format["format"] != FORMAT {
+    if format["format"] != FORMAT && format["format"] != FORMAT_HIDDEN {
         return Err(format!(
-            "this backup has format {}, and this Odiseus knows {FORMAT}. Use a newer Odiseus",
+            "this backup has format {}, and this Odiseus knows up to {FORMAT_HIDDEN}. Use a newer Odiseus",
             format["format"]
         ));
     }
@@ -986,6 +997,7 @@ mod tests {
             edited: Vec::new(),
             made: Vec::new(),
             data_root: "/srv/odiseus/data".into(),
+            hidden: vec![],
         }
     }
 
@@ -1320,12 +1332,18 @@ mod tests {
             edited: vec![],
             made: vec![],
             data_root: "/d".into(),
+            hidden: vec![],
             digest: String::new(),
         };
         let mut seen = vec![digest(d.path(), &manifest).unwrap()];
+        // As the backups that were made before there was such a list.
+        let json = serde_json::to_string(&manifest).unwrap();
+        assert!(!json.contains("hidden"));
+        assert_eq!(serde_json::from_str::<Manifest>(&json).unwrap(), manifest);
         for change in [
             |m: &mut Manifest| m.manual[0] = "Radarr.login".into(),
             |m: &mut Manifest| m.uid = 2,
+            |m: &mut Manifest| m.hidden = vec!["photos".into()],
         ] {
             let mut m = manifest.clone();
             change(&mut m);
