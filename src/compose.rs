@@ -20,6 +20,8 @@ pub struct Layout {
     /// Folders of the data that stayed here after their package was removed, and that no other
     /// app must see.
     pub hidden: Vec<String>,
+    /// It opens away from home too, through the tunnel. Only with a name.
+    pub outside: bool,
 }
 
 impl Layout {
@@ -33,6 +35,7 @@ impl Layout {
             tz: tz.to_owned(),
             domain: None,
             hidden: Vec::new(),
+            outside: false,
         }
     }
     pub fn apps(&self) -> PathBuf {
@@ -290,6 +293,13 @@ pub fn generate(package: &Package, layout: &Layout) -> String {
     if package.services.iter().any(|s| s.app == "immich") {
         y.push_str("  immich: {}\n");
     }
+    if layout.outside {
+        // Odiseus makes it, as a Caddy that already runs has to enter it.
+        y.push_str(&format!(
+            "  tunnel: {{name: {}, external: true}}\n",
+            crate::tunnel::NETWORK
+        ));
+    }
     y.push_str("\nservices:\n");
     for s in &package.services {
         y.push_str(&format!("  {}:\n", s.name));
@@ -345,7 +355,15 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
     let mut y = String::new();
     y.push_str(&format!("    container_name: {}\n", q(&container(CADDY))));
     y.push_str(&format!("    image: {}\n", q(CADDY_IMAGE)));
-    y.push_str("    restart: unless-stopped\n    networks: [apps]\n");
+    y.push_str("    restart: unless-stopped\n");
+    if layout.outside {
+        y.push_str(&format!(
+            "    networks:\n      apps: {{priority: 1000}}\n      tunnel: {{aliases: [{}]}}\n",
+            crate::tunnel::DOOR
+        ));
+    } else {
+        y.push_str("    networks: [apps]\n");
+    }
     y.push_str(&format!(
         "    user: {}\n",
         q(&format!("{}:{}", layout.uid, layout.gid))
@@ -402,9 +420,10 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
 }
 
 /// Caddy's JSON config: one HTTP server per app, proxying to it by service name. With a
-/// name, also HTTPS for all of them, and HTTP only to go there.
+/// name, also HTTPS for all of them, and HTTP only to go there. `outside`: also a door for the
+/// tunnel, which says who comes.
 /// The admin API listens on localhost inside the Caddy container only (decision 0013).
-pub fn caddy_config(package: &Package, domain: Option<&str>) -> String {
+pub fn caddy_config(package: &Package, domain: Option<&str>, outside: bool) -> String {
     let mut servers: serde_json::Map<String, serde_json::Value> = web_ports(package)
         .into_iter()
         .map(|(svc, port)| {
@@ -445,6 +464,25 @@ pub fn caddy_config(package: &Package, domain: Option<&str>) -> String {
         routes.push(serde_json::json!({
             "handle": [{"handler": "static_response", "status_code": 404}]
         }));
+        if outside {
+            use crate::tunnel::{DOOR, DOOR_PORT};
+            servers.insert(
+                "by_tunnel".into(),
+                serde_json::json!({
+                    // Only in the network of the tunnel: an app could say to be any device.
+                    "listen": [format!("{DOOR}:{DOOR_PORT}")],
+                    "protocols": ["h1", "h2"],
+                    "listener_wrappers": [{
+                        "wrapper": "proxy_protocol",
+                        "allow": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+                        "fallback_policy": "reject"
+                    }, {"wrapper": "tls"}],
+                    "automatic_https": {"disable": true},
+                    "tls_connection_policies": [{}],
+                    "routes": routes
+                }),
+            );
+        }
         servers.insert(
             // No app can have a name with `_`.
             "by_name".into(),
@@ -627,7 +665,8 @@ mod caddy_tests {
     fn caddy_config_proxies_every_app_and_keeps_admin_local() {
         let pkg =
             crate::package::check(include_str!("../packages/multimedia/package.toml")).unwrap();
-        let cfg: serde_json::Value = serde_json::from_str(&caddy_config(&pkg, None)).unwrap();
+        let cfg: serde_json::Value =
+            serde_json::from_str(&caddy_config(&pkg, None, false)).unwrap();
         assert_eq!(cfg["admin"]["listen"], "localhost:2019");
         let servers = cfg["apps"]["http"]["servers"].as_object().unwrap();
         assert_eq!(servers.len(), 7);
@@ -636,15 +675,19 @@ mod caddy_tests {
             servers["jellyfin"]["routes"][0]["handle"][0]["upstreams"][0]["dial"],
             "jellyfin:8096"
         );
-        assert_eq!(caddy_config(&pkg, None), caddy_config(&pkg, None));
+        assert_eq!(
+            caddy_config(&pkg, None, false),
+            caddy_config(&pkg, None, false)
+        );
     }
 
     #[test]
     fn a_name_adds_https_and_keeps_the_rest() {
         let pkg =
             crate::package::check(include_str!("../packages/multimedia/package.toml")).unwrap();
-        let read =
-            |d| -> serde_json::Value { serde_json::from_str(&caddy_config(&pkg, d)).unwrap() };
+        let read = |d| -> serde_json::Value {
+            serde_json::from_str(&caddy_config(&pkg, d, false)).unwrap()
+        };
         let (without, with) = (read(None), read(Some("h.duckdns.org")));
         let servers = &with["apps"]["http"]["servers"];
         for (name, server) in without["apps"]["http"]["servers"].as_object().unwrap() {
@@ -660,5 +703,46 @@ mod caddy_tests {
         assert!(!caddy_block(&pkg, &l).contains(":443\""));
         l.domain = Some("h.duckdns.org".into());
         assert!(caddy_block(&pkg, &l).contains("\"0.0.0.0:443:443\""));
+    }
+
+    #[test]
+    fn the_door_of_the_tunnel_is_only_in_its_network() {
+        let pkg =
+            crate::package::check(include_str!("../packages/multimedia/package.toml")).unwrap();
+        let read = |outside| -> serde_json::Value {
+            let text = caddy_config(&pkg, Some("h.duckdns.org"), outside);
+            serde_json::from_str(&text).unwrap()
+        };
+        let (off, mut on) = (read(false), read(true));
+        let servers = on["apps"]["http"]["servers"].as_object_mut().unwrap();
+        let door = servers.remove("by_tunnel").unwrap();
+        // A port alone would open it to the apps too, and one could say to be any device.
+        assert_eq!(door["listen"], serde_json::json!(["tunnel-door:8443"]));
+        let first = &door["listener_wrappers"][0];
+        assert_eq!(first["wrapper"], "proxy_protocol");
+        assert_eq!(first["fallback_policy"], "reject");
+        assert_eq!(door["routes"], servers["by_name"]["routes"]);
+        assert_eq!(on, off, "at home nothing changes");
+        // Nor without a name.
+        assert!(!caddy_config(&pkg, None, true).contains("tunnel"));
+
+        let mut l = Layout::standard(997, 997, "UTC");
+        l.domain = Some("h.duckdns.org".into());
+        let before = generate(&pkg, &l);
+        assert!(!before.contains("tunnel"));
+        l.outside = true;
+        let after = generate(&pkg, &l);
+        assert_eq!(after.matches("aliases: [tunnel-door]").count(), 1);
+        assert_eq!(
+            after.matches("tunnel: {").count(),
+            2,
+            "the network and Caddy"
+        );
+        let ports = published_ports(&pkg, l.domain.as_deref());
+        assert!(!ports.contains(&crate::tunnel::DOOR_PORT));
+        for s in &pkg.services {
+            let same = service_fingerprint(&pkg, s, &l);
+            assert!(before.contains(&same) && after.contains(&same));
+        }
     }
 }

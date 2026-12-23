@@ -19,7 +19,7 @@ use crate::package::Package;
 use crate::qbit;
 use crate::secrets::{O_NOFOLLOW, SecretStore};
 use crate::servarr;
-use crate::system;
+use crate::{system, tunnel};
 use serde_json::Value;
 use serde_json::json;
 
@@ -98,7 +98,14 @@ pub fn reconnect(name: &str) -> Result<(), String> {
     // The other apps know it by the name of its service.
     let service = name.strip_prefix("odiseus-").unwrap_or(name);
     let args = ["network", "connect", "--alias", service, network, name];
-    crate::update::command("docker", &args, secs(60)).map(|_| ())
+    crate::update::command("docker", &args, secs(60))?;
+    // The network of the tunnel is there only while the tunnel is on, and then Caddy needs it.
+    let args = ["network", "inspect", "-f", "x", tunnel::NETWORK];
+    let on = system::run("docker", &args, None, secs(15)).is_ok_and(|o| o.ok());
+    match name == compose::container(compose::CADDY) && on {
+        true => tunnel::let_in(name),
+        false => Ok(()),
+    }
 }
 
 /// Is it running with folders that it must not see? Its container is older than them.
@@ -546,6 +553,11 @@ impl ServerRunner {
         })
     }
 
+    fn caddy_config(&self) -> String {
+        let b = &self.base;
+        compose::caddy_config(&self.package, b.domain.as_deref(), b.outside)
+    }
+
     /// The panel reads these lines too.
     fn say(&self, op: &Operation) {
         if let Some(steps) = &self.steps
@@ -891,7 +903,7 @@ impl ServerRunner {
             }
             "host.caddy_config" => check_config(
                 &self.base.caddy_config(),
-                &compose::caddy_config(&self.package, self.base.domain.as_deref()),
+                &self.caddy_config(),
                 known,
                 self.caddy_active_config()?.as_ref(),
             ),
@@ -1216,12 +1228,16 @@ impl ServerRunner {
                 make_dir(&l.caddy_dir().join("config"), 0o700, ids)?;
                 let active = self.caddy_active_config()?;
                 let path = l.caddy_config();
-                let wanted = compose::caddy_config(&self.package, self.base.domain.as_deref());
+                let wanted = self.caddy_config();
                 let result = write_caddy_config(&path, &wanted, active.as_ref(), observed)?;
                 if result != Apply::Ok {
                     return Ok(result);
                 }
                 if active.is_some() {
+                    // It is made again later, but it takes these settings now.
+                    if l.outside {
+                        tunnel::let_in(&compose::container(compose::CADDY))?;
+                    }
                     // An earlier external rename or deletion may already have left
                     // the mount pointing at an old inode. Reload the JSON we synced.
                     let o = system::run(
@@ -1250,6 +1266,9 @@ impl ServerRunner {
             "host.caddy_start" => {
                 let l = self.layout().ok_or("the odiseus user does not exist")?;
                 reconnect(&compose::container(compose::CADDY))?;
+                if l.outside {
+                    tunnel::make_network()?;
+                }
                 let o = self.compose(
                     &l,
                     &["up", "-d", "--no-deps", "--quiet-pull", compose::CADDY],

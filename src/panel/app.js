@@ -43,6 +43,7 @@ const words = {
       update: ["an update was left halfway", "You can finish it, or go back."],
       name: ["its name or its certificate needs attention", "Odiseus tries again by itself. If it stays so, see Details."],
       copies: ["there is no recent backup", "Look below, under Backups."],
+      outside: ["the access away from home needs attention", "Look below, under Away from home."],
       backup: ["a backup was cut and left the apps stopped", ""],
       port: ["another program uses a port that Odiseus needs", "Under Details you can see which one."],
       stopped: ["it is stopped", ""], silent: ["it is on, but it does not answer", ""],
@@ -60,7 +61,7 @@ const words = {
     replace_sure: "What was changed there is lost. Go on?", release: "Give it back to Odiseus",
     release_why: "It needs a part that is left to you.",
     yours: "Left to you", yours_why: "Odiseus does not check or repair these parts.",
-    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", save: "Making a backup…", resume: "Starting the apps again…", usekey: "Saving…", every: "Saving…", install: "Installing…", bring: "Getting your backup back…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
+    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", save: "Making a backup…", resume: "Starting the apps again…", usekey: "Saving…", outside: "Preparing the access away from home…", every: "Saving…", install: "Installing…", bring: "Getting your backup back…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
     step: (s) => `Step ${s.at} of ${s.of}: ${s.about}`, close_ok: "You can close this page: it goes on.",
     packages: {
       multimedia: { title: "Your films and series at home", why: "Seven apps that work together: ask for something, it is searched, downloaded, given subtitles, and watched.", where: "Films and downloads are kept in", ask: "Where to keep films and downloads" },
@@ -111,6 +112,18 @@ const words = {
     photos_none: "Your photos have no second copy. If the disk fails, you lose them.", photos_off: "New photos are not being copied. If the disk fails, you lose them.", photos_own: "The copy of your photos is on the disk of the apps. If that disk fails you lose both: connect another one.",
     photos_running: "Copying what is new.", photos_ending: "Everything is copied. Checking the copies.", photos_done: (a, b) => `${a} of ${b}`, photos_stop: "Stop it", photos_sure: "The next backup carries on from here. Stop it now?",
     photos_problem: "The last copy of your photos did not end.", photos_damaged: "Part of the copies of your photos is damaged. Begin again on another disk.",
+    away: "Away from home", away_why: "Your apps open only at home. With a tunnel, your devices open the same addresses anywhere.",
+    away_look: "Use it away from home", away_will: ["It uses Tailscale, a company that offers this free for personal use. You sign in with an account of yours.",
+      "Nothing is opened to the internet. Only your devices with Tailscale get in, and only to your apps and this page: not to the rest of your home.",
+      "Tailscale knows which devices you have and when they connect. It cannot read what they send."],
+    away_wait: "Getting the link to sign in…", away_sign: "Sign in to Tailscale", away_sign_why: "Open the link, or point the camera of your phone at it, and sign in or make an account. Do not send it to anyone: whoever opens it gets this server in their network.",
+    away_open: "Open Tailscale", away_as: "Signed in as",
+    away_approve: "One step is left on the website of Tailscale", away_approve_steps: (a) => ["Open it with the button below and sign in with the same account.", "Find odiseus, open its menu (the three dots) and choose \"Edit route settings\". If it asks to approve the server itself, do that first.", `Turn on ${a} and save. This page shows it by itself.`],
+    away_again: "If your server had this working before, its address at home has changed. To avoid it, keep the address fixed in your router.",
+    away_ready: "Your apps open away from home.", away_phone: "On each phone or computer: install Tailscale from its store, sign in with the same account and turn it on. The addresses are the same as always.",
+    away_key: (d) => `In ${d} days you will have to sign in again. To avoid it, in the menu of odiseus on that website choose "Disable key expiry".`,
+    away_offline: "The tunnel has no connection. It tries again by itself. Check that the server has internet.", away_stopped: "The tunnel is stopped.", away_on: "Turn it on again",
+    away_off: "Turn it off", away_off_sure: "Turn off the access away from home? If you are not at home now, you will lose this page until you are back.",
     e_key: "Those are not the last 6 characters of the key.",
     work_done: "Done.", work_failed: "It could not finish. Below is what is still wrong.", work_failed_fine: "The last thing asked for could not finish, but nothing is wrong now.",
     states: { right: "Works", wrong: "Needs a look", waiting: "Waits for another part", manual: "Partly left to you", off: "Off" },
@@ -158,6 +171,7 @@ const words = {
       update: ["una actualización se quedó a medias", "Puedes terminarla o volver atrás."],
       name: ["su nombre o su certificado necesita atención", "Odiseus lo vuelve a intentar solo. Si sigue igual, mira Detalles."],
       copies: ["no hay una copia de seguridad reciente", "Mira más abajo, en Copias de seguridad."],
+      outside: ["el acceso desde fuera de casa necesita atención", "Mira más abajo, en Fuera de casa."],
       backup: ["una copia de seguridad se cortó y dejó las aplicaciones paradas", ""],
       port: ["otro programa usa un puerto que Odiseus necesita", "En Detalles puedes ver cuál es."],
       stopped: ["está parada", ""], silent: ["está encendida, pero no responde", ""],
@@ -175,7 +189,7 @@ const words = {
     replace_sure: "Se perderá lo que se cambió ahí. ¿Seguir?", release: "Devolvérselo a Odiseus",
     release_why: "Necesita una parte que está a tu cargo.",
     yours: "A tu cargo", yours_why: "Odiseus no comprueba ni repara estas partes.",
-    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", save: "Haciendo una copia de seguridad…", resume: "Encendiendo las aplicaciones…", usekey: "Guardando…", every: "Guardando…", install: "Instalando…", bring: "Recuperando tu copia…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
+    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", save: "Haciendo una copia de seguridad…", resume: "Encendiendo las aplicaciones…", usekey: "Guardando…", outside: "Preparando el acceso desde fuera de casa…", every: "Guardando…", install: "Instalando…", bring: "Recuperando tu copia…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
     step: (s) => `Paso ${s.at} de ${s.of}: ${s.about}`, close_ok: "Puedes cerrar esta página: el trabajo sigue.",
     packages: {
       multimedia: { title: "Tus películas y series en casa", why: "Siete aplicaciones que trabajan juntas: pides algo, se busca, se descarga, se le ponen subtítulos y lo ves.", where: "Las películas y descargas se guardan en", ask: "Dónde guardar películas y descargas" },
@@ -226,6 +240,18 @@ const words = {
     photos_none: "Tus fotos no tienen una segunda copia. Si el disco falla, las pierdes.", photos_off: "Las fotos nuevas no se están copiando. Si el disco falla, las pierdes.", photos_own: "La copia de tus fotos está en el mismo disco que las aplicaciones. Si ese disco falla pierdes las dos cosas: conecta otro.",
     photos_running: "Copiando lo nuevo.", photos_ending: "Ya está todo copiado. Comprobando las copias.", photos_done: (a, b) => `${a} de ${b}`, photos_stop: "Parar", photos_sure: "La próxima copia sigue desde aquí. ¿Parar ahora?",
     photos_problem: "La última copia de tus fotos no terminó.", photos_damaged: "Una parte de las copias de tus fotos está dañada. Empieza de nuevo en otro disco.",
+    away: "Fuera de casa", away_why: "Tus aplicaciones solo se abren en casa. Con un túnel, tus dispositivos abren las mismas direcciones en cualquier sitio.",
+    away_look: "Usarlo fuera de casa", away_will: ["Usa Tailscale, una empresa que lo ofrece gratis para uso personal. Entras con una cuenta tuya.",
+      "No se abre nada a internet. Solo entran tus dispositivos con Tailscale, y solo a tus aplicaciones y a esta página: no al resto de tu casa.",
+      "Tailscale sabe qué dispositivos tienes y cuándo se conectan. No puede leer lo que envían."],
+    away_wait: "Pidiendo el enlace para entrar…", away_sign: "Entra en Tailscale", away_sign_why: "Abre el enlace, o apunta con la cámara del móvil, y entra o crea una cuenta. No se lo mandes a nadie: quien lo abra se queda este servidor en su red.",
+    away_open: "Abrir Tailscale", away_as: "Cuenta:",
+    away_approve: "Falta un paso en la web de Tailscale", away_approve_steps: (a) => ["Ábrela con el botón de abajo y entra con la misma cuenta.", "Busca odiseus, abre su menú (los tres puntos) y elige \"Edit route settings\". Si pide aprobar el propio servidor, hazlo antes.", `Activa ${a} y guarda. Esta página lo nota sola.`],
+    away_again: "Si esto ya te funcionaba, es que la dirección del servidor en casa ha cambiado. Para evitarlo, déjala fija en tu router.",
+    away_ready: "Tus aplicaciones se abren fuera de casa.", away_phone: "En cada móvil u ordenador: instala Tailscale desde su tienda, entra con la misma cuenta y actívalo. Las direcciones son las de siempre.",
+    away_key: (d) => `Dentro de ${d} días tendrás que volver a entrar. Para evitarlo, en el menú de odiseus en esa web elige "Disable key expiry".`,
+    away_offline: "El túnel no tiene conexión. Lo vuelve a intentar solo. Comprueba que el servidor tiene internet.", away_stopped: "El túnel está parado.", away_on: "Volver a encenderlo",
+    away_off: "Apagarlo", away_off_sure: "¿Apagar el acceso desde fuera de casa? Si ahora no estás en casa, perderás esta página hasta que vuelvas.",
     e_key: "Esos no son los 6 últimos caracteres de la clave.",
     work_done: "Hecho.", work_failed: "No ha podido terminar. Debajo está lo que sigue mal.", work_failed_fine: "Lo último que se pidió no pudo terminar, pero ahora no hay nada mal.",
     states: { right: "Funciona", wrong: "Necesita atención", waiting: "Espera a otra parte", manual: "En parte a tu cargo", off: "Apagada" },
@@ -356,19 +382,23 @@ function codesPage(codes) {
     make("p", {}, copy), button(t.saved, start, "main")));
 }
 
-function otherPage({ link, width, dark }) {
+function picture({ width, dark }) {
   // Black on white with a margin in any theme, or cameras do not read it.
   const size = 6, edge = 4, side = (width + 2 * edge) * size;
-  const picture = make("canvas", { width: side, height: side, class: "qr", role: "img", "aria-label": "QR" });
-  const ink = picture.getContext("2d");
+  const canvas = make("canvas", { width: side, height: side, class: "qr", role: "img", "aria-label": "QR" });
+  const ink = canvas.getContext("2d");
   ink.fillStyle = "#fff";
   ink.fillRect(0, 0, side, side);
   ink.fillStyle = "#000";
   [...dark].forEach((d, i) => {
     if (d === "1") ink.fillRect((i % width + edge) * size, (Math.floor(i / width) + edge) * size, size, size);
   });
-  show(make("section", {}, make("h1", {}, t.add_other), make("p", {}, t.other_why), picture,
-    make("p", { class: "soft link" }, link)), make("p", {}, button(t.back, start)));
+  return canvas;
+}
+
+function otherPage(code) {
+  show(make("section", {}, make("h1", {}, t.add_other), make("p", {}, t.other_why), picture(code),
+    make("p", { class: "soft link" }, code.link)), make("p", {}, button(t.back, start)));
 }
 
 function enterPage() {
@@ -392,7 +422,7 @@ const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.c
 
 // How the server is. It draws itself again while something is being done.
 function status(apps) {
-  const box = make("section", { class: "status" }), news = make("section", { class: "news" }), copies = make("section", { class: "news" });
+  const box = make("section", { class: "status" }), news = make("section", { class: "news" }), copies = make("section", { class: "news" }), tunnel = make("section", { class: "news" });
   const turns = make("ul");
   let drawn = "", clock, seen = false, tired = false, asked = false;
   const want = (order) => async () => { await call("/api/do", order); seen = !["look", "plan"].includes(order.do); tired = false; await refresh(); };
@@ -506,6 +536,52 @@ function status(apps) {
     if (b.photos) parts.push(...photos(b, s.busy));
     copies.replaceChildren(...parts);
   }
+  // The access away from home: what is missing for it, one step at a time.
+  function away(s) {
+    const o = s.outside, parts = [make("h2", {}, t.away)], buttons = [];
+    const say = (text, kind = "") => parts.push(make("p", { class: kind }, text));
+    const steps = (all) => parts.push(make("ol", {}, ...all.map((x) => make("li", {}, x))));
+    const site = (url, label, kind = "") => make("a", { class: `button ${kind}`, href: url, target: "_blank", rel: "noreferrer" }, label);
+    const on = want({ do: "outside", on: true });
+    if (!o) {
+      say(t.away_why);
+      buttons.push(button(t.away_look, async () => {
+        tunnel.replaceChildren(make("h2", {}, t.away), make("ul", { class: "said" }, ...t.away_will.map((x) => make("li", {}, x))),
+          button(t.confirm, on, "main"),
+          make("div", { class: "buttons" }, button(t.cancel, async () => away(s))));
+      }));
+    } else {
+      if (o.account) say(`${t.away_as} ${o.account}`, "soft link");
+      if (o.stage === "ready") {
+        say(t.away_ready);
+        say(t.away_phone, "soft");
+        if (o.expires != null) {
+          say(t.away_key(Math.max(o.expires, 0)), o.expires < 30 ? "bad" : "soft");
+          buttons.push(site(o.site, t.away_open));
+        }
+      } else if (o.stage === "approve") {
+        parts.push(make("h3", {}, t.away_approve));
+        steps(t.away_approve_steps(o.address));
+        say(t.away_again, "soft");
+        parts.push(site(o.site, t.away_open, "main"));
+      } else if (o.stage === "signin" && o.link) {
+        parts.push(make("h3", {}, t.away_sign));
+        say(t.away_sign_why);
+        parts.push(site(o.link.link, t.away_open, "main"), picture(o.link));
+      } else if (o.stage === "signin") {
+        say(t.away_wait);
+        parts.push(make("progress"));
+      } else if (o.stage === "offline") say(t.away_offline, "bad");
+      else {
+        say(t.away_stopped, "bad");
+        buttons.push(button(t.away_on, on));
+      }
+      buttons.push(button(t.away_off, async () => { if (confirm(t.away_off_sure)) await want({ do: "outside", on: false })(); }));
+    }
+    if (s.busy && (!o || o.stage === "stopped")) parts.push(make("p", { class: "soft" }, t.e_busy));
+    else if (!s.busy) parts.push(make("div", { class: "buttons" }, ...buttons));
+    tunnel.replaceChildren(...parts);
+  }
   // A new server: everything comes back from a backup.
   async function back() {
     const b = await call("/api/backup/found", {});
@@ -575,6 +651,7 @@ function status(apps) {
 
   function draw(s) {
     saved(s);
+    if (apps.size) away(s);
     // After a look that failed, the one before says nothing about now.
     const r = s.look_failed == null && !(s.old && !s.busy) ? s.report : null, parts = [];
     if (s.busy) {
@@ -664,9 +741,9 @@ function status(apps) {
       if (s) draw(s);
       else box.replaceChildren(make("p", { class: "bad", role: "alert" }, t.e_net), button(t.look, refresh));
     }
-    if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon) clock = setTimeout(refresh, s?.busy ? 1000 : 5000);
+    if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && s.outside.stage !== "ready")) clock = setTimeout(refresh, s?.busy ? 1000 : 5000);
   }
-  return { box, news, turns, copies, refresh };
+  return { box, news, turns, copies, tunnel, refresh };
 }
 
 function phone(apps) {
@@ -707,7 +784,7 @@ function home(s) {
       ? make("div", {}, make("div", { class: "apps" }, ...apps.values()),
         make("details", {}, make("summary", {}, t.app_manage), how.turns), phone(s.apps), make("div", {}, password), secret)
       : make("p", {}, t.no_apps)),
-    how.copies,
+    how.tunnel, how.copies,
     make("section", {}, make("h2", {}, t.devices), make("ul", {}, ...s.devices.map(device)),
       make("div", { class: "buttons" },
         button(t.add_other, async () => otherPage(await call("/api/device/link", {}))),

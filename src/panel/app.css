@@ -24,6 +24,10 @@ section { background: var(--card); border: 1px solid var(--line); border-radius:
 button, .app { font: inherit; min-height: 48px; border-radius: 10px; padding: .6rem 1rem; cursor: pointer; }
 button { border: 1px solid var(--line); background: transparent; color: var(--ink); }
 button.main { background: var(--main); border-color: var(--main); color: var(--on-main); font-weight: 600; width: 100%; }
+a.button { display: flex; align-items: center; justify-content: center; min-height: 48px; border-radius: 10px; padding: .6rem 1rem; border: 1px solid var(--line); color: var(--ink); text-decoration: none; }
+a.button.main { background: var(--main); border-color: var(--main); color: var(--on-main); font-weight: 600; margin-bottom: 1rem; }
+ul.said { list-style: disc; padding-left: 1.2rem; }
+li + li { margin-top: .3rem; }
 button:disabled { opacity: .55; cursor: default; }
 :focus-visible { outline: 3px solid var(--main); outline-offset: 2px; }
 label { display: block; margin-bottom: 1rem; }

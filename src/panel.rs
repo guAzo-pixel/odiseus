@@ -23,7 +23,7 @@ use webauthn_rs::prelude::{
 };
 
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
-use crate::{compose, installed, names, package, saving};
+use crate::{compose, installed, names, package, saving, tunnel};
 
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
@@ -339,13 +339,33 @@ impl Panel {
         Self::recent(&live, token, now)?;
         let link = Self::new_link(&mut live, domain, false, now)?;
         log("a link to add a device was made in the panel");
-        let code = qrcode::QrCode::new(&link).map_err(|e| No::Failed(e.to_string()))?;
+        Self::with_code(&link)
+    }
+
+    /// A link and its QR.
+    fn with_code(link: &str) -> Result<Value, No> {
+        let code = qrcode::QrCode::new(link).map_err(|e| No::Failed(e.to_string()))?;
         let dark: String = code
             .to_colors()
             .iter()
             .map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' })
             .collect();
         Ok(json!({ "link": link, "width": code.width(), "dark": dark }))
+    }
+
+    /// How the access from outside home is. Null: off.
+    fn outside(&self) -> Result<Value, No> {
+        let Some(on) = tunnel::read(self.root()).map_err(No::Failed)? else {
+            return Ok(Value::Null);
+        };
+        let seen = tunnel::look();
+        let mut said = json!(seen);
+        said["address"] = json!(on.address);
+        said["site"] = json!(tunnel::SITE);
+        if let tunnel::Seen::SignIn { link: Some(link) } = &seen {
+            said["link"] = Self::with_code(link)?;
+        }
+        Ok(said)
     }
 
     fn link_is_good(live: &Live, link: &str, now: Instant) -> bool {
@@ -734,6 +754,10 @@ enum Want {
     },
     /// A backup now, where the schedule says.
     Save {},
+    /// The access from outside home.
+    Outside {
+        on: bool,
+    },
 }
 
 /// An update that was cut goes on with the package it began with: this one only has to have
@@ -765,6 +789,7 @@ impl From<Want> for Order {
                 data_root: disk,
             },
             Want::Save {} => Order::Save {},
+            Want::Outside { on } => Order::Outside { on },
             Want::Stop { app } => Order::Stop { app },
             Want::Start { app } => Order::Start { app },
             Want::Update { package } => Order::Update {
@@ -884,7 +909,8 @@ impl Panel {
             "offers": self.offers(),
             "tight": self.tight(),
             "users": self.users(),
-            "backup": self.backup()?
+            "backup": self.backup()?,
+            "outside": self.outside()?
         }))
     }
 
@@ -1225,6 +1251,10 @@ impl Panel {
 
     fn ask_for(&self, domain: &str, token: Option<&str>, w: Want, at: Instant) -> Result<(), No> {
         let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
+        // It opens a way in, so only for who has just proved who they are.
+        if matches!(w, Want::Outside { on: true }) {
+            Self::recent(&self.live_of(domain), token, at)?;
+        }
         // Only what the page offers.
         if let Want::Plan { package, .. } | Want::Install { package, .. } | Want::Update { package } =
             &w
@@ -1916,6 +1946,9 @@ mod tests {
         ] {
             assert_eq!(b.send(&p, path, Some(body)).await, (403, NO("again")));
         }
+        let outside = json!({ "do": "outside", "on": true });
+        let got = b.send(&p, "/api/do", Some(outside)).await;
+        assert_eq!(got, (403, NO("again")), "it opens a way in");
         assert_eq!(b.enter(&p).await.0, 200);
 
         // Removing a device closes the sessions of the others.

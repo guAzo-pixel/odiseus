@@ -117,6 +117,10 @@ pub enum Order {
     },
     /// Cuts the copy of the photos that is running.
     StopPhotos {},
+    /// The access from outside home.
+    Outside {
+        on: bool,
+    },
     /// Doctor. The output of the job is JSON: `doctor::Report`.
     Doctor {},
     /// Starts and completes what is missing, with the package that is installed.
@@ -246,6 +250,10 @@ impl Order {
                 args
             }
             Order::StopPhotos {} => vec!["photos".into(), "stop".into()],
+            Order::Outside { on } => {
+                let how = if *on { "on" } else { "off" };
+                vec!["outside".into(), how.into()]
+            }
             Order::Doctor {} => vec!["doctor".into(), "--json".into()],
             Order::Repair {} => repair(),
             Order::Restart { app: name } => vec!["restart".into(), app(name)?],
@@ -932,6 +940,8 @@ mod tests {
             ["update", "radarr", "multimedia", "--yes"]
         );
         assert_eq!(args(r#"{"do":"doctor"}"#).unwrap(), ["doctor", "--json"]);
+        let outside = args(r#"{"do":"outside","on":false}"#).unwrap();
+        assert_eq!(outside, ["outside", "off"]);
         for bad in [
             r#"{"do":"password"}"#,
             r#"{"do":"restore","file":"/x"}"#,
