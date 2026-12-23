@@ -278,14 +278,19 @@ impl Vault {
 
     /// Takes away the copies that are too old: one a day stays for a week, one a week for a
     /// month, one a month for a year. The ones that lack something are counted apart, and never
-    /// take the place of a whole one. `space` also gives their room back, which is slow.
-    pub fn forget_old(&self, space: bool) -> Result<(), String> {
+    /// take the place of a whole one. The ones that go with `backup` stay. `space` also gives
+    /// the room of the rest back, which is slow.
+    pub fn forget_old(&self, space: bool, backup: Option<&str>) -> Result<(), String> {
         self.unlock()?;
         // Each set of folders on its own, which is what restic does if nothing is said.
         let of = ["forget", "--host", HOST, "--tag"];
+        let kept = backup.map(after);
         for tag in [WHOLE, PARTIAL] {
             let mut args = [&of[..], &[tag, "--keep-daily", "7"]].concat();
             args.extend(["--keep-weekly", "5", "--keep-monthly", "12"]);
+            if let Some(kept) = &kept {
+                args.extend(["--keep-tag", kept]);
+            }
             self.good(&args, SHORT)?;
         }
         match space {
@@ -294,8 +299,9 @@ impl Vault {
         }
     }
 
-    /// Reads again one part of the copies. Thirteen parts in a row are all of them.
-    pub fn check(&self, part: u64) -> Result<(), String> {
+    /// Reads again one part of the copies, and says if it is damaged. An error is that it could
+    /// not be known. Thirteen parts in a row are all of them.
+    pub fn check(&self, part: u64) -> Result<Option<String>, String> {
         self.check_part(&format!("{}/{PARTS}", part % PARTS + 1))
     }
 
@@ -304,13 +310,15 @@ impl Vault {
         self.folder.join(KEY).exists()
     }
 
-    fn check_part(&self, part: &str) -> Result<(), String> {
+    fn check_part(&self, part: &str) -> Result<Option<String>, String> {
         self.unlock()?;
         let part = format!("--read-data-subset={part}");
         let o = self.restic(&["check", &part], LONG)?;
         match o.ok() {
-            true => Ok(()),
-            false => Err(format!("the copies of your files are damaged: {}", why(&o))),
+            true => Ok(None),
+            // What it says after reading them, and not when it could not.
+            false if o.stderr.contains("repository contains errors") => Ok(Some(why(&o))),
+            false => Err(format!("could not check the copies: {}", why(&o))),
         }
     }
 
@@ -590,13 +598,20 @@ mod tests {
         fs::remove_file(t.photos.join("2026/0.jpg")).unwrap();
         let second = t.vault.save(&folders, None).unwrap();
         assert!(second.added < first.added / 2, "{second:?} {first:?}");
-        t.vault.forget_old(true).unwrap();
-        t.vault.check_part("1/1").unwrap();
+        // The one of a backup stays although there is a newer one that day.
+        let paired = t.vault.save(&folders, Some("b,1.age")).unwrap().id;
+        let last = t.vault.save(&folders, None).unwrap();
+        let is_there = || t.vault.copies().unwrap().iter().any(|c| c.id == paired);
+        t.vault.forget_old(false, Some("b,1.age")).unwrap();
+        assert!(is_there());
+        t.vault.forget_old(true, None).unwrap();
+        assert!(!is_there());
+        assert_eq!(t.vault.check_part("1/1"), Ok(None));
 
         // While there are few, restic also keeps the oldest one.
         let copies = t.vault.copies().unwrap();
         let ids: Vec<_> = copies.iter().map(|c| &c.id).collect();
-        assert_eq!(ids, [&first.id, &second.id]);
+        assert_eq!(ids, [&first.id, &last.id]);
         // The photo that was deleted can still be brought back, on its own day.
         let old = t.dir.path().join("old");
         t.vault.bring_back(&copies[0], &t.photos, &old).unwrap();
@@ -691,7 +706,7 @@ mod tests {
             let args = ["backup", "--host", HOST, "--tag", PARTIAL, &photos];
             t.vault.good(&args, SHORT).unwrap();
         }
-        t.vault.forget_old(false).unwrap();
+        t.vault.forget_old(false, None).unwrap();
         let copies = t.vault.copies().unwrap();
         assert!(copies[0].id == whole.id && copies[0].whole());
         // The last of the day, and the oldest while there are few.
@@ -704,7 +719,7 @@ mod tests {
             .save(&[t.photos.clone(), more], Some("b.age"))
             .unwrap();
         t.vault.save(folders, None).unwrap();
-        t.vault.forget_old(false).unwrap();
+        t.vault.forget_old(false, None).unwrap();
         let copies = t.vault.copies().unwrap();
         let both: Vec<_> = copies.iter().filter(|c| c.paths.len() == 2).collect();
         assert!(both.len() == 1 && both[0].whole() && both[0].follows("b.age"));
@@ -725,8 +740,11 @@ mod tests {
         bytes[1000] ^= 1;
         fs::remove_file(&big).unwrap();
         fs::write(&big, bytes).unwrap();
-        let e = t.vault.check_part("1/1").unwrap_err();
-        assert!(e.contains("damaged"), "{e}");
+        assert!(t.vault.check_part("1/1").unwrap().is_some());
+        // Not being able to look is another thing.
+        fs::rename(t.vault.folder.join(REPO), t.dir.path().join("off")).unwrap();
+        assert!(t.vault.check_part("1/1").is_err());
+        fs::rename(t.dir.path().join("off"), t.vault.folder.join(REPO)).unwrap();
 
         // The rest comes back all the same, twice if it is asked twice, and never as if it
         // were whole.

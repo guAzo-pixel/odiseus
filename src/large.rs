@@ -210,13 +210,6 @@ fn run(
     // Making it again would leave the copies that there are without their password.
     let password = base.secrets().join(PASSWORD);
     let sources = sources(folders, &known.sources)?;
-    // Hours later there may be photos that were deleted meanwhile, and that backup names them.
-    let begun = now();
-    let fresh = known
-        .owed
-        .clone()
-        .filter(|o| o.since.abs_diff(begun) < FRESH);
-    let backup = fresh.and_then(|o| o.backup);
     if used.is_some() || crate::vault::is_there(&to) {
         secrets
             .get(PASSWORD)
@@ -226,6 +219,7 @@ fn run(
     }
     let vault = Vault::new(&to, &password, &state.join("large-cache"));
     let id = vault.open(used)?;
+    let begun = now();
     let last = plan.checks.get(&id).cloned().unwrap_or_default();
     // A bit less, or some weeks it would be the night after. And a clock that was wrong does
     // not put it off for ever.
@@ -240,6 +234,12 @@ fn run(
         l.sources = sources;
         l.damaged = last.damaged;
     })?;
+    // Hours later there may be photos that were deleted meanwhile, and that backup names them.
+    let fresh = known
+        .owed
+        .clone()
+        .filter(|o| o.since.abs_diff(now()) < FRESH);
+    let backup = fresh.and_then(|o| o.backup);
     let saved = vault.save(folders, backup.as_deref())?;
     if !saved.unread.is_empty() {
         let some: Vec<&str> = saved.unread.iter().take(3).map(String::as_str).collect();
@@ -256,37 +256,43 @@ fn run(
     note(&plan.folder, base, |l| {
         l.at = at;
         l.size = saved.total;
-        // Unless another backup asked for one more meanwhile.
-        if l.owed == known.owed {
-            l.owed = None;
-        }
     })?;
+    // Until here it is still asked for, or a cut would leave the rest for another day.
+    let settled = |pair: Option<String>| {
+        note(&plan.folder, base, |l| {
+            // Unless another backup asked for one more meanwhile.
+            if l.owed == known.owed {
+                l.owed = None;
+            }
+            if pair.is_some() {
+                l.pair = pair;
+            }
+        })
+    };
     let read = week || last.damaged;
-    if read {
-        // Before anything is taken away.
-        let good = vault.check(last.part);
-        let damaged = good.is_err();
-        checked(base, &id, Checked { damaged, ..last })?;
-        note(&plan.folder, base, |l| l.damaged = damaged)?;
-        good?;
-    }
-    vault.forget_old(week)?;
-    if read {
-        let part = last.part + 1;
+    if read && let Some(why) = vault.check(last.part)? {
         checked(
             base,
             &id,
             Checked {
-                at,
-                part,
-                damaged: false,
+                damaged: true,
+                ..last
             },
         )?;
+        note(&plan.folder, base, |l| l.damaged = true)?;
+        // Trying again in two hours changes nothing.
+        settled(None)?;
+        // And nothing is taken away.
+        return Err(format!("part of the copies is damaged: {why}"));
     }
-    if backup.is_some() {
-        note(&plan.folder, base, |l| l.pair = backup)?;
+    vault.forget_old(week, backup.as_deref().or(known.pair.as_deref()))?;
+    if read {
+        let part = last.part + 1;
+        let damaged = false;
+        checked(base, &id, Checked { at, part, damaged })?;
+        note(&plan.folder, base, |l| l.damaged = false)?;
     }
-    Ok(())
+    settled(backup)
 }
 
 fn checked(base: &Layout, id: &str, how: Checked) -> Result<(), String> {
@@ -305,7 +311,10 @@ fn sources(
     before: &BTreeMap<PathBuf, Disk>,
 ) -> Result<BTreeMap<PathBuf, Disk>, String> {
     let mut now = BTreeMap::new();
-    for f in folders.iter().filter(|f| f.exists()) {
+    for f in folders {
+        if !f.exists() {
+            return Err(format!("{} does not exist", f.display()));
+        }
         let disk = disk_of(f)?;
         if before.get(f).is_some_and(|b| *b != disk) {
             return Err(format!(
@@ -510,6 +519,7 @@ mod tests {
             assert!(e.contains("damaged"), "{e}");
             assert!(large().damaged && check().damaged && check().part == part);
             assert_eq!(large().pair.as_deref(), Some("one.age"));
+            assert!(large().owed.is_none());
         }
         for (p, bytes) in packs.iter().zip(&bytes) {
             fs::write(p, bytes).unwrap();
