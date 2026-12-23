@@ -35,12 +35,12 @@ and photos come back, without a terminal.
   back a single photo, which `sudo odiseus photos get` does.
 
 ## Acceptance criteria
-- [ ] R2, R3, R5 Tests: what is found, what is refused, and where the key is.
-- [ ] R7, R8 Tests: only the panel gives way, and its certificates stay.
-- [ ] R1-R7 Lab, in a browser at the width of a phone: a server with Multimedia and Photos, wiped,
+- [x] R2, R3, R5 Tests: what is found, what is refused, and where the key is.
+- [x] R7, R8 Tests: only the panel gives way, and its certificates stay.
+- [x] R1-R7 Lab, in a browser at the width of a phone: a server with Multimedia and Photos, wiped,
   with a name again, and back from the panel.
-- [ ] R7, R10 Lab: a backup of a server without a name and with `immich.ready` left to the user.
-- [ ] R9 Lab: cut while the photos come back, and while the files are put in place.
+- [x] R7, R10 Lab: a backup of a server without a name and with `immich.ready` left to the user.
+- [x] R9 Lab: cut while the photos come back, and while the files are put in place.
 
 ## Open questions
 - None.
