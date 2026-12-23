@@ -8,7 +8,7 @@ use std::sync::Arc;
 use odiseus::backup::{self, Containers, Places};
 use odiseus::compose::{self, Layout};
 use odiseus::doctor::{self, Action, Cause, Kind};
-use odiseus::engine::{self, Check, Choice, Drift, Known, Outcome, Runner, Timing};
+use odiseus::engine::{self, Apply, Check, Choice, Drift, Known, Outcome, Runner, Timing};
 use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
@@ -529,6 +529,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             false => data_disk_is_there(&base),
         })
         .and_then(|()| finish_interrupted(&base))
+        .and_then(|()| check_reach(&base, &pkg, &secrets, &state))
         // Before the package, so that a cut never leaves apps without their folder and disk.
         .and_then(|()| keep_data_root(&base, facts.device_now.filter(|_| first_apps)))
         .and_then(|()| match &before {
@@ -787,11 +788,7 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
         }
         // Its photos stay, and are still out of reach of the other apps.
         if let Some(f) = kept {
-            let mut all = hidden(&base)?;
-            if !all.contains(&f.default) {
-                all.push(f.default.clone());
-                names::put(&base.state().join(HIDDEN), all.join("\n"), None)?;
-            }
+            keep_hidden(&base, std::slice::from_ref(&f.default))?;
         }
         // From here on it is not one of the packages, and whatever runs next finishes this.
         installed::take_out(&dir, name, &going)?;
@@ -936,6 +933,53 @@ fn hidden(base: &Layout) -> Result<Vec<String>, String> {
         Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("cannot read {}: {e}", file.display())),
+    }
+}
+
+fn keep_hidden(base: &Layout, more: &[String]) -> Result<(), String> {
+    let mut all = hidden(base)?;
+    let before = all.len();
+    for f in more {
+        if !all.contains(f) {
+            all.push(f.clone());
+        }
+    }
+    match all.len() == before {
+        true => Ok(()),
+        false => names::put(&base.state().join(HIDDEN), all.join("\n"), None),
+    }
+}
+
+/// An app that the user keeps for himself is not made again, so it would go on seeing the
+/// folders that it must not see from now on.
+fn check_reach(
+    base: &Layout,
+    pkg: &package::Package,
+    secrets: &Arc<SecretStore>,
+    state: &State,
+) -> Result<(), String> {
+    let runner = runner(base, pkg.clone(), Arc::clone(secrets));
+    for s in &pkg.services {
+        let start = format!("{}.start", s.app);
+        let record = state.operation(&start).map_err(|e| e.to_string())?;
+        if record.is_some_and(|r| r.state == OpState::Manual) && runner.sees_too_much(s)? {
+            return Err(format!(
+                "`{0}` runs and is left to you ({start} is manual), so Odiseus cannot take your photos out of its reach. Turn it off first: sudo odiseus stop {0}. Then you can start it again",
+                s.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn runner(base: &Layout, pkg: package::Package, secrets: Arc<SecretStore>) -> ServerRunner {
+    ServerRunner {
+        package: Arc::new(pkg),
+        base: base.clone(),
+        secrets,
+        caddy_running: true.into(),
+        steps: None,
+        off: Default::default(),
     }
 }
 
@@ -1150,7 +1194,11 @@ fn photos_copy() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
-    let ready = data_disk_is_there(&base);
+    let secrets = Arc::new(secrets);
+    let there = Containers::new(places(&base)).all().unwrap_or_default();
+    let ready = data_disk_is_there(&base).and_then(|()| {
+        update::check_photos_folder(&runner(&base, pkg, Arc::clone(&secrets)), &there)
+    });
     large::copy(&base, &secrets, &folders, ready, names::now)?;
     println!("Done: what was new in your photos is copied.");
     Ok(ExitCode::SUCCESS)
@@ -1319,6 +1367,7 @@ fn make_backup(
     let about = backup::About {
         made,
         data_root: base.data_root.display().to_string(),
+        hidden: base.hidden.clone(),
         created: date.stdout.trim().to_owned(),
         uid,
         gid,
@@ -1574,6 +1623,7 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         // What `install` knows of an installed server, so that whatever runs next goes on with
         // this folder and these versions.
         keep_data_root(&base, facts.device_now)?;
+        keep_hidden(&base, &found.manifest.hidden)?;
         note_packages(&mut state, &found.packages)
     })?;
     drop(run_lock);
@@ -1929,6 +1979,12 @@ fn update_one(
     state.end_run(run, &text).map_err(|e| e.to_string())?;
     let copy = |id: i64, what: &str| host.copies().dir(id).join(what).display().to_string();
     let again = "Run the same command again";
+    let later = match service == "immich" {
+        true => {
+            " Photos that were uploaded after the update began are still in the folder, but Immich does not know them: upload them again."
+        }
+        false => "",
+    };
     // Going back is what was asked for: it is not a failure.
     let back = args.rollback
         && matches!(
@@ -1937,7 +1993,7 @@ fn update_one(
         );
     match result {
         _ if back => {
-            println!("Done: `{service}` is back on {from}, with its data as it was.");
+            println!("Done: `{service}` is back on {from}, with its data as it was.{later}");
             return Ok(ExitCode::SUCCESS);
         }
         update::Outcome::Updated { id } => {
@@ -1964,7 +2020,7 @@ fn update_one(
             )
         }
         update::Outcome::RolledBack { id, reason } => eprintln!(
-            "Not updated: {reason}\n`{service}` is back on {from}, with its data as it was. What the new version left is in {}.",
+            "Not updated: {reason}\n`{service}` is back on {from}, with its data as it was.{later} What the new version left is in {}.",
             copy(id, "failed")
         ),
         update::Outcome::Unfinished { id, reason } => eprintln!(
@@ -2621,14 +2677,7 @@ fn answers(
     let Some(op) = op else {
         return Ok(true);
     };
-    let runner = ServerRunner {
-        package: Arc::new(pkg),
-        base: base.clone(),
-        secrets: Arc::new(secrets),
-        caddy_running: true.into(),
-        steps: None,
-        off: Default::default(),
-    };
+    let runner = runner(base, pkg, Arc::new(secrets));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     loop {
         if let Check::Correct { .. } = runner.check(op, &Known::default()) {
@@ -2749,22 +2798,33 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             same_data_disk(&base)?;
             // Only this command, which looks at its login, starts it.
             apps.leave_stopped(&name)?;
-            // First: if this is cut, a repair starts it.
-            state.set_manual(&start, false).map_err(|e| e.to_string())?;
-            println!("Turning {app} on.");
-            for h in &helpers {
-                let name = compose::container(&h.name);
-                apps.leave_stopped(&name)?;
+            // First, and all of them: if this is cut, a repair starts them.
+            for app in helpers
+                .iter()
+                .map(|h| &h.app)
+                .chain(service.map(|s| &s.app))
+            {
                 state
-                    .set_manual(&format!("{}.start", h.app), false)
+                    .set_manual(&format!("{app}.start"), false)
                     .map_err(|e| e.to_string())?;
-                server::reconnect(&name)?;
-                docker(&["start", &name]).map_err(|e| {
-                    format!(
-                        "{e}\nTo make it again, with its data: sudo odiseus install {}",
-                        places.package_dir().display()
-                    )
-                })?;
+            }
+            println!("Turning {app} on.");
+            let secrets =
+                SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
+            let runner = runner(&base, pkg.clone(), Arc::new(secrets));
+            let layout = runner.layout().ok_or("the odiseus user does not exist")?;
+            // Not the container as it was left: other packages may have changed what it sees.
+            let up = |name: &str| match runner.up(&layout, name)? {
+                Apply::Ok => Ok(()),
+                Apply::Interrupted => Err("interrupted".to_owned()),
+                Apply::Failed(e) | Apply::Refused(e) | Apply::RestartFailed(e) => Err(format!(
+                    "{e}\nTo set it up again, with its data: sudo odiseus install {}",
+                    places.package_dir().display()
+                )),
+            };
+            for h in &helpers {
+                apps.leave_stopped(&compose::container(&h.name))?;
+                up(&h.name)?;
                 let id = format!("{}.ready", h.app);
                 let id = adapters::find(&h.app)
                     .and_then(|a| a.operations.iter().find(|o| o.id == id))
@@ -2778,13 +2838,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
                     ));
                 }
             }
-            server::reconnect(&name)?;
-            docker(&["start", &name]).map_err(|e| {
-                format!(
-                    "{e}\nTo make it again, with its data: sudo odiseus install {}",
-                    places.package_dir().display()
-                )
-            })?;
+            up(app)?;
         }
         Turn::Again if off => {
             return Err(format!(
@@ -2815,6 +2869,12 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
         if let Some(id) = checks.into_iter().find(|id| !right(id)) {
             state.set_manual(&start, true).map_err(|e| e.to_string())?;
             docker(&["stop", "-t", "60", &name])?;
+            for h in helpers.iter().rev() {
+                state
+                    .set_manual(&format!("{}.start", h.app), true)
+                    .map_err(|e| e.to_string())?;
+                docker(&["stop", "-t", "60", &compose::container(&h.name)])?;
+            }
             return Err(format!(
                 "`{app}` is off again, because `{id}` is not right: it does not answer, or its login is not the one that Odiseus set.\nIf you changed the login yourself: sudo odiseus manual {id} on, and then sudo odiseus start {app}\nTo let Odiseus set it up: sudo odiseus manual {start} off, and then sudo odiseus install {}",
                 places.package_dir().display()

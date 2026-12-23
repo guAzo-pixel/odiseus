@@ -87,9 +87,9 @@ pub fn reconnect(name: &str) -> Result<(), String> {
     let format = "{{len .NetworkSettings.Networks}} {{.HostConfig.NetworkMode}} {{.State.Running}}";
     let o = system::run("docker", &["inspect", "-f", format, name], None, secs(15));
     let out = o.map_err(|e| e.to_string())?.stdout;
-    let runs = match out.trim() {
-        "0 odiseus_apps true" => true,
-        "0 odiseus_apps false" => false,
+    let words: Vec<&str> = out.split_whitespace().collect();
+    let (network, runs) = match words[..] {
+        ["0", n @ ("odiseus_apps" | "odiseus_immich"), runs] => (n, runs == "true"),
         _ => return Ok(()),
     };
     if runs {
@@ -97,14 +97,7 @@ pub fn reconnect(name: &str) -> Result<(), String> {
     }
     // The other apps know it by the name of its service.
     let service = name.strip_prefix("odiseus-").unwrap_or(name);
-    let args = [
-        "network",
-        "connect",
-        "--alias",
-        service,
-        "odiseus_apps",
-        name,
-    ];
+    let args = ["network", "connect", "--alias", service, network, name];
     crate::update::command("docker", &args, secs(60)).map(|_| ())
 }
 
@@ -513,7 +506,7 @@ impl ServerRunner {
         Some((status, right))
     }
 
-    pub(crate) fn layout(&self) -> Option<Layout> {
+    pub fn layout(&self) -> Option<Layout> {
         let (uid, gid) = odiseus_ids()?;
         Some(Layout {
             uid,
@@ -555,21 +548,66 @@ impl ServerRunner {
         system::run("docker", &a, None, limit).map_err(|e| e.to_string())
     }
 
+    /// Starts one app as its settings are now: a container made from older ones is made again.
+    pub fn up(&self, l: &Layout, service: &str) -> Result<Apply, String> {
+        let app = self.package.services.iter().find(|s| s.name == service);
+        if app.is_some_and(|s| s.app == "immich")
+            && let Some(photos) = compose::photos_folder(&self.package, l)
+        {
+            let m = fs::metadata(&photos).map_err(|e| format!("{}: {e}", photos.display()))?;
+            if m.uid() != l.uid {
+                return Ok(Apply::Failed(format!(
+                    "{0} belongs to another user, so Immich could not save photos in it. If they are yours: sudo chown -R odiseus:odiseus {0}",
+                    photos.display()
+                )));
+            }
+        }
+        let name = compose::container(service);
+        reconnect(&name)?;
+        let args = ["up", "-d", "--no-deps", "--quiet-pull", service];
+        let o = self.compose(l, &args, secs(900))?;
+        if o.ok() {
+            return Ok(Apply::Ok);
+        }
+        // Not the app's own log: it can hold passwords Odiseus does not know, and this text
+        // is kept.
+        Ok(Apply::Failed(self.secrets.redact(&format!(
+            "{service} did not start: {}\n`sudo docker logs --tail 50 {name}` shows what the app says",
+            o.stderr.trim()
+        ))))
+    }
+
+    /// Is it running with folders that it must not see? Its container is older than them.
+    pub fn sees_too_much(&self, s: &crate::package::Service) -> Result<bool, String> {
+        let hidden = compose::out_of_reach(&self.package, &s.app, &self.base);
+        let name = compose::container(&s.name);
+        let running = ["ps", "--format", "{{.Names}}"];
+        let running = crate::update::command("docker", &running, secs(30))?;
+        if hidden.is_empty() || !running.lines().any(|n| n == name) {
+            return Ok(false);
+        }
+        let args = ["inspect", "-f", "{{json .HostConfig.Tmpfs}}", &name];
+        let there = crate::update::command("docker", &args, secs(30))?;
+        let there: Value = serde_json::from_str(&there).map_err(|e| e.to_string())?;
+        Ok(hidden.iter().any(|f| there.get(f).is_none()))
+    }
+
     fn container_ip(&self, service: &str) -> Option<String> {
         let o = system::run(
             "docker",
             &[
                 "inspect",
                 "-f",
-                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
                 &compose::container(service),
             ],
             None,
             secs(15),
         )
         .ok()?;
-        let ip = o.stdout.trim().to_owned();
-        (o.ok() && !ip.is_empty()).then_some(ip)
+        // This server reaches all of its networks: any address is good.
+        let ip = o.stdout.split_whitespace().next()?.to_owned();
+        o.ok().then_some(ip)
     }
 
     /// Reads a secret. Only applies may create one (`create`); checks never do, so a
@@ -712,13 +750,11 @@ impl ServerRunner {
             "immich-db" => {
                 // While it makes its files it already answers, but only to itself.
                 let user = compose::IMMICH_DB;
-                let args = ["psql", "-h", &ip, "-U", user, "-d", user, "-w", "-c", "\\q"];
                 let ready = ["pg_isready", "-q", "-h", &ip, "-U", user];
-                let asked = inside(&ready).is_ok_and(|o| o.ok());
-                // Whoever is refused for not giving a password did find a database.
-                return Ok(asked
-                    && inside(&args)
-                        .is_ok_and(|o| o.ok() || o.stderr.contains("no password supplied")));
+                // From inside it asks for no password, so this says that the database is there.
+                let ask = ["psql", "-U", user, "-d", user, "-w", "-tAc", "SELECT 1"];
+                return Ok(inside(&ready).is_ok_and(|o| o.ok())
+                    && inside(&ask).is_ok_and(|o| o.ok() && o.stdout.trim() == "1"));
             }
             "immich-cache" => {
                 let said = inside(&["valkey-cli", "ping"]);
@@ -1221,6 +1257,11 @@ impl ServerRunner {
                         Ok(Apply::Ok)
                     }
                     "env" => {
+                        // Also when somebody made the first account by hand: then this one
+                        // does not enter, which is what has to be said.
+                        if app == "immich" {
+                            self.admin_password(true)?;
+                        }
                         create_private_file(
                             &l.env_file(&service),
                             &self.env_text(&service, &app, true)?,
@@ -1252,25 +1293,7 @@ impl ServerRunner {
                         }
                         Ok(Apply::Ok)
                     }
-                    "start" => {
-                        reconnect(&compose::container(&service))?;
-                        let o = self.compose(
-                            &l,
-                            &["up", "-d", "--no-deps", "--quiet-pull", &service],
-                            secs(900),
-                        )?;
-                        if o.ok() {
-                            Ok(Apply::Ok)
-                        } else {
-                            // Not the app's own log: it can hold passwords Odiseus does
-                            // not know, and this text is kept.
-                            Ok(Apply::Failed(self.secrets.redact(&format!(
-                                "{service} did not start: {}\n`sudo docker logs --tail 50 {}` shows what the app says",
-                                o.stderr.trim(),
-                                compose::container(&service)
-                            ))))
-                        }
-                    }
+                    "start" => self.up(&l, &service),
                     // Waiting is all there is to do: the engine's settle window checks again.
                     "ready" => Ok(Apply::Ok),
                     _ => Ok(Apply::Failed(format!("`{id}` is not implemented yet"))),

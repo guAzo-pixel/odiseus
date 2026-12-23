@@ -47,6 +47,10 @@ pub struct Manifest {
     pub made: Vec<Made>,
     /// Where the media was. It is not in the backup.
     pub data_root: String,
+    /// Folders that packages which were removed left, out of reach of the apps. An older
+    /// backup has none, and its digest must still be right.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
     /// Digest of this manifest (with this field empty) and of everything in `PARTS`.
     pub digest: String,
 }
@@ -496,6 +500,7 @@ pub struct About {
     pub edited: Vec<String>,
     pub made: Vec<Made>,
     pub data_root: String,
+    pub hidden: Vec<String>,
 }
 
 /// Writes `<dest>/odiseus-backup-<created>.tar.age`, for the key of `recipient`, and returns
@@ -605,6 +610,7 @@ pub fn backup(
         edited: about.edited,
         made: about.made,
         data_root: about.data_root,
+        hidden: about.hidden,
         digest: String::new(),
     };
     manifest.digest = digest(to, &manifest)?;
@@ -986,6 +992,7 @@ mod tests {
             edited: Vec::new(),
             made: Vec::new(),
             data_root: "/srv/odiseus/data".into(),
+            hidden: vec![],
         }
     }
 
@@ -1320,12 +1327,18 @@ mod tests {
             edited: vec![],
             made: vec![],
             data_root: "/d".into(),
+            hidden: vec![],
             digest: String::new(),
         };
         let mut seen = vec![digest(d.path(), &manifest).unwrap()];
+        // As the backups that were made before there was such a list.
+        let json = serde_json::to_string(&manifest).unwrap();
+        assert!(!json.contains("hidden"));
+        assert_eq!(serde_json::from_str::<Manifest>(&json).unwrap(), manifest);
         for change in [
             |m: &mut Manifest| m.manual[0] = "Radarr.login".into(),
             |m: &mut Manifest| m.uid = 2,
+            |m: &mut Manifest| m.hidden = vec!["photos".into()],
         ] {
             let mut m = manifest.clone();
             change(&mut m);

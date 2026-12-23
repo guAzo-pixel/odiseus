@@ -377,7 +377,7 @@ function status(apps) {
   const box = make("section", { class: "status" }), news = make("section", { class: "news" }), copies = make("section", { class: "news" });
   const turns = make("ul");
   let drawn = "", clock, seen = false, tired = false, asked = false;
-  const want = (order) => async () => { await call("/api/do", order); seen = order.do !== "look"; tired = false; await refresh(); };
+  const want = (order) => async () => { await call("/api/do", order); seen = !["look", "plan"].includes(order.do); tired = false; await refresh(); };
 
   const matter = (m) => {
     const [what, hint] = t.kinds[m.kind] ?? t.kinds.unknown;
@@ -603,7 +603,7 @@ function status(apps) {
       s = null;
     }
     if (!box.isConnected && drawn) return;
-    if (s?.busy && !s.looking) seen = true;
+    if (s?.busy && s.work?.state === "running") seen = true;
     const now = JSON.stringify(s);
     if (now !== drawn) {
       drawn = now;

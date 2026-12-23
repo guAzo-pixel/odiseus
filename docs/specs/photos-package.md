@@ -11,8 +11,8 @@ saved at home. The second copy of [photo-backups](photo-backups.md) begins by it
 
 ## Requirements
 - R1 The package has four services: Immich, its database (the PostgreSQL that Immich publishes), its
-  cache (Valkey) and its smart search. All of them with pinned images, and only in Odiseus's network.
-  Only Immich has an address.
+  cache (Valkey) and its smart search. All of them with pinned images, and only in Odiseus's networks.
+  Only Immich has an address, and only Immich reaches its database and its cache.
 - R2 The password of the database is made by Odiseus and kept with the other secrets. It never
   appears in the logs, the generated Compose file or the output.
 - R3 The first account of Immich is the administrator, with the login that every app has. It is made
@@ -22,7 +22,9 @@ saved at home. The second copy of [photo-backups](photo-backups.md) begins by it
 - R5 **The photos are out of reach of the other apps.** The apps of Multimedia have the whole data
   folder, so that moving a film costs nothing. In the place of the photos they see an empty folder.
   Installing Photos beside Multimedia starts those apps again once. It is still so after Photos is
-  removed, because the photos stay.
+  removed, because the photos stay, and after a backup is restored. An app that was off is made
+  again when it is turned on. One that the user runs by hand (manual) stops the installation, which
+  says how to go on.
 - R6 The photos go to `photos` in the data folder, with their thumbnails. The database is with the
   settings of the apps, in the backup of every night, which is made with it stopped.
 - R7 Turning Immich off, on, updating it and restoring it follow the same rules as the other apps.
@@ -43,6 +45,9 @@ saved at home. The second copy of [photo-backups](photo-backups.md) begins by it
 - Until a photo has been brought back from the second copy in a test, nobody should delete anything
   from Google Photos.
 - The phone saves the photos when it is at home. From outside comes in the next version.
+- If the update of Immich goes back, the photos uploaded meanwhile stay in the folder, but Immich does
+  not know them. Odiseus says so.
+- With another password in Immich, Odiseus cannot check it, so it does not update it either.
 - Without a name with HTTPS it works in the same network with the address and the port.
 
 ## Out of scope
@@ -60,6 +65,9 @@ saved at home. The second copy of [photo-backups](photo-backups.md) begins by it
   and it is known which files it does not show.
 - [x] R5 Lab: beside Multimedia, and after removing Photos, no app sees the photos.
 - [x] R7, R11 Lab: off, on, repair, and an update from Immich 3.2.0 to 4.0.1.
+- [ ] R5 Lab: an app that was off when Photos was installed does not see the photos when it is
+  turned on; one that runs by hand stops the installation.
+- [ ] R6 Lab: an override that moves the photos stops the backup and the second copy.
 - [ ] R10 Lab: a file of 2 GB through the name with HTTPS.
 - [ ] R9 With Marcos: a real phone.
 
