@@ -226,10 +226,14 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         return ExitCode::from(1);
     }
     // Preflight: reads only (installer R1, R2).
-    let recorded = std::fs::read_to_string(base.state().join("data-root-device"))
+    let device_file = base.state().join("data-root-device");
+    let first_apps = !pkg.services.is_empty() && no_apps_yet(&base);
+    let recorded = std::fs::read_to_string(&device_file)
         .ok()
+        .filter(|_| !first_apps)
         .and_then(|s| s.trim().parse().ok());
-    let facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
+    let mut facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
+    facts.installed &= !first_apps;
     // Ports published by Odiseus's own Caddy, from an earlier run, are not a conflict.
     let caddy_running = caddy_runs();
     let ports: Vec<u16> = compose::published_ports(&pkg, base.domain.as_deref())
@@ -313,6 +317,16 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let ready = same_name(&base)
         .and_then(|()| check_no_update_needed(&state, &pkg))
         .and_then(|()| finish_interrupted(&places))
+        .and_then(|()| match first_apps {
+            // Of the folder without apps. `host.layout` writes the right one.
+            true => std::fs::remove_file(&device_file)
+                .or_else(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => Ok(()),
+                    _ => Err(e),
+                })
+                .map_err(|e| format!("{}: {e}", device_file.display())),
+            false => Ok(()),
+        })
         .and_then(|()| backup::save_package(&places.package_dir(), &pkg_text))
         .and_then(|()| {
             // So that later commands find it without being told again.
@@ -420,11 +434,17 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     }
 }
 
+/// Only Caddy is installed, for the name of the server.
+fn no_apps_yet(base: &Layout) -> bool {
+    package::check_dir(&places(base).package_dir()).is_ok_and(|p| p.services.is_empty())
+}
+
 /// The folders of this server. The data folder is the one given, or the one it was
 /// installed with; the second value says that it is not the default.
 fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
     let mut base = Layout::standard(0, 0, &timezone());
-    let installed = base.state().join("data-root-device").exists();
+    // Without apps there is no data yet, so its folder can still be chosen.
+    let installed = base.state().join("data-root-device").exists() && !no_apps_yet(&base);
     let recorded = match std::fs::read_to_string(base.state().join("data-root")) {
         Ok(p) if installed => Some(PathBuf::from(p)),
         _ => None,
@@ -897,13 +917,14 @@ fn no_cut_update(base: &Layout, run_lock: &lock::RunLock) -> Result<(), String> 
 }
 
 fn panel_link() -> Result<ExitCode, String> {
+    if !std::io::stdout().is_terminal() {
+        return Err("The link is only shown on a terminal, not in a redirected output.".into());
+    }
     let link = odiseus::service::panel_link()?;
     println!(
         "Open this on the phone or computer that you want to enter with. It works once, for 15\nminutes, and whoever opens it controls Odiseus, so do not send it to anyone:\n\n  {link}\n"
     );
-    if std::io::stdout().is_terminal()
-        && let Ok(code) = qrcode::QrCode::new(&link)
-    {
+    if let Ok(code) = qrcode::QrCode::new(&link) {
         // Light on dark, as most terminals are: the colors are swapped for the camera.
         let picture = code
             .render::<qrcode::render::unicode::Dense1x2>()

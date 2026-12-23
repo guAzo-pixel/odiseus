@@ -16,6 +16,7 @@ use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 use webauthn_rs::prelude::{
     Passkey, PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
     RegisterPublicKeyCredential, Url, Uuid, Webauthn, WebauthnBuilder,
@@ -33,6 +34,10 @@ const ANSWER_LIFE: Duration = Duration::from_secs(5 * 60);
 const CODES: usize = 10;
 /// Of each kind that a visitor can make us remember. The oldest goes first.
 const REMEMBERED: usize = 64;
+/// How many visitors are attended at once, without a session and with one: strangers in a hurry
+/// must not keep the administrator out.
+const AT_ONCE: usize = 3;
+const PATIENCE: Duration = Duration::from_secs(5);
 const COOKIE: &str = "__Host-odiseus";
 
 /// What must survive a restart. No secrets: public keys and hashes.
@@ -51,6 +56,9 @@ struct Device {
     name: String,
     added: u64,
     used: u64,
+    /// The last count of uses that it told, if it keeps one. A lower one is a copy.
+    #[serde(default)]
+    count: u32,
     key: Passkey,
 }
 
@@ -71,9 +79,14 @@ enum Question {
     Add {
         state: PasskeyRegistration,
         name: String,
-        /// The hash of the link that allows it, or none: a session does.
-        link: Option<String>,
+        allowed: Allowed,
     },
+}
+
+/// What lets a device be added. Both are hashes.
+enum Allowed {
+    Link(String),
+    Session(String),
 }
 
 struct Link {
@@ -85,6 +98,8 @@ struct Link {
 
 #[derive(Default)]
 struct Live {
+    /// All of this is for this name only.
+    domain: String,
     link: Option<Link>,
     sessions: VecDeque<Session>,
     waiting: VecDeque<Waiting>,
@@ -96,6 +111,8 @@ pub struct Panel {
     /// The state folder of Odiseus: the name and the installed package.
     state: PathBuf,
     live: Mutex<Live>,
+    strangers: Arc<Semaphore>,
+    known: Arc<Semaphore>,
 }
 
 /// What the page is told when something is refused. The page has the words.
@@ -115,6 +132,12 @@ enum No {
 
 impl IntoResponse for No {
     fn into_response(self) -> Response {
+        match self {
+            No::Link => log("a link was refused: used, old or wrong"),
+            No::Code => log("a recovery code was refused"),
+            No::Device => log("an entry or a new device was refused"),
+            _ => {}
+        }
         let (status, why) = match self {
             No::Enter => (StatusCode::UNAUTHORIZED, "enter"),
             No::Again => (StatusCode::FORBIDDEN, "again"),
@@ -209,11 +232,25 @@ impl Panel {
             file,
             state,
             live: Mutex::default(),
+            strangers: Arc::new(Semaphore::new(AT_ONCE)),
+            known: Arc::new(Semaphore::new(AT_ONCE)),
         }
     }
 
     fn live(&self) -> MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// With another name, whoever was in is out.
+    fn live_of(&self, domain: &str) -> MutexGuard<'_, Live> {
+        let mut live = self.live();
+        if live.domain != domain {
+            *live = Live {
+                domain: domain.to_owned(),
+                ..Live::default()
+            };
+        }
+        live
     }
 
     fn domain(&self) -> Result<Option<String>, String> {
@@ -247,7 +284,7 @@ impl Panel {
         let domain = self.domain()?.ok_or(
             "the panel needs a name with HTTPS first: sudo odiseus name set <name>.duckdns.org",
         )?;
-        let link = Self::new_link(&mut self.live(), &domain, true, Instant::now());
+        let link = Self::new_link(&mut self.live_of(&domain), &domain, true, Instant::now());
         log("a link to add a device was made with sudo");
         link.map_err(|_| "cannot make the link".to_owned())
     }
@@ -266,7 +303,7 @@ impl Panel {
 
     /// For another device, from one that is in.
     fn share(&self, domain: &str, token: Option<&str>, now: Instant) -> Result<Value, No> {
-        let mut live = self.live();
+        let mut live = self.live_of(domain);
         Self::recent(&live, token, now)?;
         let link = Self::new_link(&mut live, domain, false, now)?;
         log("a link to add a device was made in the panel");
@@ -326,7 +363,14 @@ impl Panel {
     fn ask(live: &mut Live, what: Question, now: Instant) -> Uuid {
         let id = Uuid::new_v4();
         let since = now;
-        remember(&mut live.waiting, Waiting { id, since, what });
+        // Each kind on its own: a stranger can only make the panel forget other strangers.
+        let entering = |w: &Question| matches!(w, Question::Enter(_));
+        let same = |w: &Waiting| entering(&w.what) == entering(&what);
+        while live.waiting.iter().filter(|w| same(w)).count() >= REMEMBERED {
+            let oldest = live.waiting.iter().position(same);
+            oldest.and_then(|i| live.waiting.remove(i));
+        }
+        live.waiting.push_back(Waiting { id, since, what });
         id
     }
 
@@ -348,7 +392,7 @@ impl Panel {
         let (question, state) = webauthn(domain)?
             .start_passkey_authentication(&keys)
             .map_err(|e| No::Failed(e.to_string()))?;
-        let id = Self::ask(&mut self.live(), Question::Enter(state), now);
+        let id = Self::ask(&mut self.live_of(domain), Question::Enter(state), now);
         Ok(json!({ "id": id, "question": question }))
     }
 
@@ -360,7 +404,7 @@ impl Panel {
         answer: &PublicKeyCredential,
         now_: Instant,
     ) -> Result<Entry, No> {
-        let mut live = self.live();
+        let mut live = self.live_of(domain);
         let Question::Enter(state) = Self::answered(&mut live, id, now_)? else {
             return Err(No::Device);
         };
@@ -380,6 +424,15 @@ impl Panel {
         if !result.user_verified() {
             return Err(No::Device);
         }
+        // Against what is known now, not when the question was made.
+        if (result.counter() > 0 || device.count > 0) && result.counter() <= device.count {
+            log(&format!(
+                "the device {:?} was refused: its passkey seems copied",
+                device.name
+            ));
+            return Err(No::Device);
+        }
+        device.count = result.counter();
         device.key.update_credential(&result);
         device.used = now();
         let name = device.name.clone();
@@ -396,11 +449,10 @@ impl Panel {
         code: &str,
         now: Instant,
     ) -> Result<Entry, No> {
-        let mut live = self.live();
+        let mut live = self.live_of(domain);
         let mut saved = self.read(domain)?;
         let code = hash(&tidy(code));
         let Some(i) = saved.codes.iter().position(|c| *c == code) else {
-            log("a recovery code was refused");
             return Err(No::Code);
         };
         // Used up before it opens anything.
@@ -422,13 +474,15 @@ impl Panel {
         name: &str,
         now: Instant,
     ) -> Result<Value, No> {
-        let mut live = self.live();
-        let link = link.map(|l| hash(&tidy(l)));
-        match &link {
-            Some(l) if Self::link_is_good(&live, l, now) => {}
+        let mut live = self.live_of(domain);
+        let allowed = match link.map(|l| hash(&tidy(l))) {
+            Some(l) if Self::link_is_good(&live, &l, now) => Allowed::Link(l),
             Some(_) => return Err(No::Link),
-            None => Self::recent(&live, token, now)?,
-        }
+            None => {
+                Self::recent(&live, token, now)?;
+                Allowed::Session(Self::session(&live, token, now)?.token.clone())
+            }
+        };
         let saved = self.read(domain)?;
         let known = saved
             .devices
@@ -441,7 +495,11 @@ impl Panel {
         // The passkey is tied to this id, so a new one is kept from the first question.
         self.save(&saved)?;
         let name = device_name(name);
-        let what = Question::Add { state, name, link };
+        let what = Question::Add {
+            state,
+            name,
+            allowed,
+        };
         let id = Self::ask(&mut live, what, now);
         Ok(json!({ "id": id, "question": question }))
     }
@@ -456,17 +514,21 @@ impl Panel {
         answer: &RegisterPublicKeyCredential,
         now_: Instant,
     ) -> Result<Option<Entry>, No> {
-        let mut live = self.live();
-        let Question::Add { state, name, link } = Self::answered(&mut live, id, now_)? else {
+        let mut live = self.live_of(domain);
+        let Question::Add {
+            state,
+            name,
+            allowed,
+        } = Self::answered(&mut live, id, now_)?
+        else {
             return Err(No::Device);
         };
         // Again: the link may have been used, or the session closed, since the question.
-        match &link {
-            Some(l) if Self::link_is_good(&live, l, now_) => {}
-            Some(_) => return Err(No::Link),
-            None => {
-                Self::session(&live, token, now_)?;
-            }
+        match &allowed {
+            Allowed::Link(l) if Self::link_is_good(&live, l, now_) => {}
+            Allowed::Link(_) => return Err(No::Link),
+            Allowed::Session(s) if Self::session(&live, token, now_)?.token == *s => {}
+            Allowed::Session(_) => return Err(No::Enter),
         }
         let key = webauthn(domain)?
             .finish_passkey_registration(answer, &state)
@@ -487,9 +549,10 @@ impl Panel {
             name: name.clone(),
             added: now(),
             used: now(),
+            count: 0,
             key,
         });
-        if link.is_none() {
+        if matches!(allowed, Allowed::Session(_)) {
             self.save(&saved)?;
             log(&format!("the device {name:?} was added"));
             return Ok(None);
@@ -514,7 +577,7 @@ impl Panel {
         id: Uuid,
         now: Instant,
     ) -> Result<(), No> {
-        let mut live = self.live();
+        let mut live = self.live_of(domain);
         Self::recent(&live, token, now)?;
         let mut saved = self.read(domain)?;
         let i = saved.devices.iter().position(|d| d.id == id);
@@ -538,7 +601,7 @@ impl Panel {
         token: Option<&str>,
         now: Instant,
     ) -> Result<Vec<String>, No> {
-        let live = self.live();
+        let live = self.live_of(domain);
         Self::recent(&live, token, now)?;
         let mut saved = self.read(domain)?;
         let codes = new_codes(&mut saved)?;
@@ -547,8 +610,8 @@ impl Panel {
         Ok(codes)
     }
 
-    fn leave(&self, token: Option<&str>, all: bool, now: Instant) -> Result<(), No> {
-        let mut live = self.live();
+    fn leave(&self, domain: &str, token: Option<&str>, all: bool, now: Instant) -> Result<(), No> {
+        let mut live = self.live_of(domain);
         if all {
             Self::recent(&live, token, now)?;
             live.sessions.clear();
@@ -563,7 +626,7 @@ impl Panel {
     /// What the page shows. Without a session, only whether there is a way in (R6).
     fn look(&self, domain: &str, token: Option<&str>, now: Instant) -> Result<Value, No> {
         let saved = self.read(domain)?;
-        let live = self.live();
+        let live = self.live_of(domain);
         if Self::session(&live, token, now).is_err() {
             return Ok(json!({ "entered": false, "ready": !saved.devices.is_empty() }));
         }
@@ -668,7 +731,22 @@ async fn apart(
     visit: Visit,
     f: impl FnOnce(&Panel, &str, Option<&str>) -> Result<Response, No> + Send + 'static,
 ) -> Response {
+    let known = {
+        let live = panel.live_of(&visit.domain);
+        Panel::session(&live, visit.token.as_deref(), Instant::now()).is_ok()
+    };
+    let line = if known {
+        &panel.known
+    } else {
+        &panel.strangers
+    };
+    let turn = Arc::clone(line).acquire_owned();
+    let Ok(Ok(turn)) = tokio::time::timeout(PATIENCE, turn).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     tokio::task::spawn_blocking(move || {
+        // Kept until the work ends, even if the visitor goes away.
+        let _turn = turn;
         f(&panel, &visit.domain, visit.token.as_deref()).unwrap_or_else(IntoResponse::into_response)
     })
     .await
@@ -837,8 +915,8 @@ pub fn router(panel: Arc<Panel>) -> Router {
             "/api/leave",
             post(
                 |State(p): Shared, Extension(v): Who, Json(l): Json<Leave>| {
-                    apart(p, v, move |p, _, t| {
-                        p.leave(t, l.all, Instant::now())?;
+                    apart(p, v, move |p, d, t| {
+                        p.leave(d, t, l.all, Instant::now())?;
                         Ok(with_cookie("", 0, json!({})))
                     })
                 },
@@ -1213,8 +1291,66 @@ mod tests {
             b.send(&p, "/api/enter/start", Some(json!({}))).await;
         }
         assert_eq!(p.live().waiting.len(), REMEMBERED);
+        // The administrator's own question is still there after that many strangers.
+        let ask = json!({ "name": "Tablet" });
+        let (_, q) = b.send(&p, "/api/device/start", Some(ask)).await;
+        for _ in 0..REMEMBERED + 5 {
+            Browser::new()
+                .send(&p, "/api/enter/start", Some(json!({})))
+                .await;
+        }
+        let waits = |w: &Waiting| json!(w.id) == q["id"];
+        assert!(p.live().waiting.iter().any(waits));
         assert!(p.read("other.duckdns.org").unwrap().devices.is_empty());
         assert_eq!(p.read(NAME).unwrap().devices.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_name_puts_everybody_out() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        p.link().unwrap();
+        let token = b.cookie.as_deref();
+        let seen = |name: &str| p.look(name, token, Instant::now()).unwrap()["entered"] == true;
+        assert!(seen(NAME));
+        assert!(!seen("other.duckdns.org"));
+        assert!(!seen(NAME), "it does not come back with the name");
+        assert!(p.live().link.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_device_is_added_only_by_the_session_that_asked() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        let mut phone = Browser::new();
+        phone.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        let ask = json!({ "name": "x" });
+        let (_, q) = b.send(&p, "/api/device/start", Some(ask)).await;
+        let question = serde_json::from_value(q["question"].clone()).unwrap();
+        let origin = Url::parse(&b.origin).unwrap();
+        let answer = SoftPasskey::new(true);
+        let answer = WebauthnAuthenticator::do_registration(&mut { answer }, origin, question);
+        let body = json!({ "id": q["id"], "answer": answer.unwrap() });
+        let got = phone.send(&p, "/api/device/finish", Some(body)).await;
+        assert_eq!(got, (401, NO("enter")));
+    }
+
+    #[tokio::test]
+    async fn a_passkey_that_counts_backwards_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        assert_eq!(b.enter(&p).await.0, 200);
+        // As if its copy had been used many times.
+        let mut saved = p.read(NAME).unwrap();
+        saved.devices[0].count = 1000;
+        p.save(&saved).unwrap();
+        assert_eq!(b.enter(&p).await, (403, NO("device")));
     }
 
     #[test]

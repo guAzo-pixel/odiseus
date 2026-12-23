@@ -180,7 +180,15 @@ const LAYOUT: &str = "layout:";
 /// Which data folders there are, to tell a new one from a removed one.
 fn layout_print(data: &[PathBuf]) -> String {
     let all: Vec<_> = data.iter().map(|d| d.to_string_lossy()).collect();
-    format!("{LAYOUT}{}", compose::fingerprint(&all.join("\n")))
+    format!("{LAYOUT}{}", serde_json::json!(all))
+}
+
+/// Was `folder` already there when this was written? What an older Odiseus wrote does not say
+/// it, and then it counts as being there: nothing is made again without asking.
+fn had_folder(print: Option<&str>, folder: &Path) -> bool {
+    let list = print.and_then(|p| p.strip_prefix(LAYOUT));
+    let list = list.and_then(|l| serde_json::from_str::<Vec<String>>(l).ok());
+    list.is_none_or(|l| l.iter().any(|f| *f == folder.to_string_lossy()))
 }
 
 fn config_exists(path: &Path) -> Result<bool, String> {
@@ -693,23 +701,22 @@ impl ServerRunner {
                 }
                 let data = self.data_dirs(l);
                 let print = layout_print(&data);
+                let mut new = false;
                 for d in &data {
                     match check_dir(d)? {
-                        // Made for a package with other folders: these are new, not removed.
-                        Some(Check::Missing)
-                            if known
-                                .fingerprint
-                                .as_ref()
-                                .is_some_and(|f| f.starts_with(LAYOUT) && *f != print) =>
-                        {
-                            return Ok(Check::PlannedUpdate {
-                                field: "the data folders".into(),
-                                observed: known.clone(),
-                            });
+                        // Made for a package with other folders: this one is new, not removed.
+                        Some(Check::Missing) if !had_folder(known.fingerprint.as_deref(), d) => {
+                            new = true;
                         }
                         Some(check) => return Ok(check),
                         None => {}
                     }
+                }
+                if new {
+                    return Ok(Check::PlannedUpdate {
+                        field: "the data folders".into(),
+                        observed: known.clone(),
+                    });
                 }
                 // The disk check (installer R5) needs the recorded device.
                 if read_config(&l.state().join("data-root-device"), false)?.is_none() {
