@@ -281,6 +281,11 @@ impl State {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+        let unused: bool = tx.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM package_services WHERE service = ?1)",
+            params![service],
+            |r| r.get(0),
+        )?;
         let result = match existing {
             Some((existing_app, _)) if existing_app != app => {
                 return Err(StateError::NameClash {
@@ -288,6 +293,14 @@ impl State {
                     existing_app,
                     new_app: app.into(),
                 });
+            }
+            // Nobody had it any more: it comes back, perhaps newer.
+            Some((_, existing_image)) if existing_image != image && unused => {
+                tx.execute(
+                    "UPDATE services SET image = ?2 WHERE name = ?1",
+                    params![service, image],
+                )?;
+                ServiceUse::Installed
             }
             Some((_, existing_image)) if existing_image != image => {
                 ServiceUse::SharedDifferentImage {
@@ -441,18 +454,29 @@ impl State {
         Ok(())
     }
 
+    /// The version of an installed package. None once it is removed.
     pub fn package_version(&self, name: &str) -> Result<Option<String>, StateError> {
         Ok(self
             .db
             .query_row(
-                "SELECT version FROM packages WHERE name = ?1",
+                "SELECT version FROM packages WHERE name = ?1
+                 AND EXISTS (SELECT 1 FROM package_services WHERE package = ?1)",
                 params![name],
                 |r| r.get(0),
             )
             .optional()?)
     }
 
+    /// The image of an app that some package has.
     pub fn service_image(&self, name: &str) -> Result<Option<String>, StateError> {
+        match self.is_removable(name)? {
+            true => Ok(None),
+            false => self.last_image(name),
+        }
+    }
+
+    /// The same, also of an app that was removed: its data is still of that version.
+    pub fn last_image(&self, name: &str) -> Result<Option<String>, StateError> {
         Ok(self
             .db
             .query_row(
@@ -461,6 +485,25 @@ impl State {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// The installed packages.
+    pub fn packages(&self) -> Result<Vec<String>, StateError> {
+        let mut st = self
+            .db
+            .prepare("SELECT DISTINCT package FROM package_services ORDER BY package")?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Takes a package away. What was done in its apps stays written down, because their data
+    /// stays too.
+    pub fn remove_package(&mut self, name: &str) -> Result<(), StateError> {
+        self.db.execute(
+            "DELETE FROM package_services WHERE package = ?1",
+            params![name],
+        )?;
+        Ok(())
     }
 
     pub fn unfinished_update(&self) -> Result<Option<Update>, StateError> {
@@ -939,6 +982,35 @@ mod tests {
         assert!(s.end_update(id, "rolled_back", "late").is_err());
         let next = s.begin_update(&request()).unwrap();
         assert_eq!(s.earlier_updates("sonarr", next).unwrap(), [id]);
+    }
+
+    #[test]
+    fn a_removed_package_leaves_what_the_others_use() {
+        let (_d, mut s) = fresh();
+        s.add_service_use("a", "1.0.0", "shared", "shared", "i:1")
+            .unwrap();
+        s.add_service_use("a", "1.0.0", "own", "own", "i:1")
+            .unwrap();
+        s.add_service_use("b", "1.0.0", "shared", "shared", "i:1")
+            .unwrap();
+        s.set_operation("own.login", OpState::Done, None, None, None)
+            .unwrap();
+        assert_eq!(s.packages().unwrap(), ["a", "b"]);
+        s.remove_package("a").unwrap();
+        assert_eq!(s.packages().unwrap(), ["b"]);
+        assert_eq!(s.package_version("a").unwrap(), None);
+        assert_eq!(s.package_version("b").unwrap().as_deref(), Some("1.0.0"));
+        assert_eq!(s.service_image("shared").unwrap().as_deref(), Some("i:1"));
+        assert_eq!(s.service_image("own").unwrap(), None);
+        assert_eq!(s.last_image("own").unwrap().as_deref(), Some("i:1"));
+        assert!(
+            s.operation("own.login").unwrap().is_some(),
+            "its data is there"
+        );
+        // It comes back with a newer version.
+        s.add_service_use("a", "2.0.0", "own", "own", "i:2")
+            .unwrap();
+        assert_eq!(s.service_image("own").unwrap().as_deref(), Some("i:2"));
     }
 
     #[test]

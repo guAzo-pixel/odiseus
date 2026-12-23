@@ -244,7 +244,7 @@ pub fn short_image(image: &str) -> &str {
 }
 
 /// The app version in an image tag, as numbers: "v1.6.2-ls367" -> [1, 6, 2].
-fn app_version(image: &str) -> Vec<u64> {
+pub fn app_version(image: &str) -> Vec<u64> {
     let tag = short_image(image).rsplit(':').next().unwrap_or_default();
     tag.trim_start_matches('v')
         .split(|c: char| !c.is_ascii_digit() && c != '.')
@@ -317,11 +317,13 @@ pub fn one_step(
     Ok((got, text))
 }
 
-/// Compares the new package with what is installed (R1). Returns the request and the
-/// package as it was: the new one with the old image.
+/// Compares the new package with what is installed (R1). `whole` is all the server with that
+/// package in it. Returns the request and the server as it was: `whole` with the old image.
 pub fn prepare(
     state: &State,
     package: &Package,
+    now: Option<&Package>,
+    whole: &Package,
     service: &str,
 ) -> Result<(Request, Package), String> {
     let db = |e: StateError| e.to_string();
@@ -340,6 +342,7 @@ pub fn prepare(
                 names.join(", ")
             )
         })?;
+    let mut before = whole.clone();
     let mut old_package = package.clone();
     let mut others = Vec::new();
     for s in &mut old_package.services {
@@ -380,8 +383,19 @@ pub fn prepare(
             short_image(&old.image)
         ));
     }
-    let plan = crate::plan::plan(package);
+    for s in old_package.services.iter().filter(|s| s.name == service) {
+        for w in before.services.iter_mut().filter(|w| w.name == s.name) {
+            w.image.clone_from(&s.image);
+        }
+    }
+    let plan = crate::plan::plan(whole);
+    let now = now.map(crate::plan::plan);
+    // The rest are of a package that was removed.
+    let has = |id: &str| now.as_ref().is_none_or(|p| p.iter().any(|o| o.id == id));
     for (id, record) in state.operations().map_err(db)? {
+        if !has(&id) {
+            continue;
+        }
         if !plan.iter().any(|op| op.id == id) {
             return Err(format!(
                 "this package drops a step the installed one has ({id}); updating that is not supported yet"
@@ -392,7 +406,7 @@ pub fn prepare(
             && let Some(path) = record.fingerprint
         {
             let role = ServerRunner::root_role(app);
-            let mut folders = package.folders.iter().filter(|f| f.role == role);
+            let mut folders = whole.folders.iter().filter(|f| f.role == role);
             if !folders.any(|f| path == format!("/data/{}", f.default.trim_end_matches('/'))) {
                 return Err(
                     "this package moves the media folders; updating that is not supported yet"
@@ -402,7 +416,7 @@ pub fn prepare(
         }
     }
     for op in plan {
-        if state.operation(op.id).map_err(db)?.is_none() {
+        if !has(op.id) || state.operation(op.id).map_err(db)?.is_none() {
             return Err(format!(
                 "this package adds a step the installed one does not have ({}); updating that is not supported yet",
                 op.id
@@ -416,7 +430,7 @@ pub fn prepare(
         old_image: old.image.clone(),
         new_image: new.image.clone(),
     };
-    Ok((request, old_package))
+    Ok((request, before))
 }
 
 /// The operations that say whether `app` works: the server, the app, and its

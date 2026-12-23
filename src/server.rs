@@ -233,6 +233,24 @@ fn had_folder(print: Option<&str>, folder: &Path) -> bool {
     list.is_none_or(|l| l.iter().any(|f| *f == folder.to_string_lossy()))
 }
 
+/// What the first versions wrote says nothing of the folders. They are those of the packages
+/// there are now, so that the ones of another package are new and not removed.
+pub fn known_folders(print: Option<&str>, package: &Package, layout: &Layout) -> Option<String> {
+    let old = print.is_some_and(|p| !p.starts_with(LAYOUT));
+    old.then(|| layout_print(&data_dirs(package, layout)))
+}
+
+fn data_dirs(package: &Package, l: &Layout) -> Vec<PathBuf> {
+    let mut v = vec![l.data_root.clone()];
+    for f in &package.folders {
+        v.push(l.data_root.join(&f.default));
+        if f.role == "downloads" {
+            v.push(l.data_root.join(&f.default).join("incomplete"));
+        }
+    }
+    v
+}
+
 fn config_exists(path: &Path) -> Result<bool, String> {
     match inspect(path)? {
         Some(m) if m.is_file() => Ok(true),
@@ -536,17 +554,6 @@ impl ServerRunner {
         system::run("docker", &a, None, limit).map_err(|e| e.to_string())
     }
 
-    fn data_dirs(&self, l: &Layout) -> Vec<PathBuf> {
-        let mut v = vec![l.data_root.clone()];
-        for f in &self.package.folders {
-            v.push(l.data_root.join(&f.default));
-            if f.role == "downloads" {
-                v.push(l.data_root.join(&f.default).join("incomplete"));
-            }
-        }
-        v
-    }
-
     fn container_ip(&self, service: &str) -> Option<String> {
         let o = system::run(
             "docker",
@@ -745,7 +752,7 @@ impl ServerRunner {
                         return Ok(check);
                     }
                 }
-                let data = self.data_dirs(l);
+                let data = data_dirs(&self.package, l);
                 let print = layout_print(&data);
                 let mut new = false;
                 for d in &data {
@@ -1070,7 +1077,7 @@ impl ServerRunner {
                 make_dir(&l.apps(), 0o755, None)?;
                 make_dir(&l.state(), 0o700, None)?;
                 make_dir(&l.secrets(), 0o700, None)?;
-                for d in self.data_dirs(&l) {
+                for d in data_dirs(&self.package, &l) {
                     make_dir(&d, 0o775, ids)?;
                 }
                 // Remember which disk holds the data (installer R5).
@@ -2027,6 +2034,22 @@ mod tests {
         l.root = dir.path().to_owned();
         fs::create_dir_all(l.caddy_dir()).unwrap();
         (dir, l)
+    }
+
+    #[test]
+    fn folders_of_a_second_package_are_new_on_a_server_of_the_first_versions() {
+        let text = crate::package::official("multimedia").unwrap();
+        let mut package = crate::package::check(text).unwrap();
+        package.folders.retain(|f| f.role != "media.movies");
+        let l = Layout::standard(1, 1, "Etc/UTC");
+        let movies = l.data_root.join("media/movies");
+        let shows = l.data_root.join("media/tv");
+        assert!(had_folder(Some("layout"), &movies));
+        let print = known_folders(Some("layout"), &package, &l).unwrap();
+        assert!(!had_folder(Some(&print), &movies));
+        assert!(had_folder(Some(&print), &shows), "this one was removed");
+        assert_eq!(known_folders(Some(&print), &package, &l), None);
+        assert_eq!(known_folders(None, &package, &l), None);
     }
 
     #[test]

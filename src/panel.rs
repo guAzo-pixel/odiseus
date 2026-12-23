@@ -23,7 +23,7 @@ use webauthn_rs::prelude::{
 };
 
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
-use crate::{compose, names, package, saving};
+use crate::{compose, installed, names, package, saving};
 
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
@@ -664,7 +664,7 @@ impl Panel {
             .iter()
             .map(|d| json!({ "id": d.id, "name": d.name, "added": d.added, "used": d.used }))
             .collect();
-        let apps: Vec<Value> = package::check_dir(&self.state.join("package"))
+        let apps: Vec<Value> = installed::server(&self.state.join("package"))
             .map(|p| compose::web_ports(&p))
             .unwrap_or_default()
             .into_iter()
@@ -864,7 +864,7 @@ impl Panel {
 
     /// Which apps have a step that needs each app: what one is told before turning it off.
     fn users(&self) -> BTreeMap<String, BTreeSet<String>> {
-        match package::check_dir(&self.state.join("package")) {
+        match installed::server(&self.state.join("package")) {
             Ok(installed) => users_in(&crate::plan::plan(&installed)),
             Err(_) => BTreeMap::new(),
         }
@@ -873,11 +873,15 @@ impl Panel {
     /// The apps with a newer version in this Odiseus: name, version now and after.
     fn updates(&self) -> Vec<Value> {
         let new = package::official(PACKAGE).and_then(|t| package::check(t).ok());
-        let now = package::check_dir(&self.state.join("package")).ok();
+        let there = installed::read(&self.state.join("package")).unwrap_or_default();
+        let now = there.into_iter().map(|(p, _)| p);
+        let now = now
+            .into_iter()
+            .find(|p| Some(&p.name) == new.as_ref().map(|n| &n.name));
         let (Some(new), Some(now)) = (new, now) else {
             return Vec::new();
         };
-        if now.name != new.name || new.version <= now.version {
+        if new.version <= now.version {
             return Vec::new();
         }
         let version = |image: &str| {
@@ -930,7 +934,7 @@ impl Panel {
 
     /// The second copy of the photos. Nothing if no app keeps any.
     fn photos(&self, plan: &saving::Plan, running: Option<crate::vault::Progress>) -> Value {
-        let installed = package::check_dir(&self.state.join("package"));
+        let installed = installed::server(&self.state.join("package"));
         if !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
             return Value::Null;
         }

@@ -14,7 +14,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::package::{self, Package};
+use crate::installed;
+use crate::package::Package;
 use crate::saving;
 use crate::system;
 use crate::update::{
@@ -325,6 +326,10 @@ impl Apps for Containers {
 
 /// Keeps a package in `dir`, one of the folders of `Places`, for later commands.
 pub fn save_package(dir: &Path, text: &str) -> Result<(), String> {
+    save_package_as(dir, "package.toml", text)
+}
+
+pub fn save_package_as(dir: &Path, name: &str, text: &str) -> Result<(), String> {
     make_private_dir(dir)?;
     // Beside: with anything else in it, the folder is not a package. An older Odiseus that was
     // killed may have left something.
@@ -342,8 +347,7 @@ pub fn save_package(dir: &Path, text: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     std::io::Write::write_all(&mut tmp, text.as_bytes()).map_err(|e| e.to_string())?;
     tmp.as_file().sync_all().map_err(|e| e.to_string())?;
-    tmp.persist(dir.join("package.toml"))
-        .map_err(|e| e.to_string())?;
+    tmp.persist(dir.join(name)).map_err(|e| e.to_string())?;
     sync(dir)
 }
 
@@ -700,7 +704,9 @@ fn check_empty(places: &Places) -> Result<(), String> {
 #[derive(Debug)]
 pub struct Unpacked {
     pub manifest: Manifest,
+    /// Everything on the old server, and the packages that it was made of.
     pub package: Package,
+    pub packages: Vec<installed::One>,
 }
 
 /// Forgets an unpacked backup that will not be placed: it holds secrets.
@@ -805,14 +811,13 @@ fn verify(file: &Path, to: &Path, key: Option<&str>) -> Result<Unpacked, String>
     if digest(to, &manifest)? != manifest.digest {
         return Err(not_ours("its contents are damaged".into()));
     }
-    let package = package::check_dir(&to.join("package")).map_err(|problems| {
-        let lines: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
-        format!(
-            "the package in the backup does not work with this Odiseus: {}",
-            lines.join("; ")
-        )
-    })?;
-    Ok(Unpacked { manifest, package })
+    let packages = installed::read(&to.join("package"))
+        .map_err(|e| format!("the package in the backup does not work with this Odiseus: {e}"))?;
+    Ok(Unpacked {
+        manifest,
+        package: installed::together(&packages),
+        packages,
+    })
 }
 
 /// Gives the old server's `odiseus` files to this server's user. Links are not followed.
@@ -963,7 +968,11 @@ mod tests {
         fs::write(p.apps().join("compose.override.yaml"), "mine").unwrap();
         fs::write(p.secrets().join("admin.password"), "s3cret").unwrap();
         fs::write(p.state().join("odiseus.db"), "db").unwrap();
-        save_package(&p.package_dir(), package::official("multimedia").unwrap()).unwrap();
+        save_package(
+            &p.package_dir(),
+            crate::package::official("multimedia").unwrap(),
+        )
+        .unwrap();
         p
     }
 
@@ -1035,7 +1044,7 @@ mod tests {
             !new.apps().join("compose.yaml").exists(),
             "install writes it"
         );
-        assert!(package::check_dir(&new.package_dir()).is_ok());
+        assert!(installed::server(&new.package_dir()).is_ok());
         assert_eq!(names(&new.state()), ["package"]);
         // And now there is something here.
         assert!(

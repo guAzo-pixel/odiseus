@@ -372,3 +372,18 @@ fn service_names_must_be_safe() {
         has(&text, "must start with a lowercase letter");
     }
 }
+
+#[test]
+fn a_package_cannot_be_named_as_a_path() {
+    let text = odiseus::package::official("multimedia").unwrap();
+    let named = |n: &str| {
+        let name = format!("name = \"{n}\"");
+        odiseus::package::check(&text.replace("name = \"multimedia\"", &name))
+    };
+    for bad in [
+        "../x", "/etc/x", "a/b", ".x", "", "--yes", "package", "base", "a b",
+    ] {
+        assert!(named(bad).is_err(), "{bad}");
+    }
+    assert!(named("My_films-2").is_ok());
+}
