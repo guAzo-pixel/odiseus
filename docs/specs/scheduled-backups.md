@@ -23,10 +23,12 @@ and how a file is checked do not change.
   compared with what was copied, as before.
 - R4 **When.** Every night around four, or every week. If the server is off, when it is on again.
   After a failure it waits two hours, because the apps stop each time. If the light goes out in
-  the middle, the service starts the apps again when the server is on.
+  the middle, the service starts the apps again when the server is on, and when the disk of the
+  films is mounted. No backup is made without that disk, because the apps would start without it.
 - R5 **Where.** Another disk that is mounted, or the server's own with a warning. A folder with no
   disk is refused. If later the disk is not there, the backup fails and says so. It never writes in the empty folder below.
-- R6 **The last 7 stay.** After a new good one, the oldest go. Only files that Odiseus wrote there
+- R6 **The last 7 stay.** The oldest go. A backup after which some app does not work is kept apart, at most 3 of
+  them, and takes no good one away. A backup is not made when a password that the apps need is missing. Only files that Odiseus wrote there
   and that still have the same size are deleted. After choosing another folder, the ones in the old one are
   the user's.
 - R7 **It says so.** The panel and `odiseus doctor` show when the last one failed or is too old:

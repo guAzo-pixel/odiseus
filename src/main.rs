@@ -133,7 +133,7 @@ impl<'a> Command<'a> {
             ["package", "check", dir] => Ok(Self::PackageCheck(dir)),
             ["install", dir, rest @ ..] => match InstallArgs::parse(rest)? {
                 a if a.key_file.is_some() => Err("--key-file is only for restore".into()),
-                a if a.rollback => Err("--rollback is only for update".into()),
+                a if a.rollback || a.finish => Err("that is only for update".into()),
                 a => Ok(Self::Install(dir, a)),
             },
             ["backup", "key"] => Ok(Self::BackupKey),
@@ -154,7 +154,7 @@ impl<'a> Command<'a> {
             ["backup", dest] if !dest.starts_with('-') => Ok(Self::Backup(Some(dest))),
             ["restore", file, rest @ ..] if !file.starts_with('-') => {
                 match InstallArgs::parse(rest)? {
-                    a if a.rollback => Err("--rollback is only for update".into()),
+                    a if a.rollback || a.finish => Err("that is only for update".into()),
                     a => Ok(Self::Restore(file, a)),
                 }
             }
@@ -213,6 +213,8 @@ struct InstallArgs {
     quiet: bool,
     /// Only for `update`: go back from an unfinished one.
     rollback: bool,
+    /// Only for `update`: end an unfinished one, and nothing else.
+    finish: bool,
     /// Only for `install`: put back this operation's setting, though somebody changed it.
     replace: Option<String>,
     /// With `replace`: the change that the person saw.
@@ -234,6 +236,7 @@ impl InstallArgs {
                     a.data_root = Some(PathBuf::from(it.next().ok_or("--data-root needs a path")?))
                 }
                 "--rollback" => a.rollback = true,
+                "--finish" => a.finish = true,
                 "--plan" => a.plan = true,
                 "--key-file" => {
                     a.key_file = Some(PathBuf::from(it.next().ok_or("--key-file needs a path")?))
@@ -271,6 +274,12 @@ fn same_name(base: &Layout) -> Result<(), String> {
 }
 
 fn install(name: &str, args: InstallArgs) -> ExitCode {
+    if !args.plan
+        && let Err(e) = settle_package(&Layout::standard(0, 0, "Etc/UTC"), None)
+    {
+        eprintln!("{e}");
+        return ExitCode::from(1);
+    }
     let (pkg, pkg_text) = match package::read(name) {
         Ok(p) => p,
         Err(problems) => {
@@ -297,6 +306,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     }
     // Preflight: reads only (installer R1, R2).
     let device_file = base.state().join("data-root-device");
+    let device_before = std::fs::read(&device_file).ok();
     let first_apps = !pkg.services.is_empty() && no_apps_yet(&base);
     let recorded = std::fs::read_to_string(&device_file)
         .ok()
@@ -400,25 +410,26 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let places = places(&base);
     let ready = same_name(&base)
         .and_then(|()| check_no_update_needed(&state, &pkg))
-        .and_then(|()| finish_interrupted(&places))
-        .and_then(
-            |()| match first_apps == (!pkg.services.is_empty() && no_apps_yet(&base)) {
+        .and_then(|()| {
+            // Another install may have ended while the person was being asked.
+            let there = package::check_dir(&places.package_dir());
+            let loses_apps = pkg.services.is_empty() && there.is_ok_and(|p| !p.services.is_empty());
+            let same = !loses_apps
+                && first_apps == (!pkg.services.is_empty() && no_apps_yet(&base))
+                && device_before == std::fs::read(&device_file).ok()
+                && layout(args.data_root.as_ref())?.0.data_root == base.data_root;
+            match same {
                 true => Ok(()),
                 false => Err("this server changed meanwhile. Run the same command again".into()),
-            },
-        )
-        .and_then(|()| {
-            // Before the package, so that a cut never leaves apps without their folder and disk.
-            let write = |name: &str, text: &[u8]| {
-                let file = base.state().join(name);
-                std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
-            };
-            if first_apps && let Some(device) = facts.device_now {
-                write("data-root-device", device.to_string().as_bytes())?;
             }
-            // So that later commands find it without being told again.
-            write("data-root", base.data_root.as_os_str().as_encoded_bytes())
         })
+        .and_then(|()| match first_apps {
+            true => Ok(()),
+            false => data_disk_is_there(&base),
+        })
+        .and_then(|()| finish_interrupted(&base))
+        // Before the package, so that a cut never leaves apps without their folder and disk.
+        .and_then(|()| keep_data_root(&base, facts.device_now.filter(|_| first_apps)))
         .and_then(|()| backup::save_package(&places.package_dir(), &pkg_text));
     if let Err(e) = ready {
         eprintln!("{e}");
@@ -562,6 +573,28 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     }
 }
 
+/// Where the disk of the data folder is mounted.
+const DATA_MOUNT: &str = "data-root-mount";
+
+/// So that later commands find the data folder without being told again, and know its disk.
+/// Each file whole or not at all, and the one that says "installed" last.
+fn keep_data_root(base: &Layout, device: Option<u64>) -> Result<(), String> {
+    let write = |name: &str, text: &str| names::put(&base.state().join(name), text, None);
+    write("data-root", &base.data_root.to_string_lossy())?;
+    // Only of the first install: a repair must not take for right the folder below a disk.
+    let state = base.state();
+    let known = device.is_none()
+        && state.join("data-root-device").exists()
+        && state.join(DATA_MOUNT).exists();
+    if let Some(mount) = preflight::mount_of(&base.data_root).filter(|_| !known) {
+        write(DATA_MOUNT, &mount.to_string_lossy())?;
+    }
+    match device {
+        Some(device) => write("data-root-device", &device.to_string()),
+        None => Ok(()),
+    }
+}
+
 /// Only Caddy is installed, for the name of the server.
 fn no_apps_yet(base: &Layout) -> bool {
     package::check_dir(&places(base).package_dir()).is_ok_and(|p| p.services.is_empty())
@@ -604,10 +637,34 @@ fn places(base: &Layout) -> Places {
     }
 }
 
+/// The apps do not start without the disk of the films: they would write below it, or forget
+/// what they do not find. It looks at where the disk is mounted
+/// and not at its number, which can change when the server starts.
+fn data_disk_is_there(base: &Layout) -> Result<(), String> {
+    let recorded = std::fs::read_to_string(base.state().join(DATA_MOUNT)).ok();
+    // Until there is a disk recorded, the folder can still be chosen.
+    let recorded = recorded.filter(|_| base.state().join("data-root-device").exists());
+    let now = preflight::mount_of(&base.data_root);
+    let now = now.as_ref().map(|m| m.to_string_lossy());
+    // One installed by an older Odiseus has nothing to compare with.
+    match recorded.is_some() && recorded.as_deref() != now.as_deref() {
+        true => Err(format!(
+            "the disk with {} is not mounted, so nothing starts the apps now: they would not find their files",
+            base.data_root.display()
+        )),
+        false => Ok(()),
+    }
+}
+
 /// What an interrupted backup or restore left, before doing anything else.
-fn finish_interrupted(places: &Places) -> Result<(), String> {
+fn finish_interrupted(base: &Layout) -> Result<(), String> {
+    let places = places(base);
     places.check_no_cut_restore()?;
     if !places.apps_left_stopped() {
+        return Ok(());
+    }
+    if let Err(e) = data_disk_is_there(base) {
+        println!("NOTE: {e}");
         return Ok(());
     }
     // Without Docker no app is stopping, and `install` is what brings it back.
@@ -625,12 +682,11 @@ fn finish_interrupted(places: &Places) -> Result<(), String> {
 
 /// The same, before checks that could fail for other reasons and leave the apps stopped.
 fn start_apps_left_stopped(base: &Layout) -> Result<(), String> {
-    let places = places(base);
-    if !places.apps_left_stopped() {
+    if !places(base).apps_left_stopped() {
         return Ok(());
     }
     let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-    finish_interrupted(&places)
+    finish_interrupted(base)
 }
 
 /// `odiseus backup key`: a new key, shown once. This server keeps only the half that encrypts.
@@ -680,6 +736,7 @@ fn backup_resume() -> Result<ExitCode, String> {
     let places = places(&base);
     let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
     places.check_no_cut_restore()?;
+    data_disk_is_there(&base)?;
     Containers::new(places).recover()?.map_or(Ok(()), Err)?;
     println!("The apps are running again.");
     Ok(ExitCode::SUCCESS)
@@ -736,7 +793,8 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
     let run_lock = lock::acquire(&state.join("lock")).map_err(|e| e.to_string())?;
     // First of all: what follows can fail, and a cut backup left the apps stopped. If one of
     // them cannot start, the others are saved all the same.
-    let recovered = finish_interrupted(&places(&base));
+    // A backup starts again what it stops, so it waits for the disk too.
+    let recovered = data_disk_is_there(&base).and_then(|()| finish_interrupted(&base));
     let plan = saving::read(&state)?
         .ok_or("backups are always encrypted, and there is no key yet: sudo odiseus backup key")?;
     let mut written = None;
@@ -754,8 +812,26 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
         (None, Err(e)) => Err(e.as_str()),
         (None, Ok(_)) => Err("no file was written"),
     };
-    saving::ended(&state, &plan, ended, names::now())?;
+    let after = result.as_ref().err().map(String::as_str);
+    saving::ended(&state, &plan, ended, after, names::now())?;
     result
+}
+
+/// The secrets without which the apps of a backup would not work again.
+fn needed_secrets(pkg: &package::Package, made: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut needed = Vec::new();
+    for s in &pkg.services {
+        if made(&format!("{}.ready", s.app)) && matches!(&*s.app, "sonarr" | "radarr" | "prowlarr")
+        {
+            needed.extend([format!("{}.api_key", s.name), format!("{}.env", s.name)]);
+        }
+    }
+    // These two take the password before their login counts as done.
+    let first = ["qbittorrent.config", "jellyfin.first_run"];
+    if first.iter().chain(adapters::LOGINS).any(|id| made(id)) {
+        needed.push("admin.password".into());
+    }
+    needed
 }
 
 fn make_backup(
@@ -766,6 +842,7 @@ fn make_backup(
 ) -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let places = places(&base);
+    settle_package(&base, Some(run_lock))?;
     let db = base.state().join("odiseus.db");
     let mut state = State::open(&db, run_lock).map_err(|e| e.to_string())?;
     if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
@@ -832,6 +909,31 @@ fn make_backup(
         edited,
     };
     let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
+    for name in
+        needed_secrets(&pkg, |id| {
+            state.operation(id).ok().flatten().is_some_and(|r| {
+                matches!(r.state, OpState::Done | OpState::Changed | OpState::Manual)
+            })
+        })
+    {
+        let lost = |e| {
+            format!(
+                "{name} is missing in {}, so a backup would not be complete: {e}\nNothing was changed.",
+                base.secrets().display()
+            )
+        };
+        let text = secrets.get(&name).map_err(lost)?;
+        // The file that gives an app its key: an empty or old one would not be the app's.
+        if let Some(service) = name.strip_suffix(".env") {
+            let key = secrets.get(&format!("{service}.api_key"));
+            if !key.is_ok_and(|k| !k.trim().is_empty() && text.contains(k.trim())) {
+                return Err(format!(
+                    "{name} in {} does not have the key of {service}, so a backup would not be complete.\nNothing was changed.",
+                    base.secrets().display()
+                ));
+            }
+        }
+    }
     let pkg = Arc::new(pkg);
     let runner = ServerRunner {
         package: Arc::clone(&pkg),
@@ -1015,6 +1117,15 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             }
             state.set_manual(id, true).map_err(|e| e.to_string())?;
         }
+        // What `install` knows of an installed server, so that whatever runs next goes on with
+        // this folder and these versions.
+        keep_data_root(&base, facts.device_now)?;
+        let p = &found.package;
+        for s in &p.services {
+            state
+                .add_service_use(&p.name, &p.version.to_string(), &s.name, &s.app, &s.image)
+                .map_err(|e| e.to_string())?;
+        }
         Ok(())
     })?;
     drop(run_lock);
@@ -1034,6 +1145,40 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         &package.to_string_lossy(),
         InstallArgs { yes: true, ..args },
     ))
+}
+
+/// An update cut at its very end leaves the new app installed and the copy of the package from
+/// before, which no longer describes this server.
+fn settle_package(base: &Layout, held: Option<&lock::RunLock>) -> Result<(), String> {
+    let places = places(base);
+    let Ok((pkg, text)) = package::read_dir(&places.update_package_dir()) else {
+        return Ok(());
+    };
+    let db = base.state().join("odiseus.db");
+    let copy = package::read_dir(&places.package_dir());
+    if copy.is_ok_and(|(_, t)| t == text) || !db.exists() {
+        return Ok(());
+    }
+    let own;
+    let run_lock = match held {
+        Some(l) => l,
+        None => {
+            own = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+            &own
+        }
+    };
+    let e = |e: odiseus::state::StateError| e.to_string();
+    let state = State::open(&db, run_lock).map_err(e)?;
+    let mut right = state.unfinished_update().map_err(e)?.is_none()
+        && state.package_version(&pkg.name).map_err(e)? == Some(pkg.version.to_string());
+    for s in &pkg.services {
+        right &= state.service_image(&s.name).map_err(e)?.as_ref() == Some(&s.image);
+    }
+    match right {
+        true => backup::save_package(&places.package_dir(), &text),
+        // That update went back, or was never made.
+        false => Ok(()),
+    }
 }
 
 /// `install` never changes the image of an installed app (update-one-app R8).
@@ -1103,10 +1248,13 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
     if args.rollback && unfinished.is_none() {
         return Err("there is no unfinished update to go back from".into());
     }
+    if args.finish && unfinished.is_none() {
+        return Err("there is no unfinished update any more. Nothing was changed.".into());
+    }
     if let Some(u) = unfinished {
         // It asks for itself, and with the package it began with.
         let code = update_one(&u.service, pkg.clone(), text.to_owned(), &args)?;
-        if args.rollback || code != ExitCode::SUCCESS {
+        if args.rollback || args.finish || code != ExitCode::SUCCESS {
             return Ok(code);
         }
         (_, installed, changes, _) = look()?;
@@ -1189,10 +1337,12 @@ fn update_one(
     }
     let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
     same_name(&base)?;
+    // What the update before left, because this one writes over it.
+    settle_package(&base, Some(&run_lock))?;
     let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
     let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
     let places = places(&base);
-    finish_interrupted(&places)?;
+    finish_interrupted(&base)?;
     let unfinished = state.unfinished_update().map_err(|e| e.to_string())?;
     // Finish with the package it began with: this program may carry a newer one by now.
     if let Some(u) = unfinished.as_ref().filter(|u| u.service == service)
@@ -1200,6 +1350,9 @@ fn update_one(
         && (&p.name, p.version.to_string()) == (&u.package, u.package_version.clone())
     {
         (pkg, pkg_text) = (p, text);
+    }
+    if args.finish && unfinished.is_none() {
+        return Err("there is no unfinished update any more. Nothing was changed.".into());
     }
     let (request, old) = update::prepare(&state, &pkg, service).map_err(|e| match &unfinished {
         Some(u) => update::unfinished_message(u),
@@ -1287,6 +1440,7 @@ fn update_one(
 fn backup_trouble(plan: &saving::Plan, now: u64) -> Option<Cause> {
     let fact = match (&plan.problem, plan.made.last()) {
         _ if plan.every == saving::Every::Never => return None,
+        (Some(why), Some(m)) if !m.clean => format!("after the last backup: {why}"),
         (Some(why), _) => format!("the last backup was not made: {why}"),
         _ if !plan.late(now) => return None,
         (None, Some(m)) => {
@@ -1414,8 +1568,11 @@ fn only_caddy(base: &Layout) -> Result<bool, String> {
     }
     make_state_dir(&base.state())?;
     let dir = places(base).package_dir();
-    if !dir.join("package.toml").exists() {
-        backup::save_package(&dir, package::EMPTY)?;
+    {
+        let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+        if !dir.join("package.toml").exists() {
+            backup::save_package(&dir, package::EMPTY)?;
+        }
     }
     Ok(apply_name(base)? == ExitCode::SUCCESS)
 }
@@ -1494,7 +1651,7 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
     let secret = provider.secret();
     secrets.replace(secret, &token).map_err(|e| e.to_string())?;
     names::save(&base.state(), &name)?;
-    if let Err(e) = names::point(&token, &domain, address) {
+    if let Err(e) = names::point(&token, &domain, address, true) {
         // Only a token that works takes the place of the one before. DuckDNS did not say if this
         // one does, when it did not answer.
         let unknown = provider == names::Provider::DuckDns && before.is_some() && saved.is_some();
@@ -1942,7 +2099,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
         return Err("nothing is installed, or this needs sudo".into());
     }
     let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-    finish_interrupted(&places)?;
+    finish_interrupted(&base)?;
     let pkg = package::check_dir(&places.package_dir())
         .map_err(|_| "cannot read the installed package".to_owned())?;
     // The steps are named after the app, and the container after the service.
@@ -2263,6 +2420,7 @@ mod tests {
                     data_root: Some(PathBuf::from("/data")),
                     quiet: false,
                     rollback: false,
+                    finish: false,
                     replace: None,
                     seen: None,
                     plan: false,
@@ -2407,6 +2565,15 @@ mod tests {
         assert_eq!(status_label(&record), "done");
         record.last_error = Some("CannotCheck(\"offline\")".into());
         assert_eq!(status_label(&record), "! FAILED (done)");
+    }
+
+    #[test]
+    fn a_backup_needs_the_passwords_of_what_was_set_up() {
+        let pkg = package::check_dir(Path::new("packages/multimedia")).unwrap();
+        let with = |ids: &[&str]| needed_secrets(&pkg, |id| ids.contains(&id));
+        assert!(with(&[]).is_empty());
+        assert_eq!(with(&["qbittorrent.config"]), ["admin.password"]);
+        assert_eq!(with(&["sonarr.ready"]), ["sonarr.api_key", "sonarr.env"]);
     }
 
     #[test]

@@ -122,7 +122,7 @@ pub fn forget(state: &Path) -> Result<(), String> {
 }
 
 /// Writes a private file whole or not at all.
-pub(crate) fn put(path: &Path, text: &str, owner: Option<(u32, u32)>) -> Result<(), String> {
+pub fn put(path: &Path, text: &str, owner: Option<(u32, u32)>) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
     let dir = path.parent().expect("a file in a folder");
     // Private from the start (mode 600).
@@ -391,11 +391,12 @@ impl Dns<'_> {
     fn cloudflare(&self) -> Cloudflare<'_> {
         Cloudflare {
             url: &self.out.cloudflare,
+            mark: cloudflare::mark(),
             token: self.token,
         }
     }
 
-    fn point(&self, address: Ipv4Addr) -> Result<(), Failed> {
+    fn point(&self, address: Ipv4Addr, take: bool) -> Result<(), Failed> {
         match Provider::of(self.domain) {
             Provider::DuckDns => {
                 let done = self.duck().update(&format!("ip={address}"));
@@ -405,7 +406,7 @@ impl Dns<'_> {
                     why,
                 })
             }
-            Provider::Cloudflare => self.cloudflare().point(self.domain, address),
+            Provider::Cloudflare => self.cloudflare().point(self.domain, address, take),
         }
     }
 
@@ -428,9 +429,10 @@ impl Dns<'_> {
 }
 
 /// Points the name to `address`. It also says if the name and the token are right.
-pub fn point(token: &str, domain: &str, address: Ipv4Addr) -> Result<(), Failed> {
+/// `take`: also from another server of the user.
+pub fn point(token: &str, domain: &str, address: Ipv4Addr, take: bool) -> Result<(), Failed> {
     let out = &Outside::from_env();
-    Dns { out, domain, token }.point(address)
+    Dns { out, domain, token }.point(address, take)
 }
 
 fn token(secrets: &SecretStore, domain: &str) -> Result<String, String> {
@@ -693,7 +695,7 @@ pub fn care(
     let mut problem = None;
     if let Some(ip) = address.filter(|ip| Some(*ip) != name.address) {
         let pointed = token(secrets, &name.domain)
-            .and_then(|token| point(&token, &name.domain, ip).map_err(|e| e.why));
+            .and_then(|token| point(&token, &name.domain, ip, false).map_err(|e| e.why));
         match pointed {
             Ok(()) => name.address = Some(ip),
             Err(e) => problem = Some(e),

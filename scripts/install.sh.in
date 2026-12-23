@@ -21,6 +21,9 @@ main() {
         *) fail 'it needs 64-bit Linux on an Intel or AMD processor (amd64)' ;;
     esac
     umask 022
+    # One at a time.
+    exec 9>/run/odiseus-install.lock
+    flock -n 9 || fail 'it is already being installed in another place'
     tmp=$(mktemp -d)
     new=/usr/local/bin/.odiseus.new
     trap 'rm -rf "$tmp" "$new"' EXIT
@@ -39,7 +42,7 @@ main() {
     "$new" --version >/dev/null 2>&1 || fail 'it does not run on this system'
     mv -fT "$new" /usr/local/bin/odiseus || fail 'cannot write in /usr/local/bin'
 
-    /usr/local/bin/odiseus service install ||
+    /usr/local/bin/odiseus service install 9>&- ||
         fail 'the program is in place, but its service did not start'
 
     echo "Done: Odiseus $version"

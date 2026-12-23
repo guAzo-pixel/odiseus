@@ -73,6 +73,11 @@ pub enum Order {
         service: String,
         package: String,
     },
+    /// Ends an update that was cut, and nothing else.
+    Finish {
+        app: String,
+        package: String,
+    },
     /// Takes back an update that was cut.
     Rollback {
         app: String,
@@ -171,6 +176,13 @@ impl Order {
                 }
                 args
             }
+            Order::Finish { app: name, package } => vec![
+                "update".into(),
+                app(name)?,
+                official(package)?,
+                "--finish".into(),
+                "--yes".into(),
+            ],
             Order::Rollback { app: name, package } => vec![
                 "update".into(),
                 app(name)?,

@@ -78,6 +78,27 @@ pub fn other_disks() -> Vec<Disk> {
     disks
 }
 
+/// Where the disk that holds `path` is mounted. If `path` is not there yet, the one of the
+/// folder where it would be.
+pub fn mount_of(path: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let there = path
+        .ancestors()
+        .find_map(|p| std::fs::canonicalize(p).ok())?;
+    mount_in(&text, &there)
+}
+
+fn mount_in(mountinfo: &str, path: &Path) -> Option<PathBuf> {
+    // Four characters come escaped.
+    let plain = |p: &str| {
+        let p = p.replace("\\040", " ").replace("\\011", "\t");
+        PathBuf::from(p.replace("\\012", "\n").replace("\\134", "\\"))
+    };
+    let mounts = mountinfo.lines().filter_map(|l| l.split(' ').nth(4));
+    let holding = mounts.map(plain).filter(|m| path.starts_with(m));
+    holding.max_by_key(|m| m.components().count())
+}
+
 /// `36 35 8:17 / /mnt/media rw,relatime shared:1 - ext4 /dev/sdb1 rw`. Paths with odd
 /// characters come escaped, and are left out.
 fn mounted_disks(mountinfo: &str) -> Vec<String> {
@@ -443,6 +464,18 @@ mod tests {
 41 22 8:21 / /boot/efi rw shared:1 - vfat /dev/sda1 rw
 ";
         assert_eq!(mounted_disks(text), ["/mnt/media"]);
+    }
+
+    #[test]
+    fn the_nearest_mount_holds_a_folder() {
+        let text = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:2 / /srv rw - ext4 /dev/sda2 rw\n3 2 8:3 / /srv/my\\040films rw - ext4 /dev/sdb1 rw";
+        let of = |t: &str, p: &str| mount_in(t, Path::new(p)).unwrap();
+        assert_eq!(of(text, "/srv/my films/tv"), Path::new("/srv/my films"));
+        assert_eq!(of(text, "/srv/my filmsx"), Path::new("/srv"));
+        assert_eq!(of(text, "/home"), Path::new("/"));
+        // The disk is taken away.
+        let less = text.rsplit_once('\n').unwrap().0;
+        assert_eq!(of(less, "/srv/my films/tv"), Path::new("/srv"));
     }
 
     #[test]

@@ -38,7 +38,8 @@ with no ports open to the internet and nothing to install on the devices. The pa
 - R11 **One's own domain, at Cloudflare.** The user chooses a name under it, such as
   `home.example.com`, and gives a token that can only change the DNS of that domain. Odiseus adds
   that name and `*.home.example.com`, with a comment that says they are its own, and only changes
-  or deletes those. If the name already leads somewhere, it refuses before changing anything, so a
+  or deletes those. Another server of the user can take the name with `name set`; after that,
+  `name off` on the old one leaves it alone. If the name already leads somewhere, it refuses before changing anything, so a
   website at the domain is never touched. It only looks at those two names: a record for
   `*.example.com` stops counting under `home.example.com`, and one that the user has for
   `jellyfin.home.example.com` still wins. The rest is as with DuckDNS.
