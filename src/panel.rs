@@ -740,7 +740,7 @@ impl Panel {
             let said = output(j);
             json!({
                 "order": j.order, "state": j.state, "ended": j.ended,
-                "recent": j.ended.is_some_and(|e| e + RECENT_WORK > now()),
+                "recent": j.ended.unwrap_or(j.started) + RECENT_WORK > now(),
                 "step": step(&said), "said": tail(&said)
             })
         });

@@ -305,18 +305,19 @@ function status(apps) {
     } else if (a.do === "decide") {
       note = t.keep_why;
       if (a.replace) buttons.push(button(t.replace, async () => {
-        if (confirm(t.replace_sure)) await want({ do: "replace", id: a.id, seen: a.seen })();
+        if (confirm(`${a.id}\n\n${t.replace_sure}`)) await want({ do: "replace", id: a.id, seen: a.seen })();
       }));
       buttons.push(button(t.keep, want({ do: "keep", id: a.id })));
     } else if (a.do === "words" && !hint) note = t.see;
     return make("li", { class: "matter" }, make("p", {}, make("b", {}, nameOf(m.about)), `: ${what}.`),
+      a.id ? make("p", { class: "soft" }, make("code", {}, a.id)) : null,
       note ? make("p", { class: "soft" }, note) : null,
       buttons.length ? make("div", { class: "buttons" }, ...buttons) : null);
   };
 
   function draw(s) {
     // After a look that failed, the one before says nothing about now.
-    const r = s.look_failed == null ? s.report : null, parts = [];
+    const r = s.look_failed == null && !(s.old && !s.busy) ? s.report : null, parts = [];
     if (s.busy) {
       const step = s.looking ? null : s.work?.step;
       parts.push(make("h1", {}, s.looking ? t.looking : t.doing[s.work?.order.do] ?? t.doing.other));

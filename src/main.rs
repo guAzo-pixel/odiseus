@@ -199,6 +199,11 @@ impl InstallArgs {
                 other => return Err(format!("unknown option {other}")),
             }
         }
+        if a.replace.is_some() != a.seen.is_some() {
+            return Err(
+                "--replace and --seen go together; `odiseus doctor --json` has both".into(),
+            );
+        }
         Ok(a)
     }
 }
@@ -409,7 +414,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         &mut |drift| {
             if args.replace.as_deref() == Some(drift.operation) {
                 replaced = true;
-                if args.seen.as_ref().is_some_and(|s| *s != drift.seen) {
+                if args.seen.as_ref() != Some(&drift.seen) {
                     eprintln!(
                         "`{}` was changed again since you looked at it.",
                         drift.operation
@@ -427,6 +432,13 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         },
     );
     if let Some(id) = args.replace.as_ref().filter(|_| !replaced) {
+        let left = |r: &engine::RunReport| {
+            r.manual.contains(id) || r.skipped.iter().any(|s| s.operation == *id)
+        };
+        if result.as_ref().is_ok_and(left) {
+            eprintln!("`{id}` was not put back: it is left to you, or needs something that is.");
+            return ExitCode::from(1);
+        }
         println!("NOTE: `{id}` was not put back: it was already right, or nobody got to it.");
     }
     let mut partial = false;

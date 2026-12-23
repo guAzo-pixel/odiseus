@@ -327,6 +327,10 @@ impl Jobs {
             order,
             started: now(),
         };
+        if let Err(e) = write_json(&dir.join("job.json"), &begun) {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(Refused::Failed(e));
+        }
         // Looks are many, and only the last one matters: they must not push the others out.
         let (looks, others): (Vec<u64>, Vec<u64>) = ids.iter().partition(|id| {
             let begun = read_json::<Begun>(&self.dir.join(id.to_string()).join("job.json"));
@@ -335,10 +339,6 @@ impl Jobs {
         let old_looks = looks.iter().rev().skip(KEPT_LOOKS);
         for old in others.iter().rev().skip(KEPT_JOBS - 1).chain(old_looks) {
             let _ = fs::remove_dir_all(self.dir.join(old.to_string()));
-        }
-        if let Err(e) = write_json(&dir.join("job.json"), &begun) {
-            let _ = fs::remove_dir_all(&dir);
-            return Err(Refused::Failed(e));
         }
         let launched = (self.launch)(id).and_then(|()| {
             let deadline = Instant::now() + Duration::from_secs(10);

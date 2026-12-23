@@ -499,6 +499,7 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
         ..Report::default()
     };
     let first_cause = r.problems > 0;
+    let cut_update = facts.first.iter().any(|c| c.kind == Kind::Update);
     let mut to_do: Vec<String> = Vec::new();
     for c in &facts.first {
         r.checked.push(format!("PROBLEM  {}", c.fact));
@@ -592,6 +593,8 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
                         // The first causes come first: repairing before them would not help.
                         action: match action {
                             Action::Repair if first_cause => Action::Words,
+                            // An app stopped halfway through its update is not to be started.
+                            Action::Restart { .. } if cut_update => Action::Words,
                             other => other,
                         },
                         fact,
