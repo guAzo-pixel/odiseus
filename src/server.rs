@@ -76,6 +76,8 @@ pub struct ServerRunner {
     pub secrets: Arc<SecretStore>,
     /// Last successful observation, starting with the preflight Docker inspection.
     pub caddy_running: AtomicBool,
+    /// The operations of this run, to say how it goes. None: say nothing.
+    pub steps: Option<Vec<&'static str>>,
 }
 
 fn inspect(path: &Path) -> Result<Option<fs::Metadata>, String> {
@@ -459,6 +461,16 @@ impl ServerRunner {
             gid,
             ..self.base.clone()
         })
+    }
+
+    /// The panel reads these lines too.
+    fn say(&self, op: &Operation) {
+        if let Some(steps) = &self.steps
+            && let Some(i) = steps.iter().position(|id| *id == op.id)
+        {
+            let (about, what) = crate::doctor::describe(op.id);
+            println!("[{}/{}] {about}: {what}", i + 1, steps.len());
+        }
     }
 
     fn service_of(&self, op: &Operation) -> Option<(String, String)> {
@@ -1875,6 +1887,7 @@ impl Runner for ServerRunner {
     }
 
     fn apply(&self, op: &'static Operation) -> Apply {
+        self.say(op);
         self.apply_inner(op, None)
             .unwrap_or_else(|e| Apply::Failed(self.secrets.redact(&e)))
     }
@@ -1910,6 +1923,7 @@ impl Runner for ServerRunner {
     }
 
     fn overwrite(&self, op: &'static Operation, observed: &Known) -> Apply {
+        self.say(op);
         let result = (|| match op.id {
             // Only forward: `supports_overwrite` never offers it to a person.
             "host.layout" | "host.caddy_start" => self.apply_inner(op, None),

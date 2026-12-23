@@ -815,6 +815,7 @@ impl ServerHost {
                 secrets: Arc::clone(&secrets),
                 // If Docker does not answer, do not take Caddy for stopped.
                 caddy_running: AtomicBool::new(true),
+                steps: None,
             })
         };
         Ok(ServerHost {

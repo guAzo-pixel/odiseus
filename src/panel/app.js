@@ -31,6 +31,36 @@ const words = {
     e_no_passkey: "This browser cannot use passkeys.",
     e_failed: "Odiseus failed. The reason is in the server's log.",
     e_net: "The server does not answer.",
+    e_busy: "Odiseus is already doing something. Wait for it to end.",
+    all_good: "Everything is fine", some_bad: (n) => (n === 1 ? "One thing needs a look" : `${n} things need a look`),
+    looking: "Looking at your server…", never: "I have not been able to look at your server yet",
+    look_failed: "The last look could not finish", looked: "Last look:", look: "Look again", details: "Details",
+    server: "The server", caddy: "The entrance to the apps",
+    kinds: {
+      disk: ["the disk with your data is not connected", "Connect it and look again."],
+      space: ["there is very little space left on the disk", "Delete something you do not need and look again."],
+      update: ["an update was left halfway", "Run on the server the command under Details to finish it."],
+      name: ["its name or its certificate needs attention", "Odiseus tries again by itself. If it stays so, see Details."],
+      backup: ["a backup was cut and left the apps stopped", ""],
+      port: ["another program uses a port that Odiseus needs", "Under Details you can see which one."],
+      stopped: ["it is stopped", ""], silent: ["it is on, but it does not answer", ""],
+      missing: ["a part of its setup is missing", ""], unfinished: ["its setup was not finished", ""],
+      changed: ["somebody changed a setting outside Odiseus", ""],
+      newer: ["this version of Odiseus has something to adjust", ""],
+      unknown: ["it could not be checked", "See Details."],
+    },
+    see: "See Details for what to do.",
+    repair: "Repair", repair_why: "It starts what is stopped and completes what is missing. It does not touch what you changed.",
+    decide_first: "First decide what to do with what was changed. Then you can repair the rest.",
+    restart: "Restart", keep: "Leave it as it is now", replace: "Put back what Odiseus had",
+    keep_why: "If you leave it, Odiseus stops looking after that part.",
+    replace_sure: "What was changed there is lost. Go on?", release: "Give it back to Odiseus",
+    release_why: "It needs a part that is left to you.",
+    yours: "Left to you", yours_why: "Odiseus does not check or repair these parts.",
+    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", other: "Working…" },
+    step: (s) => `Step ${s.at} of ${s.of}: ${s.about}`, close_ok: "You can close this page: it goes on.",
+    work_done: "Done.", work_failed: "It could not finish. Below is what is still wrong.",
+    states: { right: "Works", wrong: "Needs a look", waiting: "Waits for another part", manual: "Partly left to you" },
   },
   es: {
     enter: "Entrar", hello: "Tu servidor",
@@ -63,6 +93,36 @@ const words = {
     e_no_passkey: "Este navegador no puede usar llaves de acceso.",
     e_failed: "Odiseus ha fallado. El motivo está en el registro del servidor.",
     e_net: "El servidor no responde.",
+    e_busy: "Odiseus ya está haciendo algo. Espera a que termine.",
+    all_good: "Todo va bien", some_bad: (n) => (n === 1 ? "Hay una cosa que mirar" : `Hay ${n} cosas que mirar`),
+    looking: "Mirando tu servidor…", never: "Todavía no he podido mirar tu servidor",
+    look_failed: "La última revisión no pudo terminar", looked: "Última revisión:", look: "Volver a mirar", details: "Detalles",
+    server: "El servidor", caddy: "La entrada a las aplicaciones",
+    kinds: {
+      disk: ["el disco con tus datos no está conectado", "Conéctalo y vuelve a mirar."],
+      space: ["queda muy poco espacio en el disco", "Borra algo que no necesites y vuelve a mirar."],
+      update: ["una actualización se quedó a medias", "Para terminarla, ejecuta en el servidor la orden que hay en Detalles."],
+      name: ["su nombre o su certificado necesita atención", "Odiseus lo vuelve a intentar solo. Si sigue igual, mira Detalles."],
+      backup: ["una copia de seguridad se cortó y dejó las aplicaciones paradas", ""],
+      port: ["otro programa usa un puerto que Odiseus necesita", "En Detalles puedes ver cuál es."],
+      stopped: ["está parada", ""], silent: ["está encendida, pero no responde", ""],
+      missing: ["falta una parte de su configuración", ""], unfinished: ["su configuración no llegó a terminar", ""],
+      changed: ["alguien cambió un ajuste fuera de Odiseus", ""],
+      newer: ["esta versión de Odiseus tiene algo que ajustar", ""],
+      unknown: ["no se ha podido comprobar", "Mira Detalles."],
+    },
+    see: "En Detalles tienes qué hacer.",
+    repair: "Reparar", repair_why: "Enciende lo que está parado y completa lo que falta. No toca lo que tú hayas cambiado.",
+    decide_first: "Decide antes qué hacer con lo que se cambió. Después podrás reparar el resto.",
+    restart: "Reiniciar", keep: "Dejarlo como está ahora", replace: "Volver a lo que puso Odiseus",
+    keep_why: "Si lo dejas, Odiseus deja de cuidar esa parte.",
+    replace_sure: "Se perderá lo que se cambió ahí. ¿Seguir?", release: "Devolvérselo a Odiseus",
+    release_why: "Necesita una parte que está a tu cargo.",
+    yours: "A tu cargo", yours_why: "Odiseus no comprueba ni repara estas partes.",
+    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", other: "Trabajando…" },
+    step: (s) => `Paso ${s.at} de ${s.of}: ${s.about}`, close_ok: "Puedes cerrar esta página: el trabajo sigue.",
+    work_done: "Hecho.", work_failed: "No ha podido terminar. Debajo está lo que sigue mal.",
+    states: { right: "Funciona", wrong: "Necesita atención", waiting: "Espera a otra parte", manual: "En parte a tu cargo" },
   },
 };
 const lang = navigator.language.startsWith("es") ? "es" : "en";
@@ -221,7 +281,104 @@ function lostPage() {
     make("p", {}, button(t.back, enterPage)));
 }
 
+const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.caddy : capital(about));
+
+// How the server is. It draws itself again while something is being done.
+function status(apps) {
+  const box = make("section", { class: "status" });
+  let drawn = "", clock, seen = false;
+  const want = (order) => async () => { await call("/api/do", order); seen = false; await refresh(); };
+
+  const matter = (m) => {
+    const [what, hint] = t.kinds[m.kind] ?? t.kinds.unknown;
+    const a = m.action, buttons = [];
+    let note = hint;
+    if (a.do === "restart") buttons.push(button(t.restart, want({ do: "restart", app: a.app })));
+    else if (a.do === "release") {
+      note = t.release_why;
+      buttons.push(button(t.release, want({ do: "release", id: a.id })));
+    } else if (a.do === "decide") {
+      note = t.keep_why;
+      if (a.replace) buttons.push(button(t.replace, async () => {
+        if (confirm(t.replace_sure)) await want({ do: "replace", id: a.id })();
+      }));
+      buttons.push(button(t.keep, want({ do: "keep", id: a.id })));
+    } else if (a.do === "words" && !hint) note = t.see;
+    return make("li", { class: "matter" }, make("p", {}, make("b", {}, nameOf(m.about)), `: ${what}.`),
+      note ? make("p", { class: "soft" }, note) : null,
+      buttons.length ? make("div", { class: "buttons" }, ...buttons) : null);
+  };
+
+  function draw(s) {
+    const r = s.report, parts = [];
+    if (s.busy) {
+      const step = s.looking ? null : s.work?.step;
+      parts.push(make("h1", {}, s.looking ? t.looking : t.doing[s.work?.order.do] ?? t.doing.other));
+      parts.push(step ? make("progress", { max: step.of, value: step.at }) : make("progress"));
+      if (step) parts.push(make("p", {}, t.step({ ...step, about: nameOf(step.about) })));
+      if (!s.looking) parts.push(make("p", { class: "soft" }, t.close_ok));
+    } else {
+      const bad = r?.matters ?? [];
+      parts.push(make("h1", { class: !r || bad.length ? "warn" : "good" }, !r ? t.never : bad.length ? t.some_bad(bad.length) : t.all_good));
+      if (seen && s.work) parts.push(make("p", { class: s.work.state === "done" ? "soft" : "bad" }, s.work.state === "done" ? t.work_done : t.work_failed));
+      if (s.look_failed != null) parts.push(make("p", { class: "bad" }, t.look_failed));
+      parts.push(make("ul", {}, ...bad.map(matter)));
+      if (bad.some((m) => m.action.do === "repair")) {
+        if (bad.some((m) => m.action.do === "decide")) parts.push(make("p", {}, t.decide_first));
+        else parts.push(make("div", {}, button(t.repair, want({ do: "repair" }), "main"), make("p", { class: "soft" }, t.repair_why)));
+      }
+      if (r?.manual.length) parts.push(make("h2", {}, t.yours), make("p", { class: "soft" }, t.yours_why),
+        make("ul", {}, ...r.manual.map((id) => make("li", { class: "row" }, make("span", {}, id), button(t.release, want({ do: "release", id }))))));
+      const when = s.looked && new Date(s.looked * 1000).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" });
+      parts.push(make("div", { class: "buttons" }, button(t.look, want({ do: "look" }))));
+      if (when) parts.push(make("p", { class: "soft" }, `${t.looked} ${when}`));
+      const said = [
+        s.look_failed,
+        s.work && s.work.state !== "done" && (seen || bad.length) ? s.work.said : null,
+        ...(bad.length ? bad.flatMap((m) => [m.fact, `  → ${m.remedy}`]) : []),
+        ...(bad.length ? r.guesses : []),
+      ].filter(Boolean).join("\n");
+      if (said) parts.push(make("details", {}, make("summary", {}, t.details), make("pre", {}, said)));
+    }
+    box.replaceChildren(...parts);
+    for (const [name, state] of r?.apps ?? []) {
+      const app = apps.get(name);
+      if (!app) continue;
+      app.className = `app ${state}`;
+      app.querySelector("small").textContent = t.states[state];
+    }
+  }
+
+  async function refresh() {
+    clearTimeout(clock);
+    let s;
+    try {
+      s = await call("/api/state");
+      if (s.old) {
+        await call("/api/do", { do: "look" }).catch((e) => { if (e.message !== "busy") throw e; });
+        s = await call("/api/state");
+      }
+    } catch (e) {
+      if (e.message === "enter") return start();
+      s = null;
+    }
+    if (!box.isConnected && drawn) return;
+    if (s?.busy && !s.looking) seen = true;
+    const now = JSON.stringify(s);
+    if (now !== drawn) {
+      drawn = now;
+      if (s) draw(s);
+      else box.replaceChildren(make("p", { class: "bad", role: "alert" }, t.e_net), button(t.look, refresh));
+    }
+    if (!s || s.busy) clock = setTimeout(refresh, s ? 1000 : 5000);
+  }
+  return { box, refresh };
+}
+
 function home(s) {
+  const apps = new Map(s.apps.map((a) => [a.name, make("a", { class: "app", href: a.url }, make("span", {}, a.name), make("small"))]));
+  const how = status(apps);
   const device = (d) => make("li", { class: "row" },
     make("span", {}, d.name, make("br"), make("span", { class: "soft" }, `${t.added} ${day(d.added)}, ${t.used} ${day(d.used)}`)),
     button(t.remove, async () => {
@@ -230,8 +387,9 @@ function home(s) {
       await start();
     }));
   show(
-    make("section", {}, make("h1", {}, t.apps), s.apps.length
-      ? make("div", { class: "apps" }, ...s.apps.map((a) => make("a", { class: "app", href: a.url }, a.name)))
+    how.box,
+    make("section", {}, make("h2", {}, t.apps), s.apps.length
+      ? make("div", { class: "apps" }, ...apps.values())
       : make("p", {}, t.no_apps)),
     make("section", {}, make("h2", {}, t.devices), make("ul", {}, ...s.devices.map(device)),
       make("div", { class: "buttons" },
@@ -245,6 +403,7 @@ function home(s) {
         button(t.leave, async () => { await call("/api/leave", { all: false }); await start(); }),
         button(t.leave_all, async () => { await call("/api/leave", { all: true }); await start(); }))),
     make("p", { class: "soft" }, `Odiseus ${s.version}`));
+  how.refresh();
 }
 
 async function start() {
