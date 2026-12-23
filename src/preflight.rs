@@ -78,10 +78,14 @@ pub fn other_disks() -> Vec<Disk> {
     disks
 }
 
-/// Where the disk that holds `path` is mounted, or nothing if `path` is not there.
+/// Where the disk that holds `path` is mounted. If `path` is not there yet, the one of the
+/// folder where it would be.
 pub fn mount_of(path: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
-    mount_in(&text, &std::fs::canonicalize(path).ok()?)
+    let there = path
+        .ancestors()
+        .find_map(|p| std::fs::canonicalize(p).ok())?;
+    mount_in(&text, &there)
 }
 
 fn mount_in(mountinfo: &str, path: &Path) -> Option<PathBuf> {

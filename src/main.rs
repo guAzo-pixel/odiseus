@@ -423,6 +423,10 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 false => Err("this server changed meanwhile. Run the same command again".into()),
             }
         })
+        .and_then(|()| match first_apps {
+            true => Ok(()),
+            false => data_disk_is_there(&base),
+        })
         .and_then(|()| finish_interrupted(&base))
         // Before the package, so that a cut never leaves apps without their folder and disk.
         .and_then(|()| keep_data_root(&base, facts.device_now.filter(|_| first_apps)))
@@ -577,8 +581,12 @@ const DATA_MOUNT: &str = "data-root-mount";
 fn keep_data_root(base: &Layout, device: Option<u64>) -> Result<(), String> {
     let write = |name: &str, text: &str| names::put(&base.state().join(name), text, None);
     write("data-root", &base.data_root.to_string_lossy())?;
-    // The caller has checked that it is the right disk.
-    if let Some(mount) = preflight::mount_of(&base.data_root) {
+    // Only of the first install: a repair must not take for right the folder below a disk.
+    let state = base.state();
+    let known = device.is_none()
+        && state.join("data-root-device").exists()
+        && state.join(DATA_MOUNT).exists();
+    if let Some(mount) = preflight::mount_of(&base.data_root).filter(|_| !known) {
         write(DATA_MOUNT, &mount.to_string_lossy())?;
     }
     match device {
@@ -634,6 +642,8 @@ fn places(base: &Layout) -> Places {
 /// and not at its number, which can change when the server starts.
 fn data_disk_is_there(base: &Layout) -> Result<(), String> {
     let recorded = std::fs::read_to_string(base.state().join(DATA_MOUNT)).ok();
+    // Until there is a disk recorded, the folder can still be chosen.
+    let recorded = recorded.filter(|_| base.state().join("data-root-device").exists());
     let now = preflight::mount_of(&base.data_root);
     let now = now.as_ref().map(|m| m.to_string_lossy());
     // One installed by an older Odiseus has nothing to compare with.
@@ -912,7 +922,17 @@ fn make_backup(
                 base.secrets().display()
             )
         };
-        secrets.get(&name).map_err(lost)?;
+        let text = secrets.get(&name).map_err(lost)?;
+        // The file that gives an app its key: an empty or old one would not be the app's.
+        if let Some(service) = name.strip_suffix(".env") {
+            let key = secrets.get(&format!("{service}.api_key"));
+            if !key.is_ok_and(|k| !k.trim().is_empty() && text.contains(k.trim())) {
+                return Err(format!(
+                    "{name} in {} does not have the key of {service}, so a backup would not be complete.\nNothing was changed.",
+                    base.secrets().display()
+                ));
+            }
+        }
     }
     let pkg = Arc::new(pkg);
     let runner = ServerRunner {
@@ -1228,10 +1248,13 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
     if args.rollback && unfinished.is_none() {
         return Err("there is no unfinished update to go back from".into());
     }
+    if args.finish && unfinished.is_none() {
+        return Err("there is no unfinished update any more. Nothing was changed.".into());
+    }
     if let Some(u) = unfinished {
         // It asks for itself, and with the package it began with.
         let code = update_one(&u.service, pkg.clone(), text.to_owned(), &args)?;
-        if args.rollback || code != ExitCode::SUCCESS {
+        if args.rollback || args.finish || code != ExitCode::SUCCESS {
             return Ok(code);
         }
         (_, installed, changes, _) = look()?;
