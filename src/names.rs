@@ -438,6 +438,11 @@ fn token(secrets: &SecretStore, domain: &str) -> Result<String, String> {
     secrets.get(secret).map_err(|e| e.to_string())
 }
 
+/// There was no answer, so it may work later.
+pub fn is_unreachable(why: &str) -> bool {
+    why.starts_with("cannot reach")
+}
+
 /// The name stops pointing here.
 pub fn unpoint(secrets: &SecretStore, domain: &str) -> Result<(), String> {
     let (out, token) = (&Outside::from_env(), &token(secrets, domain)?);
@@ -500,7 +505,10 @@ fn certify(
             println!(
                 "Asking Let's Encrypt for the certificate of {identifier}. It takes a minute or two."
             );
-            let wait = Duration::from_secs(out.dns_wait[i.min(1)]);
+            // At DuckDNS nobody asked before the first one. At Cloudflare, an attempt that failed
+            // a moment ago may be remembered.
+            let long = i > 0 || Provider::of(domain) == Provider::Cloudflare;
+            let wait = Duration::from_secs(out.dns_wait[usize::from(long)]);
             let mut pem = certificate(&account, &dns, identifier, wait).await;
             if !fresh && pem.as_ref().is_err_and(|e| e.contains(NO_ACCOUNT)) {
                 // Let's Encrypt forgot it, or it is of another authority. Nothing hangs on it.
@@ -868,6 +876,7 @@ mod tests {
             assert!(!e.contains("sekret"), "{e}");
         }
         let e = ask("http://127.0.0.1:1").unwrap_err();
+        assert!(is_unreachable(&e) && !is_unreachable(REFUSED));
         assert!(!e.contains("sekret"), "{e}");
     }
 }

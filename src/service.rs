@@ -673,7 +673,8 @@ fn look_at_backups(
         return;
     }
     let stopped = state.join(STOPPED_FOR_BACKUP).exists();
-    if !stopped {
+    // The second one: the clock went back.
+    if !stopped || resumes.not_before > now + saving::RETRY {
         *resumes = Resumes::default();
     }
     let due = || {

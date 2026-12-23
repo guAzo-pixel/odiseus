@@ -512,6 +512,9 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         }
         println!("NOTE: `{id}` was not put back: it was already right, or nobody got to it.");
     }
+    if let Err(e) = Containers::new(places).forget_running() {
+        println!("NOTE: {e}");
+    }
     let mut partial = false;
     if let Ok(report) = &result {
         partial = !report.manual.is_empty() || !report.skipped.is_empty();
@@ -604,7 +607,11 @@ fn places(base: &Layout) -> Places {
 /// What an interrupted backup or restore left, before doing anything else.
 fn finish_interrupted(places: &Places) -> Result<(), String> {
     places.check_no_cut_restore()?;
-    Containers::new(places.clone()).recover()
+    if let Err(e) = Containers::new(places.clone()).recover() {
+        // One that cannot start must not keep the user from the command that repairs it.
+        println!("NOTE: {e}");
+    }
+    Ok(())
 }
 
 /// The same, before checks that could fail for other reasons and leave the apps stopped.
@@ -661,7 +668,10 @@ fn backup_key() -> Result<ExitCode, String> {
 
 fn backup_resume() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
-    start_apps_left_stopped(&base)?;
+    let places = places(&base);
+    let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+    places.check_no_cut_restore()?;
+    Containers::new(places).recover()?;
     println!("The apps are running again.");
     Ok(ExitCode::SUCCESS)
 }
@@ -717,11 +727,7 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
     let run_lock = lock::acquire(&state.join("lock")).map_err(|e| e.to_string())?;
     // First of all: what follows can fail, and a cut backup left the apps stopped. If one of
     // them cannot start, the others are saved all the same.
-    let places = places(&base);
-    places.check_no_cut_restore()?;
-    if let Err(e) = Containers::new(places).recover() {
-        println!("NOTE: {e}");
-    }
+    finish_interrupted(&places(&base))?;
     let plan = saving::read(&state)?
         .ok_or("backups are always encrypted, and there is no key yet: sudo odiseus backup key")?;
     let mut written = None;
@@ -1455,6 +1461,7 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
         std::io::stdin().read_line(&mut line).map(|_| line)
     }
     .map_err(|e| e.to_string())?;
+    let first = saved.is_none();
     let token = match (typed.trim(), saved) {
         ("", Some(saved)) => saved,
         (typed, _) if provider.is_token(typed) => typed.to_owned(),
@@ -1469,6 +1476,13 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
     if name.stage == names::Stage::Leaving {
         name.stage = names::Stage::Getting;
     }
+    let keep = || {
+        let kept = secrets.replace(provider.secret(), &token);
+        kept.map_err(|e| e.to_string())
+    };
+    if first {
+        keep()?;
+    }
     names::save(&base.state(), &name)?;
     // Only a token that works takes the place of the one before.
     if let Err(e) = names::point(&token, &domain, address) {
@@ -1476,13 +1490,11 @@ fn name_set(text: &str) -> Result<ExitCode, String> {
             Some(n) => names::save(&base.state(), &n)?,
             None if e.untouched => names::forget(&base.state())?,
             // It may have been done without us hearing of it: `name off` can undo it.
-            None => {}
+            None => keep()?,
         }
         return Err(e.why);
     }
-    secrets
-        .replace(provider.secret(), &token)
-        .map_err(|e| e.to_string())?;
+    keep()?;
     println!("{domain} points to {address}.");
     name.address = Some(address);
 
@@ -1538,10 +1550,14 @@ fn name_off() -> Result<ExitCode, String> {
         println!("This server has no name.");
         return Ok(ExitCode::SUCCESS);
     };
+    let again = name.stage == names::Stage::Leaving;
     name.stage = names::Stage::Leaving;
     names::save(&base.state(), &name)?;
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
+    let mut later = false;
     if let Err(e) = names::unpoint(&secrets, &name.domain) {
+        // The second time it is left so: perhaps that company is not there any more.
+        later = !again && names::is_unreachable(&e);
         println!(
             "NOTE: {} still points here ({e}). You can take the address away at {}.",
             name.domain,
@@ -1556,8 +1572,14 @@ fn name_off() -> Result<ExitCode, String> {
         if names::read(&base.state())?.is_some_and(|n| n.stage != names::Stage::Leaving) {
             return Err("the name was set again meanwhile, so it stays".into());
         }
-        names::forget(&base.state())?;
         println!("The apps no longer open by name, only by IP and port.");
+        if later {
+            println!(
+                "When there is internet, run this again to take the address away: sudo odiseus name off"
+            );
+            return Ok(ExitCode::from(1));
+        }
+        names::forget(&base.state())?;
     }
     Ok(code)
 }
@@ -1896,13 +1918,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
         return Err("nothing is installed, or this needs sudo".into());
     }
     let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-    places.check_no_cut_restore()?;
-    let apps = Containers::new(places.clone());
-    match apps.recover() {
-        // Turning off the one that cannot start is a way out.
-        Err(e) if how == Turn::Off => println!("NOTE: {e}"),
-        other => other?,
-    }
+    finish_interrupted(&places)?;
     let pkg = package::check_dir(&places.package_dir())
         .map_err(|_| "cannot read the installed package".to_owned())?;
     // The steps are named after the app, and the container after the service.
@@ -1944,8 +1960,9 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             }
             state.set_manual(&start, true).map_err(|e| e.to_string())?;
             println!("Turning {app} off.");
+            // Before stopping it: if this is cut, nothing turns it on again.
+            Containers::new(places.clone()).leave_stopped(&name)?;
             docker(&["stop", "-t", "60", &name])?;
-            apps.leave_stopped(&name)?;
             println!("Done. It stays off until `sudo odiseus start {app}`.");
             return Ok(ExitCode::SUCCESS);
         }

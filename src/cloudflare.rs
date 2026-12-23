@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 pub const URL: &str = "https://api.cloudflare.com/client/v4";
+const REFUSED: &str = "Cloudflare refused: the token is not right, or it cannot change this domain. It needs the permissions Zone > Zone > Read and Zone > DNS > Edit";
 const COMMENT: &str = "Made by Odiseus";
 
 /// Why it could not be done. If `untouched`, everything is as it was.
@@ -87,8 +88,18 @@ impl Cloudflare<'_> {
             None => request.call(),
         };
         let answer = answer.map_err(|e| match e {
-            ureq::Error::Status(400 | 401 | 403, _) => {
-                "Cloudflare refused: the token is not right, or it cannot change this domain. It needs the permissions Zone > Zone > Read and Zone > DNS > Edit".to_owned()
+            ureq::Error::Status(401 | 403, _) => REFUSED.to_owned(),
+            ureq::Error::Status(400, answer) => {
+                let answer = answer.into_string().ok();
+                let answer: Option<Value> = answer.and_then(|t| serde_json::from_str(&t).ok());
+                match answer.and_then(|a| a["errors"][0]["code"].as_i64()) {
+                    // What it says to something that is not a token.
+                    Some(6003 | 6111) => REFUSED.to_owned(),
+                    code => format!(
+                        "Cloudflare did not accept the change (error {})",
+                        code.unwrap_or(400)
+                    ),
+                }
             }
             ureq::Error::Status(code, _) => format!("Cloudflare answers HTTP {code}"),
             ureq::Error::Transport(_) => "cannot reach Cloudflare".to_owned(),
@@ -186,12 +197,19 @@ impl Cloudflare<'_> {
     /// Takes away what Odiseus made for `domain`.
     pub fn unpoint(&self, domain: &str) -> Result<(), String> {
         let zone = self.zone(domain)?;
-        for name in both(domain).into_iter().chain([proof(domain)]) {
+        let clean = |name: String| -> Result<(), String> {
             for record in self.records(&zone, &name)?.iter().filter(|r| ours(r)) {
                 self.delete(&zone, record)?;
             }
-        }
-        Ok(())
+            Ok(())
+        };
+        // All of them, though one fails.
+        let each: Vec<_> = both(domain)
+            .into_iter()
+            .chain([proof(domain)])
+            .map(clean)
+            .collect();
+        each.into_iter().collect()
     }
 
     /// The text that shows to Let's Encrypt whose domain it is, or none.
@@ -252,7 +270,13 @@ mod tests {
                             json!([])
                         }
                     }
-                    "GET" => json!(*all),
+                    "GET" => {
+                        let query = path.split_once("name.exact=").unwrap().1;
+                        let name = query.split('&').next().unwrap().replace("%2A", "*");
+                        let same: Vec<_> = all.iter().filter(|r| r["name"] == *name).collect();
+                        json!(same)
+                    }
+                    "POST" if body.windows(4).any(|w| w == b"full") => json!("full"),
                     "POST" => {
                         let mut new: Value = serde_json::from_slice(&body).unwrap();
                         new["id"] = json!(format!("n{n}"));
@@ -265,8 +289,15 @@ mod tests {
                         json!({ "id": id })
                     }
                 };
-                let status = if allowed { "200 OK" } else { "403 No" };
-                let text = json!({ "success": allowed, "result": result }).to_string();
+                let status = match allowed {
+                    false => "403 No",
+                    true if result == "full" => "400 Bad",
+                    true => "200 OK",
+                };
+                let text = json!({
+                    "success": allowed, "result": result, "errors": [{ "code": 81045 }]
+                })
+                .to_string();
                 write!(
                     s,
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
@@ -366,6 +397,11 @@ mod tests {
             ask(&url, TOKEN, "home.example.org")
                 .why
                 .contains("sees no domain")
+        );
+        let not_done = ask(&url, TOKEN, "full.example.com");
+        assert!(
+            !not_done.untouched && not_done.why.contains("81045"),
+            "{not_done:?}"
         );
         let away = ask("http://127.0.0.1:1", wrong, "home.example.com");
         assert!(away.untouched && !away.why.contains("sekret"), "{away:?}");

@@ -216,6 +216,17 @@ impl Containers {
         self.remember(&names)
     }
 
+    /// What was brought back in another way needs nothing more.
+    pub fn forget_running(&self) -> Result<(), String> {
+        if !self.places.apps_left_stopped() {
+            return Ok(());
+        }
+        let running = self.running()?;
+        let mut names = self.remembered()?;
+        names.retain(|n| !running.contains(n));
+        self.remember(&names)
+    }
+
     /// Finishes what a killed backup left: call it before anything else.
     pub fn recover(&self) -> Result<(), String> {
         if !self.places.apps_left_stopped() {

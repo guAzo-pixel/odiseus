@@ -39,7 +39,9 @@ with no ports open to the internet and nothing to install on the devices. The pa
   `home.example.com`, and gives a token that can only change the DNS of that domain. Odiseus adds
   that name and `*.home.example.com`, with a comment that says they are its own, and only changes
   or deletes those. If the name already leads somewhere, it refuses before changing anything, so a
-  website at the domain is never touched. The rest is as with DuckDNS.
+  website at the domain is never touched. It only looks at those two names: a record for
+  `*.example.com` stops counting under `home.example.com`, and one that the user has for
+  `jellyfin.home.example.com` still wins. The rest is as with DuckDNS.
 - R9 Without a name, everything works as in v0.1.
 
 ## What the user must know

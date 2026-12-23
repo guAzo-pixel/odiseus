@@ -69,6 +69,16 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
+/// Does it run, how many networks it has, its image and its config label.
+fn container_from(inspected: &str) -> Option<(bool, String, String)> {
+    let mut it = inspected.split_whitespace();
+    let (running, networks) = (it.next()?, it.next()?);
+    let image = it.next()?.to_owned();
+    let label = it.next().unwrap_or_default().to_owned();
+    // Without a network nobody reaches it: `reconnect` says how it gets so.
+    Some((running == "true" && networks != "0", image, label))
+}
+
 /// If a container could not start because another program had its port, Docker takes it out of
 /// its network. From then on it starts, says that it runs, and nobody can reach it, whatever
 /// is restarted. This puts it back, stopped. It does nothing to the ones that are well.
@@ -654,14 +664,7 @@ impl ServerRunner {
             secs(15),
         )
         .ok()?;
-        if !o.ok() {
-            return None;
-        }
-        let mut it = o.stdout.split_whitespace();
-        // Without a network nobody reaches it: `reconnect` says how it gets so.
-        let runs = it.next() == Some("true") && it.next()? != "0";
-        let image = it.next()?.to_owned();
-        Some((runs, image, it.next().unwrap_or_default().to_owned()))
+        o.ok().then(|| container_from(&o.stdout)).flatten()
     }
 
     fn agent() -> ureq::Agent {
@@ -2206,6 +2209,25 @@ mod tests {
                 None => assert!(!path.try_exists().unwrap()),
             }
         }
+    }
+
+    #[test]
+    fn a_stopped_container_or_one_without_network_does_not_run() {
+        for (text, runs) in [
+            ("true 1 img lab\n", true),
+            ("true 2 img lab", true),
+            ("true 0 img lab", false),
+            ("false 1 img lab", false),
+            ("false 0 img lab", false),
+        ] {
+            let got = container_from(text).unwrap();
+            assert_eq!(got, (runs, "img".into(), "lab".into()), "{text}");
+        }
+        assert_eq!(
+            container_from("false 1 img "),
+            Some((false, "img".into(), String::new()))
+        );
+        assert_eq!(container_from(""), None);
     }
 
     #[test]
