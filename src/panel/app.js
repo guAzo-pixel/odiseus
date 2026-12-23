@@ -74,6 +74,7 @@ const words = {
     will_docker: "Docker is installed too.", will_free: "free",
     will_time: "It takes a few minutes, as the apps are downloaded.",
     where_why: "It cannot be changed later from here.", own_disk: "This server's own disk",
+    tight: (m) => `It does not fit here: this server has ${m.has} GB of memory, and it takes ${m.needs} GB${m.alone ? " with the apps that you have" : ""}.`,
     no_space: (have, need) => `There is not enough space there: ${have} free, and ${need} are needed.`,
     prevented: "Something prevents it:", confirm: "Yes, go ahead", cancel: "Cancel",
     app_open: "Open", app_off: "Turn off", app_on: "Turn on", app_manage: "Turn apps off or on",
@@ -180,6 +181,7 @@ const words = {
     will_docker: "También se instala Docker.", will_free: "libres",
     will_time: "Tarda unos minutos, porque se descargan las aplicaciones.",
     where_why: "Después no se puede cambiar desde aquí.", own_disk: "El disco del propio servidor",
+    tight: (m) => `Aquí no cabe: este servidor tiene ${m.has} GB de memoria y hacen falta ${m.needs} GB${m.alone ? " junto a las aplicaciones que ya tienes" : ""}.`,
     no_space: (have, need) => `Ahí no hay espacio suficiente: quedan ${have} libres y hacen falta ${need}.`,
     prevented: "Hay algo que lo impide:", confirm: "Sí, adelante", cancel: "Cancelar",
     app_open: "Abrir", app_off: "Apagar", app_on: "Encender", app_manage: "Apagar o encender aplicaciones",
@@ -494,7 +496,8 @@ function status(apps) {
     const p = s.plan, first = !apps.size;
     if (!asked || p?.package !== asked) {
       const parts = s.offers.flatMap((name) => [make(first ? "h1" : "h3", {}, t.packages[name].title), make("p", {}, t.packages[name].why),
-        make("div", { class: "buttons" }, button(t.install_look, ask(name, null), first ? "main" : undefined))]);
+        s.tight?.[name] ? make("p", { class: "bad" }, t.tight(s.tight[name]))
+          : make("div", { class: "buttons" }, button(t.install_look, ask(name, null), first ? "main" : undefined))]);
       return first || !parts.length ? parts : [make("h2", {}, t.more), ...parts];
     }
     const small = p.free < p.needed, about = t.packages[asked], mine = p.apps.filter((a) => !t.parts[a]);

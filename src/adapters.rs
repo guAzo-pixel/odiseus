@@ -143,6 +143,29 @@ pub fn keeper(app: &str) -> &str {
     }
 }
 
+/// Memory that an app needs working, in MB: what it had in the lab, and room for its hardest
+/// work, such as converting a film or looking for faces.
+fn memory_of(app: &str) -> u64 {
+    match app {
+        "jellyfin" => 900,
+        "immich" => 1300,
+        "immich-db" => 700,
+        "immich-ml" => 800,
+        "immich-cache" => 50,
+        "seerr" | "prowlarr" | "bazarr" => 300,
+        _ => 250,
+    }
+}
+
+/// The memory a machine needs for these apps, in MB. The system has its own part.
+pub fn memory<'a>(apps: impl Iterator<Item = &'a str>) -> u64 {
+    let apps: std::collections::BTreeSet<&str> = apps.collect();
+    match apps.is_empty() {
+        true => 0,
+        false => 600 + apps.into_iter().map(memory_of).sum::<u64>(),
+    }
+}
+
 pub fn is_helper(app: &str) -> bool {
     ADAPTERS.iter().any(|a| helpers(a.app).contains(&app))
 }

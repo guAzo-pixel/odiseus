@@ -405,6 +405,10 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let mut facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
     let adds = new.is_some() && !pkg.services.iter().all(|s| is_there(&s.name));
     facts.installed &= !first_apps && !adds;
+    if adds {
+        facts.memory_needed =
+            odiseus::adapters::memory(pkg.services.iter().map(|s| s.app.as_str()));
+    }
     // Ports published by Odiseus's own Caddy, from an earlier run, are not a conflict.
     let caddy_running = caddy_runs();
     let ports: Vec<u16> = compose::published_ports(&pkg, base.domain.as_deref())
