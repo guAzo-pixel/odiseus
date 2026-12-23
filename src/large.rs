@@ -494,7 +494,7 @@ pub fn bring_all(
             }
             Back::Cut { folder, why } => {
                 return Err(format!(
-                    "bringing back {} was stopped before the end: {why}. Run the same command again. What came until then is in {}: delete it when you have the rest",
+                    "bringing back {} was stopped before the end: {why}. Run the same command again. What came until then is in {}: delete it when you have the rest, or before if there is no room for both",
                     to.display(),
                     folder.display()
                 ));
