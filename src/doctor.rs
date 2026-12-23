@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::adapters::{HOST, Operation};
+use crate::adapters::{HOST, LOGINS, Operation};
 use crate::compose;
 use crate::engine::{self, Check, Known, Runner, Timing, timed};
 use crate::state::{OpRecord, OpState};
@@ -555,13 +555,18 @@ pub fn report(facts: &Facts, lines: &[Line], repair: &str) -> Report {
         if about != HOST && about != compose::CADDY {
             let any = |f: &dyn Fn(&Status) -> bool| of.iter().any(|l| f(&l.status));
             // What it does with an app that is off can wait: it is not broken.
-            let waits =
-                |s: &Status| matches!(s, Status::Blocked(by) if !off.contains(&by.as_str()));
+            // Unless nobody can sign in without that app.
+            let waits = |l: &&Line| match &l.status {
+                Status::Blocked(by) => {
+                    !off.contains(&by.as_str()) || LOGINS.contains(&l.id.as_str())
+                }
+                _ => false,
+            };
             let state = if off.contains(&format!("{about}.start").as_str()) {
                 AppState::Off
             } else if any(&|s| matches!(s, Status::Wrong(_))) {
                 AppState::Wrong
-            } else if any(&waits) {
+            } else if of.iter().any(waits) {
                 AppState::Waiting
             } else if any(&|s| *s == Status::Manual) {
                 AppState::Manual

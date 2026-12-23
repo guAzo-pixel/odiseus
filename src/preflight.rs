@@ -97,12 +97,18 @@ fn mounted_disks(mountinfo: &str) -> Vec<String> {
             && how.split(',').any(|o| o == "rw")
             && device.get(1).is_some_and(|d| d.starts_with("/dev/"))
             && matches!(device.first(), Some(&"ext4" | &"xfs" | &"btrfs"))
-            && !path.contains('\\');
+            && !path.contains('\\')
+            && !of_odiseus(Path::new(path));
         if good && !found.iter().any(|f| f == path) {
             found.push((*path).to_owned());
         }
     }
     found
+}
+
+/// The apps see the whole data folder, and nothing else of Odiseus may be in it.
+fn of_odiseus(path: &Path) -> bool {
+    path.starts_with("/srv/odiseus") && path != Path::new("/srv/odiseus/data")
 }
 
 /// Every reason not to go ahead, each with what to do. Empty means go.
@@ -131,6 +137,11 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
         }
     }
     let root = f.data_root.display();
+    if f.data_root_given && of_odiseus(&f.data_root) {
+        p.push(format!(
+            "{root} is where Odiseus keeps its own files. Choose another disk."
+        ));
+    }
     if f.data_root_is_symlink {
         p.push(format!("The data folder {root} is a symbolic link. Point Odiseus at the real folder with --data-root."));
     }
@@ -430,5 +441,19 @@ mod tests {
 41 22 8:21 / /boot/efi rw shared:1 - vfat /dev/sda1 rw
 ";
         assert_eq!(mounted_disks(text), ["/mnt/media"]);
+    }
+
+    #[test]
+    fn the_folders_of_odiseus_are_not_for_films() {
+        for (path, of) in [
+            ("/srv/odiseus", true),
+            ("/srv/odiseus/state", true),
+            ("/srv/odiseus/data", false),
+            ("/srv/odiseus-films", false),
+        ] {
+            assert_eq!(of_odiseus(Path::new(path)), of, "{path}");
+        }
+        let line = "36 35 8:17 / /srv/odiseus rw,relatime shared:1 - ext4 /dev/sdb1 rw";
+        assert!(mounted_disks(line).is_empty());
     }
 }

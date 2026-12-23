@@ -700,7 +700,9 @@ enum Want {
     },
     /// Every app that has a newer version in this Odiseus. Also finishes one that was cut.
     Update {},
-    Rollback {},
+    Rollback {
+        app: String,
+    },
 }
 
 /// The only one there is.
@@ -729,7 +731,8 @@ impl From<Want> for Order {
                 service: "all".into(),
                 package: PACKAGE.into(),
             },
-            Want::Rollback {} => Order::Rollback {
+            Want::Rollback { app } => Order::Rollback {
+                app,
                 package: PACKAGE.into(),
             },
         }
@@ -881,6 +884,14 @@ impl Panel {
 
     fn ask_for(&self, domain: &str, token: Option<&str>, w: Want, at: Instant) -> Result<(), No> {
         let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
+        // Only the disks that the page offers.
+        if let Want::Plan { disk: Some(disk) } | Want::Install { disk: Some(disk) } = &w
+            && !crate::preflight::other_disks()
+                .iter()
+                .any(|d| d.path == *disk)
+        {
+            return Err(No::Failed(format!("{disk:?} is not a mounted disk")));
+        }
         let order = Order::from(w);
         let what = format!("{order:?}");
         match self.jobs.begin(order) {

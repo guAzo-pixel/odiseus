@@ -317,7 +317,7 @@ function lostPage() {
     make("p", {}, button(t.back, enterPage)));
 }
 
-const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const capital = (s) => (s === "qbittorrent" ? "qBittorrent" : s.charAt(0).toUpperCase() + s.slice(1));
 const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.caddy : capital(about));
 
 // How the server is. It draws itself again while something is being done.
@@ -343,7 +343,7 @@ function status(apps) {
       buttons.push(button(t.keep, want({ do: "keep", id: a.id })));
     } else if (a.do === "update") {
       buttons.push(button(t.update_end, want({ do: "update" })), button(t.update_back, async () => {
-        if (confirm(t.back_sure)) await want({ do: "rollback" })();
+        if (confirm(t.back_sure)) await want({ do: "rollback", app: a.app })();
       }));
     } else if (a.do === "words" && !hint) note = t.see;
     return make("li", { class: "matter" }, make("p", {}, make("b", {}, nameOf(m.about)), `: ${what}.`),
@@ -373,7 +373,7 @@ function status(apps) {
       stop && !small ? make("ul", {}, ...p.problems.map((x) => make("li", {}, x))) : null,
       stop ? null : make("p", { class: "soft" }, t.will_time),
       stop ? null : make("div", {}, button(t.confirm, want({ do: "install", disk: other ? p.folder : null }), "main")),
-      make("p", {}, button(t.cancel, async () => { asked = false; drawn = ""; await refresh(); })),
+      make("div", { class: "buttons" }, button(t.cancel, async () => { asked = false; drawn = ""; await refresh(); })),
     ].filter(Boolean);
   }
 
@@ -470,7 +470,7 @@ function status(apps) {
 }
 
 function home(s) {
-  const apps = new Map(s.apps.map((a) => [a.name, make("a", { class: "app", href: a.url }, make("span", {}, a.name), make("small"))]));
+  const apps = new Map(s.apps.map((a) => [a.name, make("a", { class: "app", href: a.url }, make("span", {}, capital(a.name)), make("small"))]));
   const how = status(apps);
   const device = (d) => make("li", { class: "row" },
     make("span", {}, d.name, make("br"), make("span", { class: "soft" }, `${t.added} ${day(d.added)}, ${t.used} ${day(d.used)}`)),
@@ -481,11 +481,16 @@ function home(s) {
     }));
   // Gone from the page as soon as it is not needed.
   const secret = make("div");
+  let hiding;
+  const hide = () => { clearTimeout(hiding); secret.replaceChildren(); };
+  addEventListener("visibilitychange", () => { if (document.hidden) hide(); });
   const password = button(t.password, async () => {
     const { user, password } = await call("/api/password", {});
     secret.replaceChildren(make("p", { class: "soft" }, t.password_why),
       make("p", {}, `${t.user}: `, make("code", {}, user), make("br"), `${t.pass}: `, make("code", {}, password)),
-      button(t.hide, () => secret.replaceChildren()));
+      button(t.hide, hide));
+    clearTimeout(hiding);
+    hiding = setTimeout(hide, 60000);
   });
   show(
     s.apps.length ? how.box : how.news,

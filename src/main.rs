@@ -12,7 +12,9 @@ use odiseus::engine::{self, Check, Choice, Drift, Known, Outcome, Runner, Timing
 use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
-use odiseus::{lock, names, package, plan, preflight, secrets::SecretStore, state::State};
+use odiseus::{
+    adapters, lock, names, package, plan, preflight, secrets::SecretStore, state::State,
+};
 
 const USAGE: &str =
     "<package> is `multimedia`, or a folder with a package.toml, such as ./my-package
@@ -251,7 +253,10 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         }
     };
 
-    if let Err(e) = start_apps_left_stopped(&base) {
+    // Only looking changes nothing.
+    if !args.plan
+        && let Err(e) = start_apps_left_stopped(&base)
+    {
         eprintln!("{e}");
         return ExitCode::from(1);
     }
@@ -796,6 +801,13 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             }
         }
         for id in &manual {
+            // It was finished before it was turned off, so it holds nobody back.
+            let ready = id.strip_suffix(".start").map(|app| format!("{app}.ready"));
+            if let Some(ready) = ready.filter(|r| ops.contains(&r.as_str())) {
+                state
+                    .set_operation(&ready, OpState::Done, None, None, None)
+                    .map_err(|e| e.to_string())?;
+            }
             state.set_manual(id, true).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -882,7 +894,7 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
         yes: true,
         ..args.clone()
     };
-    let (unfinished, _, mut changes, manual) = look()?;
+    let (unfinished, mut installed, mut changes, manual) = look()?;
     if args.rollback && unfinished.is_none() {
         return Err("there is no unfinished update to go back from".into());
     }
@@ -892,9 +904,18 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
         if args.rollback || code != ExitCode::SUCCESS {
             return Ok(code);
         }
-        changes = look()?.2;
+        (_, installed, changes, _) = look()?;
     }
     if changes.is_empty() {
+        // A cut after the last app may have left the copy of the package behind.
+        let places = places(&base);
+        let copy = package::read_dir(&places.package_dir());
+        if installed == pkg.version.to_string()
+            && !copy.is_ok_and(|(p, _)| p.version == pkg.version)
+        {
+            let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+            backup::save_package(&places.package_dir(), text)?;
+        }
         println!("Every app is already on the version of this package.");
         return Ok(ExitCode::SUCCESS);
     }
@@ -1600,6 +1621,21 @@ fn answers(base: &Layout, pkg: package::Package, ready: &str) -> Result<bool, St
     }
 }
 
+/// Without its disk, an app would start with an empty library.
+fn same_data_disk(base: &Layout) -> Result<(), String> {
+    let recorded = std::fs::read_to_string(base.state().join("data-root-device")).ok();
+    let recorded: Option<u64> = recorded.and_then(|s| s.trim().parse().ok());
+    let now = std::fs::metadata(&base.data_root).ok();
+    let now = now.map(|m| std::os::unix::fs::MetadataExt::dev(&m));
+    match recorded.is_some() && recorded != now {
+        true => Err(format!(
+            "the disk with {} is not mounted, or it is another disk. Nothing was changed.",
+            base.data_root.display()
+        )),
+        false => Ok(()),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Turn {
     Off,
@@ -1665,6 +1701,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
         Turn::On => {
+            same_data_disk(&base)?;
             // First: if this is cut, a repair starts it.
             state.set_manual(&start, false).map_err(|e| e.to_string())?;
             println!("Turning {app} on.");
@@ -1681,16 +1718,37 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             ));
         }
         Turn::Again => {
+            same_data_disk(&base)?;
             println!("Restarting {app}.");
             docker(&["restart", "-t", "60", &name])?;
         }
     }
+    // Nobody checked it while it was off: without its login it must not stay open.
+    let login_of = |id: &&str| {
+        let mine = step("").is_some_and(|app| id.starts_with(&app));
+        let left = state.operation(id).ok().flatten();
+        mine && left.is_none_or(|r| r.state != OpState::Manual)
+    };
+    let login = adapters::LOGINS.iter().chain(&["jellyfin.first_run"]);
+    let logins: Vec<&str> = login.copied().filter(login_of).collect();
     if let Some(ready) = ready
-        && !answers(&base, pkg, &ready)?
+        && !answers(&base, pkg.clone(), &ready)?
     {
         return Err(format!(
             "{app} was started, but it does not answer yet. Look again in some minutes"
         ));
+    }
+    if how == Turn::On {
+        for id in logins {
+            if !answers(&base, pkg.clone(), id)? {
+                docker(&["stop", "-t", "60", &name])?;
+                state.set_manual(&start, true).map_err(|e| e.to_string())?;
+                return Err(format!(
+                    "`{app}` is off again: its login is not as Odiseus left it (`{id}`). To set it up: sudo odiseus manual {start} off, and then sudo odiseus install {}",
+                    places.package_dir().display()
+                ));
+            }
+        }
     }
     println!("Done.");
     Ok(ExitCode::SUCCESS)

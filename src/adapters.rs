@@ -113,7 +113,7 @@ const LOGIN: &str = "the Forms login accepts the admin user and password";
 pub const HOST: &str = "host";
 
 /// No app is reachable through Caddy before its login is set (installer R10).
-const LOGINS: &[&str] = &[
+pub const LOGINS: &[&str] = &[
     "qbittorrent.ready",
     "sonarr.login",
     "radarr.login",

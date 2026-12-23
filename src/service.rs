@@ -71,6 +71,7 @@ pub enum Order {
     },
     /// Takes back an update that was cut.
     Rollback {
+        app: String,
         package: String,
     },
     Stop {
@@ -147,9 +148,9 @@ impl Order {
                 }
                 args
             }
-            Order::Rollback { package } => vec![
+            Order::Rollback { app: name, package } => vec![
                 "update".into(),
-                "all".into(),
+                app(name)?,
                 official(package)?,
                 "--rollback".into(),
                 "--yes".into(),
