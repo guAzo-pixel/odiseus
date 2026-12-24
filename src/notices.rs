@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD as B64;
@@ -27,6 +27,8 @@ const CALM: u64 = 86400;
 /// So long the service of the browser keeps it for a phone that is off.
 const LIFE: u64 = 3 * 86400;
 const MOST_DEVICES: usize = 20;
+/// The rest of what the timer does waits for this.
+const PATIENCE: Duration = Duration::from_secs(120);
 /// The service of a browser can take some seconds to know a new device, and until then it says
 /// that it does not exist.
 const NEW: u64 = 600;
@@ -62,7 +64,7 @@ struct Saved {
 }
 
 /// What the timer writes, apart, so that neither steps on the other.
-#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Default, Clone, Deserialize, Serialize, PartialEq)]
 struct Told {
     /// Which problems, to each device.
     devices: BTreeMap<String, BTreeMap<String, When>>,
@@ -74,6 +76,14 @@ struct Told {
 struct When {
     at: u64,
     solved: bool,
+}
+
+/// What the server sees now.
+#[derive(Debug, Default)]
+pub struct Signs {
+    pub there: BTreeSet<&'static str>,
+    /// It cannot be known now: neither there nor solved.
+    pub unsure: BTreeSet<&'static str>,
 }
 
 impl Device {
@@ -115,7 +125,13 @@ pub fn list(dir: &Path) -> Result<Vec<Value>, String> {
 
 /// The public half of the key of this server, which the browser needs. It is made once.
 pub fn key(dir: &Path) -> Result<String, String> {
-    let mut saved: Saved = read(&saved_file(dir))?;
+    let file = saved_file(dir);
+    let mut saved = read::<Saved>(&file).unwrap_or_else(|e| {
+        // The devices are lost, and turning them on again has to work.
+        eprintln!("notices: {e}");
+        let _ = fs::rename(&file, file.with_extension("json.damaged"));
+        Saved::default()
+    });
     if saved.key.is_empty() {
         let new =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new());
@@ -161,6 +177,8 @@ fn is_known(endpoint: &str) -> bool {
 pub enum Wrong {
     /// It is not of a known browser, or not a device at all.
     Device,
+    /// There are enough. None is taken away in silence: it may be the one of the administrator.
+    Many,
     Failed(String),
 }
 
@@ -187,7 +205,7 @@ pub fn add(dir: &Path, name: &str, lang: &str, to: Subscription) -> Result<Strin
         .devices
         .retain(|d| d.id != id && !gone.contains(&d.mark()));
     if saved.devices.len() >= MOST_DEVICES {
-        saved.devices.remove(0);
+        return Err(Wrong::Many);
     }
     saved.devices.push(Device {
         id: id.clone(),
@@ -271,31 +289,29 @@ fn words(problem: &str, spanish: bool) -> &'static str {
 }
 
 /// Which problems a device has to be told now. The others stay as they were told, or are forgotten.
-fn due(told: &mut BTreeMap<String, When>, problems: &BTreeSet<&str>, now: u64) -> Vec<String> {
+fn due(told: &mut BTreeMap<String, When>, signs: &Signs, now: u64) -> Vec<String> {
     told.retain(|name, when| {
-        when.solved |= !problems.contains(name.as_str());
-        // One in the future: the clock was wrong.
-        when.at <= now && !(when.solved && now - when.at > CALM)
+        let name = name.as_str();
+        when.solved |= !signs.there.contains(name) && !signs.unsure.contains(name);
+        !when.solved || now.saturating_sub(when.at) <= CALM
     });
     let is_due = |name: &&&str| match told.get(**name) {
         None => true,
-        Some(when) => now - when.at > if when.solved { CALM } else { REMIND },
+        // The first one: the clock was wrong, now or then.
+        Some(when) => when.at > now || now - when.at > if when.solved { CALM } else { REMIND },
     };
-    problems
-        .iter()
-        .filter(is_due)
-        .map(|p| (*p).into())
-        .collect()
+    let all = signs.there.iter().filter(is_due);
+    all.map(|p| (*p).into()).collect()
 }
 
-/// What the timer does. `problems`: the names of those there are now.
-pub fn care(dir: &Path, problems: &BTreeSet<&str>) -> Result<(), String> {
-    care_with(dir, problems, now(), &post)
+/// What the timer does.
+pub fn care(dir: &Path, signs: &Signs) -> Result<(), String> {
+    care_with(dir, signs, now(), &post)
 }
 
 fn care_with(
     dir: &Path,
-    problems: &BTreeSet<&str>,
+    signs: &Signs,
     now: u64,
     post: &impl Fn(&str, &str, &[u8]) -> Result<u16, String>,
 ) -> Result<(), String> {
@@ -303,19 +319,27 @@ fn care_with(
     if saved.devices.is_empty() {
         return Ok(());
     }
+    let began = Instant::now();
     // If it is damaged, somebody gets one twice.
-    let before: Told = read(&told_file(dir)).unwrap_or_default();
-    let mut told = Told::default();
+    let mut written: Told = read(&told_file(dir)).unwrap_or_default();
+    let marks: BTreeSet<String> = saved.devices.iter().map(Device::mark).collect();
+    let mut told = written.clone();
+    told.devices.retain(|mark, _| marks.contains(mark));
+    told.gone.retain(|mark| marks.contains(mark));
     let pair = pair(&saved.key)?;
     let mut failed = None;
     for device in &saved.devices {
         let mark = device.mark();
-        if before.gone.contains(&mark) {
-            told.gone.insert(mark);
+        if told.gone.contains(&mark) {
             continue;
         }
-        let mut heard = before.devices.get(&mark).cloned().unwrap_or_default();
-        for problem in due(&mut heard, problems, now) {
+        if began.elapsed() > PATIENCE {
+            failed = Some("the notices take too long: the rest, the next time".into());
+            break;
+        }
+        let mut heard = told.devices.remove(&mark).unwrap_or_default();
+        let mut gone = false;
+        for problem in due(&mut heard, signs, now) {
             match send(&pair, device, &problem, post) {
                 Ok(Sent::Yes) => {
                     let when = When {
@@ -323,22 +347,26 @@ fn care_with(
                         solved: false,
                     };
                     heard.insert(problem, when);
+                    continue;
                 }
                 Ok(Sent::Gone) if device.is_new(now) => {
                     failed = Some(format!("the browser of `{}` is not ready yet", device.name));
                 }
-                Ok(Sent::Gone) => {
-                    told.gone.insert(mark.clone());
-                    break;
-                }
-                // The next time again.
+                Ok(Sent::Gone) => gone = true,
                 Err(e) => failed = Some(e),
             }
+            // The next time again.
+            break;
         }
-        told.devices.insert(mark, heard);
-    }
-    if told != before {
-        write_json(&told_file(dir), &told)?;
+        match gone {
+            true => _ = told.gone.insert(mark),
+            false => _ = told.devices.insert(mark, heard),
+        }
+        // Each time: if this is cut, nobody gets the same one twice.
+        if told != written {
+            write_json(&told_file(dir), &told)?;
+            written = told.clone();
+        }
     }
     failed.map_or(Ok(()), Err)
 }
@@ -603,6 +631,60 @@ mod tests {
             .unwrap();
     }
 
+    fn signs(there: &[&'static str], unsure: &[&'static str]) -> Signs {
+        Signs {
+            there: there.iter().copied().collect(),
+            unsure: unsure.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_known_is_neither_there_nor_solved() {
+        let mut told = BTreeMap::new();
+        let day = 86400;
+        let at = 100 * day;
+        assert!(due(&mut told, &signs(&[], &["copies"]), at).is_empty());
+        assert_eq!(due(&mut told, &signs(&["copies"], &[]), at), ["copies"]);
+        let when = When { at, solved: false };
+        told.insert("copies".into(), when.clone());
+        assert!(due(&mut told, &signs(&[], &["copies"]), at + 2 * day).is_empty());
+        assert!(due(&mut told, &signs(&["copies"], &[]), at + 2 * day).is_empty());
+        // A server that starts in another year tries, and forgets nothing.
+        assert_eq!(due(&mut told, &signs(&["copies"], &[]), day), ["copies"]);
+        assert_eq!(told["copies"], when);
+        assert!(due(&mut told, &signs(&["copies"], &[]), at + 600).is_empty());
+    }
+
+    #[test]
+    fn one_that_fails_does_not_stop_the_others_nor_repeats_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        key(dir).unwrap();
+        for n in 1..=3 {
+            add(dir, "x", "es", device(n)).unwrap();
+        }
+        let sent = RefCell::new(String::new());
+        let post = |to: &str, _: &str, _: &[u8]| {
+            let n = to.rsplit('/').next().unwrap();
+            sent.borrow_mut().push_str(n);
+            if n == "2" { Err("no".into()) } else { Ok(201) }
+        };
+        let signs = signs(&["copies", "disk"], &[]);
+        assert!(care_with(dir, &signs, now(), &post).is_err());
+        assert_eq!(sent.take(), "11233");
+        assert!(care_with(dir, &signs, now(), &post).is_err());
+        assert_eq!(sent.take(), "2");
+        for n in 4..=20 {
+            add(dir, "x", "es", device(n)).unwrap();
+        }
+        assert_eq!(add(dir, "x", "es", device(21)), Err(Wrong::Many));
+        add(dir, "x", "es", device(20)).unwrap();
+        // Damaged: they can be turned on again.
+        fs::write(saved_file(dir), "{").unwrap();
+        key(dir).unwrap();
+        add(dir, "x", "es", device(1)).unwrap();
+    }
+
     #[test]
     fn each_problem_is_told_once_and_again_after_a_week() {
         let dir = tempfile::tempdir().unwrap();
@@ -619,7 +701,7 @@ mod tests {
         let mut at = 100 * day;
         let mut look = |after: u64, problems: &[&'static str]| {
             at += after;
-            let done = care_with(dir, &problems.iter().copied().collect(), at, &post);
+            let done = care_with(dir, &signs(problems, &[]), at, &post);
             let mut said = sent.take();
             said.sort();
             (done.is_ok(), said.concat())
@@ -653,12 +735,13 @@ mod tests {
         assert_eq!(look(600, &["space"]), (true, "".into()));
         assert_eq!(list(dir).unwrap().len(), 0);
         // One of them again, and not in the same second as here. Its service does not know it yet.
+        remove(dir, &id(&device(2).endpoint)).unwrap();
         fs::remove_file(told_file(dir)).unwrap();
         assert_eq!(add(dir, "one", "es", device(1)).unwrap(), first);
         let gone = |_: &str, _: &str, _: &[u8]| Ok(410);
-        assert!(care_with(dir, &["disk"].into(), now(), &gone).is_err());
+        assert!(care_with(dir, &signs(&["disk"], &[]), now(), &gone).is_err());
         assert_eq!(list(dir).unwrap().len(), 1);
-        assert!(care_with(dir, &["disk"].into(), now() + NEW, &gone).is_ok());
+        assert!(care_with(dir, &signs(&["disk"], &[]), now() + NEW, &gone).is_ok());
         assert_eq!(list(dir).unwrap().len(), 0);
         add(dir, "one", "es", device(1)).unwrap();
         remove(dir, &first).unwrap();

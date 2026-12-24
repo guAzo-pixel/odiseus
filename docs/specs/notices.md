@@ -19,6 +19,7 @@ Google, Mozilla or Microsoft), encrypted for that phone, so that service cannot 
   space on it. The same signs that `odiseus doctor` gives, looked at about every ten minutes.
 - R3 One notice for each problem. If it is not solved, again each week. If it is solved and comes back,
   again, but at most once a day.
+  What cannot be known at that moment, as during a backup, counts neither as there nor as solved.
 - R4 It says in one sentence what happens, in the language of the page where it was turned on, without
   names of disks, apps or people. Touching it opens the panel.
 - R5 If the server has no internet, it tries again the next time. One that could not be sent is not

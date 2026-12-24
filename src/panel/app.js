@@ -122,7 +122,7 @@ const words = {
     notices: "Notices on your phone", notices_why: "Your server tells you if a backup fails, if a disk is missing or if there is little space. The notice arrives with this page closed. A server that is off cannot tell you anything.",
     notices_on: "Tell me on this device", notices_here: "This device", notices_try: "This device gets notices. One has been sent to try it: if it does not arrive in a minute, look at the notices of the browser in the settings of the device.",
     notices_apple: "An iPhone or iPad only takes notices from pages on its home screen:", notices_apple_steps: ["In Safari, touch the share button (a square with an arrow).", "Choose \"Add to Home Screen\" and then \"Add\".", "Open Odiseus from its new icon, sign in, and come back here."],
-    notices_unable: "This browser has no notices. Try with Chrome, Edge, Firefox or Safari.", e_no_permission: "You have not let this page send notices. It is changed in the settings of the browser.", e_notices: "This browser does not take notices now. Try with another one.",
+    notices_unable: "This browser has no notices. Try with Chrome, Edge, Firefox or Safari.", e_no_permission: "You have not let this page send notices. It is changed in the settings of the browser.", e_notices: "This browser does not take notices now. Try with another one.", e_notices_many: "There are too many devices with notices. Remove one first.",
     who_you: "You", who_all: "Your devices open everything.", who_opens: "Opens:", who_none: "Opens nothing until you choose.", who_nobody: "Devices of nobody in particular",
     who_pick: "Choose apps", who_pick_why: "They will open these from anywhere, with all their devices. Each app still asks for a user: make one for them inside it. When they come in is written down below, so tell them.", who_save: "Save",
     visits: "Who has come in", visits_why: "The last visits from outside. Only which app and when, not what was done in it.", visits_none: "Nobody yet.", visits_to: "to", visits_no: "could not come in", visits_panel: "this page",
@@ -264,7 +264,7 @@ const words = {
     notices: "Avisos en el móvil", notices_why: "Tu servidor te avisa si falla una copia, si falta un disco o si queda poco espacio. El aviso llega con esta página cerrada. Un servidor apagado no puede avisarte de nada.",
     notices_on: "Avisarme en este dispositivo", notices_here: "Este dispositivo", notices_try: "Este dispositivo recibe avisos. Se ha enviado uno para probar: si no llega en un minuto, mira los avisos del navegador en los ajustes del dispositivo.",
     notices_apple: "Un iPhone o iPad solo acepta avisos de páginas que están en su pantalla de inicio:", notices_apple_steps: ["En Safari, toca el botón de compartir (un cuadrado con una flecha).", "Elige «Añadir a pantalla de inicio» y luego «Añadir».", "Abre Odiseus desde su icono nuevo, entra, y vuelve aquí."],
-    notices_unable: "Este navegador no tiene avisos. Prueba con Chrome, Edge, Firefox o Safari.", e_no_permission: "No has dejado que esta página te avise. Se cambia en los ajustes del navegador.", e_notices: "Este navegador no acepta avisos ahora. Prueba con otro.",
+    notices_unable: "Este navegador no tiene avisos. Prueba con Chrome, Edge, Firefox o Safari.", e_no_permission: "No has dejado que esta página te avise. Se cambia en los ajustes del navegador.", e_notices: "Este navegador no acepta avisos ahora. Prueba con otro.", e_notices_many: "Hay demasiados dispositivos con avisos. Quita uno antes.",
     who_you: "Tú", who_all: "Tus dispositivos lo abren todo.", who_opens: "Abre:", who_none: "No abre nada hasta que elijas.", who_nobody: "Dispositivos de nadie en concreto",
     who_pick: "Elegir aplicaciones", who_pick_why: "Podrá abrirlas desde cualquier sitio, con todos sus dispositivos. Cada aplicación le seguirá pidiendo un usuario: créaselo dentro de ella. Abajo queda apuntado cuándo entra, así que díselo.", who_save: "Guardar",
     visits: "Quién ha entrado", visits_why: "Las últimas visitas desde fuera. Solo qué aplicación y cuándo, no lo que se hizo en ella.", visits_none: "Todavía nadie.", visits_to: "a", visits_no: "no pudo entrar", visits_panel: "esta página",
@@ -845,9 +845,8 @@ function notices(list) {
     if (await Notification.requestPermission() !== "granted") throw new Refused("no_permission");
     const { key } = await call("/api/notices/key", {});
     const { pushManager } = await worker();
-    // One made with another key, of an earlier server.
-    const old = await pushManager.getSubscription();
-    if (old && text(old.options.applicationServerKey) !== key) await old.unsubscribe();
+    // Of an earlier server, or one that its service does not know any more.
+    await (await pushManager.getSubscription())?.unsubscribe();
     let to;
     try { to = await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(key) }); } catch (e) { console.error(e); throw new Refused("notices"); }
     const { endpoint, keys } = to.toJSON();

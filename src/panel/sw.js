@@ -1,7 +1,8 @@
 // Shows the notices of the server, also with the page closed (docs/specs/notices.md).
 addEventListener("push", (e) => {
-  const { title, body, tag } = e.data?.json() ?? { title: "Odiseus" };
-  e.waitUntil(registration.showNotification(title, { body, tag, icon: "/icon-512.png" }));
+  const { title, body, tag } = e.data?.json() ?? { title: "Odiseus", tag: "odiseus" };
+  // `renotify`: the reminder of each week makes a sound too.
+  e.waitUntil(registration.showNotification(title, { body, tag, renotify: true, icon: "/icon-512.png" }));
 });
 addEventListener("notificationclick", (e) => {
   e.notification.close();

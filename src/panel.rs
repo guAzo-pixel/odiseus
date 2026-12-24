@@ -195,6 +195,8 @@ enum No {
     BackupKey,
     /// That browser has no notices that this server can send.
     Notices,
+    /// Too many devices get them.
+    ManyNotices,
     /// Something is being done already.
     Busy,
     /// Something broke; the reason is in the log.
@@ -219,6 +221,7 @@ impl IntoResponse for No {
             No::LastDevice => (StatusCode::CONFLICT, "last_device"),
             No::BackupKey => (StatusCode::CONFLICT, "backup_key"),
             No::Notices => (StatusCode::CONFLICT, "notices"),
+            No::ManyNotices => (StatusCode::CONFLICT, "notices_many"),
             No::Busy => (StatusCode::CONFLICT, "busy"),
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
@@ -425,11 +428,16 @@ impl Panel {
         let name = device_name(&n.name);
         let id = notices::add(self.folder(), &name, &n.lang, n.to).map_err(|e| match e {
             notices::Wrong::Device => No::Notices,
+            notices::Wrong::Many => No::ManyNotices,
             notices::Wrong::Failed(e) => No::Failed(e),
         })?;
         drop(live);
         log(&format!("`{name}` gets notices"));
-        try_it(&id).map_err(No::Failed)
+        // It gets them, also if this one is not sent.
+        if let Err(e) = try_it(&id) {
+            eprintln!("panel: the notice to try it was not sent: {e}");
+        }
+        Ok(())
     }
 
     fn notices_off(

@@ -2700,41 +2700,65 @@ fn outside_off() -> Result<ExitCode, String> {
 /// Tells the phones of the administrator that the data is not safe (spec: notices).
 fn notices_care() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
-    let problems = unsafe_data(&base, names::now());
-    notices::care(Path::new(notices::DIR), &problems).map(|()| ExitCode::SUCCESS)
+    let signs = unsafe_data(&base, names::now());
+    notices::care(Path::new(notices::DIR), &signs).map(|()| ExitCode::SUCCESS)
 }
 
 /// The same signs as doctor, but only of what protects the data: this is looked at often.
-fn unsafe_data(base: &Layout, now: u64) -> BTreeSet<&'static str> {
-    let mut found = BTreeSet::new();
+fn unsafe_data(base: &Layout, now: u64) -> notices::Signs {
+    let mut signs = notices::Signs::default();
+    if preflight::mount_of(&base.data_root).is_none() {
+        signs.unsure = BTreeSet::from(["disk", "space", "stopped", "copies", "photos"]);
+        return signs;
+    }
     if data_disk_is_there(base).is_err() {
         // Then the space and the folders are of another disk.
-        return BTreeSet::from(["disk"]);
+        signs.there.insert("disk");
+        signs.unsure = BTreeSet::from(["space", "stopped", "copies", "photos"]);
+        return signs;
     }
-    let little = |folder: &Path| doctor::low_space(preflight::free_bytes(folder), "").is_some();
-    if little(&base.root) || little(&base.data_root) {
-        found.insert("space");
+    let free = [&base.root, &base.data_root].map(|f| preflight::free_bytes_if_known(f));
+    let little = |f: &u64| doctor::low_space(*f, "").is_some();
+    if free.iter().flatten().any(little) {
+        signs.there.insert("space");
+    } else if free.contains(&None) {
+        signs.unsure.insert("space");
     }
-    // During a backup they are stopped, and that is right.
-    if places(base).apps_left_stopped() && !lock::is_busy(&base.state().join("lock")) {
-        found.insert("stopped");
+
+    // While a backup goes on the apps are stopped, and its plan says that it was cut. Before and
+    // after, because it can begin or end while this looks.
+    let busy = || lock::is_busy(&base.state().join("lock"));
+    let was_busy = busy();
+    let stopped = places(base).apps_left_stopped();
+    let plan = saving::read(&base.state());
+    if was_busy || busy() {
+        signs.unsure.extend(["stopped", "copies", "photos"]);
+        return signs;
     }
-    match saving::read(&base.state()) {
+    if stopped {
+        signs.there.insert("stopped");
+    }
+    match plan {
         Err(_) => {
-            found.insert("copies");
+            signs.there.insert("copies");
         }
         Ok(None) => {}
         Ok(Some(mut plan)) => {
             plan.forget_deleted();
             if backup_trouble(&plan, now).is_some() {
-                found.insert("copies");
+                signs.there.insert("copies");
             }
-            if !photos_trouble(&plan, large::is_running()).is_empty() {
-                found.insert("photos");
+            // It says that it is still to be made, or that it was cut, until it ends.
+            let owed = plan.large.as_ref().and_then(|l| l.owed.as_ref());
+            let soon = owed.is_some_and(|o| (o.since..o.since + 3600).contains(&now));
+            if soon || large::is_running() {
+                signs.unsure.insert("photos");
+            } else if !photos_trouble(&plan, false).is_empty() {
+                signs.there.insert("photos");
             }
         }
     }
-    found
+    signs
 }
 
 /// The tunnel follows the address of this server, and the version of Odiseus.
