@@ -89,6 +89,34 @@ impl Copy {
     }
 }
 
+/// A file as it is in a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub path: PathBuf,
+    pub size: u64,
+    /// When it changed, in Unix seconds.
+    pub at: i64,
+    /// The same as `2026-12-24`.
+    pub day: String,
+}
+
+/// Unix seconds of `2026-12-24T03:01:02.123+01:00`.
+fn seconds(date: &str) -> Option<i64> {
+    let local = crate::tunnel::seconds(date)?;
+    let zone = date
+        .get(19..)?
+        .trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let ahead = match zone {
+        "Z" => 0,
+        _ => {
+            let part = |a, z| zone.get(a..z)?.parse::<i64>().ok();
+            let ahead = part(1, 3)? * 3600 + part(4, 6)? * 60;
+            if zone.starts_with('-') { -ahead } else { ahead }
+        }
+    };
+    Some(local - ahead)
+}
+
 /// Is there room for so many bytes in the disk of this folder?
 pub fn fits(needed: u64, to: &Path) -> Result<(), String> {
     let free = free_bytes(to);
@@ -410,6 +438,54 @@ impl Vault {
         let mut all: Vec<Copy> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         all.sort_by(|a, b| a.time.cmp(&b.time));
         Ok(all)
+    }
+
+    /// The files of a copy, all or only what is in `below`.
+    pub fn files(&self, copy: &Copy, below: Option<&Path>) -> Result<Vec<File>, String> {
+        #[derive(Deserialize)]
+        struct Node {
+            path: PathBuf,
+            r#type: String,
+            #[serde(default)]
+            size: u64,
+            mtime: String,
+        }
+        let below = below.map(|p| p.to_string_lossy().into_owned());
+        let mut args = vec!["ls", "--json", "--no-lock"];
+        if below.is_some() {
+            args.push("--recursive");
+        }
+        args.push(&copy.id);
+        args.extend(below.as_deref());
+        let o = self.restic(&args, SHORT)?;
+        if !o.ok() {
+            return Err(format!("could not look in that copy: {}", why(&o)));
+        }
+        let nodes = o.stdout.lines().flat_map(serde_json::from_str::<Node>);
+        let files = nodes.filter(|n| n.r#type == "file").map(|n| File {
+            at: seconds(&n.mtime).unwrap_or_default(),
+            day: n.mtime.chars().take(10).collect(),
+            path: n.path,
+            size: n.size,
+        });
+        Ok(files.collect())
+    }
+
+    /// Writes one file of a copy in `to`, or a folder as a zip. What it reads is compared with
+    /// what was saved: if it is damaged it fails.
+    pub fn dump(&self, copy: &Copy, what: &Path, folder: bool, to: &Path) -> Result<(), String> {
+        let gone = || format!("{} is not a file or a folder", what.display());
+        let above = what.parent().ok_or_else(gone)?.to_string_lossy();
+        let name = what.file_name().ok_or_else(gone)?.to_string_lossy();
+        // From the folder above, so that the zip begins with its name and not with where it was.
+        let (copy, what) = (format!("{}:{above}", copy.id), format!("/{name}"));
+        let to = to.to_string_lossy();
+        let mut args = vec!["dump", "--no-lock", "--target", &to];
+        if folder {
+            args.extend(["--archive", "zip"]);
+        }
+        args.extend([copy.as_str(), &what]);
+        self.good(&args, LONG).map(drop)
     }
 
     /// Is this path of a copy a file? Nothing if it is not there.
@@ -822,6 +898,31 @@ mod tests {
         let copies = t.vault.copies().unwrap();
         let ids: Vec<_> = copies.iter().map(|c| &c.id).collect();
         assert_eq!(ids, [&first.id, &last.id]);
+        // One file, and a folder as a zip.
+        let year = t.photos.join("2026");
+        let all = t.vault.files(&copies[0], None).unwrap();
+        let first = all.iter().find(|f| f.path == year.join("0.jpg")).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        assert!(now.unwrap().as_secs().abs_diff(first.at as u64) < 3600);
+        let below = t.vault.files(&copies[0], Some(&year)).unwrap();
+        assert_eq!(below.len(), all.len());
+        let one = t.vault.files(&copies[0], Some(&first.path)).unwrap();
+        assert_eq!(one, vec![first.clone()]);
+        let out = t.dir.path().join("out");
+        t.vault.dump(&copies[0], &first.path, false, &out).unwrap();
+        assert_eq!(fs::metadata(&out).unwrap().len(), first.size);
+        t.vault.dump(&copies[0], &year, true, &out).unwrap();
+        let zip = fs::read(&out).unwrap();
+        // The name of the first entry.
+        assert!(zip.starts_with(b"PK") && zip[30..].starts_with(b"2026/"));
+        assert!(
+            t.vault
+                .dump(&copies[0], &year.join("no"), false, &out)
+                .is_err()
+        );
+        assert_eq!(seconds("2027-01-15T09:30:00.5+01:30"), Some(1_800_000_000));
+        assert_eq!(seconds("2027-01-15T06:00:00-02:00"), Some(1_800_000_000));
+
         // The photo that was deleted can still be brought back, on its own day.
         let old = t.dir.path().join("old");
         t.vault

@@ -693,7 +693,7 @@ fn make_way(root: &Path, to: &Path, user: (u32, u32)) -> Result<(), String> {
 }
 
 /// The vault of this server, as its last copy left it.
-fn own_vault(base: &Layout) -> Result<Vault, String> {
+pub(crate) fn own_vault(base: &Layout) -> Result<Vault, String> {
     let plan = saving::read(&base.state())?.unwrap_or_default();
     let known = plan.large.as_ref().map(|l| l.id.clone());
     let id = known
@@ -715,6 +715,16 @@ pub fn list(base: &Layout) -> Result<Vec<Copy>, String> {
     Ok(all)
 }
 
+/// Where a path, as the user sees it inside the data folder, is in a copy. It may be of a server
+/// that had it in another place.
+pub(crate) fn in_copy(copy: &Copy, what: &Path) -> Option<PathBuf> {
+    copy.paths.iter().find_map(|folder| {
+        let mut starts = what.ancestors().filter(|s| *s != Path::new(""));
+        let start = starts.find(|s| s.is_relative() && folder.ends_with(s))?;
+        Some(folder.join(what.strip_prefix(start).ok()?))
+    })
+}
+
 /// Brings one folder or one photo of a given copy to a new folder, beside the present ones.
 pub fn bring_one(base: &Layout, id: &str, what: &Path, to: &Path) -> Result<Back, String> {
     let vault = own_vault(base)?;
@@ -731,14 +741,7 @@ pub fn bring_one(base: &Layout, id: &str, what: &Path, to: &Path) -> Result<Back
             ));
         }
     };
-    // As the user sees it, inside the data folder. The copy may be of a server that had it in
-    // another place.
-    let known = copy.paths.iter().find_map(|folder| {
-        let mut starts = what.ancestors().filter(|s| *s != Path::new(""));
-        let start = starts.find(|s| s.is_relative() && folder.ends_with(s))?;
-        Some(folder.join(what.strip_prefix(start).ok()?))
-    });
-    let what = known.unwrap_or_else(|| base.data_root.join(what));
+    let what = in_copy(copy, what).unwrap_or_else(|| base.data_root.join(what));
     let file = vault
         .is_file(copy, &what)?
         .ok_or_else(|| format!("{} is not in that copy", what.display()))?;

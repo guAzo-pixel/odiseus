@@ -117,6 +117,14 @@ pub enum Order {
     },
     /// Cuts the copy of the photos that is running.
     StopPhotos {},
+    /// Finds what is in the copies and not here.
+    Lost {},
+    /// Takes one file or folder out of a copy, to be downloaded.
+    Hand {
+        copy: String,
+        path: String,
+        folder: bool,
+    },
     /// The access from outside home.
     Outside {
         on: bool,
@@ -154,7 +162,11 @@ impl Order {
         !self.only_looks()
             && !matches!(
                 self,
-                Order::UseKey { .. } | Order::Every { .. } | Order::StopPhotos {}
+                Order::UseKey { .. }
+                    | Order::Every { .. }
+                    | Order::StopPhotos {}
+                    | Order::Lost {}
+                    | Order::Hand { .. }
             )
     }
 
@@ -250,6 +262,15 @@ impl Order {
                 args
             }
             Order::StopPhotos {} => vec!["photos".into(), "stop".into()],
+            Order::Lost {} => vec!["copies".into(), "lost".into()],
+            Order::Hand { copy, path, folder } => {
+                if !plain(copy, "") || !crate::lost::is_path(path) {
+                    return Err("that is not a file of a copy".into());
+                }
+                let kind = if *folder { "folder" } else { "file" };
+                let args = ["copies", "hand", kind, copy, path];
+                args.map(str::to_owned).to_vec()
+            }
             Order::Outside { on } => {
                 let how = if *on { "on" } else { "off" };
                 vec!["outside".into(), how.into()]
@@ -719,6 +740,9 @@ pub fn serve() -> Result<(), String> {
         loop {
             look_at_backups(&nights, &place, now(), clock_is_right, &mut resumes);
             look_at_photos(&place, now(), &mut photos, || crate::large::start(PROGRAM));
+            if !nights.list().iter().any(|j| j.state == JobState::Running) {
+                crate::lost::tidy(Path::new(crate::lost::DIR));
+            }
             std::thread::sleep(BACKUP_PAUSE);
         }
     });

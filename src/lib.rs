@@ -10,6 +10,7 @@ pub mod engine;
 pub mod installed;
 pub mod large;
 pub mod lock;
+pub mod lost;
 pub mod media;
 pub mod names;
 pub mod notices;

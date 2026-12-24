@@ -15,7 +15,7 @@ use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
 use odiseus::vault::Back;
 use odiseus::{
-    adapters, installed, large, lock, names, notices, package, plan, preflight, saving,
+    adapters, installed, large, lock, lost, names, notices, package, plan, preflight, saving,
     secrets::SecretStore, state::State, tunnel,
 };
 
@@ -64,6 +64,8 @@ fn main() -> ExitCode {
         Ok(Command::Photos) => or_fail(photos()),
         Ok(Command::PhotosGet(id, what, to)) => or_fail(photos_get(id, what, to)),
         Ok(Command::PhotosCopy) => or_fail(photos_copy()),
+        Ok(Command::Lost) => or_fail(lost_look()),
+        Ok(Command::Hand(id, what, folder)) => or_fail(lost_hand(id, what, folder)),
         Ok(Command::PhotosStop) => or_fail(photos_stop()),
         Ok(Command::PhotosMoved) => or_fail(photos_moved()),
         Ok(Command::BackupKey) => or_fail(backup_key()),
@@ -134,6 +136,8 @@ enum Command<'a> {
     Photos,
     PhotosGet(&'a str, &'a str, &'a str),
     PhotosMoved,
+    Lost,
+    Hand(&'a str, &'a str, bool),
     PhotosStop,
     /// For the panel, where the person already saw the key.
     BackupUseKey(&'a str),
@@ -183,6 +187,10 @@ impl<'a> Command<'a> {
             ["backup", "now"] => Ok(Self::Backup(None)),
             ["copies" | "photos"] => Ok(Self::Photos),
             ["copies" | "photos", "get", id, what, to] => Ok(Self::PhotosGet(id, what, to)),
+            // For the panel: `lost` makes its list, and `hand` leaves what it downloads.
+            ["copies", "lost"] => Ok(Self::Lost),
+            ["copies", "hand", "file", id, what] => Ok(Self::Hand(id, what, false)),
+            ["copies", "hand", "folder", id, what] => Ok(Self::Hand(id, what, true)),
             ["copies" | "photos", "copy"] => Ok(Self::PhotosCopy),
             ["copies" | "photos", "stop"] => Ok(Self::PhotosStop),
             ["copies" | "photos", "moved"] => Ok(Self::PhotosMoved),
@@ -1311,6 +1319,20 @@ fn photos_get(id: &str, what: &str, to: &str) -> Result<ExitCode, String> {
             Ok(ExitCode::from(1))
         }
     }
+}
+
+fn lost_look() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let n = lost::look(&base, Path::new(lost::DIR))?;
+    println!("Done: {n} files of the copies are not here like that.");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn lost_hand(copy: &str, what: &str, folder: bool) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let got = lost::hand(&base, Path::new(lost::DIR), copy, Path::new(what), folder)?;
+    println!("Done: {} can be downloaded in the panel.", got.name);
+    Ok(ExitCode::SUCCESS)
 }
 
 fn photos_stop() -> Result<ExitCode, String> {

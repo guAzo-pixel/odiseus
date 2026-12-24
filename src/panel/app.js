@@ -109,6 +109,10 @@ const words = {
     copies_night: "Around four in the morning. The apps stop for a moment. If the server is off, it is made when it starts.",
     copies_back: "To use one on another server, install Odiseus there, enter its panel and press \"Get a backup back\".",
     key_text: (d) => `Odiseus: key of the backups, ${d}\nTo use a backup in a new server: sudo odiseus restore <file> --key-file <this file>\nWhoever has this key can open them. Do not keep it next to the backups.`,
+    gone_title: "Get back a file or a photo", back_one_why: "If something was deleted or spoiled, it may still be in the second copy. Look first in the trash of Files or Photos, where it is quicker.",
+    back_look_gone: "Look for what is missing", back_looking: "Looking in your copies. It can take some minutes.", back_taking: "Taking it out of the copy…", back_words: "Name, folder or person", back_old: "Also earlier versions of files that are still here",
+    gone_none: "Nothing is missing: all that is in your copies is also here.", back_no_match: "Nothing with those words.", back_more: (n, all) => `The ${n} most recent of ${all}. Write part of the name to find others.`, back_photo: "Photo or video", back_version: "earlier version",
+    back_take: "Get it back", back_all: (f) => `The whole folder «${f}»`, back_ready: "It is ready", back_save: "Download", back_then: "Download it to this device and put it again in Files or Photos. It can be downloaded for an hour.", back_failed: "It could not be done.", back_at: "List made", back_again: "Look again",
     photos: "Your photos and files", photos_last: (when, n) => `Copied ${when} (${n}).`, photos_first: "They are copied after the next backup. The first time can take hours.",
     photos_none: "Your photos and files have no second copy. If the disk fails, you lose them.", photos_off: "What is new in your photos and files is not being copied. If the disk fails, you lose them.", photos_own: "The copy of your photos and files is on the disk of the apps. If that disk fails you lose both: connect another one.",
     photos_running: "Copying what is new.", photos_ending: "Everything is copied. Checking the copies.", photos_done: (a, b) => `${a} of ${b}`, photos_stop: "Stop it", photos_sure: "The next backup carries on from here. Stop it now?",
@@ -252,6 +256,10 @@ const words = {
     copies_night: "Sobre las cuatro de la madrugada. Las aplicaciones se paran un momento. Si el servidor está apagado, se hace al encenderlo.",
     copies_back: "Para usar una en otro servidor, instala allí Odiseus, entra en su panel y pulsa «Recuperar una copia».",
     key_text: (d) => `Odiseus: clave de las copias de seguridad, ${d}\nPara usar una copia en otro servidor: sudo odiseus restore <archivo> --key-file <este archivo>\nQuien tenga esta clave puede abrirlas. No la guardes junto a las copias.`,
+    gone_title: "Recuperar un archivo o una foto", back_one_why: "Si algo se borró o se estropeó, puede seguir en la segunda copia. Mira antes en la papelera de Archivos o de Fotos, que es más rápido.",
+    back_look_gone: "Buscar lo que falta", back_looking: "Buscando en tus copias. Puede tardar unos minutos.", back_taking: "Sacándolo de la copia…", back_words: "Nombre, carpeta o persona", back_old: "También versiones anteriores de archivos que siguen aquí",
+    gone_none: "No falta nada: todo lo que hay en tus copias está también aquí.", back_no_match: "No hay nada con esas palabras.", back_more: (n, all) => `Los ${n} más recientes de ${all}. Escribe parte del nombre para encontrar otros.`, back_photo: "Foto o vídeo", back_version: "versión anterior",
+    back_take: "Recuperar", back_all: (f) => `Toda la carpeta «${f}»`, back_ready: "Ya está listo", back_save: "Descargar", back_then: "Descárgalo en este dispositivo y vuelve a ponerlo en Archivos o en Fotos. Se puede descargar durante una hora.", back_failed: "No se ha podido hacer.", back_at: "Lista hecha el", back_again: "Buscar otra vez",
     photos: "Tus fotos y archivos", photos_last: (when, n) => `Copiados el ${when} (${n}).`, photos_first: "Se copian después de la próxima copia de seguridad. La primera vez puede tardar horas.",
     photos_none: "Tus fotos y archivos no tienen una segunda copia. Si el disco falla, los pierdes.", photos_off: "Lo nuevo de tus fotos y archivos no se está copiando. Si el disco falla, lo pierdes.", photos_own: "La copia de tus fotos y archivos está en el mismo disco que las aplicaciones. Si ese disco falla lo pierdes todo: conecta otro.",
     photos_running: "Copiando lo nuevo.", photos_ending: "Ya está todo copiado. Comprobando las copias.", photos_done: (a, b) => `${a} de ${b}`, photos_stop: "Parar", photos_sure: "La próxima copia sigue desde aquí. ¿Parar ahora?",
@@ -447,7 +455,7 @@ function lostPage() {
     make("p", {}, button(t.back, enterPage)));
 }
 
-const capital = (s) => t.parts[s] ?? (s === "qbittorrent" ? "qBittorrent" : s.charAt(0).toUpperCase() + s.slice(1));
+const capital = (s) => t.parts[s] ?? ({ qbittorrent: "qBittorrent", opencloud: "OpenCloud" }[s] ?? (s.charAt(0).toUpperCase() + s.slice(1)));
 const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.caddy : capital(about));
 
 // How the server is. It draws itself again while something is being done.
@@ -482,7 +490,7 @@ function status(apps) {
       buttons.length ? make("div", { class: "buttons" }, ...buttons) : null);
   };
 
-  const size = (b) => (b < 2 ** 30 ? `${Math.ceil(b / 2 ** 20)} MB` : `${(b / 2 ** 30).toFixed(b < 2 ** 34 ? 1 : 0)} GB`);
+  const size = (b) => (b < 2 ** 20 ? `${Math.ceil(b / 1024)} KB` : b < 2 ** 30 ? `${Math.ceil(b / 2 ** 20)} MB` : `${(b / 2 ** 30).toFixed(b < 2 ** 34 ? 1 : 0)} GB`);
   const moment = (s) => new Date(s * 1000).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" });
 
   // While a person is choosing, or saving a key, what arrives does not redraw it.
@@ -564,8 +572,64 @@ function status(apps) {
     }
     if (!s.busy) parts.push(make("div", { class: "buttons" }, ...buttons));
     if (b.photos) parts.push(...photos(b, s.busy));
+    lost.hidden = !b.photos?.last;
     copies.replaceChildren(...parts);
   }
+  // What is in the copies and not here. It has its own pace: what is typed is never redrawn.
+  function rescue() {
+    const zone = make("section", { class: "news" }), said = make("div", { "aria-live": "polite" }), list = make("ul");
+    const words = make("input", { type: "search", autocomplete: "off", spellcheck: "false" }), old = make("input", { type: "checkbox" });
+    let asked, later, wanted = null;
+    const files = (l) => {
+      const name = l.name?.split("/") ?? [], where = name.slice(0, -1).join("/");
+      const more = [l.of, where, moment(l.at), size(l.size), l.old && t.back_version].filter(Boolean).join(", ");
+      const take = (folder) => async () => {
+        const path = folder ? l.folder : l.path;
+        await call("/api/back/hand", { copy: l.copy, path, folder });
+        wanted = path;
+        await look();
+        said.scrollIntoView({ block: "center" });
+      };
+      return make("li", { class: "found" }, make("p", {}, make("b", {}, name.at(-1) ?? t.back_photo), make("br"), make("span", { class: "soft" }, more)),
+        make("div", { class: "buttons" }, button(t.back_take, take(false)), l.folder ? button(t.back_all(l.folder.split("/").at(-1)), take(true)) : null));
+    };
+    async function look() {
+      clearTimeout(asked);
+      const g = await call("/api/back/gone", { text: words.value, old: old.checked }), h = g.handed, parts = [];
+      if (g.running) {
+        parts.push(make("p", {}, wanted ? t.back_taking : t.back_looking), make("progress"));
+        asked = setTimeout(() => look().catch(() => {}), 1000);
+      } else if (g.failed != null) parts.push(make("p", { class: "bad" }, t.back_failed), make("details", {}, make("summary", {}, t.details), make("pre", {}, g.failed)));
+      else if (h) {
+        const url = `/api/back/file/${h.id}`;
+        parts.push(make("h3", {}, t.back_ready), make("p", { class: "link" }, `${h.name} (${size(h.size)})`));
+        // Not every browser knows every kind of picture.
+        if (/\.(jpe?g|png|gif|webp|avif|hei[cf])$/i.test(h.name)) parts.push(make("img", { src: url, alt: "", class: "seen", onerror: (e) => e.target.remove() }));
+        parts.push(make("a", { class: "button main", href: url, download: h.name }, t.back_save), make("p", { class: "soft" }, t.back_then));
+      }
+      said.replaceChildren(...parts);
+      const f = g.found, there = f.at != null && !(g.running && !wanted);
+      tools.hidden = !there;
+      first.hidden = there || g.running;
+      if (!there) return list.replaceChildren();
+      made.textContent = `${t.back_at} ${moment(f.at)}`;
+      list.replaceChildren(...f.items.map(files));
+      if (!f.total) list.append(make("li", { class: "soft" }, words.value.trim() ? t.back_no_match : t.gone_none));
+      else if (f.total > f.items.length) list.append(make("li", { class: "soft" }, t.back_more(f.items.length, f.total)));
+    }
+    const begin = async () => { wanted = null; await call("/api/back/look", {}); await look(); };
+    words.oninput = () => { clearTimeout(later); later = setTimeout(() => look().catch(() => {}), 300); };
+    old.onchange = () => look().catch(() => {});
+    const made = make("p", { class: "soft" });
+    const first = make("div", { class: "buttons" }, button(t.back_look_gone, begin, "main"));
+    const tools = make("div", { hidden: true }, make("label", {}, t.back_words, words), make("label", { class: "pick" }, old, t.back_old));
+    const again = make("div", { class: "buttons" }, button(t.back_again, begin));
+    tools.append(list, made, again);
+    zone.append(make("details", { ontoggle: (e) => { if (e.target.open) look().catch(() => {}); else clearTimeout(asked); } }, make("summary", {}, make("h2", {}, t.gone_title)),
+      make("p", {}, t.back_one_why), said, first, tools));
+    return zone;
+  }
+  const lost = rescue();
   // The access away from home: what is missing for it, one step at a time.
   let thinking = false, shown = null, adding = false, reading = false;
   // Who may come in from outside, and what each one opens.
@@ -741,8 +805,8 @@ function status(apps) {
     // After a look that failed, the one before says nothing about now.
     const r = s.look_failed == null && !(s.old && !s.busy) ? s.report : null, parts = [];
     if (s.busy) {
-      const step = s.looking ? null : s.work?.step;
-      parts.push(make("h1", {}, s.looking ? t.looking : t.doing[s.work?.order.do] ?? t.doing.other));
+      const step = s.looking || s.taking ? null : s.work?.step;
+      parts.push(make("h1", {}, s.looking ? t.looking : s.taking ? t.back_taking : t.doing[s.work?.order.do] ?? t.doing.other));
       parts.push(step ? make("progress", { max: step.of, value: step.at }) : make("progress"));
       if (step) parts.push(make("p", {}, t.step({ ...step, about: nameOf(step.about) })));
       if (!s.looking) parts.push(make("p", { class: "soft" }, t.close_ok));
@@ -831,7 +895,7 @@ function status(apps) {
     }
     if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && (s.outside.stage !== "ready" || !s.outside.who || adding))) clock = setTimeout(refresh, s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
   }
-  return { box, news, turns, copies, tunnel, notices: warned, refresh };
+  return { box, news, turns, copies, lost, tunnel, notices: warned, refresh };
 }
 
 // Notices on this device when the data is not safe.
@@ -914,7 +978,7 @@ function home(s) {
       ? make("div", {}, make("div", { class: "apps" }, ...apps.values()),
         make("details", {}, make("summary", {}, t.app_manage), how.turns), phone(s.apps), make("div", {}, password), secret)
       : make("p", {}, t.no_apps)),
-    how.tunnel, how.copies, s.apps.length ? how.notices : null,
+    how.tunnel, how.copies, how.lost, s.apps.length ? how.notices : null,
     make("section", {}, make("h2", {}, t.devices), make("ul", {}, ...s.devices.map(device)),
       make("div", { class: "buttons" },
         button(t.add_other, async () => otherPage(await call("/api/device/link", {}))),
