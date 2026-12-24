@@ -41,6 +41,12 @@ pub struct Facts {
     /// The memory of this machine, and what all its apps need, in MB. Zero is not known.
     pub memory: u64,
     pub memory_needed: u64,
+    /// A new app that only opens by a name, on a server without one.
+    pub needs_name: Option<String>,
+    /// New apps write hidden attributes in their files, and the disk of the data refuses them.
+    pub loses_attributes: bool,
+    /// A folder that a new app would have for itself, with files of somebody else.
+    pub taken: Option<PathBuf>,
     /// It would fit if the packages that are here were not.
     pub fits_alone: bool,
 }
@@ -242,6 +248,22 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
             }
         ));
     }
+    if let Some(app) = &f.needs_name {
+        p.push(format!(
+            "`{app}` opens only by a name with HTTPS, and this server has none. Give it one first, for example a free one of duckdns.org: sudo odiseus name set <name>.duckdns.org"
+        ));
+    }
+    if f.loses_attributes {
+        p.push(format!(
+            "The disk of {root} cannot keep the extended attributes of a file, and the app would lose whose each file is. It has to be a disk with ext4, xfs or btrfs."
+        ));
+    }
+    if let Some(folder) = &f.taken {
+        p.push(format!(
+            "{0} already has files, and the app needs that folder for itself. If they are of an Odiseus that you had before, restore its backup instead. If not, give the folder another name first, for example: sudo mv {0} {0}-mine",
+            folder.display()
+        ));
+    }
     let min_free = f.min_free();
     if f.free_bytes < min_free {
         p.push(format!(
@@ -299,6 +321,21 @@ fn os_release() -> (String, String) {
             .unwrap_or_default()
     };
     (get("ID"), get("VERSION_ID"))
+}
+
+/// Does this disk refuse the hidden attributes of a file? Tried with a file without a name,
+/// which is gone when it is closed. None: none can be made here, so it is not known.
+pub fn loses_attributes(path: &Path) -> Option<bool> {
+    let file = tempfile::tempfile_in(existing_ancestor(path)).ok()?;
+    let flags = rustix::fs::XattrFlags::empty();
+    Some(rustix::fs::fsetxattr(&file, "user.odiseus", b"1", flags).is_err())
+}
+
+/// Does this folder have files, and is it of somebody else than `user`?
+pub fn is_taken(folder: &Path, user: Option<u32>) -> bool {
+    let of = std::fs::metadata(folder).map(|m| m.uid()).ok();
+    let mut inside = std::fs::read_dir(folder).into_iter().flatten();
+    of.is_some() && of != user && inside.next().is_some()
 }
 
 /// The nearest existing folder at or above `path`.
@@ -380,6 +417,9 @@ pub fn gather(
         memory: memory(),
         // Only for whoever adds apps: what is here already is never stopped by this.
         memory_needed: 0,
+        needs_name: None,
+        loses_attributes: false,
+        taken: None,
         fits_alone: false,
     }
 }
@@ -409,6 +449,9 @@ mod tests {
             lock_busy: false,
             memory: 3800,
             memory_needed: 0,
+            needs_name: None,
+            loses_attributes: false,
+            taken: None,
             fits_alone: false,
         }
     }
@@ -462,6 +505,18 @@ mod tests {
             (Box::new(|f| f.is_root = false), "must run as root"),
             (Box::new(|f| f.memory_needed = 6000), "4 GB of memory"),
             (
+                Box::new(|f| f.needs_name = Some("opencloud".into())),
+                "sudo odiseus name set",
+            ),
+            (
+                Box::new(|f| f.loses_attributes = true),
+                "ext4, xfs or btrfs",
+            ),
+            (
+                Box::new(|f| f.taken = Some("/d/files".into())),
+                "/d/files-mine",
+            ),
+            (
                 Box::new(|f| f.os_version = "24.04".into()),
                 "Ubuntu Server 26.04 only",
             ),
@@ -506,6 +561,25 @@ mod tests {
             let p = decide(&f, &[8096]);
             assert!(p.iter().any(|m| m.contains(needle)), "{needle}: {p:?}");
         }
+    }
+
+    #[test]
+    fn a_disk_that_loses_attributes_is_found() {
+        let here = std::env::temp_dir().join("not/there");
+        assert_eq!(loses_attributes(&here), Some(false));
+        // Nobody can make a file there.
+        assert_eq!(loses_attributes(Path::new("/proc/self")), None);
+    }
+
+    #[test]
+    fn a_folder_with_files_of_somebody_else_is_not_taken() {
+        let d = tempfile::tempdir().unwrap();
+        let me = std::fs::metadata(d.path()).unwrap().uid();
+        assert!(!is_taken(d.path(), Some(me + 1)), "empty");
+        std::fs::write(d.path().join("a"), "").unwrap();
+        assert!(is_taken(d.path(), Some(me + 1)) && is_taken(d.path(), None));
+        assert!(!is_taken(d.path(), Some(me)));
+        assert!(!is_taken(&d.path().join("none"), None));
     }
 
     #[test]

@@ -5,9 +5,9 @@
 //! installer (#7). Facts here come from docs/research/multimedia-wiring.md.
 
 /// Folder roles a package may declare.
-pub const FOLDER_ROLES: &[&str] = &["media.movies", "media.tv", "downloads", "photos"];
+pub const FOLDER_ROLES: &[&str] = &["media.movies", "media.tv", "downloads", "photos", "files"];
 /// Of them, what cannot be downloaded again, so it always has a second copy.
-pub const KEPT_ROLES: &[&str] = &["photos"];
+pub const KEPT_ROLES: &[&str] = &["photos", "files"];
 
 /// How a secret reaches its app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +124,22 @@ pub const LOGINS: &[&str] = &[
     "jellyfin.ready",
     "seerr.initialize",
     "immich.ready",
+    "opencloud.ready",
 ];
+
+/// Its sign-in only works by a name with HTTPS, so it is not installed without one.
+pub fn needs_name(app: &str) -> bool {
+    app == "opencloud"
+}
+
+/// The role of the folder that only this app sees.
+pub fn own_folder(app: &str) -> Option<&'static str> {
+    match app {
+        "immich" => Some("photos"),
+        "opencloud" => Some("files"),
+        _ => None,
+    }
+}
 
 /// Apps that only serve another one. They are turned off and on with it, and nobody opens them.
 pub fn helpers(app: &str) -> &'static [&'static str] {
@@ -152,6 +167,7 @@ fn memory_of(app: &str) -> u64 {
         "immich-db" => 700,
         "immich-ml" => 800,
         "immich-cache" => 50,
+        "opencloud" => 500,
         "seerr" | "prowlarr" | "bazarr" => 300,
         _ => 250,
     }
@@ -694,6 +710,32 @@ pub static ADAPTERS: &[Adapter] = &[
                 "`isInitialized` in the public settings",
             ),
             op("immich.ready", &["immich.first_run"], &[], READY),
+        ],
+        connections: &[],
+    },
+    Adapter {
+        app: "opencloud",
+        tested_images: &[
+            "docker.io/opencloudeu/opencloud:9.1.2@sha256:f0ca354de614f4196ce67e9a2bd896baf3b08e77fe5794ba3c7905b056cf0d66",
+            "docker.io/opencloudeu/opencloud:9.1.1@sha256:d7d5b547f9e41db24f030d6a6857c4184752b2c875c936952ee0601b6531cd51",
+        ],
+        folders: &["files"],
+        // It makes its administrator with it, the first time that it starts.
+        secrets: &[Secret {
+            name: "opencloud.admin_password",
+            delivery: SecretDelivery::EnvVar("IDM_ADMIN_PASSWORD"),
+        }],
+        stores_copies_of: &[],
+        operations: &[
+            op("opencloud.folders", &["host.layout"], &[], FOLDERS),
+            op("opencloud.env", &["host.layout"], &["password"], ENV),
+            op(
+                "opencloud.start",
+                &["opencloud.folders", "opencloud.env", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op("opencloud.ready", &["opencloud.start"], &[], READY),
         ],
         connections: &[],
     },

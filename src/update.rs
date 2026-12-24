@@ -876,40 +876,48 @@ pub fn check_data_folders(runner: &ServerRunner, existing: &[String]) -> Result<
     Ok(())
 }
 
-/// The second copy is of the folder of the package, so Immich must keep the photos there.
-pub fn check_photos_folder(runner: &ServerRunner, existing: &[String]) -> Result<(), String> {
+/// The second copy is of the folders of the package, so the photos and the files must be there.
+/// Gives the folders that are not used, and why.
+pub fn check_own_folders(
+    runner: &ServerRunner,
+    existing: &[String],
+) -> Result<Vec<(PathBuf, String)>, String> {
     let layout = runner.layout().ok_or("the odiseus user does not exist")?;
     let args = ["config", "--format", "json"];
     let o = runner.compose(&layout, &args, Duration::from_secs(60))?;
     if !o.ok() {
         return Err("Docker Compose does not accept compose.yaml with your override".into());
     }
-    photos_where(runner, &layout, &o.stdout, existing)
+    Ok(own_where(runner, &layout, &o.stdout, existing))
 }
 
-fn photos_where(
+fn own_where(
     runner: &ServerRunner,
     layout: &Layout,
     config: &str,
     existing: &[String],
-) -> Result<(), String> {
-    let immich = runner.package.services.iter().find(|s| s.app == "immich");
-    let folder = compose::photos_folder(&runner.package, layout);
-    let (Some(immich), Some(folder)) = (immich, folder) else {
-        return Ok(());
-    };
-    let found = effective(config, &immich.name, "/data");
-    if found.is_none_or(|f| Path::new(&f.source) != folder) {
-        return Err(format!(
-            "compose.override.yaml keeps the photos of `{}` out of {}; the copy would not have them",
-            immich.name,
-            folder.display()
-        ));
+) -> Vec<(PathBuf, String)> {
+    let mut wrong = Vec::new();
+    for s in &runner.package.services {
+        let Some(folder) = compose::own_folder(&runner.package, &s.app, layout) else {
+            continue;
+        };
+        let mount = compose::own_mount(&s.app);
+        let found = effective(config, &s.name, mount);
+        if found.is_none_or(|f| Path::new(&f.source) != folder) {
+            let why = format!(
+                "compose.override.yaml keeps what `{}` saves out of {}; the copy would not have it",
+                s.name,
+                folder.display()
+            );
+            wrong.push((folder, why));
+        } else if existing.contains(&compose::container(&s.name))
+            && let Err(why) = check_mounted(&s.name, mount, &folder)
+        {
+            wrong.push((folder, why));
+        }
     }
-    match existing.contains(&compose::container(&immich.name)) {
-        true => check_mounted(&immich.name, "/data", &folder),
-        false => Ok(()),
-    }
+    wrong
 }
 
 /// Do these compose files give the app that image, and its data in `live`? `updated` is its

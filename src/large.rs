@@ -192,7 +192,7 @@ pub fn stop(base: &Layout) -> Result<(), String> {
     if !is_running() {
         return Err(match progress(&base.state()) {
             Some(_) => "this copy was started in a terminal: stop it there, with Ctrl+C",
-            None => "no copy of your photos is running",
+            None => "no copy of your photos and files is running",
         }
         .into());
     }
@@ -213,13 +213,17 @@ fn stopped(l: &mut Large) {
     }
 }
 
+/// A folder that cannot be copied now, and why.
+pub type Wrong = (PathBuf, String);
+
 /// Copies what is new in `folders`, and writes down how it went. `ready` is what the caller
-/// saw before, so that it is written down too.
+/// saw before, so that it is written down too: nothing can be copied, or not these folders. The
+/// others are, but it does not count as done.
 pub fn copy(
     base: &Layout,
     secrets: &SecretStore,
     folders: &[PathBuf],
-    ready: Result<(), String>,
+    ready: Result<Vec<(PathBuf, String)>, String>,
     now: impl Fn() -> u64,
 ) -> Result<(), String> {
     let state = base.state();
@@ -241,8 +245,8 @@ pub fn copy(
         l.problem = Some("the last one was cut before it ended. The next one carries on".into());
     })?;
     let result = ready
-        .and_then(|()| have_restic())
-        .and_then(|()| run(&plan, base, secrets, folders, &now));
+        .and_then(|wrong| have_restic().map(|()| wrong))
+        .and_then(|wrong| run(&plan, base, secrets, folders, wrong, &now));
     let _ = std::fs::remove_file(state.join(PROGRESS));
     let problem = result.as_ref().err().cloned();
     note(&plan.folder, base, |l| {
@@ -260,6 +264,7 @@ fn run(
     base: &Layout,
     secrets: &SecretStore,
     folders: &[PathBuf],
+    mut wrong: Vec<(PathBuf, String)>,
     now: &dyn Fn() -> u64,
 ) -> Result<(), String> {
     let state = base.state();
@@ -274,7 +279,18 @@ fn run(
     let used = Some(known.id.as_str()).filter(|i| !i.is_empty());
     // Making it again would leave the copies that there are without their password.
     let password = base.secrets().join(PASSWORD);
-    let sources = sources(folders, &known.sources)?;
+    let good = |wrong: &[(PathBuf, String)]| -> Vec<PathBuf> {
+        let is_wrong = |f: &PathBuf| wrong.iter().any(|(w, _)| w == f);
+        folders.iter().filter(|f| !is_wrong(f)).cloned().collect()
+    };
+    let (sources, away) = sources(&good(&wrong), &known.sources)?;
+    wrong.extend(away);
+    let folders = good(&wrong);
+    let whys: Vec<&str> = wrong.iter().map(|(_, why)| why.as_str()).collect();
+    let whys = whys.join(". ");
+    if folders.is_empty() {
+        return Err(whys);
+    }
     if used.is_some() || crate::vault::is_there(&to) {
         secrets
             .get(PASSWORD)
@@ -296,7 +312,8 @@ fn run(
     note(&plan.folder, base, |l| {
         l.id = id.clone();
         l.recipient = plan.recipient.clone();
-        l.sources = sources;
+        // What is known of the others is what will tell when they are right again.
+        l.sources.extend(sources);
         l.damaged = last.damaged;
     })?;
     // Hours later there may be photos that were deleted meanwhile, and that backup names them.
@@ -304,10 +321,11 @@ fn run(
         .owed
         .clone()
         .filter(|o| o.since.abs_diff(now()) < FRESH);
-    let backup = fresh.and_then(|o| o.backup);
+    // Nor does one that lacks a folder.
+    let backup = fresh.filter(|_| wrong.is_empty()).and_then(|o| o.backup);
     let saved = {
         let mut tell = |p: Progress| tell(&state, p);
-        vault.save(folders, backup.as_deref(), &mut tell)
+        vault.save(&folders, backup.as_deref(), &mut tell)
     }?;
     // From here on it only checks and puts in order what there is.
     tell(
@@ -328,10 +346,12 @@ fn run(
         ));
     }
     let at = now();
-    note(&plan.folder, base, |l| {
-        l.at = at;
-        l.size = saved.total;
-    })?;
+    if wrong.is_empty() {
+        note(&plan.folder, base, |l| {
+            l.at = at;
+            l.size = saved.total;
+        })?;
+    }
     // Until here it is still asked for, or a cut would leave the rest for another day.
     let settled = |pair: Option<String>| {
         note(&plan.folder, base, |l| {
@@ -373,7 +393,12 @@ fn run(
         checked(base, &id, Checked { at, part, damaged })?;
         note(&plan.folder, base, |l| l.damaged = false)?;
     }
-    settled(backup)
+    // Trying again in two hours would only copy the same: the next backup asks for it.
+    settled(backup)?;
+    match wrong.is_empty() {
+        true => Ok(()),
+        false => Err(format!("{whys}. The rest was copied")),
+    }
 }
 
 fn checked(base: &Layout, id: &str, how: Checked) -> Result<(), String> {
@@ -385,27 +410,31 @@ fn checked(base: &Layout, id: &str, how: Checked) -> Result<(), String> {
     })
 }
 
-/// The disk of each folder now. An empty folder, below a disk that is away or in another one,
-/// would be copied as if the photos had been deleted.
+/// The disk of each folder now, and the folders that are not right. An empty folder, below a disk
+/// that is away or in another one, would be copied as if the photos had been deleted.
 fn sources(
     folders: &[PathBuf],
     before: &BTreeMap<PathBuf, Disk>,
-) -> Result<BTreeMap<PathBuf, Disk>, String> {
+) -> Result<(BTreeMap<PathBuf, Disk>, Vec<Wrong>), String> {
     let mut now = BTreeMap::new();
+    let mut wrong = Vec::new();
     for f in folders {
         if !f.exists() {
-            return Err(format!("{} does not exist", f.display()));
+            wrong.push((f.clone(), format!("{} does not exist", f.display())));
+            continue;
         }
         let disk = disk_of(f)?;
         if before.get(f).is_some_and(|b| *b != disk) {
-            return Err(format!(
-                "the disk of {} is not the one of the last copy: it may not be mounted. If you moved your photos to another one: sudo odiseus photos moved",
+            let why = format!(
+                "the disk of {} is not the one of the last copy: it may not be mounted. If you moved them to another one: sudo odiseus copies moved",
                 f.display()
-            ));
+            );
+            wrong.push((f.clone(), why));
+            continue;
         }
         now.insert(f.clone(), disk);
     }
-    Ok(now)
+    Ok((now, wrong))
 }
 
 fn disk_of(folder: &Path) -> Result<Disk, String> {
@@ -491,7 +520,7 @@ pub fn bring_all(
         }
         if exists(&to)? && !is_empty(&to)? {
             return Err(format!(
-                "{} already has files, and nothing is mixed with them. Move them to another place and run this again. Or, to go on with what there is: --without-photos",
+                "{} already has files, and nothing is mixed with them. Move them to another place and run this again. Or, to go on with what there is: --without-copies",
                 to.display()
             ));
         }
@@ -503,7 +532,7 @@ pub fn bring_all(
     let beside = from.parent().ok_or("the backup is not in a folder")?;
     if !vault::is_there(beside) {
         return Err(format!(
-            "the copies of your photos are not beside {}. Use the file in the folder where Odiseus wrote it, on the disk of the backups. To go on without your photos: --without-photos",
+            "the copies of your photos and files are not beside {}. Use the file in the folder where Odiseus wrote it, on the disk of the backups. To go on without them: --without-copies",
             moved.file.display()
         ));
     }
@@ -525,17 +554,51 @@ pub fn bring_all(
         .map_err(|e| e.to_string())?;
     let password = private.path().join("password");
     let opened = vault::password(beside, key).map_err(|e| {
-        format!("the copies of your photos did not open: {e}. If you changed your key, they open with the last one: use a backup made after that")
+        format!("the copies of your photos and files did not open: {e}. If you changed your key, they open with the last one: use a backup made after that")
     })?;
     names::put(&password, opened, None)?;
     let vault = Vault::new(beside, &password, &private.path().join("cache"));
     let copies = vault.copies()?;
+    // All of them before any: one that never had a copy, as those of a package that was added the
+    // last day, does not keep the others from coming.
+    let mut chosen = Vec::new();
+    let mut none = Vec::new();
     for (from, to) in wanted {
-        let copy = choose(&copies, &from, &name)
-            .ok_or_else(|| format!("there is no copy of {}", from.display()))?;
+        match choose(&copies, &from, &name) {
+            Some(copy) => chosen.push((copy, from, to)),
+            None => none.push(from.display().to_string()),
+        }
+    }
+    let none = none.join(" or ");
+    // The rest may have come before, in a run that was cut.
+    if chosen.is_empty() && brought.folders.is_empty() {
+        return Err(format!(
+            "there is no copy of {none}. To go on without it: --without-copies"
+        ));
+    }
+    if !none.is_empty() {
+        say(&format!(
+            "NOTE: there is NO COPY of {none}: what was in it does not come back. The rest does."
+        ));
+    }
+    for (_, _, to) in &chosen {
+        vault::clear_cut(to)?;
+    }
+    // The size is of a copy with all of its folders, so it says something if all of them come.
+    let comes = |c: &Copy, f: &PathBuf| {
+        let mut all = chosen.iter();
+        all.any(|(copy, from, _)| copy.id == c.id && from == f)
+    };
+    let whole = chosen.iter().map(|(copy, _, _)| *copy);
+    let whole = whole.filter(|c| c.paths.iter().all(|f| comes(c, f)));
+    let sizes: BTreeMap<&str, u64> = whole.map(|c| (c.id.as_str(), c.size())).collect();
+    if !sizes.is_empty() {
+        vault::fits(sizes.values().sum(), &base.data_root)?;
+    }
+    for (copy, from, to) in chosen {
         if !copy.follows(&name) {
             say(
-                "NOTE: the photos of the same night as this backup are not there. The newest copy is used: some photos may not be shown by the app, or be missing in it.",
+                "NOTE: the copy of the same night as this backup is not there. The newest one is used: some photos or files may not be shown by the app, or be missing in it.",
             );
         }
         if !copy.whole() {
@@ -635,7 +698,7 @@ fn own_vault(base: &Layout) -> Result<Vault, String> {
     let known = plan.large.as_ref().map(|l| l.id.clone());
     let id = known
         .filter(|i| !i.is_empty())
-        .ok_or("there is no copy of your photos yet: sudo odiseus backup now")?;
+        .ok_or("there is no copy of your photos and files yet: sudo odiseus backup now")?;
     let vault = Vault::new(
         &saving::folder(&plan)?,
         &base.secrets().join(PASSWORD),
@@ -661,7 +724,7 @@ pub fn bring_one(base: &Layout, id: &str, what: &Path, to: &Path) -> Result<Back
         .filter(|c| !id.is_empty() && c.id.starts_with(id));
     let copy = match (found.next(), found.next()) {
         (Some(copy), None) => copy,
-        (None, _) => return Err(format!("there is no copy {id}. See: sudo odiseus photos")),
+        (None, _) => return Err(format!("there is no copy {id}. See: sudo odiseus copies")),
         _ => {
             return Err(format!(
                 "{id} is the start of several copies: write more of it"
@@ -743,7 +806,7 @@ mod tests {
                 &base,
                 &secrets,
                 std::slice::from_ref(&photos),
-                Ok(()),
+                Ok(Vec::new()),
                 || at,
             )
         };
@@ -928,6 +991,33 @@ mod tests {
         assert!(new2.join("a.jpg").exists());
         assert!(bring_one(&base, "", what, &new).is_err());
 
+        // With a second folder that is not right, the first one is copied all the same. It is
+        // told, and does not count as the copy that goes with a backup.
+        let files = base.data_root.join("files");
+        let two = [files.clone(), photos.clone()];
+        let both = |at: u64, wrong| copy(&base, &secrets, &two, Ok(wrong), || at);
+        owe("three.age", 13 * WEEK);
+        let at = large().at;
+        let e = both(13 * WEEK, Vec::new()).unwrap_err();
+        assert!(e.contains("files does not exist. The rest"), "{e}");
+        assert!(!copies.contains(&list(&base).unwrap()[0]));
+        assert_eq!(list(&base).unwrap()[0].paths, vec![photos.clone()]);
+        assert!(large().at == at && large().owed.is_none());
+        assert_ne!(large().pair.as_deref(), Some("three.age"));
+        fs::create_dir(&files).unwrap();
+        let moved_away = vec![(files.clone(), "it is in another place".to_owned())];
+        assert!(
+            both(13 * WEEK + 1, moved_away)
+                .unwrap_err()
+                .contains("another place")
+        );
+        // It was put in order all the same: the week is the one of that copy.
+        assert_eq!(check().at, 13 * WEEK);
+        owe("three.age", 13 * WEEK);
+        both(13 * WEEK + 2, Vec::new()).unwrap();
+        assert_eq!(large().pair.as_deref(), Some("three.age"));
+        assert_eq!(list(&base).unwrap()[0].paths, two);
+
         // Another server, with its data in another place, and the disk of the backups.
         let pkg = crate::package::Package {
             name: "p".into(),
@@ -960,7 +1050,7 @@ mod tests {
         assert!(
             bring(&alone, &other)
                 .unwrap_err()
-                .contains("--without-photos")
+                .contains("--without-copies")
         );
         assert!(bring(&file, &key).is_err(), "it was for the first key");
         bring(&file, &other).unwrap();
@@ -986,6 +1076,24 @@ mod tests {
         fs::remove_dir_all(&photos).unwrap();
         fs::rename(d.path().join("moved"), &photos).unwrap();
         bring(&file, &other).unwrap();
+        // A folder that never had a copy does not keep the photos from coming.
+        let mut more = pkg.clone();
+        more.folders.insert(
+            0,
+            crate::package::Folder {
+                role: "files".into(),
+                default: "never".into(),
+            },
+        );
+        fs::remove_dir_all(&photos).unwrap();
+        let said = std::cell::RefCell::new(String::new());
+        let hear = |s: &str| said.borrow_mut().push_str(s);
+        bring_all(&there, &more, &moved(&file), &other, &hear).unwrap();
+        assert!(said.borrow().contains("NO COPY") && photo.exists());
+        // Again, as after a cut: the photos are here, and the other one is still told.
+        said.borrow_mut().clear();
+        bring_all(&there, &more, &moved(&file), &other, &hear).unwrap();
+        assert!(said.borrow().contains("NO COPY"));
         let another = to.join("odiseus-backup-2.tar.age");
         fs::write(&another, "apps").unwrap();
         assert!(bring(&another, &other).is_err(), "it is of another backup");

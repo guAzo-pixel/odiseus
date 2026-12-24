@@ -231,6 +231,61 @@ impl Jellyfin {
     }
 }
 
+/// OpenCloud, asked directly and not through Caddy. `name` is the address by which it opens:
+/// it answers only to that one.
+pub struct OpenCloud {
+    base: String,
+    name: String,
+    agent: ureq::Agent,
+}
+
+impl OpenCloud {
+    pub fn new(ip: &str, name: &str) -> Self {
+        OpenCloud {
+            base: format!("http://{ip}:9200"),
+            name: name.to_owned(),
+            agent: agent(0),
+        }
+    }
+
+    fn ask(&self, method: &str, path: &str) -> ureq::Request {
+        let r = self.agent.request(method, &format!("{}{path}", self.base));
+        r.set("Host", &self.name).set("X-Forwarded-Proto", "https")
+    }
+
+    /// Its page answers seconds before the parts that give the files.
+    pub fn is_ready(&self) -> bool {
+        let capabilities = self.ask("GET", "/ocs/v1.php/cloud/capabilities").call();
+        // There is no such link, and only the part with the files can say so.
+        let no_link = self.ask("PROPFIND", "/remote.php/dav/public-files/odiseus");
+        capabilities.is_ok() && matches!(no_link.call(), Err(ureq::Error::Status(404, _)))
+    }
+
+    /// Does the login of Odiseus open it?
+    pub fn admin_enters(&self, password: &str) -> Result<bool, String> {
+        let origin = format!("https://{}", self.name);
+        let r = self
+            .ask("POST", "/signin/v1/identifier/_/logon")
+            .set("Origin", &origin)
+            .set("Referer", &format!("{origin}/signin/v1/identifier"))
+            .set("Kopano-Konnect-XSRF", "1")
+            .send_json(json!({
+                "params": ["admin", password, "1"],
+                "hello": {
+                    "scope": "openid", "client_id": "web", "flow": "oidc",
+                    "redirect_uri": format!("{origin}/oidc-callback.html")
+                },
+                "state": "odiseus"
+            }))
+            .map_err(err)?;
+        match r.status() {
+            // Refused, without a word.
+            204 => Ok(false),
+            _ => Ok(json_of(Ok(r))?["success"] == json!(true)),
+        }
+    }
+}
+
 /// Seerr keeps a session cookie, so each check or apply logs in on its own client.
 /// The cookie is kept by hand: an IP address as host is not matched by cookie stores.
 /// The mail that opens Immich, which asks for one. It is only a name: nothing is sent to it.

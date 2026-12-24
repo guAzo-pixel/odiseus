@@ -37,6 +37,7 @@ pub fn app_port(app: &str) -> Option<u16> {
         "bazarr" => 6767,
         "qbittorrent" => 8080,
         "immich" => 2283,
+        "opencloud" => 9200,
         _ => return None,
     })
 }
@@ -107,7 +108,13 @@ pub fn reconnect(name: &str) -> Result<(), String> {
     }
     // The other apps know it by the name of its service.
     let service = name.strip_prefix("odiseus-").unwrap_or(name);
-    let args = ["network", "connect", "--alias", service, network, name];
+    let label = format!("{{{{index .Config.Labels {:?}}}}}", compose::NAMES_LABEL);
+    let names = crate::update::command("docker", &["inspect", "-f", &label, name], secs(15))?;
+    let mut args = vec!["network", "connect", "--alias", service];
+    for other in names.split_whitespace() {
+        args.extend(["--alias", other]);
+    }
+    args.extend([network, name]);
     crate::update::command("docker", &args, secs(60))?;
     // The network of the tunnel is there only while the tunnel is on, and then Caddy needs it.
     let args = ["network", "inspect", "-f", "x", tunnel::NETWORK];
@@ -536,7 +543,12 @@ impl ServerRunner {
             .timeout(secs(10))
             .redirects(0)
             .build();
-        let resp = match agent.get(&format!("http://127.0.0.1:{port}/")).call() {
+        let mut ask = agent.get(&format!("http://127.0.0.1:{port}/"));
+        let named = self.package.services.iter().find(|s| s.name == service);
+        if named.is_some_and(|s| crate::adapters::needs_name(&s.app)) {
+            ask = ask.set("Host", &self.name_of(service));
+        }
+        let resp = match ask.call() {
             Ok(r) | Err(ureq::Error::Status(_, r)) => r,
             Err(_) => return None,
         };
@@ -561,6 +573,14 @@ impl ServerRunner {
             gid,
             ..self.base.clone()
         })
+    }
+
+    /// The address by which a service is opened.
+    fn name_of(&self, service: &str) -> String {
+        format!(
+            "{service}.{}",
+            self.base.domain.as_deref().unwrap_or("invalid")
+        )
     }
 
     fn caddy_config(&self) -> String {
@@ -604,23 +624,20 @@ impl ServerRunner {
     /// Starts one app as its settings are now: a container made from older ones is made again.
     pub fn up(&self, l: &Layout, service: &str) -> Result<Apply, String> {
         let app = self.package.services.iter().find(|s| s.name == service);
-        if app.is_some_and(|s| s.app == "immich")
-            && let Some(photos) = compose::photos_folder(&self.package, l)
-        {
-            let m = fs::metadata(&photos).map_err(|e| format!("{}: {e}", photos.display()))?;
+        let own = app.and_then(|s| compose::own_folder(&self.package, &s.app, l));
+        if let Some(own) = own {
+            let m = fs::metadata(&own).map_err(|e| format!("{}: {e}", own.display()))?;
             if m.uid() != l.uid {
                 return Ok(Apply::Refused(format!(
-                    "{0} belongs to another user, so Immich could not save photos in it. If they are yours: sudo chown -R odiseus:odiseus {0}",
-                    photos.display()
+                    "{0} belongs to another user, so `{service}` could not save anything in it. If it is yours: sudo chown -R odiseus:odiseus {0}",
+                    own.display()
                 )));
             }
-        }
-        if app.is_some_and(|s| s.app == "immich") {
             // One that was kept as it is during this same installation, for example.
             for other in &self.package.services {
                 if sees_too_much(&self.package, l, other)? {
                     return Ok(Apply::Refused(format!(
-                        "`{0}` runs with settings from before, and it would see the photos. Turn it off first: sudo odiseus stop {0}",
+                        "`{0}` runs with settings from before, and it would see what is only for `{service}`. Turn it off first: sudo odiseus stop {0}",
                         other.name
                     )));
                 }
@@ -683,6 +700,10 @@ impl ServerRunner {
                 _ => "DB_PASSWORD",
             };
             return Ok(format!("{name}={password}\n"));
+        }
+        if app == "opencloud" {
+            let password = self.admin_password(create)?;
+            return Ok(format!("IDM_ADMIN_PASSWORD={password}\n"));
         }
         let key = self.secret(&format!("{service}.api_key"), create)?;
         let p = app.to_ascii_uppercase();
@@ -1000,7 +1021,7 @@ impl ServerRunner {
                 if let Some(r) = self.arr_check(op, known, &service, &app) {
                     return r;
                 }
-                if let Some(r) = self.media_check(op, &service, &app) {
+                if let Some(r) = self.media_check(op, known, &service, &app) {
                     return r;
                 }
                 let what = id.rsplit('.').next().unwrap_or_default();
@@ -1626,10 +1647,14 @@ impl ServerRunner {
     fn media_check(
         &self,
         op: &'static Operation,
+        known: &Known,
         service: &str,
         app: &str,
     ) -> Option<Result<Check, String>> {
-        if !matches!(app, "bazarr" | "jellyfin" | "seerr" | "immich") {
+        if !matches!(
+            app,
+            "bazarr" | "jellyfin" | "seerr" | "immich" | "opencloud"
+        ) {
             return None;
         }
         let rest: Vec<&str> = op.id.split('.').skip(1).collect();
@@ -1746,6 +1771,21 @@ impl ServerRunner {
                     Ok(true) => correct("ready".into()),
                     _ => Check::Missing,
                 })
+            })(),
+            ("opencloud", ["ready"]) => (|| {
+                let Ok(ip) = self.ip(service) else {
+                    return Ok(Check::Missing);
+                };
+                let pw = self.admin_password(false)?;
+                let o = media::OpenCloud::new(&ip, &self.name_of(service));
+                // Once it was right, its password is of whoever changes it there.
+                let before = known.fingerprint.is_some();
+                Ok(
+                    match o.is_ready() && (before || o.admin_enters(&pw) == Ok(true)) {
+                        true => correct("ready".into()),
+                        false => Check::Missing,
+                    },
+                )
             })(),
             ("jellyfin", ["library", which]) => (|| {
                 let j = media::Jellyfin::new(&self.ip(service)?);
@@ -1931,7 +1971,10 @@ impl ServerRunner {
         service: &str,
         app: &str,
     ) -> Option<Result<Apply, String>> {
-        if !matches!(app, "bazarr" | "jellyfin" | "seerr" | "immich") {
+        if !matches!(
+            app,
+            "bazarr" | "jellyfin" | "seerr" | "immich" | "opencloud"
+        ) {
             return None;
         }
         let rest: Vec<&str> = op.id.split('.').skip(1).collect();
@@ -1992,6 +2035,20 @@ impl ServerRunner {
                 if ip.is_ok_and(|ip| media::Immich::new(&ip).admin_enters(&pw) == Ok(false)) {
                     return Ok(Apply::Refused(
                         "Immich does not accept the login of Odiseus: somebody made its first account or changed the password. Put back the one that `sudo odiseus password` shows. If it was installed already, you can keep yours: sudo odiseus manual immich.ready on, and then the same command again".into(),
+                    ));
+                }
+                Ok(Apply::Ok)
+            })(),
+            ("opencloud", ["ready"]) => (|| {
+                let pw = self.admin_password(false)?;
+                let name = self.name_of(service);
+                let ip = self.ip(service);
+                if ip.is_ok_and(|ip| {
+                    let o = media::OpenCloud::new(&ip, &name);
+                    o.is_ready() && o.admin_enters(&pw) == Ok(false)
+                }) {
+                    return Ok(Apply::Refused(
+                        "OpenCloud does not accept the login of Odiseus: somebody changed the password of `admin`. Put back the one that `sudo odiseus password` shows, or keep yours: sudo odiseus manual opencloud.ready on, and then the same command again".into(),
                     ));
                 }
                 Ok(Apply::Ok)

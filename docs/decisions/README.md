@@ -26,3 +26,4 @@ Numbered in order. To change a decision, add a new file that replaces the old on
 | [0019](0019-photo-backups.md) | Photos are backed up with restic |
 | [0020](0020-scope-v03.md) | Scope of v0.3: your photos at home |
 | [0021](0021-scope-v04.md) | Scope of v0.4: your server away from home |
+| [0022](0022-scope-v05.md) | Scope of v0.5: your files at home |

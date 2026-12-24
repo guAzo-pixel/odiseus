@@ -32,7 +32,7 @@ and photos come back, without a terminal.
 
 ## Out of scope
 - Mounting disks, sending a file from the browser, replacing a server that has apps, and bringing
-  back a single photo, which `sudo odiseus photos get` does.
+  back a single photo, which `sudo odiseus copies get` does.
 
 ## Acceptance criteria
 - [x] R2, R3, R5 Tests: what is found, what is refused, and where the key is.

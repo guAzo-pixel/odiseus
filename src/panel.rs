@@ -2513,7 +2513,7 @@ mod tests {
         let films = package::check(films).unwrap();
         let dir = d.path().join("package");
         crate::backup::save_package(&dir, package::official("photos").unwrap()).unwrap();
-        assert_eq!(p.offers(), ["multimedia"]);
+        assert_eq!(p.offers(), ["multimedia", "files"]);
         let there = installed::read(&dir).unwrap();
         let tight = p.tight_in(3900, &there);
         let films_need = json!({ "has": 4, "needs": 8, "with": true });
