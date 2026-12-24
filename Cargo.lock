@@ -1991,6 +1991,7 @@ dependencies = [
  "instant-acme",
  "pbkdf2",
  "qrcode",
+ "ring",
  "rpassword",
  "rusqlite",
  "semver",

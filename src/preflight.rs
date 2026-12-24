@@ -313,20 +313,15 @@ fn existing_ancestor(path: &Path) -> PathBuf {
 }
 
 pub fn free_bytes(path: &Path) -> u64 {
+    free_bytes_if_known(path).unwrap_or(0)
+}
+
+/// None: the disk does not answer in time.
+pub fn free_bytes_if_known(path: &Path) -> Option<u64> {
     let dir = existing_ancestor(path);
-    let Ok(o) = system::run(
-        "df",
-        &["--output=avail", "-B1", &dir.to_string_lossy()],
-        None,
-        Duration::from_secs(10),
-    ) else {
-        return 0;
-    };
-    o.stdout
-        .lines()
-        .nth(1)
-        .and_then(|l| l.trim().parse().ok())
-        .unwrap_or(0)
+    let args = ["--output=avail", "-B1", &dir.to_string_lossy()];
+    let o = system::run("df", &args, None, Duration::from_secs(10)).ok()?;
+    o.stdout.lines().nth(1)?.trim().parse().ok()
 }
 
 /// Uses util-linux `mountpoint`, which also sees bind mounts on the same device.

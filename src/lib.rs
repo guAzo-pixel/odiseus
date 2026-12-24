@@ -12,6 +12,7 @@ pub mod large;
 pub mod lock;
 pub mod media;
 pub mod names;
+pub mod notices;
 pub mod package;
 pub mod panel;
 pub mod plan;

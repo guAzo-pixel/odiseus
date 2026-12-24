@@ -1,5 +1,6 @@
 //! Command line entry point.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,7 +15,7 @@ use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
 use odiseus::vault::Back;
 use odiseus::{
-    adapters, installed, large, lock, names, package, plan, preflight, saving,
+    adapters, installed, large, lock, names, notices, package, plan, preflight, saving,
     secrets::SecretStore, state::State, tunnel,
 };
 
@@ -80,7 +81,12 @@ fn main() -> ExitCode {
         Ok(Command::PanelLink) => or_fail(panel_link()),
         Ok(Command::NameSet(name)) => or_fail(name_set(name)),
         Ok(Command::NameOff) => or_fail(name_off()),
+        Ok(Command::NoticesTest(id)) => {
+            or_fail(notices::test(Path::new(notices::DIR), id).map(|()| ExitCode::SUCCESS))
+        }
         Ok(Command::NameCare) => {
+            // First, because the others can take long or fail.
+            let _ = or_fail(notices_care());
             let name = or_fail(name_care());
             match or_fail(outside_care()) {
                 ExitCode::SUCCESS => name,
@@ -148,6 +154,8 @@ enum Command<'a> {
     OutsideOff,
     /// For the timer: corrects the address, renews the certificates and minds the tunnel.
     NameCare,
+    /// Only for the panel.
+    NoticesTest(&'a str),
     /// For systemd, not for people: the service, and one of its jobs.
     Serve,
     Job(u64),
@@ -211,6 +219,7 @@ impl<'a> Command<'a> {
             ["name", "set", name] if !name.starts_with('-') => Ok(Self::NameSet(name)),
             ["name", "off"] => Ok(Self::NameOff),
             ["name", "care"] => Ok(Self::NameCare),
+            ["notices", "test", id] => Ok(Self::NoticesTest(id)),
             ["outside", "on"] => Ok(Self::OutsideOn),
             ["outside", "off"] => Ok(Self::OutsideOff),
             ["serve"] => Ok(Self::Serve),
@@ -2686,6 +2695,70 @@ fn outside_off() -> Result<ExitCode, String> {
         println!("The apps open only at home, as before.");
     }
     Ok(code)
+}
+
+/// Tells the phones of the administrator that the data is not safe (spec: notices).
+fn notices_care() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let signs = unsafe_data(&base, names::now());
+    notices::care(Path::new(notices::DIR), &signs).map(|()| ExitCode::SUCCESS)
+}
+
+/// The same signs as doctor, but only of what protects the data: this is looked at often.
+fn unsafe_data(base: &Layout, now: u64) -> notices::Signs {
+    let mut signs = notices::Signs::default();
+    if preflight::mount_of(&base.data_root).is_none() {
+        signs.unsure = BTreeSet::from(["disk", "space", "stopped", "copies", "photos"]);
+        return signs;
+    }
+    if data_disk_is_there(base).is_err() {
+        // Then the space and the folders are of another disk.
+        signs.there.insert("disk");
+        signs.unsure = BTreeSet::from(["space", "stopped", "copies", "photos"]);
+        return signs;
+    }
+    let free = [&base.root, &base.data_root].map(|f| preflight::free_bytes_if_known(f));
+    let little = |f: &u64| doctor::low_space(*f, "").is_some();
+    if free.iter().flatten().any(little) {
+        signs.there.insert("space");
+    } else if free.contains(&None) {
+        signs.unsure.insert("space");
+    }
+
+    // While a backup goes on the apps are stopped, and its plan says that it was cut. Before and
+    // after, because it can begin or end while this looks.
+    let busy = || lock::is_busy(&base.state().join("lock"));
+    let was_busy = busy();
+    let stopped = places(base).apps_left_stopped();
+    let plan = saving::read(&base.state());
+    if was_busy || busy() {
+        signs.unsure.extend(["stopped", "copies", "photos"]);
+        return signs;
+    }
+    if stopped {
+        signs.there.insert("stopped");
+    }
+    match plan {
+        Err(_) => {
+            signs.there.insert("copies");
+        }
+        Ok(None) => {}
+        Ok(Some(mut plan)) => {
+            plan.forget_deleted();
+            if backup_trouble(&plan, now).is_some() {
+                signs.there.insert("copies");
+            }
+            // It says that it is still to be made, or that it was cut, until it ends.
+            let owed = plan.large.as_ref().and_then(|l| l.owed.as_ref());
+            let soon = owed.is_some_and(|o| (o.since..o.since + 3600).contains(&now));
+            if soon || large::is_running() {
+                signs.unsure.insert("photos");
+            } else if !photos_trouble(&plan, false).is_empty() {
+                signs.there.insert("photos");
+            }
+        }
+    }
+    signs
 }
 
 /// The tunnel follows the address of this server, and the version of Odiseus.
