@@ -30,6 +30,11 @@ const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
 /// Entering counts as recent for this long (R5).
 const RECENT: Duration = Duration::from_secs(5 * 60);
+/// The names of what others lost are seen for longer, to look for something without hurry.
+const SEEING: Duration = Duration::from_secs(30 * 60);
+/// Downloads at once, and how long a browser can stop reading.
+static DOWNLOADS: Semaphore = Semaphore::const_new(3);
+const STILL: Duration = Duration::from_secs(5 * 60);
 /// To answer with the fingerprint.
 const ANSWER_LIFE: Duration = Duration::from_secs(5 * 60);
 const CODES: usize = 10;
@@ -577,8 +582,12 @@ impl Panel {
     }
 
     fn recent(live: &Live, token: Option<&str>, now: Instant) -> Result<(), No> {
+        Self::since(live, token, now, RECENT)
+    }
+
+    fn since(live: &Live, token: Option<&str>, now: Instant, life: Duration) -> Result<(), No> {
         let session = Self::session(live, token, now)?;
-        if now.duration_since(session.began) < RECENT {
+        if now.duration_since(session.began) < life {
             Ok(())
         } else {
             Err(No::Again)
@@ -1424,7 +1433,7 @@ impl Panel {
             Self::session(&live, token, at)?.who.clone()
         };
         match &order {
-            Order::Hand { path, .. } => log(&format!("{who:?} took {path:?} out of a copy")),
+            Order::Hand { path, .. } => log(&format!("{who:?} asked for {path:?} of a copy")),
             _ => log(&format!("{who:?} looked for what is gone in the copies")),
         }
         match self.jobs.begin(order) {
@@ -1436,7 +1445,10 @@ impl Panel {
 
     /// What was found, and what is ready to be downloaded.
     fn gone(&self, domain: &str, token: Option<&str>, w: &Words, at: Instant) -> Result<Value, No> {
-        Self::session(&self.live_of(domain), token, at)?;
+        let live = self.live_of(domain);
+        Self::session(&live, token, at)?;
+        let sees = Self::since(&live, token, at, SEEING).is_ok();
+        drop(live);
         let jobs = self.jobs.list();
         let mine = |j: &&Job| matches!(j.order, Order::Lost {} | Order::Hand { .. });
         let last = jobs.iter().rfind(mine);
@@ -1446,15 +1458,23 @@ impl Panel {
         // While it is written there is nothing to say of it.
         let dir = self.back();
         let handed = lost::handed(&dir).filter(|_| !running);
+        let found = match running {
+            true => lost::Found::default(),
+            false => lost::search(&dir, &w.text, w.old, w.skip).map_err(No::Failed)?,
+        };
+        if !sees && (found.at.is_some() || handed.is_some()) {
+            return Err(No::Again);
+        }
         Ok(json!({
             "running": running,
             "failed": failed.map(|said| tail(&said).to_owned()),
-            "found": lost::search(&dir, &w.text, w.old).map_err(No::Failed)?,
+            "found": found,
             "handed": handed
         }))
     }
 
-    /// The file itself, in pieces: it can be bigger than the memory.
+    /// The file itself, in pieces: it can be bigger than the memory. Its id is only known by who
+    /// saw the list, so a long download does not ask for the passkey in the middle.
     fn download(
         &self,
         domain: &str,
@@ -1466,12 +1486,15 @@ impl Panel {
         let Some((what, file)) = lost::open(&self.back(), id) else {
             return Ok(StatusCode::NOT_FOUND.into_response());
         };
+        let Ok(turn) = DOWNLOADS.try_acquire() else {
+            return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        };
         let headers = [
             (header::CONTENT_TYPE, picture_kind(&what.name).to_owned()),
             (header::CONTENT_LENGTH, what.size.to_string()),
             (header::CONTENT_DISPOSITION, attachment(&what.name)),
         ];
-        Ok((headers, in_pieces(file)).into_response())
+        Ok((headers, in_pieces(file, turn)).into_response())
     }
 
     /// The service itself cannot write in Odiseus's folders, so this is a job too, but one
@@ -1724,6 +1747,8 @@ struct NewDevice {
 struct Words {
     text: String,
     old: bool,
+    #[serde(default)]
+    skip: usize,
 }
 
 #[derive(Deserialize)]
@@ -1760,11 +1785,13 @@ fn attachment(name: &str) -> String {
     format!("attachment; filename*=UTF-8''{safe}")
 }
 
-fn in_pieces(mut file: fs::File) -> axum::body::Body {
+fn in_pieces(mut file: fs::File, turn: tokio::sync::SemaphorePermit<'static>) -> axum::body::Body {
     use std::io::Read;
     let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(4);
-    // It ends when the browser goes away too: nobody is there to receive.
+    let run = tokio::runtime::Handle::current();
+    // It ends when the browser goes away too, or stops reading: nobody is there to receive.
     std::thread::spawn(move || {
+        let _turn = turn;
         loop {
             let mut piece = vec![0; 256 * 1024];
             let got = file.read(&mut piece).map(|n| {
@@ -1772,7 +1799,11 @@ fn in_pieces(mut file: fs::File) -> axum::body::Body {
                 piece
             });
             let last = !got.as_ref().is_ok_and(|p| !p.is_empty());
-            if last && got.is_ok() || tx.blocking_send(got).is_err() || last {
+            if last && got.is_ok() {
+                return;
+            }
+            let sent = run.block_on(async { tx.send_timeout(got, STILL).await });
+            if sent.is_err() || last {
                 return;
             }
         }
@@ -2469,6 +2500,14 @@ mod tests {
 
         // It opens what is of others too.
         age(&p, RECENT);
+        let words = json!({ "text": "", "old": false, "skip": 60 });
+        let seen = b.send(&p, "/api/back/gone", Some(words.clone())).await;
+        assert_eq!((seen.0, &seen.1["handed"]["id"]), (200, &json!("5")));
+        age(&p, SEEING);
+        assert_eq!(
+            b.send(&p, "/api/back/gone", Some(words)).await,
+            (403, NO("again"))
+        );
         let one = json!({ "copy": "a", "path": "files/a", "folder": false });
         assert_eq!(
             b.send(&p, "/api/back/hand", Some(one)).await,

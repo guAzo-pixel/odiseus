@@ -4,12 +4,13 @@
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::compose::Layout;
 use crate::large;
+use crate::lock;
 use crate::preflight::free_bytes;
 use crate::service::write_json;
 use crate::vault::{Copy, File, Vault};
@@ -19,6 +20,7 @@ pub const DIR: &str = "/var/lib/odiseus/back";
 const LIST: &str = "list";
 const FILE: &str = "file";
 const WHAT: &str = "what.json";
+const LOCK: &str = "lock";
 /// What was handed over stays to be downloaded for this long, and the list, for a day.
 const FILE_LIFE: Duration = Duration::from_secs(3600);
 const LIST_LIFE: Duration = Duration::from_secs(24 * 3600);
@@ -39,7 +41,9 @@ pub struct Lost {
     pub size: u64,
     /// When it was made or changed, in Unix seconds.
     pub at: i64,
-    /// There is another one with its name here: this is an earlier one.
+    /// The same as `2026-12-24`, to look for it.
+    pub day: String,
+    /// There is a newer one with its name, here or in the copies.
     pub old: bool,
     /// Of whom it is, or the shared space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,54 +74,73 @@ pub struct Found {
     pub items: Vec<Lost>,
 }
 
-/// How a file is here now: its size and when it changed.
-type Here<'a> = &'a dyn Fn(&Path) -> Option<(u64, i64)>;
+/// How a file is here now: its size and when it changed. An error is not that it is gone.
+type Here<'a> = &'a dyn Fn(&Path) -> Result<Option<(u64, i64)>, String>;
 
-/// The files of `copies`, newest first, that are not `here`.
-fn missing(
-    copies: &[(Copy, Vec<File>)],
-    here: Here,
-    of: &dyn Fn(&Path) -> Option<String>,
-) -> Vec<Lost> {
-    let mut seen = HashSet::new();
-    let mut found = Vec::new();
-    for (copy, files) in copies {
-        for f in files {
-            // The copy may be of a server that had its data in another place.
-            let mut roots = copy.paths.iter().filter_map(|p| p.parent());
-            let Some(path) = roots.find_map(|r| f.path.strip_prefix(r).ok()) else {
-                continue;
-            };
-            let Some((space, name)) = person_sees(path) else {
-                continue;
-            };
-            if !seen.insert((path.to_owned(), f.size, f.at)) {
-                continue;
-            }
-            let now = here(path);
-            if now == Some((f.size, f.at)) {
-                continue;
-            }
-            let above = path.ancestors().skip(1);
-            let above = above.take_while(|a| a.starts_with(&space) && *a != space);
-            let folder = match (&name, now) {
-                (Some(_), None) => above.take_while(|a| here(a).is_none()).last(),
-                _ => None,
-            };
-            found.push(Lost {
-                path: path.to_owned(),
-                copy: copy.id.clone(),
-                size: f.size,
-                at: f.at,
-                old: now.is_some(),
-                of: of(&space),
-                name,
-                folder: folder.map(Path::to_owned),
-            });
+/// Compares the copies with what is here, one copy at a time and the newest first, and keeps only
+/// what is missing: the lists of all of them do not fit in the memory of a small server.
+struct Compare<'a> {
+    here: Here<'a>,
+    of: &'a dyn Fn(&Path) -> Option<String>,
+    /// The folders that are copied, inside the data folder.
+    kept: &'a [PathBuf],
+    seen: HashSet<(PathBuf, u64, i64)>,
+    gone: HashSet<PathBuf>,
+    /// With the number of the copy, 0 for the newest.
+    found: Vec<(usize, Lost)>,
+}
+
+impl Compare<'_> {
+    fn file(&mut self, n: usize, copy: &Copy, f: &File) -> Result<(), String> {
+        // The copy may be of a server that had its data in another place.
+        let path = copy.paths.iter().find_map(|root| {
+            let rest = f.path.strip_prefix(root).ok()?;
+            let kept = self.kept.iter().find(|k| root.ends_with(k));
+            let name = || root.file_name().map(PathBuf::from);
+            Some(kept.cloned().or_else(name)?.join(rest))
+        });
+        let Some(path) = path else { return Ok(()) };
+        let Some((space, name)) = person_sees(&path) else {
+            return Ok(());
+        };
+        if !self.seen.insert((path.clone(), f.size, f.at)) {
+            return Ok(());
         }
+        let now = (self.here)(&path)?;
+        if now == Some((f.size, f.at)) {
+            return Ok(());
+        }
+        let mut folder = None;
+        if name.is_some() && now.is_none() {
+            for above in path.ancestors().skip(1) {
+                if above == space || !above.starts_with(&space) || (self.here)(above)?.is_some() {
+                    break;
+                }
+                folder = Some(above.to_owned());
+            }
+        }
+        let old = now.is_some() || !self.gone.insert(path.clone());
+        let lost = Lost {
+            path,
+            copy: copy.id.clone(),
+            size: f.size,
+            at: f.at,
+            day: f.day.clone(),
+            old,
+            of: (self.of)(&space),
+            name,
+            folder,
+        };
+        self.found.push((n, lost));
+        Ok(())
     }
-    found.sort_by_key(|l| std::cmp::Reverse(l.at));
-    found
+
+    /// What went missing last is the first.
+    fn end(mut self) -> Vec<Lost> {
+        self.found
+            .sort_by_key(|(n, l)| (*n, std::cmp::Reverse(l.at)));
+        self.found.into_iter().map(|(_, l)| l).collect()
+    }
 }
 
 /// The space where a file is and its name in it. None: it is of the app and not of a person.
@@ -126,7 +149,7 @@ fn person_sees(path: &Path) -> Option<(PathBuf, Option<String>)> {
     // restic writes so what is not text. Asking for it would not find it.
     if parts
         .iter()
-        .any(|p| INSIDE.contains(p) || p.contains('\u{fffd}'))
+        .any(|p| INSIDE.contains(p) || p.contains(|c: char| c == '\u{fffd}' || c.is_control()))
     {
         return None;
     }
@@ -156,19 +179,28 @@ fn private(dir: &Path) -> Result<(), String> {
     made.map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// Writes the list in `dir` and says how many there are.
-pub fn look(base: &Layout, dir: &Path) -> Result<usize, String> {
+/// One at a time, also from a terminal.
+fn alone(dir: &Path) -> Result<lock::RunLock, String> {
+    private(dir)?;
+    lock::acquire(&dir.join(LOCK)).map_err(|e| match e {
+        lock::LockError::Busy(_) => "something else is being looked for or taken out".into(),
+        lock::LockError::Io(e) => e,
+    })
+}
+
+/// Writes in `dir` the list of what is missing in the folders `kept` and says how many there are.
+pub fn look(base: &Layout, kept: &[PathBuf], dir: &Path) -> Result<usize, String> {
     let vault = large::own_vault(base)?;
-    let mut copies = Vec::new();
-    for c in large::list(base)? {
-        println!("Looking in the copy of {}", c.day());
-        let files = vault.files(&c, None)?;
-        copies.push((c, files));
-    }
+    let _alone = alone(dir)?;
     let here = |path: &Path| {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
         use std::os::unix::fs::MetadataExt;
-        let m = std::fs::symlink_metadata(base.data_root.join(path)).ok()?;
-        Some((m.len(), m.mtime()))
+        let path = base.data_root.join(path);
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) => Ok(Some((m.len(), m.mtime()))),
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
     };
     let mut names = std::collections::HashMap::new();
     for kind in ["files/users", "files/projects"] {
@@ -182,8 +214,19 @@ pub fn look(base: &Layout, dir: &Path) -> Result<usize, String> {
             }
         }
     }
-    let found = missing(&copies, &here, &|space| names.get(space).cloned());
-    private(dir)?;
+    let mut compare = Compare {
+        here: &here,
+        of: &|space| names.get(space).cloned(),
+        kept,
+        seen: HashSet::new(),
+        gone: HashSet::new(),
+        found: Vec::new(),
+    };
+    for (n, c) in large::list(base)?.iter().enumerate() {
+        println!("Looking in the copy of {}", c.day());
+        vault.files(c, None, &mut |f| compare.file(n, c, &f))?;
+    }
+    let found = compare.end();
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     let mut out = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
     {
@@ -198,9 +241,9 @@ pub fn look(base: &Layout, dir: &Path) -> Result<usize, String> {
     Ok(found.len())
 }
 
-/// Those of the list with all the words of `text`, the newest first. Those that have another one
-/// in their place, only if they are wanted.
-pub fn search(dir: &Path, text: &str, old: bool) -> Result<Found, String> {
+/// Those of the list with all the words of `text`, what went missing last first, without the
+/// first `skip`. Those that have a newer one, only if they are wanted.
+pub fn search(dir: &Path, text: &str, old: bool, skip: usize) -> Result<Found, String> {
     let list = dir.join(LIST);
     let failed = |e: std::io::Error| format!("{}: {e}", list.display());
     let file = match std::fs::File::open(&list) {
@@ -218,13 +261,14 @@ pub fn search(dir: &Path, text: &str, old: bool) -> Result<Found, String> {
         let Ok(l) = serde_json::from_str::<Lost>(&line) else {
             continue;
         };
-        let name = [l.of.as_deref(), l.name.as_deref()];
+        // Photos have no name, but they have a day.
+        let name = [l.of.as_deref(), l.name.as_deref(), Some(&l.day)];
         let name = name.map(Option::unwrap_or_default).join("/").to_lowercase();
         if l.old && !old || !words.iter().all(|w| name.contains(w)) {
             continue;
         }
         found.total += 1;
-        if found.items.len() < SHOWN {
+        if found.total > skip && found.items.len() < SHOWN {
             found.items.push(l);
         }
     }
@@ -250,8 +294,8 @@ pub fn hand(
     let copies = vault.copies()?;
     let copy = copies.iter().find(|c| c.id == copy);
     let copy = copy.ok_or("that copy is not there any more: look again")?;
-    private(dir)?;
     // One at a time, or the disk of the system would fill.
+    let _alone = alone(dir)?;
     forget(dir)?;
     take(&vault, copy, path, folder, dir)
 }
@@ -265,16 +309,19 @@ fn take(
 ) -> Result<Handed, String> {
     let from = large::in_copy(copy, path)
         .ok_or_else(|| format!("{} is not in that copy", path.display()))?;
-    let files = vault.files(copy, Some(&from))?;
-    let one = files.iter().any(|f| f.path == from);
-    if files.is_empty() || one == folder {
-        return Err(format!("{} is not in that copy", path.display()));
-    }
-    let size: u64 = files.iter().map(|f| f.size).sum();
+    let (mut size, mut day, mut one) = (0u64, None, false);
+    vault.files(copy, Some(&from), &mut |f| {
+        size = size.saturating_add(f.size);
+        one |= f.path == from;
+        day = Some(f.day);
+        Ok(())
+    })?;
+    let day = day.filter(|_| one != folder);
+    let day = day.ok_or_else(|| format!("{} is not in that copy", path.display()))?;
     let free = free_bytes(dir);
     if free < size.saturating_add(MARGIN) {
         return Err(format!(
-            "it takes {:.1} GB and the disk of the system has {:.1} GB free. In a terminal it can go to another disk: sudo odiseus copies get {} '{}' <new folder>",
+            "it takes {:.1} GB, the disk of the system has {:.1} GB free, and 1 GB has to stay free. In a terminal it can go to another disk: sudo odiseus copies get {} '{}' <new folder>",
             size as f64 / 1e9,
             free as f64 / 1e9,
             &copy.id[..8.min(copy.id.len())],
@@ -292,11 +339,11 @@ fn take(
     if matches!(person_sees(path), Some((_, None))) && !folder {
         let end = name.rsplit_once('.').map_or("jpg", |(_, end)| end);
         let start: String = name.chars().take(4).collect();
-        name = format!("{}-{start}.{end}", files[0].day);
+        name = format!("{}-{start}.{end}", day);
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let handed = Handed {
-        id: now.map_or(0, |d| d.as_nanos()).to_string(),
+        // Only who saw the list can know it.
+        id: webauthn_rs::prelude::Uuid::new_v4().to_string(),
         name: if folder { format!("{name}.zip") } else { name },
         size: std::fs::metadata(&to).map_err(|e| e.to_string())?.len(),
         copy: copy.id.clone(),
@@ -346,6 +393,13 @@ pub fn tidy(dir: &Path) {
     if old(LIST, LIST_LIFE) {
         let _ = std::fs::remove_file(dir.join(LIST));
     }
+    // What was cut while it was being written.
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        if name.starts_with(".tmp") && old(&name, LIST_LIFE) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -385,16 +439,33 @@ mod tests {
             file("/other/files/users/u1/Trip/2026/a.pdf", 7, 70),
             file("/other/files/users/u1/Trip/2026/a.pdf", 6, 60),
             file("/other/files/users/u1/here.txt", 1, 10),
+            // Newer than others, but it went missing before.
+            file("/other/photos/upload/p1/ab/cd/before.jpg", 3, 99),
         ];
         let copies = [(copy("new", "/d"), new), (copy("old", "/other"), old)];
-        let here = |p: &Path| match p.to_str().unwrap() {
-            "files/users/u1/here.txt" => Some((1, 10)),
-            "files/users/u1/changed.txt" => Some((6, 55)),
-            "files/users/u1" | "photos/upload/p1" => Some((0, 0)),
-            _ => None,
+        let here = |p: &Path| {
+            Ok(match p.to_str().unwrap() {
+                "files/users/u1/here.txt" => Some((1, 10)),
+                "files/users/u1/changed.txt" => Some((6, 55)),
+                "files/users/u1" | "photos/upload/p1" => Some((0, 0)),
+                _ => None,
+            })
         };
         let of = |space: &Path| (space == Path::new("files/users/u1")).then(|| "Ana".to_owned());
-        let found = missing(&copies, &here, &of);
+        let mut compare = Compare {
+            here: &here,
+            of: &of,
+            kept: &["files".into(), "photos".into()],
+            seen: HashSet::new(),
+            gone: HashSet::new(),
+            found: Vec::new(),
+        };
+        for (n, (c, files)) in copies.iter().enumerate() {
+            for f in files {
+                compare.file(n, c, f).unwrap();
+            }
+        }
+        let found = compare.end();
         let short = |l: &Lost| {
             (
                 l.path.to_str().unwrap().to_owned(),
@@ -406,8 +477,9 @@ mod tests {
         let wanted = [
             ("photos/upload/p1/ab/cd/ef.jpg", "new", 9, false),
             ("files/users/u1/Trip/2026/a.pdf", "new", 7, false),
-            ("files/users/u1/Trip/2026/a.pdf", "old", 6, false),
             ("files/users/u1/changed.txt", "new", 5, true),
+            ("photos/upload/p1/ab/cd/before.jpg", "old", 3, false),
+            ("files/users/u1/Trip/2026/a.pdf", "old", 6, true),
         ];
         let wanted = wanted.map(|(p, c, s, o)| (p.to_owned(), c.to_owned(), s, o));
         assert_eq!(found.iter().map(short).collect::<Vec<_>>(), wanted);
@@ -423,14 +495,42 @@ mod tests {
         );
 
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(search(d.path(), "", false).unwrap(), Found::default());
+        assert_eq!(search(d.path(), "", false, 0).unwrap(), Found::default());
         let lines = found
             .iter()
             .map(|l| serde_json::to_string(l).unwrap() + "\n");
         std::fs::write(d.path().join(LIST), lines.collect::<String>()).unwrap();
-        let count = |text, old| search(d.path(), text, old).unwrap().total;
-        assert_eq!((count("", false), count("", true)), (3, 4));
-        assert_eq!((count("ana TRIP", false), count("trip bob", false)), (2, 0));
+        let count = |text, old| search(d.path(), text, old, 0).unwrap().total;
+        assert_eq!((count("", false), count("", true)), (3, 5));
+        assert_eq!((count("ana TRIP", false), count("trip bob", false)), (1, 0));
+        assert_eq!((count("2026-12", false), count("2025", false)), (3, 0));
+        let rest = search(d.path(), "", false, 2).unwrap();
+        assert_eq!((rest.total, rest.items.len()), (3, 1));
+        assert_eq!(rest.items[0].copy, "old");
+    }
+
+    #[test]
+    fn a_folder_inside_another_and_a_disk_that_fails() {
+        let kept = ["docs/papers".into()];
+        let one = file("/d/docs/papers/ana/a.txt", 1, 1);
+        let c: Copy = serde_json::from_value(
+            serde_json::json!({ "id": "c", "time": "2026-12-24", "paths": ["/d/docs/papers"] }),
+        )
+        .unwrap();
+        let ask = |here: Here| {
+            let mut compare = Compare {
+                here,
+                of: &|_| None,
+                kept: &kept,
+                seen: HashSet::new(),
+                gone: HashSet::new(),
+                found: Vec::new(),
+            };
+            compare.file(0, &c, &one).map(|()| compare.end())
+        };
+        let found = ask(&|_| Ok(None)).unwrap();
+        assert_eq!(found[0].path, Path::new("docs/papers/ana/a.txt"));
+        assert_eq!(ask(&|_| Err("broken".into())), Err("broken".into()));
     }
 
     #[test]
@@ -467,7 +567,7 @@ mod tests {
         assert!(open(d.path(), "7").is_some() && open(d.path(), "8").is_none());
         tidy(d.path());
         assert!(handed(d.path()).is_some(), "it is new");
-        let old = SystemTime::now() - 2 * FILE_LIFE;
+        let old = std::time::SystemTime::now() - 2 * FILE_LIFE;
         let file = std::fs::File::options()
             .write(true)
             .open(d.path().join(FILE));

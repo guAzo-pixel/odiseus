@@ -110,8 +110,8 @@ const words = {
     copies_back: "To use one on another server, install Odiseus there, enter its panel and press \"Get a backup back\".",
     key_text: (d) => `Odiseus: key of the backups, ${d}\nTo use a backup in a new server: sudo odiseus restore <file> --key-file <this file>\nWhoever has this key can open them. Do not keep it next to the backups.`,
     gone_title: "Get back a file or a photo", back_one_why: "If something was deleted or spoiled, it may still be in the second copy. Look first in the trash of Files or Photos, where it is quicker.",
-    back_look_gone: "Look for what is missing", back_looking: "Looking in your copies. It can take some minutes.", back_taking: "Taking it out of the copy…", back_words: "Name, folder or person", back_old: "Also earlier versions of files that are still here",
-    gone_none: "Nothing is missing: all that is in your copies is also here.", back_no_match: "Nothing with those words.", back_more: (n, all) => `The ${n} most recent of ${all}. Write part of the name to find others.`, back_photo: "Photo or video", back_version: "earlier version",
+    back_look_gone: "Look for what is missing", back_looking: "Looking in your copies. It can take some minutes.", back_taking: "Taking it out of the copy…", back_words: "Name, folder, person or date, such as 2026-08", back_old: "Also earlier versions",
+    gone_none: "Nothing is missing: all that is in your copies is also here.", back_no_match: "Nothing with those words.", back_more: (n, all) => `${n} of ${all}, first what went missing last.`, back_rest: "Show more", back_see: "See the list", back_photo: "Photo or video", back_version: "earlier version",
     back_take: "Get it back", back_all: (f) => `The whole folder «${f}»`, back_ready: "It is ready", back_save: "Download", back_then: "Download it to this device and put it again in Files or Photos. It can be downloaded for an hour.", back_failed: "It could not be done.", back_at: "List made", back_again: "Look again",
     photos: "Your photos and files", photos_last: (when, n) => `Copied ${when} (${n}).`, photos_first: "They are copied after the next backup. The first time can take hours.",
     photos_none: "Your photos and files have no second copy. If the disk fails, you lose them.", photos_off: "What is new in your photos and files is not being copied. If the disk fails, you lose them.", photos_own: "The copy of your photos and files is on the disk of the apps. If that disk fails you lose both: connect another one.",
@@ -257,8 +257,8 @@ const words = {
     copies_back: "Para usar una en otro servidor, instala allí Odiseus, entra en su panel y pulsa «Recuperar una copia».",
     key_text: (d) => `Odiseus: clave de las copias de seguridad, ${d}\nPara usar una copia en otro servidor: sudo odiseus restore <archivo> --key-file <este archivo>\nQuien tenga esta clave puede abrirlas. No la guardes junto a las copias.`,
     gone_title: "Recuperar un archivo o una foto", back_one_why: "Si algo se borró o se estropeó, puede seguir en la segunda copia. Mira antes en la papelera de Archivos o de Fotos, que es más rápido.",
-    back_look_gone: "Buscar lo que falta", back_looking: "Buscando en tus copias. Puede tardar unos minutos.", back_taking: "Sacándolo de la copia…", back_words: "Nombre, carpeta o persona", back_old: "También versiones anteriores de archivos que siguen aquí",
-    gone_none: "No falta nada: todo lo que hay en tus copias está también aquí.", back_no_match: "No hay nada con esas palabras.", back_more: (n, all) => `Los ${n} más recientes de ${all}. Escribe parte del nombre para encontrar otros.`, back_photo: "Foto o vídeo", back_version: "versión anterior",
+    back_look_gone: "Buscar lo que falta", back_looking: "Buscando en tus copias. Puede tardar unos minutos.", back_taking: "Sacándolo de la copia…", back_words: "Nombre, carpeta, persona o fecha, como 2026-08", back_old: "También versiones anteriores",
+    gone_none: "No falta nada: todo lo que hay en tus copias está también aquí.", back_no_match: "No hay nada con esas palabras.", back_more: (n, all) => `${n} de ${all}, primero lo último que falta.`, back_rest: "Ver más", back_see: "Ver la lista", back_photo: "Foto o vídeo", back_version: "versión anterior",
     back_take: "Recuperar", back_all: (f) => `Toda la carpeta «${f}»`, back_ready: "Ya está listo", back_save: "Descargar", back_then: "Descárgalo en este dispositivo y vuelve a ponerlo en Archivos o en Fotos. Se puede descargar durante una hora.", back_failed: "No se ha podido hacer.", back_at: "Lista hecha el", back_again: "Buscar otra vez",
     photos: "Tus fotos y archivos", photos_last: (when, n) => `Copiados el ${when} (${n}).`, photos_first: "Se copian después de la próxima copia de seguridad. La primera vez puede tardar horas.",
     photos_none: "Tus fotos y archivos no tienen una segunda copia. Si el disco falla, los pierdes.", photos_off: "Lo nuevo de tus fotos y archivos no se está copiando. Si el disco falla, lo pierdes.", photos_own: "La copia de tus fotos y archivos está en el mismo disco que las aplicaciones. Si ese disco falla lo pierdes todo: conecta otro.",
@@ -593,9 +593,28 @@ function status(apps) {
       return make("li", { class: "found" }, make("p", {}, make("b", {}, name.at(-1) ?? t.back_photo), make("br"), make("span", { class: "soft" }, more)),
         make("div", { class: "buttons" }, button(t.back_take, take(false)), l.folder ? button(t.back_all(l.folder.split("/").at(-1)), take(true)) : null));
     };
+    // The rest of a long list, a part at a time.
+    function more(n, total) {
+      if (n >= total) return;
+      const end = make("li", { class: "soft" }, make("p", {}, t.back_more(n, total)), button(t.back_rest, async () => {
+        const { found } = await call("/api/back/gone", { text: words.value, old: old.checked, skip: n });
+        end.replaceWith(...found.items.map(files));
+        if (found.items.length) more(n + found.items.length, found.total);
+      }));
+      list.append(end);
+    }
     async function look() {
       clearTimeout(asked);
-      const g = await call("/api/back/gone", { text: words.value, old: old.checked }), h = g.handed, parts = [];
+      let g;
+      try {
+        g = await call("/api/back/gone", { text: words.value, old: old.checked });
+      } catch (e) {
+        // The passkey can only be asked for with a touch.
+        if (e.message !== "again") throw e;
+        first.hidden = tools.hidden = true;
+        return said.replaceChildren(make("p", {}, t.again), make("div", { class: "buttons" }, button(t.back_see, async () => { await enter(); await look(); }, "main")));
+      }
+      const h = g.handed, parts = [];
       if (g.running) {
         parts.push(make("p", {}, wanted ? t.back_taking : t.back_looking), make("progress"));
         asked = setTimeout(() => look().catch(() => {}), 1000);
@@ -608,14 +627,16 @@ function status(apps) {
         parts.push(make("a", { class: "button main", href: url, download: h.name }, t.back_save), make("p", { class: "soft" }, t.back_then));
       }
       said.replaceChildren(...parts);
-      const f = g.found, there = f.at != null && !(g.running && !wanted);
+      // While something is taken out, the list stays as it was.
+      if (g.running && wanted) return;
+      const f = g.found, there = f.at != null;
       tools.hidden = !there;
       first.hidden = there || g.running;
       if (!there) return list.replaceChildren();
       made.textContent = `${t.back_at} ${moment(f.at)}`;
       list.replaceChildren(...f.items.map(files));
       if (!f.total) list.append(make("li", { class: "soft" }, words.value.trim() ? t.back_no_match : t.gone_none));
-      else if (f.total > f.items.length) list.append(make("li", { class: "soft" }, t.back_more(f.items.length, f.total)));
+      else more(f.items.length, f.total);
     }
     const begin = async () => { wanted = null; await call("/api/back/look", {}); await look(); };
     words.oninput = () => { clearTimeout(later); later = setTimeout(() => look().catch(() => {}), 300); };

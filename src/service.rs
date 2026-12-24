@@ -46,6 +46,8 @@ const FIRST_LOOK: Duration = Duration::from_secs(30);
 const BACKUP_PAUSE: Duration = Duration::from_secs(5 * 60);
 const KEPT_JOBS: usize = 20;
 const KEPT_LOOKS: usize = 4;
+/// Of what was looked for or taken out of the copies.
+const KEPT_BACK: usize = 4;
 /// The copy of the package of this server.
 const INSTALLED_PACKAGE: &str = "/srv/odiseus/state/package";
 /// The code of a job whose program never ran, as shells say it.
@@ -157,16 +159,18 @@ impl Order {
         matches!(self, Order::Doctor {} | Order::Plan { .. })
     }
 
+    /// It takes something out of the copies.
+    fn takes_back(&self) -> bool {
+        matches!(self, Order::Lost {} | Order::Hand { .. })
+    }
+
     /// It may change how the server is, so the last look is old.
     pub fn touches_apps(&self) -> bool {
         !self.only_looks()
+            && !self.takes_back()
             && !matches!(
                 self,
-                Order::UseKey { .. }
-                    | Order::Every { .. }
-                    | Order::StopPhotos {}
-                    | Order::Lost {}
-                    | Order::Hand { .. }
+                Order::UseKey { .. } | Order::Every { .. } | Order::StopPhotos {}
             )
     }
 
@@ -498,13 +502,18 @@ impl Jobs {
             return Err(Refused::Failed(e));
         }
         // Looks are many, and only the last one matters: they must not push the others out.
-        let (looks, others): (Vec<u64>, Vec<u64>) = ids.iter().partition(|id| {
-            let begun = read_json::<Begun>(&self.dir.join(id.to_string()).join("job.json"));
-            begun.is_some_and(|b| b.order.only_looks())
-        });
-        let old_looks = looks.iter().rev().skip(KEPT_LOOKS);
-        for old in others.iter().rev().skip(KEPT_JOBS - 1).chain(old_looks) {
-            let _ = fs::remove_dir_all(self.dir.join(old.to_string()));
+        let (mut looks, mut back, mut others) = (0, 0, 0);
+        for old in ids.iter().rev() {
+            let begun = read_json::<Begun>(&self.dir.join(old.to_string()).join("job.json"));
+            let (many, limit) = match begun.map(|b| b.order) {
+                Some(o) if o.only_looks() => (&mut looks, KEPT_LOOKS),
+                Some(o) if o.takes_back() => (&mut back, KEPT_BACK),
+                _ => (&mut others, KEPT_JOBS - 1),
+            };
+            *many += 1;
+            if *many > limit {
+                let _ = fs::remove_dir_all(self.dir.join(old.to_string()));
+            }
         }
         let launched = (self.launch)(id).and_then(|()| {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -1100,10 +1109,14 @@ mod tests {
             let id = j.begin(Order::Doctor {}).unwrap().id;
             wait(&j, id);
         }
+        for _ in 0..KEPT_BACK + 3 {
+            let id = j.begin(Order::Lost {}).unwrap().id;
+            wait(&j, id);
+        }
         let looks = |j: &&Job| j.order == Order::Doctor {};
         let all = j.list();
-        assert_eq!(all.iter().filter(looks).count(), KEPT_LOOKS + 1);
-        assert_eq!(all.len(), KEPT_JOBS - 1 + KEPT_LOOKS + 1);
+        assert_eq!(all.iter().filter(looks).count(), KEPT_LOOKS);
+        assert_eq!(all.len(), KEPT_JOBS - 1 + KEPT_LOOKS + KEPT_BACK + 1);
     }
 
     #[test]

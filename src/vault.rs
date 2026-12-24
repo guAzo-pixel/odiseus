@@ -30,6 +30,8 @@ const WHOLE: &str = "whole";
 const PARTS: u64 = 13;
 /// The first copy can take many hours.
 const LONG: Duration = Duration::from_secs(36 * 3600);
+/// Nothing else can be asked for in the panel until it ends.
+const DUMP: Duration = Duration::from_secs(2 * 3600);
 const SHORT: Duration = Duration::from_secs(10 * 60);
 
 /// What restic answers when some file could not be read.
@@ -440,8 +442,14 @@ impl Vault {
         Ok(all)
     }
 
-    /// The files of a copy, all or only what is in `below`.
-    pub fn files(&self, copy: &Copy, below: Option<&Path>) -> Result<Vec<File>, String> {
+    /// The files of a copy, all or only what is in `below`, one at a time: they can be hundreds
+    /// of thousands.
+    pub fn files(
+        &self,
+        copy: &Copy,
+        below: Option<&Path>,
+        each: &mut dyn FnMut(File) -> Result<(), String>,
+    ) -> Result<(), String> {
         #[derive(Deserialize)]
         struct Node {
             path: PathBuf,
@@ -457,18 +465,39 @@ impl Vault {
         }
         args.push(&copy.id);
         args.extend(below.as_deref());
-        let o = self.restic(&args, SHORT)?;
-        if !o.ok() {
-            return Err(format!("could not look in that copy: {}", why(&o)));
+        let mut wrong = None;
+        let mut lines = Lines {
+            rest: Vec::new(),
+            each: |line: &[u8]| {
+                let Ok(n) = serde_json::from_slice::<Node>(line) else {
+                    return Ok(());
+                };
+                if n.r#type != "file" {
+                    return Ok(());
+                }
+                each(File {
+                    at: seconds(&n.mtime).unwrap_or_default(),
+                    day: n.mtime.chars().take(10).collect(),
+                    path: n.path,
+                    size: n.size,
+                })
+                .map_err(|e| {
+                    wrong = Some(e);
+                    std::io::Error::other("stopped")
+                })
+            },
+        };
+        let all = self.command(&self.repo(), "--quiet", &args);
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let o = system::stream("setpriv", &all, None, Some(&mut lines), SHORT);
+        if let Some(e) = wrong {
+            return Err(e);
         }
-        let nodes = o.stdout.lines().flat_map(serde_json::from_str::<Node>);
-        let files = nodes.filter(|n| n.r#type == "file").map(|n| File {
-            at: seconds(&n.mtime).unwrap_or_default(),
-            day: n.mtime.chars().take(10).collect(),
-            path: n.path,
-            size: n.size,
-        });
-        Ok(files.collect())
+        let o = o.map_err(|e| e.to_string())?;
+        match o.ok() {
+            true => Ok(()),
+            false => Err(format!("could not look in that copy: {}", why(&o))),
+        }
     }
 
     /// Writes one file of a copy in `to`, or a folder as a zip. What it reads is compared with
@@ -485,7 +514,7 @@ impl Vault {
             args.extend(["--archive", "zip"]);
         }
         args.extend([copy.as_str(), &what]);
-        self.good(&args, LONG).map(drop)
+        self.good(&args, DUMP).map(drop)
     }
 
     /// Is this path of a copy a file? Nothing if it is not there.
@@ -685,6 +714,29 @@ pub(crate) fn is_empty(dir: &Path) -> Result<bool, String> {
         None => Ok(true),
         Some(Ok(_)) => Ok(false),
         Some(Err(e)) => Err(format!("{}: {e}", dir.display())),
+    }
+}
+
+/// Gives each whole line of what is written in it.
+struct Lines<F> {
+    rest: Vec<u8>,
+    each: F,
+}
+
+impl<F: FnMut(&[u8]) -> std::io::Result<()>> std::io::Write for Lines<F> {
+    fn write(&mut self, piece: &[u8]) -> std::io::Result<usize> {
+        self.rest.extend_from_slice(piece);
+        let mut from = 0;
+        while let Some(n) = self.rest[from..].iter().position(|b| *b == b'\n') {
+            (self.each)(&self.rest[from..from + n])?;
+            from += n + 1;
+        }
+        self.rest.drain(..from);
+        Ok(piece.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -900,13 +952,27 @@ mod tests {
         assert_eq!(ids, [&first.id, &last.id]);
         // One file, and a folder as a zip.
         let year = t.photos.join("2026");
-        let all = t.vault.files(&copies[0], None).unwrap();
+        let listed = |below: Option<&Path>| {
+            let mut all = Vec::new();
+            let mut each = |f| {
+                all.push(f);
+                Ok(())
+            };
+            t.vault.files(&copies[0], below, &mut each).unwrap();
+            all
+        };
+        let all = listed(None);
+        let stop = &mut |_| Err("enough".to_owned());
+        assert_eq!(
+            t.vault.files(&copies[0], None, stop),
+            Err("enough".to_owned())
+        );
         let first = all.iter().find(|f| f.path == year.join("0.jpg")).unwrap();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         assert!(now.unwrap().as_secs().abs_diff(first.at as u64) < 3600);
-        let below = t.vault.files(&copies[0], Some(&year)).unwrap();
+        let below = listed(Some(&year));
         assert_eq!(below.len(), all.len());
-        let one = t.vault.files(&copies[0], Some(&first.path)).unwrap();
+        let one = listed(Some(&first.path));
         assert_eq!(one, vec![first.clone()]);
         let out = t.dir.path().join("out");
         t.vault.dump(&copies[0], &first.path, false, &out).unwrap();

@@ -1323,7 +1323,15 @@ fn photos_get(id: &str, what: &str, to: &str) -> Result<ExitCode, String> {
 
 fn lost_look() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
-    let n = lost::look(&base, Path::new(lost::DIR))?;
+    // Without it everything would seem deleted.
+    data_disk_is_there(&base)?;
+    let pkg = installed::server(&places(&base).package_dir())
+        .map_err(|_| "nothing is installed yet, or this needs sudo")?;
+    let kept: Vec<PathBuf> = large::folders(&base, &pkg)
+        .iter()
+        .filter_map(|f| f.strip_prefix(&base.data_root).ok().map(Path::to_owned))
+        .collect();
+    let n = lost::look(&base, &kept, Path::new(lost::DIR))?;
     println!("Done: {n} files of the copies are not here like that.");
     Ok(ExitCode::SUCCESS)
 }
