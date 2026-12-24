@@ -73,6 +73,24 @@ impl Copy {
         self.time.replace('T', " ").chars().take(16).collect()
     }
 
+    /// Is there room for all of it in the disk of this folder?
+    pub fn fits(&self, to: &Path) -> Result<(), String> {
+        let Some(size) = &self.summary else {
+            return Ok(());
+        };
+        let (needed, free) = (size.total_bytes_processed, free_bytes(to));
+        if free >= needed {
+            return Ok(());
+        }
+        let gb = |n: u64| n as f64 / 1e9;
+        Err(format!(
+            "that copy takes {:.1} GB, and the disk of {} has {:.1} GB free",
+            gb(needed),
+            to.display(),
+            gb(free)
+        ))
+    }
+
     /// Was it made right after this backup of the apps?
     pub fn follows(&self, backup: &str) -> bool {
         self.tags.contains(&after(backup))
@@ -438,18 +456,8 @@ impl Vault {
             fs::remove_dir_all(&beside).map_err(|e| format!("{}: {e}", beside.display()))?;
         }
         let whole = only.is_none() && copy.paths == [from];
-        if let Some(size) = copy.summary.as_ref().filter(|_| whole) {
-            let (needed, free) = (size.total_bytes_processed, free_bytes(parent));
-            if free < needed {
-                let gb = |n: u64| n as f64 / 1e9;
-                return Err(format!(
-                    "{} takes {:.1} GB, and the disk of {} has {:.1} GB free",
-                    from.display(),
-                    gb(needed),
-                    parent.display(),
-                    gb(free)
-                ));
-            }
+        if whole {
+            copy.fits(parent)?;
         }
         make_private_dir(&beside)?;
         let what = format!("{}:{}", copy.id, from.display());

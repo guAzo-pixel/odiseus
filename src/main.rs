@@ -31,10 +31,10 @@ usage:
   odiseus backup <folder>|now
   odiseus backup every day|week [<disk>]
   odiseus backup off
-  odiseus restore <file> [--yes] [--data-root <path>] [--key-file <path>] [--without-photos]
-  odiseus photos
-  odiseus photos stop
-  odiseus photos get <copy> <photo or folder> <new folder>
+  odiseus restore <file> [--yes] [--data-root <path>] [--key-file <path>] [--without-copies]
+  odiseus copies
+  odiseus copies stop
+  odiseus copies get <copy> <file or folder> <new folder>
   odiseus status
   odiseus doctor [service]
   odiseus stop|start|restart <service>
@@ -172,7 +172,7 @@ impl<'a> Command<'a> {
             ["remove", name, "--yes"] if !name.starts_with('-') => Ok(Self::Remove(name, true)),
             ["install", dir, rest @ ..] => match InstallArgs::parse(rest)? {
                 a if a.key_file.is_some() || a.without_photos => {
-                    Err("--key-file and --without-photos are only for restore".into())
+                    Err("--key-file and --without-copies are only for restore".into())
                 }
                 a if a.rollback || a.finish => Err("that is only for update".into()),
                 a => Ok(Self::Install(dir, a)),
@@ -181,11 +181,11 @@ impl<'a> Command<'a> {
             ["backup", "use-key", recipient] => Ok(Self::BackupUseKey(recipient)),
             ["backup", "resume"] => Ok(Self::BackupResume),
             ["backup", "now"] => Ok(Self::Backup(None)),
-            ["photos"] => Ok(Self::Photos),
-            ["photos", "get", id, what, to] => Ok(Self::PhotosGet(id, what, to)),
-            ["photos", "copy"] => Ok(Self::PhotosCopy),
-            ["photos", "stop"] => Ok(Self::PhotosStop),
-            ["photos", "moved"] => Ok(Self::PhotosMoved),
+            ["copies" | "photos"] => Ok(Self::Photos),
+            ["copies" | "photos", "get", id, what, to] => Ok(Self::PhotosGet(id, what, to)),
+            ["copies" | "photos", "copy"] => Ok(Self::PhotosCopy),
+            ["copies" | "photos", "stop"] => Ok(Self::PhotosStop),
+            ["copies" | "photos", "moved"] => Ok(Self::PhotosMoved),
             ["backup", "every"] => Err("every what? day or week".into()),
             ["backup", "off"] => Ok(Self::BackupEvery(saving::Every::Never, None)),
             ["backup", "every", when @ ("day" | "week"), disk @ ..]
@@ -290,7 +290,7 @@ impl InstallArgs {
                 }
                 "--rollback" => a.rollback = true,
                 "--finish" => a.finish = true,
-                "--without-photos" => a.without_photos = true,
+                "--without-copies" | "--without-photos" => a.without_photos = true,
                 "--plan" => a.plan = true,
                 "--key-file" => {
                     a.key_file = Some(PathBuf::from(it.next().ok_or("--key-file needs a path")?))
@@ -386,6 +386,24 @@ fn note_packages(state: &mut State, all: &[installed::One]) -> Result<(), String
     Ok(())
 }
 
+/// Where OpenCloud has its files, if it is in this package.
+fn files_of(pkg: &package::Package, base: &Layout) -> Option<PathBuf> {
+    let mut apps = pkg.services.iter();
+    let app = apps.find(|s| s.app == "opencloud")?;
+    compose::own_folder(pkg, &app.app, base)
+}
+
+fn loses_attributes(folder: &Path, quiet: bool) -> bool {
+    let known = preflight::loses_attributes(folder);
+    if known.is_none() && !quiet {
+        println!(
+            "NOTE: it is not known if the disk of {} can keep the extended attributes that OpenCloud needs in its files.",
+            folder.display()
+        );
+    }
+    known.unwrap_or(false)
+}
+
 fn install(name: &str, args: InstallArgs) -> ExitCode {
     if !args.plan
         && let Err(e) = settle_package(&Layout::standard(0, 0, "Etc/UTC"), None)
@@ -437,8 +455,13 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             let app = apps.clone().find(|s| odiseus::adapters::needs_name(&s.app));
             facts.needs_name = app.map(|s| s.name.clone());
         }
-        facts.loses_attributes =
-            apps.any(|s| s.app == "opencloud") && preflight::loses_attributes(&base.data_root);
+        let owner = server::odiseus_ids().map(|(uid, _)| uid);
+        let own = apps.clone();
+        let mut own = own.filter_map(|s| compose::own_folder(&pkg, &s.app, &base));
+        facts.taken = own.find(|f| preflight::is_taken(f, owner));
+        if let Some(f) = files_of(&pkg, &base).filter(|_| apps.any(|s| s.app == "opencloud")) {
+            facts.loses_attributes = loses_attributes(&f, args.plan);
+        }
         facts.fits_alone = mine < facts.memory_needed && preflight::fits(facts.memory, mine);
     }
     // Ports published by Odiseus's own Caddy, from an earlier run, are not a conflict.
@@ -790,12 +813,13 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
             base.apps().display(),
             base.data_root.display()
         );
-        let kept = gone.folders.iter().find(|f| f.is_kept());
+        let kept = gone.folders.iter().filter(|f| f.is_kept());
         let kept = kept.filter(|k| !rest.folders.iter().any(|f| f.role == k.role));
-        if let Some(f) = kept {
+        let kept: Vec<String> = kept.map(|f| f.default.clone()).collect();
+        for f in &kept {
             println!(
                 "  - stop making the second copy of {}. The copies that there are stay",
-                base.data_root.join(&f.default).display()
+                base.data_root.join(f).display()
             );
         }
         if !yes && !confirm() {
@@ -826,10 +850,8 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
         if look()? != (gone.clone(), rest.clone()) {
             return Err("this server changed meanwhile. Run the same command again".into());
         }
-        // Its photos stay, and are still out of reach of the other apps.
-        if let Some(f) = kept {
-            keep_hidden(&base, std::slice::from_ref(&f.default))?;
-        }
+        // Its photos and files stay, and are still out of reach of the other apps.
+        keep_hidden(&base, &kept)?;
         // From here on it is not one of the packages, and whatever runs next finishes this.
         installed::take_out(&dir, name, &going)?;
     }
@@ -1006,7 +1028,7 @@ fn check_reach(base: &Layout, pkg: &package::Package, state: &State) -> Result<(
             && server::sees_too_much(pkg, base, s)?
         {
             return Err(format!(
-                "`{0}` runs and is left to you ({held} is manual), so Odiseus cannot take your photos out of its reach. Turn it off first: sudo odiseus stop {0}. Then you can start it again, without another image or ports in compose.override.yaml",
+                "`{0}` runs and is left to you ({held} is manual), so Odiseus cannot take your photos and files out of its reach. Turn it off first: sudo odiseus stop {0}. Then you can start it again, without another image or ports in compose.override.yaml",
                 s.name
             ));
         }
@@ -1215,11 +1237,11 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         match large::start(&me.to_string_lossy()) {
             Ok(()) => println!(
-                "Your photos are being copied now, and the first time can take hours. You can close this.\nHow it goes: sudo journalctl -u {} -f",
+                "Your photos and files are being copied now, and the first time can take hours. You can close this.\nHow it goes: sudo journalctl -u {} -f",
                 large::UNIT
             ),
             // It is written down as pending, and the service tries it again.
-            Err(e) => println!("NOTE: the copy of your photos did not start: {e}"),
+            Err(e) => println!("NOTE: the copy of your photos and files did not start: {e}"),
         }
     }
     result
@@ -1242,7 +1264,7 @@ fn photos_copy() -> Result<ExitCode, String> {
         update::check_own_folders(&runner(&base, pkg, Arc::clone(&secrets)), &there)
     });
     large::copy(&base, &secrets, &folders, ready, names::now)?;
-    println!("Done: what was new in your photos is copied.");
+    println!("Done: what was new in your photos and files is copied.");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1261,7 +1283,7 @@ fn photos() -> Result<ExitCode, String> {
     if let Some(c) = copies.first() {
         let id = &c.id[..8.min(c.id.len())];
         println!(
-            "To bring something back: sudo odiseus photos get {id} photos/<name> <new folder>"
+            "To bring something back: sudo odiseus copies get {id} <folder>/<name> <new folder>"
         );
     }
     Ok(ExitCode::SUCCESS)
@@ -1301,7 +1323,7 @@ fn photos_stop() -> Result<ExitCode, String> {
 fn photos_moved() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     large::moved(&base)?;
-    println!("Done: the next copy takes the photos from where they are now.");
+    println!("Done: the next copy takes your photos and files from where they are now.");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1469,7 +1491,7 @@ fn make_backup(
         && let Some(plan) = saving::read(&base.state())?
         && let Err(e) = large::prepare(&secrets, &plan)
     {
-        println!("NOTE: about the copy of your photos: {e}");
+        println!("NOTE: about the copy of your photos and files: {e}");
     }
     let pkg = Arc::new(pkg);
     let runner = ServerRunner {
@@ -1484,8 +1506,9 @@ fn make_backup(
     update::check_data_folders(&runner, &apps.all()?)
         .map_err(|e| format!("{e}\nNothing was changed."))?;
     // The photos have their own copy, which stops for this. The apps are saved all the same.
-    if let Err(e) = update::check_own_folders(&runner, &apps.all()?) {
-        println!("WARNING: {e}");
+    match update::check_own_folders(&runner, &apps.all()?) {
+        Err(e) => println!("WARNING: {e}"),
+        Ok(wrong) => wrong.iter().for_each(|(_, e)| println!("WARNING: {e}")),
     }
     let running = apps.running()?;
     let run = state.start_run("backup").map_err(|e| e.to_string())?;
@@ -1504,7 +1527,7 @@ fn make_backup(
     );
     if !large::folders(&base, &pkg).is_empty() {
         println!(
-            "Your photos are not in that file either: `odiseus backup now` copies them apart."
+            "Your photos and files are not in that file either: `odiseus backup now` copies them apart."
         );
     }
     let device = |p: &Path| {
@@ -1526,12 +1549,16 @@ fn make_backup(
     // Caddy's check asks every app through it, so it needs them all.
     let up = |service: &str| running.contains(&odiseus::compose::container(service));
     let all_up = up("caddy") && pkg.services.iter().all(|s| up(&s.name));
-    let ops: Vec<_> = plan::plan(&pkg)
-        .into_iter()
-        .filter(|op| match op.id {
-            "host.caddy_ready" => all_up,
-            id => id.strip_suffix(".ready").is_some_and(up),
-        })
+    let plan = plan::plan(&pkg);
+    let records = state.operations().map_err(|e| e.to_string())?;
+    let records = records.into_iter().collect();
+    let ops = plan.iter().copied().filter(|op| match op.id {
+        "host.caddy_ready" => all_up,
+        id => id.strip_suffix(".ready").is_some_and(up),
+    });
+    // What was left to the user is not looked at.
+    let ops: Vec<_> = ops
+        .filter(|op| doctor::held_by(&plan, &records, op).is_none())
         .collect();
     let runner: Arc<dyn Runner> = Arc::new(runner);
     let patience = Some(std::time::Duration::from_secs(180));
@@ -1588,16 +1615,16 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
     let mut facts = preflight::gather(&base.data_root, given, None, &base.state().join("lock"));
     // The apps are not here yet, with all the room that they need.
     facts.installed &= !backup::only_the_door(&places);
-    let check = |ports: &[u16]| match preflight::decide(&facts, ports) {
+    let check = |facts: &preflight::Facts, ports: &[u16]| match preflight::decide(facts, ports) {
         p if p.is_empty() => Ok(()),
         p => Err(format!(
             "Odiseus cannot restore yet:\n  - {}\nNothing was put in place.",
             p.join("\n  - ")
         )),
     };
-    check(&[])?;
+    check(&facts, &[])?;
     println!(
-        "Odiseus will restore the apps, settings and passwords in {}, and your photos if they are beside it.\nFilms, series and downloads are not in a backup. Copy them to {} BEFORE going on: apps can forget files they do not find.",
+        "Odiseus will restore the apps, settings and passwords in {}, and your photos and files if they are beside it.\nFilms, series and downloads are not in a backup. Copy them to {} BEFORE going on: apps can forget files they do not find.",
         file.display(),
         base.data_root.display()
     );
@@ -1648,7 +1675,11 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         .collect();
     let old_data = &found.manifest.data_root;
     let standard = Layout::standard(0, 0, "Etc/UTC").data_root;
-    let ready = check(&ports).and_then(|()| {
+    // They would come back without the attributes that say whose each one is.
+    if let Some(files) = files_of(&found.package, &base) {
+        facts.loses_attributes = loses_attributes(&files, false);
+    }
+    let ready = check(&facts, &ports).and_then(|()| {
         if args.data_root.is_none() && *old_data != standard.display().to_string() {
             return Err(format!(
                 "the old server kept films and downloads in {old_data}. Say where they are on this one, with `--data-root {old_data}` (its disk must be mounted) or `--data-root {}`.\nNothing was put in place.",
@@ -2219,7 +2250,8 @@ fn photos_trouble(plan: &saving::Plan, running: bool) -> Vec<Cause> {
     };
     let damaged = large.damaged.then(|| {
         cause(
-            "part of the copies of your photos is damaged, and cannot be brought back".into(),
+            "part of the copies of your photos and files is damaged, and cannot be brought back"
+                .into(),
             "begin again on another disk: sudo odiseus backup every day <disk>",
         )
     });
@@ -2227,8 +2259,8 @@ fn photos_trouble(plan: &saving::Plan, running: bool) -> Vec<Cause> {
     let why = large.problem.as_ref().filter(|_| !running);
     let problem = why.map(|why| {
         cause(
-            format!("the copy of your photos: {why}"),
-            "make one now, and see what it says: sudo odiseus photos copy",
+            format!("the copy of your photos and files: {why}"),
+            "make one now, and see what it says: sudo odiseus copies copy",
         )
     });
     damaged.into_iter().chain(problem).collect()

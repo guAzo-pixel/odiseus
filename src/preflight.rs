@@ -45,6 +45,8 @@ pub struct Facts {
     pub needs_name: Option<String>,
     /// New apps write hidden attributes in their files, and the disk of the data refuses them.
     pub loses_attributes: bool,
+    /// A folder that a new app would have for itself, with files of somebody else.
+    pub taken: Option<PathBuf>,
     /// It would fit if the packages that are here were not.
     pub fits_alone: bool,
 }
@@ -256,6 +258,12 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
             "The disk of {root} cannot keep the extended attributes of a file, and the app would lose whose each file is. It has to be a disk with ext4, xfs or btrfs."
         ));
     }
+    if let Some(folder) = &f.taken {
+        p.push(format!(
+            "{0} already has files, and the app needs that folder for itself. Give yours another name first, for example: sudo mv {0} {0}-mine",
+            folder.display()
+        ));
+    }
     let min_free = f.min_free();
     if f.free_bytes < min_free {
         p.push(format!(
@@ -316,13 +324,18 @@ fn os_release() -> (String, String) {
 }
 
 /// Does this disk refuse the hidden attributes of a file? Tried with a file without a name,
-/// which is gone when it is closed. If none can be made here, it is not known.
-pub fn loses_attributes(path: &Path) -> bool {
-    let Ok(file) = tempfile::tempfile_in(existing_ancestor(path)) else {
-        return false;
-    };
+/// which is gone when it is closed. None: none can be made here, so it is not known.
+pub fn loses_attributes(path: &Path) -> Option<bool> {
+    let file = tempfile::tempfile_in(existing_ancestor(path)).ok()?;
     let flags = rustix::fs::XattrFlags::empty();
-    rustix::fs::fsetxattr(&file, "user.odiseus", b"1", flags).is_err()
+    Some(rustix::fs::fsetxattr(&file, "user.odiseus", b"1", flags).is_err())
+}
+
+/// Does this folder have files, and is it of somebody else than `user`?
+pub fn is_taken(folder: &Path, user: Option<u32>) -> bool {
+    let of = std::fs::metadata(folder).map(|m| m.uid()).ok();
+    let mut inside = std::fs::read_dir(folder).into_iter().flatten();
+    of.is_some() && of != user && inside.next().is_some()
 }
 
 /// The nearest existing folder at or above `path`.
@@ -406,6 +419,7 @@ pub fn gather(
         memory_needed: 0,
         needs_name: None,
         loses_attributes: false,
+        taken: None,
         fits_alone: false,
     }
 }
@@ -437,6 +451,7 @@ mod tests {
             memory_needed: 0,
             needs_name: None,
             loses_attributes: false,
+            taken: None,
             fits_alone: false,
         }
     }
@@ -498,6 +513,10 @@ mod tests {
                 "ext4, xfs or btrfs",
             ),
             (
+                Box::new(|f| f.taken = Some("/d/files".into())),
+                "/d/files-mine",
+            ),
+            (
                 Box::new(|f| f.os_version = "24.04".into()),
                 "Ubuntu Server 26.04 only",
             ),
@@ -546,9 +565,21 @@ mod tests {
 
     #[test]
     fn a_disk_that_loses_attributes_is_found() {
-        assert!(!loses_attributes(&std::env::temp_dir().join("not/there")));
-        // This one has files, but no attributes of users.
-        assert!(!loses_attributes(Path::new("/proc/self")), "not known");
+        let here = std::env::temp_dir().join("not/there");
+        assert_eq!(loses_attributes(&here), Some(false));
+        // Nobody can make a file there.
+        assert_eq!(loses_attributes(Path::new("/proc/self")), None);
+    }
+
+    #[test]
+    fn a_folder_with_files_of_somebody_else_is_not_taken() {
+        let d = tempfile::tempdir().unwrap();
+        let me = std::fs::metadata(d.path()).unwrap().uid();
+        assert!(!is_taken(d.path(), Some(me + 1)), "empty");
+        std::fs::write(d.path().join("a"), "").unwrap();
+        assert!(is_taken(d.path(), Some(me + 1)) && is_taken(d.path(), None));
+        assert!(!is_taken(d.path(), Some(me)));
+        assert!(!is_taken(&d.path().join("none"), None));
     }
 
     #[test]

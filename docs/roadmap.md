@@ -6,10 +6,22 @@ Defined in [decision 0022](decisions/0022-scope-v05.md).
 | # | Step | Spec | State |
 | --- | --- | --- | --- |
 | 1 | Choose the app by testing it | [results](research/files.md) | Done |
-| 2 | The Files package | [files-package](specs/files-package.md) | In progress |
-| 3 | Its backup, with the photos' protection | | |
+| 2 | The Files package | [files-package](specs/files-package.md) | Done |
+| 3 | Its backup, with the photos' protection | [files-backups](specs/files-backups.md) | Done |
 | 4 | Bring back one file or one photo from the panel | | |
 | 5 | Connect the phone and the computer | | |
+
+## What comes after
+Marcos left the way to v1 to Claude's judgement on 2026-12-24. Each milestone still waits for his
+approval, and gets its own decision then.
+
+- **v0.6** A new design of the panel. Marcos approves its spec first.
+- **v0.7** Install without a terminal, from a USB stick.
+- **v0.8** A small catalog, removing apps, marking a service as not managed, and downloading a video.
+- **v1.0** Nothing new: real machines, beginners, a security review by an expert, and the rights to the
+  name and look of Ulysses 31.
+- **After v1** Live activity, a map of the connections, an editor of the container, advanced permissions
+  and Nono.
 
 ## v0.4: your server away from home
 Defined in [decision 0021](decisions/0021-scope-v04.md).

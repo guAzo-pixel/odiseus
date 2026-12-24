@@ -69,6 +69,10 @@ pub struct Made {
 /// or its containers, and the install does them again.
 pub fn lives_in_app_data(id: &str) -> bool {
     let of_server = ["start", "ready", "env", "folders"];
+    // Its password may be another one by now.
+    if id == "opencloud.ready" {
+        return true;
+    }
     !id.starts_with("host.")
         && !id
             .rsplit('.')

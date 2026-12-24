@@ -877,14 +877,18 @@ pub fn check_data_folders(runner: &ServerRunner, existing: &[String]) -> Result<
 }
 
 /// The second copy is of the folders of the package, so the photos and the files must be there.
-pub fn check_own_folders(runner: &ServerRunner, existing: &[String]) -> Result<(), String> {
+/// Gives the folders that are not used, and why.
+pub fn check_own_folders(
+    runner: &ServerRunner,
+    existing: &[String],
+) -> Result<Vec<(PathBuf, String)>, String> {
     let layout = runner.layout().ok_or("the odiseus user does not exist")?;
     let args = ["config", "--format", "json"];
     let o = runner.compose(&layout, &args, Duration::from_secs(60))?;
     if !o.ok() {
         return Err("Docker Compose does not accept compose.yaml with your override".into());
     }
-    own_where(runner, &layout, &o.stdout, existing)
+    Ok(own_where(runner, &layout, &o.stdout, existing))
 }
 
 fn own_where(
@@ -892,7 +896,8 @@ fn own_where(
     layout: &Layout,
     config: &str,
     existing: &[String],
-) -> Result<(), String> {
+) -> Vec<(PathBuf, String)> {
+    let mut wrong = Vec::new();
     for s in &runner.package.services {
         let Some(folder) = compose::own_folder(&runner.package, &s.app, layout) else {
             continue;
@@ -900,17 +905,19 @@ fn own_where(
         let mount = compose::own_mount(&s.app);
         let found = effective(config, &s.name, mount);
         if found.is_none_or(|f| Path::new(&f.source) != folder) {
-            return Err(format!(
+            let why = format!(
                 "compose.override.yaml keeps what `{}` saves out of {}; the copy would not have it",
                 s.name,
                 folder.display()
-            ));
-        }
-        if existing.contains(&compose::container(&s.name)) {
-            check_mounted(&s.name, mount, &folder)?;
+            );
+            wrong.push((folder, why));
+        } else if existing.contains(&compose::container(&s.name))
+            && let Err(why) = check_mounted(&s.name, mount, &folder)
+        {
+            wrong.push((folder, why));
         }
     }
-    Ok(())
+    wrong
 }
 
 /// Do these compose files give the app that image, and its data in `live`? `updated` is its

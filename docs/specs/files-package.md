@@ -10,7 +10,8 @@ opens it in the browser, the phone or the computer with the login of Odiseus, an
 - R1 One service, OpenCloud, from its production line, with a pinned image, as the odiseus user, without
   privileges, and only in Odiseus's networks. Its updates come with Odiseus, not from inside it.
 - R2 The first account is its administrator, `admin`, with the password that every app has. It is made
-  before it can be opened through Caddy. If somebody changed it, Odiseus does not touch it and says so.
+  before it can be opened through Caddy. After that the password belongs to whoever changes it in
+  OpenCloud: Odiseus does not touch it, and nothing stops working for it.
 - R3 Its own secrets are made at the first start and kept with its settings, readable only by it. They
   never appear in the logs, the Compose file or the output.
 - R4 It needs a name with HTTPS, because its sign-in does not work without it. Without a name nothing is
@@ -19,7 +20,8 @@ opens it in the browser, the phone or the computer with the login of Odiseus, an
 - R5 The files go to `files` in the data folder. The other apps see an empty folder there, as with the photos.
   Everything else of it is with the settings of the apps.
 - R6 Before installing, the disk of the data is tried: it has to keep hidden attributes. If not, nothing is
-  installed and it says which disk.
+  installed and it says which disk. The same before a restore. A folder `files` that has files of somebody
+  else is not taken either.
 - R7 It is ready when the part that gives the files answers and the login enters, not when its page does.
 - R8 Off, on, repair, update and going back follow the same rules as the other apps.
 - R9 Large files go through Caddy, and an upload that takes long is not cut.
@@ -28,7 +30,6 @@ opens it in the browser, the phone or the computer with the login of Odiseus, an
 ## What the user must know
 - Each person of the family has an account, made in OpenCloud by the administrator.
 - The files can be read on the disk with their names, but are not to be changed there.
-- Until step 3 the files have no second copy, so this step is not published alone.
 
 ## Out of scope
 - Editing documents in the browser, public links as something that Odiseus offers, and calendars.

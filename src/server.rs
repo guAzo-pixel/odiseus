@@ -1021,7 +1021,7 @@ impl ServerRunner {
                 if let Some(r) = self.arr_check(op, known, &service, &app) {
                     return r;
                 }
-                if let Some(r) = self.media_check(op, &service, &app) {
+                if let Some(r) = self.media_check(op, known, &service, &app) {
                     return r;
                 }
                 let what = id.rsplit('.').next().unwrap_or_default();
@@ -1647,6 +1647,7 @@ impl ServerRunner {
     fn media_check(
         &self,
         op: &'static Operation,
+        known: &Known,
         service: &str,
         app: &str,
     ) -> Option<Result<Check, String>> {
@@ -1777,10 +1778,14 @@ impl ServerRunner {
                 };
                 let pw = self.admin_password(false)?;
                 let o = media::OpenCloud::new(&ip, &self.name_of(service));
-                Ok(match o.is_ready() && o.admin_enters(&pw) == Ok(true) {
-                    true => correct("ready".into()),
-                    false => Check::Missing,
-                })
+                // Once it was right, its password is of whoever changes it there.
+                let before = known.fingerprint.is_some();
+                Ok(
+                    match o.is_ready() && (before || o.admin_enters(&pw) == Ok(true)) {
+                        true => correct("ready".into()),
+                        false => Check::Missing,
+                    },
+                )
             })(),
             ("jellyfin", ["library", which]) => (|| {
                 let j = media::Jellyfin::new(&self.ip(service)?);
