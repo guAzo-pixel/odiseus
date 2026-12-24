@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -24,12 +24,17 @@ use webauthn_rs::prelude::{
 
 use crate::door::Door;
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
-use crate::{compose, installed, names, notices, package, saving, tunnel};
+use crate::{compose, installed, lost, names, notices, package, saving, tunnel};
 
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
 /// Entering counts as recent for this long (R5).
 const RECENT: Duration = Duration::from_secs(5 * 60);
+/// The names of what others lost are seen for longer, to look for something without hurry.
+const SEEING: Duration = Duration::from_secs(30 * 60);
+/// Downloads at once, and how long a browser can stop reading.
+static DOWNLOADS: Semaphore = Semaphore::const_new(3);
+const STILL: Duration = Duration::from_secs(5 * 60);
 /// To answer with the fingerprint.
 const ANSWER_LIFE: Duration = Duration::from_secs(5 * 60);
 const CODES: usize = 10;
@@ -577,8 +582,12 @@ impl Panel {
     }
 
     fn recent(live: &Live, token: Option<&str>, now: Instant) -> Result<(), No> {
+        Self::since(live, token, now, RECENT)
+    }
+
+    fn since(live: &Live, token: Option<&str>, now: Instant, life: Duration) -> Result<(), No> {
         let session = Self::session(live, token, now)?;
-        if now.duration_since(session.began) < RECENT {
+        if now.duration_since(session.began) < life {
             Ok(())
         } else {
             Err(No::Again)
@@ -1094,6 +1103,10 @@ impl Panel {
         let failed = look.filter(|l| matches!(l.state, JobState::Failed | JobState::Interrupted));
         Ok(json!({
             "busy": busy,
+            // Nothing changes on the server while this goes.
+            "taking": jobs.iter().any(|j| {
+                j.state == JobState::Running && matches!(j.order, Order::Lost {} | Order::Hand { .. })
+            }),
             "looking": look.is_some_and(|l| l.state == JobState::Running),
             "old": old && !busy,
             "report": report,
@@ -1400,6 +1413,90 @@ impl Panel {
         self.done_now(Order::StopPhotos {})
     }
 
+    /// The folder of what is taken out of the copies.
+    fn back(&self) -> PathBuf {
+        self.folder().join("back")
+    }
+
+    /// Finds what is gone, or takes some of it out of the copies. It opens what is of others
+    /// too, so it is only for who has just proved who they are.
+    fn take_back(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        order: Order,
+        at: Instant,
+    ) -> Result<(), No> {
+        let who = {
+            let live = self.live_of(domain);
+            Self::recent(&live, token, at)?;
+            Self::session(&live, token, at)?.who.clone()
+        };
+        match &order {
+            Order::Hand { path, .. } => log(&format!("{who:?} asked for {path:?} of a copy")),
+            _ => log(&format!("{who:?} looked for what is gone in the copies")),
+        }
+        match self.jobs.begin(order) {
+            Ok(_) => Ok(()),
+            Err(Refused::Busy(_)) => Err(No::Busy),
+            Err(Refused::Invalid(e) | Refused::Failed(e)) => Err(No::Failed(e)),
+        }
+    }
+
+    /// What was found, and what is ready to be downloaded.
+    fn gone(&self, domain: &str, token: Option<&str>, w: &Words, at: Instant) -> Result<Value, No> {
+        let live = self.live_of(domain);
+        Self::session(&live, token, at)?;
+        let sees = Self::since(&live, token, at, SEEING).is_ok();
+        drop(live);
+        let jobs = self.jobs.list();
+        let mine = |j: &&Job| matches!(j.order, Order::Lost {} | Order::Hand { .. });
+        let last = jobs.iter().rfind(mine);
+        let running = last.is_some_and(|j| j.state == JobState::Running);
+        let failed = last.filter(|j| matches!(j.state, JobState::Failed | JobState::Interrupted));
+        let failed = failed.map(|j| self.jobs.get(j.id).map(|(_, o)| o).unwrap_or_default());
+        // While it is written there is nothing to say of it.
+        let dir = self.back();
+        let handed = lost::handed(&dir).filter(|_| !running);
+        let found = match running {
+            true => lost::Found::default(),
+            false => lost::search(&dir, &w.text, w.old, w.skip).map_err(No::Failed)?,
+        };
+        if !sees && (found.at.is_some() || handed.is_some() || failed.is_some()) {
+            return Err(No::Again);
+        }
+        Ok(json!({
+            "running": running,
+            "failed": failed.map(|said| tail(&said).to_owned()),
+            "found": found,
+            "handed": handed
+        }))
+    }
+
+    /// The file itself, in pieces: it can be bigger than the memory. Its id is only known by who
+    /// saw the list, so a long download does not ask for the passkey in the middle.
+    fn download(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        id: &str,
+        at: Instant,
+    ) -> Result<Response, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let Some((what, file)) = lost::open(&self.back(), id) else {
+            return Ok(StatusCode::NOT_FOUND.into_response());
+        };
+        let Ok(turn) = DOWNLOADS.try_acquire() else {
+            return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        };
+        let headers = [
+            (header::CONTENT_TYPE, picture_kind(&what.name).to_owned()),
+            (header::CONTENT_LENGTH, what.size.to_string()),
+            (header::CONTENT_DISPOSITION, attachment(&what.name)),
+        ];
+        Ok((headers, in_pieces(file, turn)).into_response())
+    }
+
     /// The service itself cannot write in Odiseus's folders, so this is a job too, but one
     /// that takes no time.
     fn done_now(&self, order: Order) -> Result<(), No> {
@@ -1644,6 +1741,78 @@ struct NewDevice {
     link: Option<String>,
 }
 
+/// What is looked for among what is gone.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Words {
+    text: String,
+    old: bool,
+    #[serde(default)]
+    skip: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Taken {
+    copy: String,
+    path: String,
+    folder: bool,
+}
+
+/// Only pictures say what they are, to be seen in the page. The rest is never opened there.
+fn picture_kind(name: &str) -> &'static str {
+    let end = name.rsplit('.').next().unwrap_or_default();
+    match end.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "heic" | "heif" => "image/heic",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The header with its name, whatever letters it has.
+fn attachment(name: &str) -> String {
+    let mut safe = String::new();
+    for b in name.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => safe.push(b.into()),
+            _ => safe.push_str(&format!("%{b:02X}")),
+        }
+    }
+    format!("attachment; filename*=UTF-8''{safe}")
+}
+
+fn in_pieces(mut file: fs::File, turn: tokio::sync::SemaphorePermit<'static>) -> axum::body::Body {
+    use std::io::Read;
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(4);
+    let run = tokio::runtime::Handle::current();
+    // It ends when the browser goes away too, or stops reading: nobody is there to receive.
+    std::thread::spawn(move || {
+        let _turn = turn;
+        loop {
+            let mut piece = vec![0; 256 * 1024];
+            let got = file.read(&mut piece).map(|n| {
+                piece.truncate(n);
+                piece
+            });
+            let last = !got.as_ref().is_ok_and(|p| !p.is_empty());
+            if last && got.is_ok() {
+                return;
+            }
+            let sent = run.block_on(async { tx.send_timeout(got, STILL).await });
+            if sent.is_err() || last {
+                return;
+            }
+        }
+    });
+    axum::body::Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async {
+        rx.recv().await.map(|piece| (piece, rx))
+    }))
+}
+
 #[derive(Deserialize)]
 struct Which {
     id: Uuid,
@@ -1853,6 +2022,48 @@ pub fn router(panel: Arc<Panel>) -> Router {
                     p.stop_photos(d, t, Instant::now()).map(|()| done())
                 })
             }),
+        )
+        .route(
+            "/api/back/look",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    p.take_back(d, t, Order::Lost {}, Instant::now())
+                        .map(|()| done())
+                })
+            }),
+        )
+        .route(
+            "/api/back/hand",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(w): Json<Taken>| {
+                    apart(p, v, move |p, d, t| {
+                        let order = Order::Hand {
+                            copy: w.copy,
+                            path: w.path,
+                            folder: w.folder,
+                        };
+                        p.take_back(d, t, order, Instant::now()).map(|()| done())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/back/gone",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(w): Json<Words>| {
+                    apart(p, v, move |p, d, t| {
+                        Ok(Json(p.gone(d, t, &w, Instant::now())?).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/back/file/{id}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(id): UrlPath<String>| {
+                    apart(p, v, move |p, d, t| p.download(d, t, &id, Instant::now()))
+                },
+            ),
         )
         .route(
             "/api/enter/start",
@@ -2251,6 +2462,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_is_taken_out_of_a_copy_is_downloaded() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        let words = json!({ "text": "", "old": false });
+        let (status, got) = b.send(&p, "/api/back/gone", Some(words)).await;
+        assert_eq!((status, &got["found"]["at"]), (200, &Value::Null));
+
+        let dir = d.path().join("back");
+        fs::create_dir(&dir).unwrap();
+        // More than one piece.
+        let bytes: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
+        fs::write(dir.join("file"), &bytes).unwrap();
+        let what = json!({ "id": "5", "name": "año \"1\".svg", "size": bytes.len(), "copy": "c", "path": "files/a" });
+        fs::write(dir.join("what.json"), what.to_string()).unwrap();
+        let ask = |id: &str, cookie: &str| {
+            let request = Request::builder()
+                .uri(format!("/api/back/file/{id}"))
+                .header("Host", NAME)
+                .header("Cookie", format!("{COOKIE}={cookie}"));
+            router(Arc::clone(&p)).oneshot(request.body(Body::empty()).unwrap())
+        };
+        let mine = b.cookie.clone().unwrap();
+        assert_eq!(ask("5", "other").await.unwrap().status(), 401);
+        assert_eq!(ask("6", &mine).await.unwrap().status(), 404);
+        let answer = ask("5", &mine).await.unwrap();
+        assert_eq!(answer.status(), 200);
+        let head = |name: &str| answer.headers()[name].to_str().unwrap().to_owned();
+        assert_eq!(head("content-type"), "application/octet-stream");
+        assert_eq!(
+            head("content-disposition"),
+            "attachment; filename*=UTF-8''a%C3%B1o%20%221%22.svg"
+        );
+        assert!(to_bytes(answer.into_body(), usize::MAX).await.unwrap() == bytes);
+
+        // It opens what is of others too.
+        age(&p, RECENT);
+        let words = json!({ "text": "", "old": false, "skip": 60 });
+        let seen = b.send(&p, "/api/back/gone", Some(words.clone())).await;
+        assert_eq!((seen.0, &seen.1["handed"]["id"]), (200, &json!("5")));
+        age(&p, SEEING);
+        assert_eq!(
+            b.send(&p, "/api/back/gone", Some(words)).await,
+            (403, NO("again"))
+        );
+        let one = json!({ "copy": "a", "path": "files/a", "folder": false });
+        assert_eq!(
+            b.send(&p, "/api/back/hand", Some(one)).await,
+            (403, NO("again"))
+        );
+        assert_eq!(b.enter(&p).await.0, 200);
+        let bad = json!({ "copy": "a", "path": "../secrets/a", "folder": false });
+        assert_eq!(b.send(&p, "/api/back/hand", Some(bad)).await.0, 500);
+    }
+
+    #[tokio::test]
     async fn without_a_session_nothing_is_said_or_done() {
         let d = tempfile::tempdir().unwrap();
         let p = panel(d.path());
@@ -2275,6 +2543,12 @@ mod tests {
             ("/api/notices/key", json!({})),
             ("/api/notices/off", json!({ "id": "x" })),
             ("/api/outside/visits", json!({})),
+            ("/api/back/look", json!({})),
+            ("/api/back/gone", json!({ "text": "", "old": false })),
+            (
+                "/api/back/hand",
+                json!({ "copy": "a", "path": "files/a", "folder": false }),
+            ),
             ("/api/outside/who", json!({ "what": "startover" })),
             ("/api/backup/key", json!({})),
             ("/api/backup/photos/stop", json!({})),

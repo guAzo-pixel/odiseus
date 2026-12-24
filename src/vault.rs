@@ -30,6 +30,9 @@ const WHOLE: &str = "whole";
 const PARTS: u64 = 13;
 /// The first copy can take many hours.
 const LONG: Duration = Duration::from_secs(36 * 3600);
+/// To take something out, or to go through a whole copy. Nothing else can be asked for in the panel
+/// until it ends.
+const WALK: Duration = Duration::from_secs(2 * 3600);
 const SHORT: Duration = Duration::from_secs(10 * 60);
 
 /// What restic answers when some file could not be read.
@@ -87,6 +90,34 @@ impl Copy {
     pub fn follows(&self, backup: &str) -> bool {
         self.tags.contains(&after(backup))
     }
+}
+
+/// A file as it is in a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub path: PathBuf,
+    pub size: u64,
+    /// When it changed, in Unix seconds.
+    pub at: i64,
+    /// The same as `2026-12-24`.
+    pub day: String,
+}
+
+/// Unix seconds of `2026-12-24T03:01:02.123+01:00`.
+fn seconds(date: &str) -> Option<i64> {
+    let local = crate::tunnel::seconds(date)?;
+    let zone = date
+        .get(19..)?
+        .trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let ahead = match zone {
+        "Z" => 0,
+        _ => {
+            let part = |a, z| zone.get(a..z)?.parse::<i64>().ok();
+            let ahead = part(1, 3)? * 3600 + part(4, 6)? * 60;
+            if zone.starts_with('-') { -ahead } else { ahead }
+        }
+    };
+    Some(local - ahead)
 }
 
 /// Is there room for so many bytes in the disk of this folder?
@@ -412,6 +443,83 @@ impl Vault {
         Ok(all)
     }
 
+    /// The files of a copy, all or only what is in `below`, one at a time: they can be hundreds
+    /// of thousands.
+    pub fn files(
+        &self,
+        copy: &Copy,
+        below: Option<&Path>,
+        each: &mut dyn FnMut(File) -> Result<(), String>,
+    ) -> Result<(), String> {
+        // It also waits for `each`, which may look at a slow disk.
+        let limit = if below.is_some() { SHORT } else { WALK };
+        #[derive(Deserialize)]
+        struct Node {
+            path: PathBuf,
+            r#type: String,
+            #[serde(default)]
+            size: u64,
+            mtime: String,
+        }
+        let below = below.map(|p| p.to_string_lossy().into_owned());
+        let mut args = vec!["ls", "--json", "--no-lock"];
+        if below.is_some() {
+            args.push("--recursive");
+        }
+        args.push(&copy.id);
+        args.extend(below.as_deref());
+        let mut wrong = None;
+        let mut lines = Lines {
+            rest: Vec::new(),
+            each: |line: &[u8]| {
+                let Ok(n) = serde_json::from_slice::<Node>(line) else {
+                    return Ok(());
+                };
+                if n.r#type != "file" {
+                    return Ok(());
+                }
+                each(File {
+                    at: seconds(&n.mtime).unwrap_or_default(),
+                    day: n.mtime.chars().take(10).collect(),
+                    path: n.path,
+                    size: n.size,
+                })
+                .map_err(|e| {
+                    wrong = Some(e);
+                    std::io::Error::other("stopped")
+                })
+            },
+        };
+        let all = self.command(&self.repo(), "--quiet", &args);
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let o = system::stream("setpriv", &all, None, Some(&mut lines), limit);
+        if let Some(e) = wrong {
+            return Err(e);
+        }
+        let o = o.map_err(|e| e.to_string())?;
+        match o.ok() {
+            true => Ok(()),
+            false => Err(format!("could not look in that copy: {}", why(&o))),
+        }
+    }
+
+    /// Writes one file of a copy in `to`, or a folder as a zip. What it reads is compared with
+    /// what was saved: if it is damaged it fails.
+    pub fn dump(&self, copy: &Copy, what: &Path, folder: bool, to: &Path) -> Result<(), String> {
+        let gone = || format!("{} is not a file or a folder", what.display());
+        let above = what.parent().ok_or_else(gone)?.to_string_lossy();
+        let name = what.file_name().ok_or_else(gone)?.to_string_lossy();
+        // From the folder above, so that the zip begins with its name and not with where it was.
+        let (copy, what) = (format!("{}:{above}", copy.id), format!("/{name}"));
+        let to = to.to_string_lossy();
+        let mut args = vec!["dump", "--no-lock", "--target", &to];
+        if folder {
+            args.extend(["--archive", "zip"]);
+        }
+        args.extend([copy.as_str(), &what]);
+        self.good(&args, WALK).map(drop)
+    }
+
     /// Is this path of a copy a file? Nothing if it is not there.
     pub fn is_file(&self, copy: &Copy, path: &Path) -> Result<Option<bool>, String> {
         #[derive(Deserialize)]
@@ -609,6 +717,29 @@ pub(crate) fn is_empty(dir: &Path) -> Result<bool, String> {
         None => Ok(true),
         Some(Ok(_)) => Ok(false),
         Some(Err(e)) => Err(format!("{}: {e}", dir.display())),
+    }
+}
+
+/// Gives each whole line of what is written in it.
+struct Lines<F> {
+    rest: Vec<u8>,
+    each: F,
+}
+
+impl<F: FnMut(&[u8]) -> std::io::Result<()>> std::io::Write for Lines<F> {
+    fn write(&mut self, piece: &[u8]) -> std::io::Result<usize> {
+        self.rest.extend_from_slice(piece);
+        let mut from = 0;
+        while let Some(n) = self.rest[from..].iter().position(|b| *b == b'\n') {
+            (self.each)(&self.rest[from..from + n])?;
+            from += n + 1;
+        }
+        self.rest.drain(..from);
+        Ok(piece.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -822,6 +953,45 @@ mod tests {
         let copies = t.vault.copies().unwrap();
         let ids: Vec<_> = copies.iter().map(|c| &c.id).collect();
         assert_eq!(ids, [&first.id, &last.id]);
+        // One file, and a folder as a zip.
+        let year = t.photos.join("2026");
+        let listed = |below: Option<&Path>| {
+            let mut all = Vec::new();
+            let mut each = |f| {
+                all.push(f);
+                Ok(())
+            };
+            t.vault.files(&copies[0], below, &mut each).unwrap();
+            all
+        };
+        let all = listed(None);
+        let stop = &mut |_| Err("enough".to_owned());
+        assert_eq!(
+            t.vault.files(&copies[0], None, stop),
+            Err("enough".to_owned())
+        );
+        let first = all.iter().find(|f| f.path == year.join("0.jpg")).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        assert!(now.unwrap().as_secs().abs_diff(first.at as u64) < 3600);
+        let below = listed(Some(&year));
+        assert_eq!(below.len(), all.len());
+        let one = listed(Some(&first.path));
+        assert_eq!(one, vec![first.clone()]);
+        let out = t.dir.path().join("out");
+        t.vault.dump(&copies[0], &first.path, false, &out).unwrap();
+        assert_eq!(fs::metadata(&out).unwrap().len(), first.size);
+        t.vault.dump(&copies[0], &year, true, &out).unwrap();
+        let zip = fs::read(&out).unwrap();
+        // The name of the first entry.
+        assert!(zip.starts_with(b"PK") && zip[30..].starts_with(b"2026/"));
+        assert!(
+            t.vault
+                .dump(&copies[0], &year.join("no"), false, &out)
+                .is_err()
+        );
+        assert_eq!(seconds("2027-01-15T09:30:00.5+01:30"), Some(1_800_000_000));
+        assert_eq!(seconds("2027-01-15T06:00:00-02:00"), Some(1_800_000_000));
+
         // The photo that was deleted can still be brought back, on its own day.
         let old = t.dir.path().join("old");
         t.vault

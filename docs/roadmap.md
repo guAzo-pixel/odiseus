@@ -8,8 +8,8 @@ Defined in [decision 0022](decisions/0022-scope-v05.md).
 | 1 | Choose the app by testing it | [results](research/files.md) | Done |
 | 2 | The Files package | [files-package](specs/files-package.md) | Done |
 | 3 | Its backup, with the photos' protection | [files-backups](specs/files-backups.md) | Done |
-| 4 | Bring back one file or one photo from the panel | | |
-| 5 | Connect the phone and the computer | | |
+| 4 | Bring back one file or one photo from the panel | [bring-one-back](specs/bring-one-back.md) | Done |
+| 5 | Connect the phone and the computer | [connect-devices](specs/connect-devices.md) | Done, except with real devices |
 
 ## What comes after
 Marcos left the way to v1 to Claude's judgement on 2026-12-24. Each milestone still waits for his

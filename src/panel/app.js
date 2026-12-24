@@ -78,8 +78,16 @@ const words = {
     e_backup_key: "That is not the key of a backup. Copy all of it, from AGE-SECRET-KEY-.",
     more: "You can add", will_stay: "The apps that you have keep their data. Some of them restart for a moment.",
     parts: { "immich-db": "The database of Immich", "immich-cache": "The cache of Immich", "immich-ml": "The search of Immich" },
-    phone: "Connect your phone", phone_steps: (url, mail) => ["Connect the phone to the Wi-Fi of your home.", "Install the app called Immich from the store of your phone.", `As the address of the server, write ${url}`, `Enter with the user ${mail} and the password of the apps.`, "Touch the icon of the cloud, choose the albums to save and turn the copy on.", "For the family: in Immich, under Administration, make an account for each one."],
-    phone_warn: "Do not delete anything from Google Photos until you have got a photo back from the second copy.",
+    connect: "Connect your phone and your computer", copy: "Copy the address", copied: "Copied",
+    connect_where: "At home, use the Wi-Fi of your home. To use it anywhere, turn on the access away from home on this page, and also install Tailscale on your devices, with the same account. For somebody else, follow the steps for another person there.",
+    connect_mine: "The password of the apps opens everything, so it is only for you. On a device of somebody else, make them an account first and use that one.",
+    phone: "Photos on the phone", phone_steps: (url, mail) => ["Install the app called Immich.", `As the address of the server, write ${url}`, `Enter with the user ${mail} and the password of the apps.`, "Touch the icon of the cloud, choose the albums to save and turn the copy on.", "For the family: in Immich, under Administration, make an account for each one."],
+    files_phone: "Files on the phone", files_phone_steps: (url) => ["Install the app called OpenCloud.", `Open it and write this address: ${url}`, "A page opens to sign in. Enter with the user admin and the password of the apps, and touch Allow.", "Your folders are there. To open one without internet, choose in its menu to keep it available offline."],
+    files_phone_note: "Leave the photos to Immich. On the iPhone, OpenCloud only sends photos while it is open.",
+    files_computer: "Files on the computer", files_computer_steps: (url) => ["Install the program called OpenCloud.", `Open it and write this address: ${url}`, "The browser opens to sign in. Enter with the user admin and the password of the apps, and press Allow.", "Accept the folder that it offers, or choose a new and empty one, never one that already has files. Then copy your files into it, and keep the originals until you see them in OpenCloud. What you save in it goes by itself to the server and to your other devices."],
+    files_computer_note: "If you delete something in that folder, it is deleted everywhere. It stays in the trash of OpenCloud, and in your copies if there was one.",
+    files_family: "An account for each person", files_family_steps: (url) => [`Open ${url}/admin-settings/users and press the button to add one, with a + or New user.`, "Give that person their user and their password. Each one sees only their own files and what is shared with them.", "Each one chooses their language in OpenCloud: the circle with their letter, and Preferences."],
+    phone_warn: "Do not delete anything from Google Photos until Immich has nothing left to upload, a second copy has been made after that, and you have got a photo back from it.",
     install_look: "See what it will do", will: "This is what will happen", will_apps: (n) => (n === 1 ? "This app is installed, ready to use:" : "These apps are installed, already connected:"),
     will_docker: "Docker is installed too.", will_free: "free",
     will_time: "It takes a few minutes, as the apps are downloaded.",
@@ -109,6 +117,10 @@ const words = {
     copies_night: "Around four in the morning. The apps stop for a moment. If the server is off, it is made when it starts.",
     copies_back: "To use one on another server, install Odiseus there, enter its panel and press \"Get a backup back\".",
     key_text: (d) => `Odiseus: key of the backups, ${d}\nTo use a backup in a new server: sudo odiseus restore <file> --key-file <this file>\nWhoever has this key can open them. Do not keep it next to the backups.`,
+    gone_title: "Get back a file or a photo", back_one_why: "If something was deleted or spoiled, it may still be in the second copy. Look first in the trash of Files or Photos, where it is quicker.",
+    back_look_gone: "Look for what is missing", back_looking: "Looking in your copies. It can take some minutes.", back_taking: "Taking it out of the copy…", back_words: "Name, folder, person or date, such as 2026-08", back_old: "Also earlier versions",
+    gone_none: "Nothing is missing: all that is in your copies is also here.", back_no_match: "Nothing with those words.", back_more: (n, all) => `${n} of ${all}, first what went missing last.`, back_rest: "Show more", back_see: "See the list", back_photo: "Photo or video", back_version: "earlier version",
+    back_take: "Get it back", back_all: (f) => `The whole folder «${f}»`, back_ready: "It is ready", back_save: "Download", back_then: "Download it to this device and put it again in Files or Photos. It can be downloaded for an hour.", back_failed: "It could not be done.", back_at: "List made", back_again: "Look again",
     photos: "Your photos and files", photos_last: (when, n) => `Copied ${when} (${n}).`, photos_first: "They are copied after the next backup. The first time can take hours.",
     photos_none: "Your photos and files have no second copy. If the disk fails, you lose them.", photos_off: "What is new in your photos and files is not being copied. If the disk fails, you lose them.", photos_own: "The copy of your photos and files is on the disk of the apps. If that disk fails you lose both: connect another one.",
     photos_running: "Copying what is new.", photos_ending: "Everything is copied. Checking the copies.", photos_done: (a, b) => `${a} of ${b}`, photos_stop: "Stop it", photos_sure: "The next backup carries on from here. Stop it now?",
@@ -221,8 +233,16 @@ const words = {
     e_backup_key: "Esa no es la clave de una copia. Cópiala entera, desde AGE-SECRET-KEY-.",
     more: "Puedes añadir", will_stay: "Las aplicaciones que ya tienes conservan sus datos. Algunas se reinician un momento.",
     parts: { "immich-db": "La base de datos de Immich", "immich-cache": "La memoria rápida de Immich", "immich-ml": "El buscador de Immich" },
-    phone: "Conectar tu móvil", phone_steps: (url, mail) => ["Conecta el móvil al wifi de tu casa.", "Instala la aplicación Immich desde la tienda de tu móvil.", `Como dirección del servidor, escribe ${url}`, `Entra con el usuario ${mail} y la contraseña de las aplicaciones.`, "Toca el icono de la nube, elige los álbumes que quieres guardar y enciende la copia.", "Para tu familia: en Immich, en Administración, crea una cuenta para cada persona."],
-    phone_warn: "No borres nada de Google Fotos hasta que hayas recuperado una foto de la segunda copia.",
+    connect: "Conectar tu móvil y tu ordenador", copy: "Copiar la dirección", copied: "Copiada",
+    connect_where: "En casa, usa el wifi de tu casa. Para usarlo en cualquier sitio, activa en esta página el acceso fuera de casa e instala también Tailscale en tus dispositivos, con la misma cuenta. Para otra persona, sigue allí los pasos de otra persona.",
+    connect_mine: "La contraseña de las aplicaciones lo abre todo, así que es solo para ti. En un dispositivo de otra persona, créale antes su cuenta y usa esa.",
+    phone: "Las fotos en el móvil", phone_steps: (url, mail) => ["Instala la aplicación Immich.", `Como dirección del servidor, escribe ${url}`, `Entra con el usuario ${mail} y la contraseña de las aplicaciones.`, "Toca el icono de la nube, elige los álbumes que quieres guardar y enciende la copia.", "Para tu familia: en Immich, en Administración, crea una cuenta para cada persona."],
+    files_phone: "Los archivos en el móvil", files_phone_steps: (url) => ["Instala la aplicación OpenCloud.", `Ábrela y escribe esta dirección: ${url}`, "Se abre una página para entrar. Entra con el usuario admin y la contraseña de las aplicaciones, y toca «Allow» (permitir).", "Ahí están tus carpetas. Para abrir una sin internet, elige en su menú que esté disponible sin conexión."],
+    files_phone_note: "Deja las fotos para Immich. En el iPhone, OpenCloud solo sube fotos mientras está abierta.",
+    files_computer: "Los archivos en el ordenador", files_computer_steps: (url) => ["Instala el programa OpenCloud.", `Ábrelo y escribe esta dirección: ${url}`, "Se abre el navegador para entrar. Entra con el usuario admin y la contraseña de las aplicaciones, y pulsa «Allow» (permitir).", "Acepta la carpeta que te propone o elige una nueva y vacía, nunca una que ya tenga archivos. Después copia en ella tus archivos, y guarda los originales hasta que los veas en OpenCloud. Lo que guardes en ella va solo al servidor y a tus otros dispositivos."],
+    files_computer_note: "Si borras algo en esa carpeta, se borra en todas partes. Queda en la papelera de OpenCloud, y en tus copias si ya se había hecho una.",
+    files_family: "Una cuenta para cada persona", files_family_steps: (url) => [`Abre ${url}/admin-settings/users y pulsa el botón de añadir, con un + o «New user» (nuevo usuario).`, "Dale a esa persona su usuario y su contraseña. Cada una ve solo sus archivos y lo que se comparte con ella.", "Cada una elige su idioma en OpenCloud: el círculo con su letra, arriba a la derecha, y Preferences (preferencias)."],
+    phone_warn: "No borres nada de Google Fotos hasta que a Immich no le quede nada por subir, se haya hecho después una segunda copia y hayas recuperado una foto de ella.",
     install_look: "Ver qué va a hacer", will: "Esto es lo que va a pasar", will_apps: (n) => (n === 1 ? "Se instala esta aplicación, lista para usar:" : "Se instalan estas aplicaciones, ya conectadas entre sí:"),
     will_docker: "También se instala Docker.", will_free: "libres",
     will_time: "Tarda unos minutos, porque se descargan las aplicaciones.",
@@ -252,6 +272,10 @@ const words = {
     copies_night: "Sobre las cuatro de la madrugada. Las aplicaciones se paran un momento. Si el servidor está apagado, se hace al encenderlo.",
     copies_back: "Para usar una en otro servidor, instala allí Odiseus, entra en su panel y pulsa «Recuperar una copia».",
     key_text: (d) => `Odiseus: clave de las copias de seguridad, ${d}\nPara usar una copia en otro servidor: sudo odiseus restore <archivo> --key-file <este archivo>\nQuien tenga esta clave puede abrirlas. No la guardes junto a las copias.`,
+    gone_title: "Recuperar un archivo o una foto", back_one_why: "Si algo se borró o se estropeó, puede seguir en la segunda copia. Mira antes en la papelera de Archivos o de Fotos, que es más rápido.",
+    back_look_gone: "Buscar lo que falta", back_looking: "Buscando en tus copias. Puede tardar unos minutos.", back_taking: "Sacándolo de la copia…", back_words: "Nombre, carpeta, persona o fecha, como 2026-08", back_old: "También versiones anteriores",
+    gone_none: "No falta nada: todo lo que hay en tus copias está también aquí.", back_no_match: "No hay nada con esas palabras.", back_more: (n, all) => `${n} de ${all}, primero lo último que falta.`, back_rest: "Ver más", back_see: "Ver la lista", back_photo: "Foto o vídeo", back_version: "versión anterior",
+    back_take: "Recuperar", back_all: (f) => `Toda la carpeta «${f}»`, back_ready: "Ya está listo", back_save: "Descargar", back_then: "Descárgalo en este dispositivo y vuelve a ponerlo en Archivos o en Fotos. Se puede descargar durante una hora.", back_failed: "No se ha podido hacer.", back_at: "Lista hecha el", back_again: "Buscar otra vez",
     photos: "Tus fotos y archivos", photos_last: (when, n) => `Copiados el ${when} (${n}).`, photos_first: "Se copian después de la próxima copia de seguridad. La primera vez puede tardar horas.",
     photos_none: "Tus fotos y archivos no tienen una segunda copia. Si el disco falla, los pierdes.", photos_off: "Lo nuevo de tus fotos y archivos no se está copiando. Si el disco falla, lo pierdes.", photos_own: "La copia de tus fotos y archivos está en el mismo disco que las aplicaciones. Si ese disco falla lo pierdes todo: conecta otro.",
     photos_running: "Copiando lo nuevo.", photos_ending: "Ya está todo copiado. Comprobando las copias.", photos_done: (a, b) => `${a} de ${b}`, photos_stop: "Parar", photos_sure: "La próxima copia sigue desde aquí. ¿Parar ahora?",
@@ -358,6 +382,13 @@ async function enter() {
   await call("/api/enter/finish", { id, answer: await passkey("get", question.publicKey) });
 }
 
+// Asks for the passkey only if it is needed, without losing what is on the page.
+const sure = (ask) => ask().catch(async (e) => {
+  if (e.message !== "again") throw e;
+  await enter();
+  return ask();
+});
+
 async function addDevice(name, link) {
   const { id, question } = await call("/api/device/start", { name, link });
   return call("/api/device/finish", { id, answer: await passkey("create", question.publicKey) });
@@ -373,7 +404,7 @@ async function run(b, action) {
   b.parentElement.querySelector(".bad")?.remove();
   b.disabled = true;
   try {
-    await action();
+    await action(b);
   } catch (e) {
     if (!(e instanceof Refused)) console.error(e);
     const why = e instanceof Refused ? e.message : "failed";
@@ -447,7 +478,7 @@ function lostPage() {
     make("p", {}, button(t.back, enterPage)));
 }
 
-const capital = (s) => t.parts[s] ?? (s === "qbittorrent" ? "qBittorrent" : s.charAt(0).toUpperCase() + s.slice(1));
+const capital = (s) => t.parts[s] ?? ({ qbittorrent: "qBittorrent", opencloud: "OpenCloud" }[s] ?? (s.charAt(0).toUpperCase() + s.slice(1)));
 const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.caddy : capital(about));
 
 // How the server is. It draws itself again while something is being done.
@@ -482,7 +513,7 @@ function status(apps) {
       buttons.length ? make("div", { class: "buttons" }, ...buttons) : null);
   };
 
-  const size = (b) => (b < 2 ** 30 ? `${Math.ceil(b / 2 ** 20)} MB` : `${(b / 2 ** 30).toFixed(b < 2 ** 34 ? 1 : 0)} GB`);
+  const size = (b) => (b < 2 ** 20 ? `${Math.ceil(b / 1024)} KB` : b < 2 ** 30 ? `${Math.ceil(b / 2 ** 20)} MB` : `${(b / 2 ** 30).toFixed(b < 2 ** 34 ? 1 : 0)} GB`);
   const moment = (s) => new Date(s * 1000).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" });
 
   // While a person is choosing, or saving a key, what arrives does not redraw it.
@@ -564,8 +595,92 @@ function status(apps) {
     }
     if (!s.busy) parts.push(make("div", { class: "buttons" }, ...buttons));
     if (b.photos) parts.push(...photos(b, s.busy));
+    lost.hidden = !b.photos?.last;
     copies.replaceChildren(...parts);
   }
+  // What is in the copies and not here. It has its own pace: what is typed is never redrawn.
+  function rescue() {
+    const zone = make("section", { class: "news" }), said = make("div", { "aria-live": "polite" }), list = make("ul");
+    const words = make("input", { type: "search", autocomplete: "off", spellcheck: "false" }), old = make("input", { type: "checkbox" });
+    let asked, later, wanted = null;
+    const files = (l) => {
+      const name = l.name?.split("/") ?? [], where = name.slice(0, -1).join("/");
+      const more = [l.of, where, moment(l.at), size(l.size), l.old && t.back_version].filter(Boolean).join(", ");
+      const take = (folder) => async () => {
+        const path = folder ? l.folder : l.path;
+        await sure(() => call("/api/back/hand", { copy: l.copy, path, folder }));
+        wanted = path;
+        await look();
+        said.scrollIntoView({ block: "center" });
+      };
+      return make("li", { class: "found" }, make("p", {}, make("b", {}, name.at(-1) ?? t.back_photo), make("br"), make("span", { class: "soft" }, more)),
+        make("div", { class: "buttons" }, button(t.back_take, take(false)), l.folder ? button(t.back_all(l.folder.split("/").at(-1)), take(true)) : null));
+    };
+    // The rest of a long list, a part at a time.
+    function more(n, total) {
+      if (n >= total) return;
+      const end = make("li", { class: "soft" }, make("p", {}, t.back_more(n, total)), button(t.back_rest, async () => {
+        const mine = turn;
+        const { found } = await sure(() => call("/api/back/gone", { text: words.value, old: old.checked, skip: n }));
+        if (mine !== turn) return;
+        end.replaceWith(...found.items.map(files));
+        if (found.items.length) more(n + found.items.length, found.total);
+      }));
+      list.append(end);
+    }
+    // An answer that comes late is of a search that nobody wants now.
+    let turn = 0;
+    async function look() {
+      clearTimeout(asked);
+      const mine = ++turn;
+      let g;
+      try {
+        g = await call("/api/back/gone", { text: words.value, old: old.checked });
+      } catch (e) {
+        // The passkey can only be asked for with a touch.
+        if (mine !== turn) return;
+        if (e.message !== "again") throw e;
+        first.hidden = tools.hidden = true;
+        return said.replaceChildren(make("p", {}, t.again), make("div", { class: "buttons" }, button(t.back_see, async () => { await enter(); await look(); }, "main")));
+      }
+      if (mine !== turn) return;
+      const h = g.handed, parts = [];
+      if (g.running) {
+        parts.push(make("p", {}, wanted ? t.back_taking : t.back_looking), make("progress"));
+        asked = setTimeout(() => look().catch(() => {}), 1000);
+      } else if (g.failed != null) parts.push(make("p", { class: "bad" }, t.back_failed), make("details", {}, make("summary", {}, t.details), make("pre", {}, g.failed)));
+      else if (h) {
+        const url = `/api/back/file/${h.id}`;
+        parts.push(make("h3", {}, t.back_ready), make("p", { class: "link" }, `${h.name} (${size(h.size)})`));
+        // Not every browser knows every kind of picture.
+        if (/\.(jpe?g|png|gif|webp|avif|hei[cf])$/i.test(h.name)) parts.push(make("img", { src: url, alt: "", class: "seen", onerror: (e) => e.target.remove() }));
+        parts.push(make("a", { class: "button main", href: url, download: h.name }, t.back_save), make("p", { class: "soft" }, t.back_then));
+      }
+      said.replaceChildren(...parts);
+      // While something is taken out, the list stays as it was.
+      if (g.running && wanted) return;
+      const f = g.found, there = f.at != null;
+      tools.hidden = !there;
+      first.hidden = there || g.running;
+      if (!there) return list.replaceChildren();
+      made.textContent = `${t.back_at} ${moment(f.at)}`;
+      list.replaceChildren(...f.items.map(files));
+      if (!f.total) list.append(make("li", { class: "soft" }, words.value.trim() ? t.back_no_match : t.gone_none));
+      else more(f.items.length, f.total);
+    }
+    const begin = async () => { wanted = null; await sure(() => call("/api/back/look", {})); await look(); };
+    words.oninput = () => { clearTimeout(later); later = setTimeout(() => look().catch(() => {}), 300); };
+    old.onchange = () => look().catch(() => {});
+    const made = make("p", { class: "soft" });
+    const first = make("div", { class: "buttons" }, button(t.back_look_gone, begin, "main"));
+    const tools = make("div", { hidden: true }, make("label", {}, t.back_words, words), make("label", { class: "pick" }, old, t.back_old));
+    const again = make("div", { class: "buttons" }, button(t.back_again, begin));
+    tools.append(list, made, again);
+    zone.append(make("details", { ontoggle: (e) => { if (e.target.open) look().catch(() => {}); else clearTimeout(asked); } }, make("summary", {}, make("h2", {}, t.gone_title)),
+      make("p", {}, t.back_one_why), said, first, tools));
+    return zone;
+  }
+  const lost = rescue();
   // The access away from home: what is missing for it, one step at a time.
   let thinking = false, shown = null, adding = false, reading = false;
   // Who may come in from outside, and what each one opens.
@@ -689,11 +804,7 @@ function status(apps) {
       make("div", {}, button(t.back_go, async () => {
         const ask = () => call("/api/backup/bring", { file: which.value, disk: films.value || null, key: key.value });
         // Finding the key takes time, and what is written here must not be lost.
-        await ask().catch(async (e) => {
-          if (e.message !== "again") throw e;
-          await enter();
-          await ask();
-        });
+        await sure(ask);
         key.value = "";
         seen = true;
         await again();
@@ -741,8 +852,8 @@ function status(apps) {
     // After a look that failed, the one before says nothing about now.
     const r = s.look_failed == null && !(s.old && !s.busy) ? s.report : null, parts = [];
     if (s.busy) {
-      const step = s.looking ? null : s.work?.step;
-      parts.push(make("h1", {}, s.looking ? t.looking : t.doing[s.work?.order.do] ?? t.doing.other));
+      const step = s.looking || s.taking ? null : s.work?.step;
+      parts.push(make("h1", {}, s.looking ? t.looking : s.taking ? t.back_taking : t.doing[s.work?.order.do] ?? t.doing.other));
       parts.push(step ? make("progress", { max: step.of, value: step.at }) : make("progress"));
       if (step) parts.push(make("p", {}, t.step({ ...step, about: nameOf(step.about) })));
       if (!s.looking) parts.push(make("p", { class: "soft" }, t.close_ok));
@@ -831,7 +942,7 @@ function status(apps) {
     }
     if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && (s.outside.stage !== "ready" || !s.outside.who || adding))) clock = setTimeout(refresh, s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
   }
-  return { box, news, turns, copies, tunnel, notices: warned, refresh };
+  return { box, news, turns, copies, lost, tunnel, notices: warned, refresh };
 }
 
 // Notices on this device when the data is not safe.
@@ -876,12 +987,26 @@ function notices(list) {
   return box;
 }
 
-function phone(apps) {
-  const immich = apps.find((a) => a.name === "immich");
-  if (!immich) return null;
-  return make("details", {}, make("summary", {}, t.phone),
-    make("ol", {}, ...t.phone_steps(immich.url, "admin@odiseus.local").map((x) => make("li", {}, x))),
-    make("p", { class: "bad" }, t.phone_warn));
+// Where each app is offered by who makes it.
+const stores = {
+  immich: [["iPhone", "https://apps.apple.com/app/id1613945652"], ["Android", "https://play.google.com/store/apps/details?id=app.alextran.immich"]],
+  opencloud: [["iPhone", "https://apps.apple.com/app/id6743121005"], ["Android", "https://play.google.com/store/apps/details?id=eu.opencloud.android"]],
+  computer: [["Windows", "https://apps.microsoft.com/detail/9pbx43hcmldq"], ["Mac, Linux", "https://opencloud.eu/en/product/download-apps"]],
+};
+
+function connect(apps) {
+  const immich = apps.find((a) => a.name === "immich"), files = apps.find((a) => a.name === "opencloud");
+  const guide = (title, steps, app, note, kind, from) => make("details", { class: "in" }, make("summary", {}, title),
+    make("ol", {}, ...steps.map((x) => make("li", {}, x))),
+    make("div", { class: "buttons" }, ...(stores[from] ?? []).map(([name, url]) => make("a", { class: "button", href: url, target: "_blank", rel: "noreferrer" }, name)),
+      from ? button(t.copy, async (b) => { await navigator.clipboard.writeText(app.url); b.textContent = t.copied; }) : null),
+    note ? make("p", { class: kind }, note) : null);
+  if (!immich && !files) return null;
+  return make("details", {}, make("summary", {}, t.connect), make("p", {}, t.connect_where), make("p", {}, t.connect_mine),
+    immich ? guide(t.phone, t.phone_steps(immich.url, "admin@odiseus.local"), immich, t.phone_warn, "bad", "immich") : null,
+    files ? guide(t.files_phone, t.files_phone_steps(files.url), files, t.files_phone_note, "soft", "opencloud") : null,
+    files ? guide(t.files_computer, t.files_computer_steps(files.url), files, t.files_computer_note, "soft", "computer") : null,
+    files ? guide(t.files_family, t.files_family_steps(files.url), files) : null);
 }
 
 function home(s) {
@@ -912,9 +1037,9 @@ function home(s) {
     s.apps.length ? how.news : how.box,
     make("section", {}, make("h2", {}, t.apps), s.apps.length
       ? make("div", {}, make("div", { class: "apps" }, ...apps.values()),
-        make("details", {}, make("summary", {}, t.app_manage), how.turns), phone(s.apps), make("div", {}, password), secret)
+        make("details", {}, make("summary", {}, t.app_manage), how.turns), connect(s.apps), make("div", {}, password), secret)
       : make("p", {}, t.no_apps)),
-    how.tunnel, how.copies, s.apps.length ? how.notices : null,
+    how.tunnel, how.copies, how.lost, s.apps.length ? how.notices : null,
     make("section", {}, make("h2", {}, t.devices), make("ul", {}, ...s.devices.map(device)),
       make("div", { class: "buttons" },
         button(t.add_other, async () => otherPage(await call("/api/device/link", {}))),
