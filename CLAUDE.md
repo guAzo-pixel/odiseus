@@ -5,7 +5,7 @@ packages of self-hosted services (Docker Compose) behind Caddy, with local DNS.
 
 ## How we work
 - Marcos (project owner) decides product and design. Claude implements and does not
-  make product decisions. Claude may merge small PRs once CI, the Codex review and the
+  make product decisions. Claude may merge small PRs once CI, the independent audit and the
   lab checks pass; PRs that complete a milestone or change scope wait for Marcos.
 - Spec first: every feature starts as a spec in `docs/specs/`, approved by Marcos,
   before any code. Use `docs/specs/TEMPLATE.md`.
@@ -18,8 +18,8 @@ packages of self-hosted services (Docker Compose) behind Caddy, with local DNS.
   Work follows `docs/roadmap.md`. Do not build anything listed there as out of scope.
 - Before asking for review, run the spec's acceptance checks on the lab VM
   (Ubuntu Server 26.04, reached with `ssh -p 2222 guazo@127.0.0.1` using a key; never type or store passwords).
-- Codex reviews PRs that touch installation, data or security:
-  `codex exec -m gpt-6-astra -s read-only -C <repo> -o <out.md> -` with the review prompt on stdin.
+- An Opus agent that did not write the code audits PRs that touch installation, data or security, read
+  only. Codex (Astra) is never used for audits (Marcos, 2026-12-24).
 
 ## Commands
 - Format: `cargo fmt`

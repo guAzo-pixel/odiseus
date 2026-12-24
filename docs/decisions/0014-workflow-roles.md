@@ -6,7 +6,8 @@ Date: 2026-12-19
 - **Claude** writes specs and code in small PRs, and runs the acceptance checks of each
   spec on the lab VM over SSH before asking for review. Each PR says in plain Spanish
   what changed, why, and what was checked.
-- **Codex** reviews every PR that touches installation, data or security, as an
+- **Codex** (since 2026-12-24, by decision of Marcos, an Opus agent that did not write the code, and
+  never Codex) reviews every PR that touches installation, data or security, as an
   independent reviewer. Its findings go in the PR.
 - **Marcos** approves specs, reviews PRs against their acceptance criteria, and merges.
 - Tests are the contract: every requirement in a spec maps to a test or a lab check.
