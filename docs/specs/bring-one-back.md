@@ -31,7 +31,8 @@ second copy and is not on the server any more, chooses it, and downloads it.
 - The photos in the trash of Immich are still on the server, so they do not appear here.
 - The date that is searched is the one the server gave it, in its own time zone.
 - A file that was moved or renamed appears as gone from where it was.
-- While something is taken out, the panel does nothing else. It is given up after two hours.
+- While something is taken out, the panel does nothing else. It is given up after two hours, and the
+  search after two hours for each copy.
 - Whoever has a user of the server itself can see the name of what is being taken out while it lasts.
 
 ## Out of scope

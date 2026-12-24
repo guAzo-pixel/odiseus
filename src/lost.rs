@@ -28,6 +28,8 @@ const LIST_LIFE: Duration = Duration::from_secs(24 * 3600);
 const MARGIN: u64 = 1 << 30;
 /// How many the page gets at once.
 const SHOWN: usize = 60;
+/// With more files that cannot be read, it is the disk.
+const MANY: usize = 100;
 /// Folders that the apps keep for themselves.
 const INSIDE: [&str; 4] = [".Trash", ".oc-nodes", ".oc-tmp", ".immich"];
 
@@ -189,9 +191,17 @@ fn alone(dir: &Path) -> Result<lock::RunLock, String> {
 }
 
 /// Writes in `dir` the list of what is missing in the folders `kept` and says how many there are.
-pub fn look(base: &Layout, kept: &[PathBuf], dir: &Path) -> Result<usize, String> {
+/// `there` says if the disk of the data is in its place: without it everything would seem deleted.
+pub fn look(
+    base: &Layout,
+    kept: &[PathBuf],
+    dir: &Path,
+    there: &dyn Fn() -> Result<(), String>,
+) -> Result<usize, String> {
+    there()?;
     let vault = large::own_vault(base)?;
     let _alone = alone(dir)?;
+    let broken = std::cell::Cell::new(0);
     let here = |path: &Path| {
         use std::io::ErrorKind::{NotADirectory, NotFound};
         use std::os::unix::fs::MetadataExt;
@@ -199,10 +209,13 @@ pub fn look(base: &Layout, kept: &[PathBuf], dir: &Path) -> Result<usize, String
             Ok(m) => return Ok(Some((m.len(), m.mtime()))),
             Err(e) => e,
         };
-        // One that cannot be read is lost too, unless it is the whole disk.
+        // One that cannot be read is lost too. Many are a disk that fails.
         if !matches!(failed.kind(), NotFound | NotADirectory) {
-            let root = &base.data_root;
-            std::fs::read_dir(root).map_err(|e| format!("{}: {e}", root.display()))?;
+            broken.set(broken.get() + 1);
+            if broken.get() > MANY {
+                let root = base.data_root.display();
+                return Err(format!("the disk with {root} fails: {failed}"));
+            }
         }
         Ok(None)
     };
@@ -231,6 +244,7 @@ pub fn look(base: &Layout, kept: &[PathBuf], dir: &Path) -> Result<usize, String
         vault.files(c, None, &mut |f| compare.file(n, c, &f))?;
     }
     let found = compare.end();
+    there()?;
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     let mut out = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
     {

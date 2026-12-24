@@ -41,7 +41,7 @@ opens it in the browser, the phone or the computer with the login of Odiseus, an
 - [x] R5 Lab: beside Multimedia, no other app sees the files.
 - [x] R8 Lab: off, on, repair, an update and one that goes back.
 - [x] R9 Lab: a file of 2 GB through the name, there and back.
-- [ ] R10 The panel at the width of a phone.
+- [x] R10 The panel at the width of a phone.
 
 ## Open questions
 - None.

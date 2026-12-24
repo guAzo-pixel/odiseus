@@ -16,14 +16,15 @@ on the computer, and how to give an account to each person of the family.
   button, which asks for the passkey.
 - R4 It says what is needed away from home: the access of Odiseus and Tailscale on that device.
 - R5 It warns of what can lose something: not to delete from Google Photos before trying the second copy,
-  and that deleting in the folder of the computer deletes everywhere.
+  that the folder of the computer has to be a new one, and that deleting in it deletes everywhere.
+- R7 The password of the apps is only for the administrator: the others get their account first.
 - R6 Photos go with Immich. OpenCloud on the iPhone only sends them while it is open.
 
 ## Out of scope
 - Setting up a device by itself, a link with the address inside, and making accounts from the panel.
 
 ## Acceptance criteria
-- [ ] R1-R5 Lab: the page at the width of a phone, in both languages.
+- [x] R1-R5 Lab: the page at the width of a phone, in both languages.
 - [x] Lab: the server lets the apps for iPhone, Android and computers in, each with its own sign-in.
 - [x] Lab: the program for computers sends and brings 201 files, changes one and deletes another, between
   two folders. It was its version without windows, for Linux.
