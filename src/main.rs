@@ -3107,6 +3107,7 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
 fn answers(
     base: &Layout,
     pkg: package::Package,
+    state: &State,
     ready: &str,
     seconds: u64,
 ) -> Result<bool, String> {
@@ -3115,10 +3116,16 @@ fn answers(
     let Some(op) = op else {
         return Ok(true);
     };
+    let record = state.operation(ready).map_err(|e| e.to_string())?;
     let runner = runner(base, pkg, Arc::new(secrets));
+    // A login that was right once is not asked for again.
+    let known = record.map_or_else(Known::default, |r| Known {
+        resource_id: r.resource_id,
+        fingerprint: r.fingerprint,
+    });
     let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     loop {
-        if let Check::Correct { .. } = runner.check(op, &Known::default()) {
+        if let Check::Correct { .. } = runner.check(op, &known) {
             return Ok(true);
         }
         if std::time::Instant::now() > until {
@@ -3313,7 +3320,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
                     .and_then(|a| a.operations.iter().find(|o| o.id == id))
                     .map(|o| o.id);
                 if let Some(id) = id
-                    && !matches!(answers(&base, pkg.clone(), id, 120), Ok(true))
+                    && !matches!(answers(&base, pkg.clone(), &state, id, 120), Ok(true))
                 {
                     return Err(format!(
                         "`{}`, which `{app}` needs, does not answer",
@@ -3350,7 +3357,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
         .collect();
     if how == Turn::On {
         // Also when it does not answer: it may do so later, with nobody looking.
-        let right = |id: &&str| matches!(answers(&base, pkg.clone(), id, 120), Ok(true));
+        let right = |id: &&str| matches!(answers(&base, pkg.clone(), &state, id, 120), Ok(true));
         if let Some(id) = checks.into_iter().find(|id| !right(id)) {
             let id = id.to_owned();
             turn_off(&mut state)?;
@@ -3364,7 +3371,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
             ));
         }
     } else if let Some(ready) = &ready
-        && !answers(&base, pkg.clone(), ready, 120)?
+        && !answers(&base, pkg.clone(), &state, ready, 120)?
     {
         return Err(format!(
             "{app} was started, but it does not answer yet. Look again in some minutes"

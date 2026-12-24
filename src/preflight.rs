@@ -260,7 +260,7 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
     }
     if let Some(folder) = &f.taken {
         p.push(format!(
-            "{0} already has files, and the app needs that folder for itself. Give yours another name first, for example: sudo mv {0} {0}-mine",
+            "{0} already has files, and the app needs that folder for itself. If they are of an Odiseus that you had before, restore its backup instead. If not, give the folder another name first, for example: sudo mv {0} {0}-mine",
             folder.display()
         ));
     }

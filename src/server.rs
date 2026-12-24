@@ -2044,7 +2044,8 @@ impl ServerRunner {
                 let name = self.name_of(service);
                 let ip = self.ip(service);
                 if ip.is_ok_and(|ip| {
-                    media::OpenCloud::new(&ip, &name).admin_enters(&pw) == Ok(false)
+                    let o = media::OpenCloud::new(&ip, &name);
+                    o.is_ready() && o.admin_enters(&pw) == Ok(false)
                 }) {
                     return Ok(Apply::Refused(
                         "OpenCloud does not accept the login of Odiseus: somebody changed the password of `admin`. Put back the one that `sudo odiseus password` shows, or keep yours: sudo odiseus manual opencloud.ready on, and then the same command again".into(),

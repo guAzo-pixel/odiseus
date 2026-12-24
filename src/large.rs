@@ -345,14 +345,13 @@ fn run(
             some(&saved.unread)
         ));
     }
-    if !wrong.is_empty() {
-        return Err(format!("{whys}. The rest was copied"));
-    }
     let at = now();
-    note(&plan.folder, base, |l| {
-        l.at = at;
-        l.size = saved.total;
-    })?;
+    if wrong.is_empty() {
+        note(&plan.folder, base, |l| {
+            l.at = at;
+            l.size = saved.total;
+        })?;
+    }
     // Until here it is still asked for, or a cut would leave the rest for another day.
     let settled = |pair: Option<String>| {
         note(&plan.folder, base, |l| {
@@ -394,7 +393,12 @@ fn run(
         checked(base, &id, Checked { at, part, damaged })?;
         note(&plan.folder, base, |l| l.damaged = false)?;
     }
-    settled(backup)
+    // Trying again in two hours would only copy the same: the next backup asks for it.
+    settled(backup)?;
+    match wrong.is_empty() {
+        true => Ok(()),
+        false => Err(format!("{whys}. The rest was copied")),
+    }
 }
 
 fn checked(base: &Layout, id: &str, how: Checked) -> Result<(), String> {
@@ -406,8 +410,8 @@ fn checked(base: &Layout, id: &str, how: Checked) -> Result<(), String> {
     })
 }
 
-/// The disk of each folder now, and the folders that are not right. An empty folder, below a disk that is away or in another one,
-/// would be copied as if the photos had been deleted.
+/// The disk of each folder now, and the folders that are not right. An empty folder, below a disk
+/// that is away or in another one, would be copied as if the photos had been deleted.
 fn sources(
     folders: &[PathBuf],
     before: &BTreeMap<PathBuf, Disk>,
@@ -566,23 +570,30 @@ pub fn bring_all(
         }
     }
     let none = none.join(" or ");
-    if chosen.is_empty() {
-        return Err(format!("there is no copy of {none}"));
+    // The rest may have come before, in a run that was cut.
+    if chosen.is_empty() && brought.folders.is_empty() {
+        return Err(format!(
+            "there is no copy of {none}. To go on without it: --without-copies"
+        ));
     }
     if !none.is_empty() {
         say(&format!(
             "NOTE: there is NO COPY of {none}: what was in it does not come back. The rest does."
         ));
     }
+    for (_, _, to) in &chosen {
+        vault::clear_cut(to)?;
+    }
     // The size is of a copy with all of its folders, so it says something if all of them come.
-    let first = chosen[0].0;
-    let from = |c: &Copy, f: &PathBuf| {
-        chosen
-            .iter()
-            .any(|(copy, from, _)| copy.id == c.id && from == f)
+    let comes = |c: &Copy, f: &PathBuf| {
+        let mut all = chosen.iter();
+        all.any(|(copy, from, _)| copy.id == c.id && from == f)
     };
-    if first.paths.iter().all(|f| from(first, f)) {
-        first.fits(&base.data_root)?;
+    let whole = chosen.iter().map(|(copy, _, _)| *copy);
+    let whole = whole.filter(|c| c.paths.iter().all(|f| comes(c, f)));
+    let sizes: BTreeMap<&str, u64> = whole.map(|c| (c.id.as_str(), c.size())).collect();
+    if !sizes.is_empty() {
+        vault::fits(sizes.values().sum(), &base.data_root)?;
     }
     for (copy, from, to) in chosen {
         if !copy.follows(&name) {
@@ -986,12 +997,12 @@ mod tests {
         let two = [files.clone(), photos.clone()];
         let both = |at: u64, wrong| copy(&base, &secrets, &two, Ok(wrong), || at);
         owe("three.age", 13 * WEEK);
-        let (at, n) = (large().at, copies.len());
+        let at = large().at;
         let e = both(13 * WEEK, Vec::new()).unwrap_err();
         assert!(e.contains("files does not exist. The rest"), "{e}");
-        assert_eq!(list(&base).unwrap().len(), n + 1);
+        assert!(!copies.contains(&list(&base).unwrap()[0]));
         assert_eq!(list(&base).unwrap()[0].paths, vec![photos.clone()]);
-        assert!(large().at == at && large().owed.is_some());
+        assert!(large().at == at && large().owed.is_none());
         assert_ne!(large().pair.as_deref(), Some("three.age"));
         fs::create_dir(&files).unwrap();
         let moved_away = vec![(files.clone(), "it is in another place".to_owned())];
@@ -1000,6 +1011,9 @@ mod tests {
                 .unwrap_err()
                 .contains("another place")
         );
+        // It was put in order all the same: the week is the one of that copy.
+        assert_eq!(check().at, 13 * WEEK);
+        owe("three.age", 13 * WEEK);
         both(13 * WEEK + 2, Vec::new()).unwrap();
         assert_eq!(large().pair.as_deref(), Some("three.age"));
         assert_eq!(list(&base).unwrap()[0].paths, two);
@@ -1076,6 +1090,10 @@ mod tests {
         let hear = |s: &str| said.borrow_mut().push_str(s);
         bring_all(&there, &more, &moved(&file), &other, &hear).unwrap();
         assert!(said.borrow().contains("NO COPY") && photo.exists());
+        // Again, as after a cut: the photos are here, and the other one is still told.
+        said.borrow_mut().clear();
+        bring_all(&there, &more, &moved(&file), &other, &hear).unwrap();
+        assert!(said.borrow().contains("NO COPY"));
         let another = to.join("odiseus-backup-2.tar.age");
         fs::write(&another, "apps").unwrap();
         assert!(bring(&another, &other).is_err(), "it is of another backup");

@@ -73,28 +73,51 @@ impl Copy {
         self.time.replace('T', " ").chars().take(16).collect()
     }
 
+    /// Bytes of the files in it. Nothing if it is not known.
+    pub fn size(&self) -> u64 {
+        self.summary.as_ref().map_or(0, |s| s.total_bytes_processed)
+    }
+
     /// Is there room for all of it in the disk of this folder?
     pub fn fits(&self, to: &Path) -> Result<(), String> {
-        let Some(size) = &self.summary else {
-            return Ok(());
-        };
-        let (needed, free) = (size.total_bytes_processed, free_bytes(to));
-        if free >= needed {
-            return Ok(());
-        }
-        let gb = |n: u64| n as f64 / 1e9;
-        Err(format!(
-            "that copy takes {:.1} GB, and the disk of {} has {:.1} GB free",
-            gb(needed),
-            to.display(),
-            gb(free)
-        ))
+        fits(self.size(), to)
     }
 
     /// Was it made right after this backup of the apps?
     pub fn follows(&self, backup: &str) -> bool {
         self.tags.contains(&after(backup))
     }
+}
+
+/// Is there room for so many bytes in the disk of this folder?
+pub fn fits(needed: u64, to: &Path) -> Result<(), String> {
+    let free = free_bytes(to);
+    if free >= needed {
+        return Ok(());
+    }
+    let gb = |n: u64| n as f64 / 1e9;
+    Err(format!(
+        "that copy takes {:.1} GB, and the disk of {} has {:.1} GB free",
+        gb(needed),
+        to.display(),
+        gb(free)
+    ))
+}
+
+/// Takes away what a run that was cut left beside `to`: it all is still in the copy.
+pub fn clear_cut(to: &Path) -> Result<(), String> {
+    let beside = beside(to).ok_or_else(|| format!("{} is not a folder", to.display()))?;
+    if exists(&beside)? {
+        fs::remove_dir_all(&beside).map_err(|e| format!("{}: {e}", beside.display()))?;
+    }
+    Ok(())
+}
+
+/// Where a folder is while it comes.
+fn beside(to: &Path) -> Option<PathBuf> {
+    let mut name = std::ffi::OsString::from(".odiseus-bringing-");
+    name.push(to.file_name()?);
+    Some(to.parent()?.join(name))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -448,13 +471,8 @@ impl Vault {
             ));
         }
         let of_folder = self.of_folder(copy, from);
-        let mut beside = std::ffi::OsString::from(".odiseus-bringing-");
-        beside.push(name);
-        let beside = parent.join(beside);
-        if exists(&beside)? {
-            // From a run that was cut: it all is still in the copy.
-            fs::remove_dir_all(&beside).map_err(|e| format!("{}: {e}", beside.display()))?;
-        }
+        clear_cut(to)?;
+        let beside = beside(to).ok_or_else(bad)?;
         let whole = only.is_none() && copy.paths == [from];
         if whole {
             copy.fits(parent)?;
