@@ -685,7 +685,7 @@ fn check_operations(c: &mut Checker<'_>, services: &[Service], connections: &[(S
 }
 
 /// The packages that Odiseus brings, in the order in which the panel offers them.
-pub const OFFICIAL: [&str; 2] = ["multimedia", "photos"];
+pub const OFFICIAL: [&str; 3] = ["multimedia", "photos", "files"];
 
 /// The `package.toml` of an official package. They travel inside the program, so that it
 /// works alone. A path is never one of them.
@@ -693,6 +693,7 @@ pub fn official(name: &str) -> Option<&'static str> {
     match name {
         "multimedia" => Some(include_str!("../packages/multimedia/package.toml")),
         "photos" => Some(include_str!("../packages/photos/package.toml")),
+        "files" => Some(include_str!("../packages/files/package.toml")),
         _ => None,
     }
 }

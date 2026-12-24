@@ -1,0 +1,20 @@
+# Official Files package for Odiseus.
+# Format: docs/specs/package-format.md. What it has to do: docs/specs/files-package.md.
+
+[package]
+name = "files"
+version = "0.1.0"
+description = "Your documents at home, the same on the phone, the computer and the web."
+min_odiseus = "0.1.0"
+
+# The files themselves. Odiseus copies this folder to the disk of the backups.
+[[folder]]
+role = "files"
+default = "files"
+
+# It opens only by the name of the server, with HTTPS.
+[[service]]
+name = "opencloud"
+app = "opencloud"
+image = "docker.io/opencloudeu/opencloud:9.1.2@sha256:f0ca354de614f4196ce67e9a2bd896baf3b08e77fe5794ba3c7905b056cf0d66"
+web_port = 9200

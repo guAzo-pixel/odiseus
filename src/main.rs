@@ -20,7 +20,7 @@ use odiseus::{
 };
 
 const USAGE: &str =
-    "<package> is `multimedia` or `photos`, or a folder with a package.toml, such as ./my-package
+    "<package> is `multimedia`, `photos` or `files`, or a folder with a package.toml, such as ./my-package
 usage:
   odiseus --version
   odiseus package check <package>
@@ -432,6 +432,13 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             odiseus::adapters::memory(pkg.services.iter().map(|s| s.app.as_str()));
         let mine = new.iter().flat_map(|(p, _)| &p.services);
         let mine = odiseus::adapters::memory(mine.map(|s| s.app.as_str()));
+        let mut apps = pkg.services.iter().filter(|s| !is_there(&s.name));
+        if base.domain.is_none() {
+            let app = apps.clone().find(|s| odiseus::adapters::needs_name(&s.app));
+            facts.needs_name = app.map(|s| s.name.clone());
+        }
+        facts.loses_attributes =
+            apps.any(|s| s.app == "opencloud") && preflight::loses_attributes(&base.data_root);
         facts.fits_alone = mine < facts.memory_needed && preflight::fits(facts.memory, mine);
     }
     // Ports published by Odiseus's own Caddy, from an earlier run, are not a conflict.
@@ -1232,7 +1239,7 @@ fn photos_copy() -> Result<ExitCode, String> {
     let secrets = Arc::new(secrets);
     let there = Containers::new(places(&base)).all().unwrap_or_default();
     let ready = data_disk_is_there(&base).and_then(|()| {
-        update::check_photos_folder(&runner(&base, pkg, Arc::clone(&secrets)), &there)
+        update::check_own_folders(&runner(&base, pkg, Arc::clone(&secrets)), &there)
     });
     large::copy(&base, &secrets, &folders, ready, names::now)?;
     println!("Done: what was new in your photos is copied.");
@@ -1321,6 +1328,11 @@ fn needed_secrets(pkg: &package::Package, made: impl Fn(&str) -> bool) -> Vec<St
             if s.app == "immich-db" {
                 needed.push(format!("{}.password", s.name));
             }
+        }
+    }
+    for s in pkg.services.iter().filter(|s| s.app == "opencloud") {
+        if made("opencloud.ready") {
+            needed.push(format!("{}.env", s.name));
         }
     }
     // These two take the password before their login counts as done.
@@ -1437,12 +1449,13 @@ fn make_backup(
         if let Some(service) = name.strip_suffix(".env") {
             let app = pkg.services.iter().find(|s| s.name == service);
             // Immich and its database have the same one: the password of the database.
-            let key = match app.filter(|s| s.app.starts_with("immich")) {
-                Some(_) => {
+            let key = match app.map(|s| s.app.as_str()) {
+                Some("opencloud") => secrets.get("admin.password"),
+                Some(a) if a.starts_with("immich") => {
                     let db = pkg.services.iter().find(|s| s.app == "immich-db");
                     secrets.get(&format!("{}.password", db.map_or("immich-db", |s| &s.name)))
                 }
-                None => secrets.get(&format!("{service}.api_key")),
+                _ => secrets.get(&format!("{service}.api_key")),
             };
             if !key.is_ok_and(|k| !k.trim().is_empty() && text.contains(k.trim())) {
                 return Err(format!(
@@ -1471,7 +1484,7 @@ fn make_backup(
     update::check_data_folders(&runner, &apps.all()?)
         .map_err(|e| format!("{e}\nNothing was changed."))?;
     // The photos have their own copy, which stops for this. The apps are saved all the same.
-    if let Err(e) = update::check_photos_folder(&runner, &apps.all()?) {
+    if let Err(e) = update::check_own_folders(&runner, &apps.all()?) {
         println!("WARNING: {e}");
     }
     let running = apps.running()?;
@@ -2528,6 +2541,15 @@ fn name_off() -> Result<ExitCode, String> {
             return Err("the name was set again meanwhile, so it stays".into());
         }
         println!("The apps no longer open by name, only by IP and port.");
+        let pkg = installed::server(&places(&base).package_dir());
+        for s in pkg.iter().flat_map(|p| &p.services) {
+            if adapters::needs_name(&s.app) {
+                println!(
+                    "NOTE: `{}` opens only by a name. Its files stay, and it opens again when this server has one.",
+                    s.name
+                );
+            }
+        }
         if later {
             println!(
                 "Run this again to try once more to take the address away: sudo odiseus name off\nIf it fails again, Odiseus forgets the name all the same."
@@ -3433,8 +3455,15 @@ fn finish_message(pkg: &package::Package, secrets: &SecretStore) {
     })
     .unwrap_or_else(|| "<this server>".into());
     println!("\nOpen the apps from any device on your network:");
+    let domain = names::open_domain(&Layout::standard(0, 0, "Etc/UTC").state());
+    let domain = domain.ok().flatten();
     for (svc, port) in odiseus::compose::web_ports(pkg) {
-        println!("  {svc:<12} http://{ip}:{port}");
+        let mut services = pkg.services.iter();
+        let app = services.find(|s| s.name == svc).map_or("", |s| &s.app);
+        match domain.as_ref().filter(|_| adapters::needs_name(app)) {
+            Some(domain) => println!("  {svc:<12} https://{svc}.{domain}"),
+            None => println!("  {svc:<12} http://{ip}:{port}"),
+        }
     }
     println!("\nOne login opens all of them. User: admin");
     if let Some(s) = pkg.services.iter().find(|s| s.app == "immich") {

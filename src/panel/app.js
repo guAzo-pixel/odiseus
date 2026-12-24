@@ -66,6 +66,7 @@ const words = {
     packages: {
       multimedia: { title: "Your films and series at home", why: "Seven apps that work together: ask for something, it is searched, downloaded, given subtitles, and watched.", where: "Films and downloads are kept in", ask: "Where to keep films and downloads" },
       photos: { title: "Your photos at home", why: "Immich saves by itself the photos of your phone, and of your family's, and lets you search them by faces and by what is in them.", where: "Photos are kept in", ask: "Where to keep the photos" },
+      files: { title: "Your files at home", why: "OpenCloud keeps your documents, the same on the phone, the computer and the web, and lets you share folders with your family.", where: "Files are kept in", ask: "Where to keep the files" },
     },
     had: "Did you have Odiseus before?", back_why: "If your server broke or you have changed it, connect the disk of the backups and get back your apps, settings, passwords and photos.", back_look: "Get a backup back",
     back_none: "There is no backup on the disks that are connected. It is in a folder called odiseus-backups. The disk must be connected and mounted in this server.",
@@ -208,6 +209,7 @@ const words = {
     packages: {
       multimedia: { title: "Tus películas y series en casa", why: "Siete aplicaciones que trabajan juntas: pides algo, se busca, se descarga, se le ponen subtítulos y lo ves.", where: "Las películas y descargas se guardan en", ask: "Dónde guardar películas y descargas" },
       photos: { title: "Tus fotos en casa", why: "Immich guarda solo las fotos de tu móvil y de los de tu familia, y te deja buscarlas por caras y por lo que sale en ellas.", where: "Las fotos se guardan en", ask: "Dónde guardar las fotos" },
+      files: { title: "Tus archivos en casa", why: "OpenCloud guarda tus documentos, los mismos en el móvil, el ordenador y la web, y te deja compartir carpetas con tu familia.", where: "Los archivos se guardan en", ask: "Dónde guardar los archivos" },
     },
     had: "¿Ya tenías Odiseus?", back_why: "Si se rompió tu servidor o lo has cambiado, conecta el disco de las copias y recupera tus aplicaciones, ajustes, contraseñas y fotos.", back_look: "Recuperar una copia",
     back_none: "No hay ninguna copia en los discos conectados. Está en una carpeta que se llama odiseus-backups. El disco tiene que estar conectado y montado en este servidor.",

@@ -41,6 +41,10 @@ pub struct Facts {
     /// The memory of this machine, and what all its apps need, in MB. Zero is not known.
     pub memory: u64,
     pub memory_needed: u64,
+    /// A new app that only opens by a name, on a server without one.
+    pub needs_name: Option<String>,
+    /// New apps write hidden attributes in their files, and the disk of the data refuses them.
+    pub loses_attributes: bool,
     /// It would fit if the packages that are here were not.
     pub fits_alone: bool,
 }
@@ -242,6 +246,16 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
             }
         ));
     }
+    if let Some(app) = &f.needs_name {
+        p.push(format!(
+            "`{app}` opens only by a name with HTTPS, and this server has none. Give it one first, for example a free one of duckdns.org: sudo odiseus name set <name>.duckdns.org"
+        ));
+    }
+    if f.loses_attributes {
+        p.push(format!(
+            "The disk of {root} cannot keep the extended attributes of a file, and the app would lose whose each file is. It has to be a disk with ext4, xfs or btrfs."
+        ));
+    }
     let min_free = f.min_free();
     if f.free_bytes < min_free {
         p.push(format!(
@@ -299,6 +313,16 @@ fn os_release() -> (String, String) {
             .unwrap_or_default()
     };
     (get("ID"), get("VERSION_ID"))
+}
+
+/// Does this disk refuse the hidden attributes of a file? Tried with a file without a name,
+/// which is gone when it is closed. If none can be made here, it is not known.
+pub fn loses_attributes(path: &Path) -> bool {
+    let Ok(file) = tempfile::tempfile_in(existing_ancestor(path)) else {
+        return false;
+    };
+    let flags = rustix::fs::XattrFlags::empty();
+    rustix::fs::fsetxattr(&file, "user.odiseus", b"1", flags).is_err()
 }
 
 /// The nearest existing folder at or above `path`.
@@ -380,6 +404,8 @@ pub fn gather(
         memory: memory(),
         // Only for whoever adds apps: what is here already is never stopped by this.
         memory_needed: 0,
+        needs_name: None,
+        loses_attributes: false,
         fits_alone: false,
     }
 }
@@ -409,6 +435,8 @@ mod tests {
             lock_busy: false,
             memory: 3800,
             memory_needed: 0,
+            needs_name: None,
+            loses_attributes: false,
             fits_alone: false,
         }
     }
@@ -462,6 +490,14 @@ mod tests {
             (Box::new(|f| f.is_root = false), "must run as root"),
             (Box::new(|f| f.memory_needed = 6000), "4 GB of memory"),
             (
+                Box::new(|f| f.needs_name = Some("opencloud".into())),
+                "sudo odiseus name set",
+            ),
+            (
+                Box::new(|f| f.loses_attributes = true),
+                "ext4, xfs or btrfs",
+            ),
+            (
                 Box::new(|f| f.os_version = "24.04".into()),
                 "Ubuntu Server 26.04 only",
             ),
@@ -506,6 +542,13 @@ mod tests {
             let p = decide(&f, &[8096]);
             assert!(p.iter().any(|m| m.contains(needle)), "{needle}: {p:?}");
         }
+    }
+
+    #[test]
+    fn a_disk_that_loses_attributes_is_found() {
+        assert!(!loses_attributes(&std::env::temp_dir().join("not/there")));
+        // This one has files, but no attributes of users.
+        assert!(!loses_attributes(Path::new("/proc/self")), "not known");
     }
 
     #[test]

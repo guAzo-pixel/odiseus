@@ -1,5 +1,16 @@
 # Roadmap
 
+## v0.5: your files at home
+Defined in [decision 0022](decisions/0022-scope-v05.md).
+
+| # | Step | Spec | State |
+| --- | --- | --- | --- |
+| 1 | Choose the app by testing it | [results](research/files.md) | Done |
+| 2 | The Files package | [files-package](specs/files-package.md) | In progress |
+| 3 | Its backup, with the photos' protection | | |
+| 4 | Bring back one file or one photo from the panel | | |
+| 5 | Connect the phone and the computer | | |
+
 ## v0.4: your server away from home
 Defined in [decision 0021](decisions/0021-scope-v04.md).
 

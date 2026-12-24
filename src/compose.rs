@@ -85,7 +85,7 @@ pub fn container(service: &str) -> String {
 pub fn uses_env_file(app: &str) -> bool {
     matches!(
         app,
-        "sonarr" | "radarr" | "prowlarr" | "immich" | "immich-db"
+        "sonarr" | "radarr" | "prowlarr" | "immich" | "immich-db" | "opencloud"
     )
 }
 
@@ -96,6 +96,7 @@ pub fn config_mount(app: &str) -> &'static str {
         "immich" | "immich-ml" => "/cache",
         "immich-db" => "/var/lib/postgresql/data",
         "immich-cache" => "/data",
+        "opencloud" => "/var/lib/opencloud",
         _ => "/config",
     }
 }
@@ -122,7 +123,7 @@ fn p(path: &Path) -> String {
 
 /// Does this app get the whole data folder?
 fn has_data(app: &str) -> bool {
-    !matches!(app, "seerr" | "prowlarr") && !app.starts_with("immich")
+    !matches!(app, "seerr" | "prowlarr" | "opencloud") && !app.starts_with("immich")
 }
 
 /// Where an app with the whole data folder must find nothing: what cannot be downloaded again,
@@ -138,16 +139,39 @@ pub fn out_of_reach(package: &Package, app: &str, layout: &Layout) -> BTreeSet<S
         .collect()
 }
 
-/// Immich's own folder of photos, outside its container.
-pub fn photos_folder(package: &Package, layout: &Layout) -> Option<PathBuf> {
-    let f = package.folders.iter().find(|f| f.role == "photos")?;
+/// The folder of photos or files that only this app sees, outside its container.
+pub fn own_folder(package: &Package, app: &str, layout: &Layout) -> Option<PathBuf> {
+    let role = crate::adapters::own_folder(app)?;
+    let f = package.folders.iter().find(|f| f.role == role)?;
     Some(layout.data_root.join(f.default.trim_end_matches('/')))
+}
+
+/// Where that folder is inside its container.
+pub fn own_mount(app: &str) -> &'static str {
+    match app {
+        // Apart from its data, or Docker would make the folder above it as root.
+        "opencloud" => "/files",
+        _ => "/data",
+    }
+}
+
+/// The names that the apps must find by asking Caddy, wherever the router says they are.
+fn names_inside(package: &Package, layout: &Layout) -> Vec<String> {
+    let Some(domain) = &layout.domain else {
+        return Vec::new();
+    };
+    let services = package.services.iter();
+    let services = services.filter(|s| crate::adapters::needs_name(&s.app));
+    services.map(|s| format!("{}.{domain}", s.name)).collect()
 }
 
 /// One service's settings, without its label.
 fn service_block(package: &Package, s: &Service, layout: &Layout) -> String {
     if s.app.starts_with("immich") {
         return immich_block(package, s, layout);
+    }
+    if s.app == "opencloud" {
+        return opencloud_block(package, s, layout);
     }
     let mut y = String::new();
     let ids = format!("{}:{}", layout.uid, layout.gid);
@@ -268,9 +292,60 @@ fn immich_block(package: &Package, s: &Service, layout: &Layout) -> String {
     };
     mount(&layout.app_folder(s), config_mount(&s.app));
     if s.app == "immich"
-        && let Some(photos) = photos_folder(package, layout)
+        && let Some(photos) = own_folder(package, &s.app, layout)
     {
-        mount(&photos, "/data");
+        mount(&photos, own_mount(&s.app));
+    }
+    y
+}
+
+/// OpenCloud: one container, as the odiseus user, without any privilege.
+fn opencloud_block(package: &Package, s: &Service, layout: &Layout) -> String {
+    let mount = config_mount(&s.app);
+    let files = own_mount(&s.app);
+    // It has to know the address by which it is opened. Without a name nobody can enter.
+    let domain = layout.domain.as_deref().unwrap_or("invalid");
+    let mut y = String::new();
+    y.push_str(&format!("    container_name: {}\n", q(&container(&s.name))));
+    y.push_str(&format!("    image: {}\n", q(&s.image)));
+    y.push_str("    restart: unless-stopped\n    networks: [apps]\n");
+    y.push_str("    security_opt: [\"no-new-privileges:true\"]\n    cap_drop: [\"ALL\"]\n");
+    y.push_str(&format!(
+        "    user: {}\n",
+        q(&format!("{}:{}", layout.uid, layout.gid))
+    ));
+    // The first time it makes its own secrets. What it says then has a password that is not
+    // the one used, so nobody gets to see it.
+    y.push_str("    entrypoint: [\"/bin/sh\", \"-c\"]\n");
+    y.push_str(&format!(
+        "    command: [{}]\n",
+        q("[ -s \"$$OC_CONFIG_DIR/opencloud.yaml\" ] || opencloud init --insecure false >/dev/null || exit 1; exec opencloud server")
+    ));
+    y.push_str("    stop_grace_period: 60s\n    environment:\n");
+    for (name, value) in [
+        ("TZ", layout.tz.as_str()),
+        ("OC_URL", &format!("https://{}.{domain}", s.name)),
+        ("OC_CONFIG_DIR", &format!("{mount}/config")),
+        ("STORAGE_USERS_POSIX_ROOT", files),
+        ("PROXY_HTTP_ADDR", "0.0.0.0:9200"),
+        // HTTPS is Caddy's.
+        ("PROXY_TLS", "false"),
+        ("OC_LOG_LEVEL", "error"),
+        // Its versions come with Odiseus.
+        ("FRONTEND_CHECK_FOR_UPDATES", "false"),
+        ("WEB_OPTION_DISABLE_FEEDBACK_LINK", "true"),
+        // A folder that is downloaded as one file: up to 10 GB, and not 1.
+        ("FRONTEND_ARCHIVER_MAX_SIZE", "10000000000"),
+    ] {
+        y.push_str(&format!("      {name}: {}\n", q(value)));
+    }
+    y.push_str(&format!(
+        "    env_file: [{}]\n    volumes:\n",
+        q(&p(&layout.env_file(&s.name)))
+    ));
+    let own = own_folder(package, &s.app, layout).map(|f| (f, files));
+    for (from, to) in [(layout.app_folder(s), mount)].into_iter().chain(own) {
+        y.push_str(&format!("      - {}\n", q(&format!("{}:{to}", p(&from)))));
     }
     y
 }
@@ -313,8 +388,13 @@ pub fn generate(package: &Package, layout: &Layout) -> String {
     y.push_str(&format!("  {CADDY}:\n"));
     let block = caddy_block(package, layout);
     y.push_str(&block);
+    let names = names_inside(package, layout);
+    let names = match names.is_empty() {
+        true => String::new(),
+        false => format!(", {}: {}", q(NAMES_LABEL), q(&names.join(" "))),
+    };
     y.push_str(&format!(
-        "    labels: {{\"odiseus.config\": {}}}\n",
+        "    labels: {{\"odiseus.config\": {}{names}}}\n",
         q(&fingerprint(&block))
     ));
     y
@@ -322,6 +402,8 @@ pub fn generate(package: &Package, layout: &Layout) -> String {
 
 /// The reverse proxy, the only service with published ports (installer R11).
 pub const CADDY: &str = "caddy";
+/// Its other names in the network of the apps, for when it has to be put back in it.
+pub const NAMES_LABEL: &str = "odiseus.names";
 pub const CADDY_IMAGE: &str =
     "caddy:2.11.7@sha256:f2a1290d0463aad60660d4ec134943f183ee2a5f6c3eb7bf32dd984f2f020772";
 
@@ -356,11 +438,20 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
     y.push_str(&format!("    container_name: {}\n", q(&container(CADDY))));
     y.push_str(&format!("    image: {}\n", q(CADDY_IMAGE)));
     y.push_str("    restart: unless-stopped\n");
+    // An app asks its own address who a session belongs to, and not every router lets it.
+    let names: Vec<String> = names_inside(package, layout).iter().map(|n| q(n)).collect();
+    let names = match names.is_empty() {
+        true => String::new(),
+        false => format!("aliases: [{}]", names.join(", ")),
+    };
     if layout.outside {
+        let comma = if names.is_empty() { "" } else { ", " };
         y.push_str(&format!(
-            "    networks:\n      apps: {{priority: 1000}}\n      tunnel: {{aliases: [{}]}}\n",
+            "    networks:\n      apps: {{priority: 1000{comma}{names}}}\n      tunnel: {{aliases: [{}]}}\n",
             crate::tunnel::DOOR
         ));
+    } else if !names.is_empty() {
+        y.push_str(&format!("    networks:\n      apps: {{{names}}}\n"));
     } else {
         y.push_str("    networks: [apps]\n");
     }
@@ -472,6 +563,24 @@ pub fn caddy_config(package: &Package, domain: Option<&str>, outside: bool) -> S
                 })
             })
             .collect();
+        for svc in needing_name(package) {
+            // By IP and port its sign-in would fail: it goes to where it works. Only Odiseus asks
+            // here by the name, to see if it answers, and it would send that to HTTPS too.
+            let mut handle = servers[svc]["routes"][0]["handle"].clone();
+            handle[0]["headers"] =
+                serde_json::json!({"request": {"set": {"X-Forwarded-Proto": ["https"]}}});
+            servers[svc]["routes"] = serde_json::json!([{
+                "match": [{"host": [format!("{svc}.{domain}")]}],
+                "handle": handle,
+                "terminal": true
+            }, {
+                "handle": [{
+                    "handler": "static_response",
+                    "status_code": 302,
+                    "headers": {"Location": [format!("https://{svc}.{domain}/")]}
+                }]
+            }]);
+        }
         routes.push(serde_json::json!({
             "match": [{"host": [domain]}],
             "handle": [{
@@ -549,12 +658,29 @@ pub fn caddy_config(package: &Package, domain: Option<&str>, outside: bool) -> S
             serde_json::json!({"certificates": {"load_files": files}}),
         );
     }
+    if domain.is_none() {
+        for svc in needing_name(package) {
+            servers[svc]["routes"] = serde_json::json!([{
+                "handle": [{
+                    "handler": "static_response",
+                    "status_code": 200,
+                    "body": format!("{svc} opens only by a name with HTTPS. In the server: sudo odiseus name set <name>\n")
+                }]
+            }]);
+        }
+    }
     apps.insert("http".into(), serde_json::json!({"servers": servers}));
     let cfg = serde_json::json!({
         "admin": {"listen": "localhost:2019"},
         "apps": apps
     });
     serde_json::to_string_pretty(&cfg).expect("json") + "\n"
+}
+
+fn needing_name(package: &Package) -> impl Iterator<Item = &str> {
+    let services = package.services.iter();
+    let services = services.filter(|s| crate::adapters::needs_name(&s.app));
+    services.map(|s| s.name.as_str())
 }
 
 /// The port the app listens on inside its container.
@@ -591,13 +717,13 @@ mod tests {
             let text = crate::package::official(name).unwrap();
             (crate::package::check(text).unwrap(), text.to_owned())
         };
-        let (films, photos) = (one("multimedia"), one("photos"));
+        let (films, photos, files) = (one("multimedia"), one("photos"), one("files"));
         let alone = generate(&films.0, &layout());
         assert!(
             !alone.contains("tmpfs: [\"/data"),
             "there is nothing to hide"
         );
-        let both = crate::installed::together(&[films.clone(), photos]);
+        let both = crate::installed::together(&[films.clone(), photos, files]);
         let y = generate(&both, &layout());
         let mut with_data = 0;
         for s in &both.services {
@@ -606,10 +732,13 @@ mod tests {
             assert!(!block.to_lowercase().contains("password:"), "{}", s.name);
             let sees = block.contains(&format!("{}:/data\"", layout().data_root.display()));
             with_data += usize::from(sees);
-            let hides = block.contains("/data/photos:ro,size=4k");
+            let hides = block.contains("/data/photos:ro,size=4k")
+                && block.contains("/data/files:ro,size=4k");
             assert_eq!(sees, hides, "{}", s.name);
             let photos = format!("{}/photos:/data\"", layout().data_root.display());
             assert_eq!(block.contains(&photos), s.app == "immich", "{}", s.name);
+            let files = format!("{}/files:/files\"", layout().data_root.display());
+            assert_eq!(block.contains(&files), s.app == "opencloud", "{}", s.name);
             // Nobody but Immich reaches its database and its cache.
             let helper = crate::adapters::is_helper(&s.app);
             let on_apps = block.contains("networks: [apps");
@@ -620,7 +749,7 @@ mod tests {
         assert!(with_data >= 4);
         // Once Photos is removed, its photos are still there.
         let mut after = layout();
-        after.hidden = vec!["photos".into()];
+        after.hidden = vec!["photos".into(), "files".into()];
         let radarr = films
             .0
             .services
@@ -709,6 +838,42 @@ mod caddy_tests {
             caddy_config(&pkg, None, false),
             caddy_config(&pkg, None, false)
         );
+    }
+
+    #[test]
+    fn opencloud_opens_only_by_its_name() {
+        let pkg = crate::package::check(crate::package::official("files").unwrap()).unwrap();
+        let mut l = Layout::standard(997, 997, "UTC");
+        let y = generate(&pkg, &l);
+        assert!(!y.contains("aliases") && !y.contains(NAMES_LABEL));
+        l.domain = Some("h.duckdns.org".into());
+        for outside in [false, true] {
+            l.outside = outside;
+            let y = generate(&pkg, &l);
+            assert!(y.contains("OC_URL: \"https://opencloud.h.duckdns.org\""));
+            // It finds itself through Caddy, without the router.
+            assert!(y.contains("aliases: [\"opencloud.h.duckdns.org\"]"), "{y}");
+            assert!(y.contains("\"odiseus.names\": \"opencloud.h.duckdns.org\""));
+            assert!(y.contains("\"/srv/odiseus/data/files:/files\""));
+            assert!(!y.contains("PASSWORD"), "{y}");
+            assert_eq!(y.matches("    ports:").count(), 1, "only Caddy");
+        }
+        let read = |d| -> serde_json::Value {
+            serde_json::from_str(&caddy_config(&pkg, d, true)).unwrap()
+        };
+        let with = read(l.domain.as_deref());
+        let servers = &with["apps"]["http"]["servers"];
+        let port = &servers["opencloud"]["routes"];
+        assert_eq!(port[0]["match"][0]["host"][0], "opencloud.h.duckdns.org");
+        let away = &port[1]["handle"][0]["headers"]["Location"][0];
+        assert_eq!(away, "https://opencloud.h.duckdns.org/");
+        let by_name = &servers["by_name"]["routes"][0]["handle"];
+        assert_eq!(by_name[0]["upstreams"][0]["dial"], "opencloud:9200");
+        assert_eq!(by_name.as_array().unwrap().len(), 1);
+        assert!(by_name[0].get("headers").is_none());
+        let without = read(None);
+        let port = &without["apps"]["http"]["servers"]["opencloud"]["routes"];
+        assert_eq!(port[0]["handle"][0]["handler"], "static_response");
     }
 
     #[test]

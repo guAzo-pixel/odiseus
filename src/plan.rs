@@ -82,10 +82,12 @@ mod tests {
 
     #[test]
     fn plan_respects_dependencies_and_after() {
-        let photos = crate::package::official("photos").unwrap();
-        let photos = crate::package::check(photos).unwrap();
-        let both = [multimedia(), photos].map(|p| (p, String::new()));
-        let p = plan(&crate::installed::together(&both));
+        // All of them: what comes after a login names the ones of every package.
+        let all = crate::package::OFFICIAL.map(|name| {
+            let text = crate::package::official(name).unwrap();
+            (crate::package::check(text).unwrap(), String::new())
+        });
+        let p = plan(&crate::installed::together(&all));
         for (i, o) in p.iter().enumerate() {
             for d in o.depends_on.iter().chain(o.after.iter()) {
                 assert!(
