@@ -24,7 +24,7 @@ use webauthn_rs::prelude::{
 
 use crate::door::Door;
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
-use crate::{compose, installed, names, package, saving, tunnel};
+use crate::{compose, installed, names, notices, package, saving, tunnel};
 
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
@@ -151,6 +151,18 @@ const ASK_AGAIN: Duration = Duration::from_secs(3);
 /// What it said before this says nothing about now.
 const FORGET: Duration = Duration::from_secs(20);
 
+#[derive(Deserialize)]
+struct NewNotices {
+    name: String,
+    lang: String,
+    to: notices::Subscription,
+}
+
+#[derive(Deserialize)]
+struct OldNotices {
+    id: String,
+}
+
 /// Who enters from outside.
 #[derive(Deserialize)]
 #[serde(tag = "what", rename_all = "lowercase", deny_unknown_fields)]
@@ -181,6 +193,8 @@ enum No {
     LastDevice,
     /// That text is not the key of a backup.
     BackupKey,
+    /// That browser has no notices that this server can send.
+    Notices,
     /// Something is being done already.
     Busy,
     /// Something broke; the reason is in the log.
@@ -204,6 +218,7 @@ impl IntoResponse for No {
             No::Device => (StatusCode::FORBIDDEN, "device"),
             No::LastDevice => (StatusCode::CONFLICT, "last_device"),
             No::BackupKey => (StatusCode::CONFLICT, "backup_key"),
+            No::Notices => (StatusCode::CONFLICT, "notices"),
             No::Busy => (StatusCode::CONFLICT, "busy"),
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
@@ -388,6 +403,55 @@ impl Panel {
             .map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' })
             .collect();
         Ok(json!({ "link": link, "width": code.width(), "dark": dark }))
+    }
+
+    /// Where the panel keeps its own files.
+    fn folder(&self) -> &Path {
+        self.file.parent().unwrap_or(&self.file)
+    }
+
+    /// Notices for the device that is looking. It sends one to try it.
+    fn notices_on(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        n: NewNotices,
+        try_it: impl Fn(&str) -> Result<(), String>,
+        at: Instant,
+    ) -> Result<(), No> {
+        // Held, so that two at once do not step on each other.
+        let live = self.live_of(domain);
+        Self::session(&live, token, at)?;
+        let name = device_name(&n.name);
+        let id = notices::add(self.folder(), &name, &n.lang, n.to).map_err(|e| match e {
+            notices::Wrong::Device => No::Notices,
+            notices::Wrong::Failed(e) => No::Failed(e),
+        })?;
+        drop(live);
+        log(&format!("`{name}` gets notices"));
+        try_it(&id).map_err(No::Failed)
+    }
+
+    fn notices_off(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        id: &str,
+        at: Instant,
+    ) -> Result<(), No> {
+        let live = self.live_of(domain);
+        Self::session(&live, token, at)?;
+        notices::remove(self.folder(), id).map_err(No::Failed)?;
+        log("a device gets no more notices");
+        Ok(())
+    }
+
+    /// What a browser needs to accept notices of this server.
+    fn notices_key(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+        let live = self.live_of(domain);
+        Self::session(&live, token, at)?;
+        let key = notices::key(self.folder()).map_err(No::Failed)?;
+        Ok(json!({ "key": key }))
     }
 
     /// How the access from outside home is. Null: off.
@@ -1034,7 +1098,8 @@ impl Panel {
             "tight": self.tight(),
             "users": self.users(),
             "backup": self.backup()?,
-            "outside": self.outside()?
+            "outside": self.outside()?,
+            "notices": notices::list(self.folder()).unwrap_or_default()
         }))
     }
 
@@ -1469,7 +1534,7 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
     for (name, value) in [
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
@@ -1586,6 +1651,9 @@ pub fn router(panel: Arc<Panel>) -> Router {
     let file = |kind: &'static str, text: &'static str| {
         get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
     };
+    let picture = |all: &'static [u8]| {
+        get(move || async move { ([(header::CONTENT_TYPE, "image/png")], all) })
+    };
     Router::new()
         .route(
             "/",
@@ -1601,6 +1669,28 @@ pub fn router(panel: Arc<Panel>) -> Router {
         .route(
             "/app.css",
             file("text/css; charset=utf-8", include_str!("panel/app.css")),
+        )
+        .route(
+            "/sw.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/sw.js"),
+            ),
+        )
+        .route(
+            "/app.webmanifest",
+            file(
+                "application/manifest+json",
+                include_str!("panel/app.webmanifest"),
+            ),
+        )
+        .route(
+            "/icon-180.png",
+            picture(include_bytes!("panel/icon-180.png")),
+        )
+        .route(
+            "/icon-512.png",
+            picture(include_bytes!("panel/icon-512.png")),
         )
         .route(
             "/icon.svg",
@@ -1656,6 +1746,36 @@ pub fn router(panel: Arc<Panel>) -> Router {
                     Ok(Json(p.door.visits()).into_response())
                 })
             }),
+        )
+        .route(
+            "/api/notices/key",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.notices_key(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/notices/on",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(n): Json<NewNotices>| {
+                    apart(p, v, move |p, d, t| {
+                        let try_it = |id: &str| notices::start_test(crate::service::PROGRAM, id);
+                        p.notices_on(d, t, n, try_it, Instant::now())
+                            .map(|()| done())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/notices/off",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(n): Json<OldNotices>| {
+                    apart(p, v, move |p, d, t| {
+                        p.notices_off(d, t, &n.id, Instant::now()).map(|()| done())
+                    })
+                },
+            ),
         )
         .route(
             "/api/outside/link",
@@ -2144,6 +2264,8 @@ mod tests {
             ("/api/do", json!({ "do": "repair" })),
             ("/api/password", json!({})),
             ("/api/outside/link", json!({})),
+            ("/api/notices/key", json!({})),
+            ("/api/notices/off", json!({ "id": "x" })),
             ("/api/outside/visits", json!({})),
             ("/api/outside/who", json!({ "what": "startover" })),
             ("/api/backup/key", json!({})),

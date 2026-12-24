@@ -1,5 +1,6 @@
 //! Command line entry point.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,7 +15,7 @@ use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
 use odiseus::vault::Back;
 use odiseus::{
-    adapters, installed, large, lock, names, package, plan, preflight, saving,
+    adapters, installed, large, lock, names, notices, package, plan, preflight, saving,
     secrets::SecretStore, state::State, tunnel,
 };
 
@@ -80,7 +81,12 @@ fn main() -> ExitCode {
         Ok(Command::PanelLink) => or_fail(panel_link()),
         Ok(Command::NameSet(name)) => or_fail(name_set(name)),
         Ok(Command::NameOff) => or_fail(name_off()),
+        Ok(Command::NoticesTest(id)) => {
+            or_fail(notices::test(Path::new(notices::DIR), id).map(|()| ExitCode::SUCCESS))
+        }
         Ok(Command::NameCare) => {
+            // First, because the others can take long or fail.
+            let _ = or_fail(notices_care());
             let name = or_fail(name_care());
             match or_fail(outside_care()) {
                 ExitCode::SUCCESS => name,
@@ -148,6 +154,8 @@ enum Command<'a> {
     OutsideOff,
     /// For the timer: corrects the address, renews the certificates and minds the tunnel.
     NameCare,
+    /// Only for the panel.
+    NoticesTest(&'a str),
     /// For systemd, not for people: the service, and one of its jobs.
     Serve,
     Job(u64),
@@ -211,6 +219,7 @@ impl<'a> Command<'a> {
             ["name", "set", name] if !name.starts_with('-') => Ok(Self::NameSet(name)),
             ["name", "off"] => Ok(Self::NameOff),
             ["name", "care"] => Ok(Self::NameCare),
+            ["notices", "test", id] => Ok(Self::NoticesTest(id)),
             ["outside", "on"] => Ok(Self::OutsideOn),
             ["outside", "off"] => Ok(Self::OutsideOff),
             ["serve"] => Ok(Self::Serve),
@@ -2686,6 +2695,46 @@ fn outside_off() -> Result<ExitCode, String> {
         println!("The apps open only at home, as before.");
     }
     Ok(code)
+}
+
+/// Tells the phones of the administrator that the data is not safe (spec: notices).
+fn notices_care() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let problems = unsafe_data(&base, names::now());
+    notices::care(Path::new(notices::DIR), &problems).map(|()| ExitCode::SUCCESS)
+}
+
+/// The same signs as doctor, but only of what protects the data: this is looked at often.
+fn unsafe_data(base: &Layout, now: u64) -> BTreeSet<&'static str> {
+    let mut found = BTreeSet::new();
+    if data_disk_is_there(base).is_err() {
+        // Then the space and the folders are of another disk.
+        return BTreeSet::from(["disk"]);
+    }
+    let little = |folder: &Path| doctor::low_space(preflight::free_bytes(folder), "").is_some();
+    if little(&base.root) || little(&base.data_root) {
+        found.insert("space");
+    }
+    // During a backup they are stopped, and that is right.
+    if places(base).apps_left_stopped() && !lock::is_busy(&base.state().join("lock")) {
+        found.insert("stopped");
+    }
+    match saving::read(&base.state()) {
+        Err(_) => {
+            found.insert("copies");
+        }
+        Ok(None) => {}
+        Ok(Some(mut plan)) => {
+            plan.forget_deleted();
+            if backup_trouble(&plan, now).is_some() {
+                found.insert("copies");
+            }
+            if !photos_trouble(&plan, large::is_running()).is_empty() {
+                found.insert("photos");
+            }
+        }
+    }
+    found
 }
 
 /// The tunnel follows the address of this server, and the version of Odiseus.

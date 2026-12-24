@@ -119,6 +119,10 @@ const words = {
     away_wait: "Getting the link to sign in…", away_sign: "Sign in to Tailscale", away_sign_why: "Open the link, or point the camera of your phone at it, and sign in or make an account. Do not send it to anyone: whoever opens it gets this server in their network.",
     away_link: "Show the link", away_doubt: "If something does not open",
     away_doubts: ["A device with Tailscale on opens only your apps and this page, by their names, also at home. To use anything else of the server from it, such as SSH, turn Tailscale off on it.", "If the tunnel fails while you are at home, turn Tailscale off on the device and everything opens as before.", "On a computer with Linux, run also: sudo tailscale set --accept-routes"],
+    notices: "Notices on your phone", notices_why: "Your server tells you if a backup fails, if a disk is missing or if there is little space. The notice arrives with this page closed. A server that is off cannot tell you anything.",
+    notices_on: "Tell me on this device", notices_here: "This device", notices_try: "This device gets notices. One has been sent to try it: if it does not arrive in a minute, look at the notices of the browser in the settings of the device.",
+    notices_apple: "An iPhone or iPad only takes notices from pages on its home screen:", notices_apple_steps: ["In Safari, touch the share button (a square with an arrow).", "Choose \"Add to Home Screen\" and then \"Add\".", "Open Odiseus from its new icon, sign in, and come back here."],
+    notices_unable: "This browser has no notices. Try with Chrome, Edge, Firefox or Safari.", e_no_permission: "You have not let this page send notices. It is changed in the settings of the browser.", e_notices: "This browser does not take notices now. Try with another one.",
     who_you: "You", who_all: "Your devices open everything.", who_opens: "Opens:", who_none: "Opens nothing until you choose.", who_nobody: "Devices of nobody in particular",
     who_pick: "Choose apps", who_pick_why: "They will open these from anywhere, with all their devices. Each app still asks for a user: make one for them inside it. When they come in is written down below, so tell them.", who_save: "Save",
     visits: "Who has come in", visits_why: "The last visits from outside. Only which app and when, not what was done in it.", visits_none: "Nobody yet.", visits_to: "to", visits_no: "could not come in", visits_panel: "this page",
@@ -257,6 +261,10 @@ const words = {
     away_wait: "Pidiendo el enlace para entrar…", away_sign: "Entra en Tailscale", away_sign_why: "Abre el enlace, o apunta con la cámara del móvil, y entra o crea una cuenta. No se lo mandes a nadie: quien lo abra se queda este servidor en su red.",
     away_link: "Ver el enlace", away_doubt: "Si algo no se abre",
     away_doubts: ["Un dispositivo con Tailscale encendido abre solo tus aplicaciones y esta página, por su nombre, también en casa. Para usar otra cosa del servidor desde él, como SSH, apaga ahí Tailscale.", "Si el túnel falla estando en casa, apaga Tailscale en el dispositivo y todo se abre como antes.", "En un ordenador con Linux, ejecuta además: sudo tailscale set --accept-routes"],
+    notices: "Avisos en el móvil", notices_why: "Tu servidor te avisa si falla una copia, si falta un disco o si queda poco espacio. El aviso llega con esta página cerrada. Un servidor apagado no puede avisarte de nada.",
+    notices_on: "Avisarme en este dispositivo", notices_here: "Este dispositivo", notices_try: "Este dispositivo recibe avisos. Se ha enviado uno para probar: si no llega en un minuto, mira los avisos del navegador en los ajustes del dispositivo.",
+    notices_apple: "Un iPhone o iPad solo acepta avisos de páginas que están en su pantalla de inicio:", notices_apple_steps: ["En Safari, toca el botón de compartir (un cuadrado con una flecha).", "Elige «Añadir a pantalla de inicio» y luego «Añadir».", "Abre Odiseus desde su icono nuevo, entra, y vuelve aquí."],
+    notices_unable: "Este navegador no tiene avisos. Prueba con Chrome, Edge, Firefox o Safari.", e_no_permission: "No has dejado que esta página te avise. Se cambia en los ajustes del navegador.", e_notices: "Este navegador no acepta avisos ahora. Prueba con otro.",
     who_you: "Tú", who_all: "Tus dispositivos lo abren todo.", who_opens: "Abre:", who_none: "No abre nada hasta que elijas.", who_nobody: "Dispositivos de nadie en concreto",
     who_pick: "Elegir aplicaciones", who_pick_why: "Podrá abrirlas desde cualquier sitio, con todos sus dispositivos. Cada aplicación le seguirá pidiendo un usuario: créaselo dentro de ella. Abajo queda apuntado cuándo entra, así que díselo.", who_save: "Guardar",
     visits: "Quién ha entrado", visits_why: "Las últimas visitas desde fuera. Solo qué aplicación y cuándo, no lo que se hizo en ella.", visits_none: "Todavía nadie.", visits_to: "a", visits_no: "no pudo entrar", visits_panel: "esta página",
@@ -443,7 +451,7 @@ const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.c
 // How the server is. It draws itself again while something is being done.
 function status(apps) {
   const box = make("section", { class: "status" }), news = make("section", { class: "news" }), copies = make("section", { class: "news" }), tunnel = make("section", { class: "news" });
-  const turns = make("ul");
+  const turns = make("ul"), warned = make("div");
   let drawn = "", clock, seen = false, tired = false, asked = false;
   const want = (order) => async () => { await call("/api/do", order); seen = !["look", "plan"].includes(order.do); tired = false; await refresh(); };
 
@@ -726,6 +734,8 @@ function status(apps) {
   function draw(s) {
     saved(s);
     if (apps.size) away(s);
+    // Once: after that it redraws itself.
+    if (apps.size && !warned.firstChild) warned.append(notices(s.notices));
     // After a look that failed, the one before says nothing about now.
     const r = s.look_failed == null && !(s.old && !s.busy) ? s.report : null, parts = [];
     if (s.busy) {
@@ -819,7 +829,50 @@ function status(apps) {
     }
     if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && (s.outside.stage !== "ready" || !s.outside.who || adding))) clock = setTimeout(refresh, s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
   }
-  return { box, news, turns, copies, tunnel, refresh };
+  return { box, news, turns, copies, tunnel, notices: warned, refresh };
+}
+
+// Notices on this device when the data is not safe.
+function notices(list) {
+  const box = make("section", {}), able = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const apple = /iPhone|iPad/.test(navigator.userAgent) || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  let tried = false;
+  const again = async () => draw((await call("/api/state")).notices);
+  const worker = () => navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready);
+  const named = async (to) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(to.endpoint)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const on = async () => {
+    // Asked with the touch itself, or an iPhone refuses.
+    if (await Notification.requestPermission() !== "granted") throw new Refused("no_permission");
+    const { key } = await call("/api/notices/key", {});
+    const { pushManager } = await worker();
+    // One made with another key, of an earlier server.
+    const old = await pushManager.getSubscription();
+    if (old && text(old.options.applicationServerKey) !== key) await old.unsubscribe();
+    let to;
+    try { to = await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(key) }); } catch (e) { console.error(e); throw new Refused("notices"); }
+    const { endpoint, keys } = to.toJSON();
+    await call("/api/notices/on", { name: guessName(), lang, to: { endpoint, keys } });
+    tried = true;
+    await again();
+  };
+  async function draw(all) {
+    const to = able ? await navigator.serviceWorker.getRegistration().then((r) => r?.pushManager.getSubscription()).catch(() => null) : null;
+    const me = to && Notification.permission === "granted" ? await named(to) : "", here = all.some((d) => d.id === me);
+    box.replaceChildren(make("h2", {}, t.notices), make("p", {}, t.notices_why),
+      all.length ? make("ul", {}, ...all.map((d) => make("li", { class: "row" },
+        make("span", {}, d.name, make("br"), make("span", { class: "soft" }, d.id === me ? t.notices_here : `${t.added} ${day(d.added)}`)),
+        button(t.remove, async () => {
+          await call("/api/notices/off", { id: d.id });
+          if (d.id === me) await to.unsubscribe();
+          await again();
+        })))) : "",
+      here ? (tried ? make("p", { class: "soft" }, t.notices_try) : "")
+        : able ? make("div", {}, button(t.notices_on, on))
+          : apple ? make("div", {}, make("p", {}, t.notices_apple), make("ol", {}, ...t.notices_apple_steps.map((x) => make("li", {}, x))))
+            : make("p", { class: "soft" }, t.notices_unable));
+  }
+  draw(list).catch(console.error);
+  return box;
 }
 
 function phone(apps) {
@@ -860,7 +913,7 @@ function home(s) {
       ? make("div", {}, make("div", { class: "apps" }, ...apps.values()),
         make("details", {}, make("summary", {}, t.app_manage), how.turns), phone(s.apps), make("div", {}, password), secret)
       : make("p", {}, t.no_apps)),
-    how.tunnel, how.copies,
+    how.tunnel, how.copies, s.apps.length ? how.notices : null,
     make("section", {}, make("h2", {}, t.devices), make("ul", {}, ...s.devices.map(device)),
       make("div", { class: "buttons" },
         button(t.add_other, async () => otherPage(await call("/api/device/link", {}))),

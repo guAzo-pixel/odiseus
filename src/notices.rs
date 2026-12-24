@@ -1,0 +1,680 @@
+//! Notices on the phone when the data is not safe (spec: docs/specs/notices.md). They are the
+//! ones of the browsers: Web Push, encrypted for each device.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD as B64;
+use ring::rand::{SecureRandom, SystemRandom};
+use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+use ring::{aead, agreement, hkdf};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use url::Url;
+
+use crate::service::{now, write_json};
+use crate::system;
+
+/// Where both files are. No backup has them: the notices are of this server.
+pub const DIR: &str = "/var/lib/odiseus";
+const UNIT: &str = "odiseus-notice-test";
+/// Of a problem that goes on, and of one that comes and goes.
+const REMIND: u64 = 7 * 86400;
+const CALM: u64 = 86400;
+/// So long the service of the browser keeps it for a phone that is off.
+const LIFE: u64 = 3 * 86400;
+const MOST_DEVICES: usize = 20;
+/// The service of a browser can take some seconds to know a new device, and until then it says
+/// that it does not exist.
+const NEW: u64 = 600;
+
+/// The device as the browser gives it.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct Subscription {
+    endpoint: String,
+    keys: Keys,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+struct Keys {
+    p256dh: String,
+    auth: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+struct Device {
+    /// From its address: the page knows with it if it is the device that is looking.
+    id: String,
+    name: String,
+    lang: String,
+    added: u64,
+    to: Subscription,
+}
+
+/// What the panel writes. The key is a secret: with it anybody could send notices to them.
+#[derive(Default, Deserialize, Serialize)]
+struct Saved {
+    key: String,
+    devices: Vec<Device>,
+}
+
+/// What the timer writes, apart, so that neither steps on the other.
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+struct Told {
+    /// Which problems, to each device.
+    devices: BTreeMap<String, BTreeMap<String, When>>,
+    /// Devices that do not exist any more, says their service.
+    gone: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+struct When {
+    at: u64,
+    solved: bool,
+}
+
+impl Device {
+    fn is_new(&self, now: u64) -> bool {
+        (self.added..self.added + NEW).contains(&now)
+    }
+
+    /// If it is added again after it was gone, it is another one.
+    fn mark(&self) -> String {
+        format!("{} {}", self.id, self.added)
+    }
+}
+
+fn saved_file(dir: &Path) -> PathBuf {
+    dir.join("notices.json")
+}
+
+fn told_file(dir: &Path) -> PathBuf {
+    dir.join("notices-told.json")
+}
+
+fn read<T: Default + serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    match fs::read(path) {
+        Ok(text) => serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The devices that get them, for the page.
+pub fn list(dir: &Path) -> Result<Vec<Value>, String> {
+    let gone = read::<Told>(&told_file(dir)).unwrap_or_default().gone;
+    let all = read::<Saved>(&saved_file(dir))?.devices;
+    let all = all.iter().filter(|d| !gone.contains(&d.mark()));
+    Ok(all
+        .map(|d| json!({ "id": d.id, "name": d.name, "added": d.added }))
+        .collect())
+}
+
+/// The public half of the key of this server, which the browser needs. It is made once.
+pub fn key(dir: &Path) -> Result<String, String> {
+    let mut saved: Saved = read(&saved_file(dir))?;
+    if saved.key.is_empty() {
+        let new =
+            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new());
+        saved.key = B64.encode(new.map_err(|_| "cannot make a key")?.as_ref());
+        write_json(&saved_file(dir), &saved)?;
+    }
+    Ok(B64.encode(pair(&saved.key)?.public_key().as_ref()))
+}
+
+fn pair(key: &str) -> Result<EcdsaKeyPair, String> {
+    let bytes = B64
+        .decode(key)
+        .map_err(|_| "the key of the notices is damaged")?;
+    EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        &bytes,
+        &SystemRandom::new(),
+    )
+    .map_err(|_| "the key of the notices is damaged".into())
+}
+
+/// Only the services of the browsers: the server does not call wherever a page says.
+fn is_known(endpoint: &str) -> bool {
+    let Ok(url) = Url::parse(endpoint) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default();
+    let family = [
+        ".push.apple.com",
+        ".push.services.mozilla.com",
+        ".notify.windows.com",
+    ];
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && (["fcm.googleapis.com", "jmt17.google.com"].contains(&host)
+            || family.iter().any(|f| host.ends_with(f)))
+}
+
+/// Why a device cannot be added.
+#[derive(Debug, PartialEq)]
+pub enum Wrong {
+    /// It is not of a known browser, or not a device at all.
+    Device,
+    Failed(String),
+}
+
+impl From<String> for Wrong {
+    fn from(e: String) -> Self {
+        Wrong::Failed(e)
+    }
+}
+
+/// It gives the identifier of the device.
+pub fn add(dir: &Path, name: &str, lang: &str, to: Subscription) -> Result<String, Wrong> {
+    let size = |text: &str| B64.decode(text.trim_end_matches('=')).map(|b| b.len());
+    let right = is_known(&to.endpoint)
+        && to.endpoint.len() < 2000
+        && size(&to.keys.p256dh) == Ok(65)
+        && size(&to.keys.auth) == Ok(16);
+    if !right {
+        return Err(Wrong::Device);
+    }
+    let mut saved: Saved = read(&saved_file(dir))?;
+    let gone = read::<Told>(&told_file(dir)).unwrap_or_default().gone;
+    let id = id(&to.endpoint);
+    saved
+        .devices
+        .retain(|d| d.id != id && !gone.contains(&d.mark()));
+    if saved.devices.len() >= MOST_DEVICES {
+        saved.devices.remove(0);
+    }
+    saved.devices.push(Device {
+        id: id.clone(),
+        name: name.to_owned(),
+        lang: if lang == "es" { "es" } else { "en" }.into(),
+        added: now(),
+        to,
+    });
+    write_json(&saved_file(dir), &saved)?;
+    Ok(id)
+}
+
+pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
+    let mut saved: Saved = read(&saved_file(dir))?;
+    saved.devices.retain(|d| d.id != id);
+    write_json(&saved_file(dir), &saved)
+}
+
+fn id(endpoint: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let all = Sha256::digest(endpoint.as_bytes());
+    all[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Sends one to try a new device, from a program of its own: the panel has no way out.
+pub fn start_test(program: &str, id: &str) -> Result<(), String> {
+    let unit = format!("--unit={UNIT}-{id}");
+    let args = [
+        "--quiet",
+        "--collect",
+        &unit,
+        program,
+        "notices",
+        "test",
+        id,
+    ];
+    let o = system::run("systemd-run", &args, None, Duration::from_secs(20));
+    let o = o.map_err(|e| e.to_string())?;
+    match o.ok() {
+        true => Ok(()),
+        false => Err(o.stderr.trim().to_owned()),
+    }
+}
+
+/// `odiseus notices test <id>`.
+pub fn test(dir: &Path, id: &str) -> Result<(), String> {
+    let saved: Saved = read(&saved_file(dir))?;
+    let device = saved.devices.iter().find(|d| d.id == id);
+    let device = device.ok_or("that device does not get notices")?;
+    let pair = pair(&saved.key)?;
+    let mut waits = [3, 5, 10, 20, 20].into_iter();
+    loop {
+        match send(&pair, device, "test", &post)? {
+            Sent::Yes => return Ok(()),
+            Sent::Gone => match waits.next().filter(|_| device.is_new(now())) {
+                Some(s) => std::thread::sleep(Duration::from_secs(s)),
+                None => return Err("the browser of that device does not take them any more".into()),
+            },
+        }
+    }
+}
+
+/// What each notice says: in one sentence, and without names, because it is on a locked screen.
+fn words(problem: &str, spanish: bool) -> &'static str {
+    match (problem, spanish) {
+        ("test", false) => "Notices work on this device.",
+        ("test", true) => "Los avisos funcionan en este dispositivo.",
+        ("copies", false) => "The last backup failed, or it is too old.",
+        ("copies", true) => "La última copia de seguridad ha fallado o es demasiado antigua.",
+        ("photos", false) => "The copy of your photos is not right.",
+        ("photos", true) => "La copia de tus fotos no está bien.",
+        ("stopped", false) => "A backup was cut and the apps are still stopped.",
+        ("stopped", true) => "Una copia se cortó y las aplicaciones siguen paradas.",
+        ("disk", false) => "The disk with your data is not connected.",
+        ("disk", true) => "El disco de tus datos no está conectado.",
+        ("space", false) => "There is little space left on the disk.",
+        ("space", true) => "Queda poco espacio en el disco.",
+        (_, false) => "Something needs you. Open the panel to see it.",
+        (_, true) => "Algo te necesita. Abre el panel para verlo.",
+    }
+}
+
+/// Which problems a device has to be told now. The others stay as they were told, or are forgotten.
+fn due(told: &mut BTreeMap<String, When>, problems: &BTreeSet<&str>, now: u64) -> Vec<String> {
+    told.retain(|name, when| {
+        when.solved |= !problems.contains(name.as_str());
+        // One in the future: the clock was wrong.
+        when.at <= now && !(when.solved && now - when.at > CALM)
+    });
+    let is_due = |name: &&&str| match told.get(**name) {
+        None => true,
+        Some(when) => now - when.at > if when.solved { CALM } else { REMIND },
+    };
+    problems
+        .iter()
+        .filter(is_due)
+        .map(|p| (*p).into())
+        .collect()
+}
+
+/// What the timer does. `problems`: the names of those there are now.
+pub fn care(dir: &Path, problems: &BTreeSet<&str>) -> Result<(), String> {
+    care_with(dir, problems, now(), &post)
+}
+
+fn care_with(
+    dir: &Path,
+    problems: &BTreeSet<&str>,
+    now: u64,
+    post: &impl Fn(&str, &str, &[u8]) -> Result<u16, String>,
+) -> Result<(), String> {
+    let saved: Saved = read(&saved_file(dir))?;
+    if saved.devices.is_empty() {
+        return Ok(());
+    }
+    // If it is damaged, somebody gets one twice.
+    let before: Told = read(&told_file(dir)).unwrap_or_default();
+    let mut told = Told::default();
+    let pair = pair(&saved.key)?;
+    let mut failed = None;
+    for device in &saved.devices {
+        let mark = device.mark();
+        if before.gone.contains(&mark) {
+            told.gone.insert(mark);
+            continue;
+        }
+        let mut heard = before.devices.get(&mark).cloned().unwrap_or_default();
+        for problem in due(&mut heard, problems, now) {
+            match send(&pair, device, &problem, post) {
+                Ok(Sent::Yes) => {
+                    let when = When {
+                        at: now,
+                        solved: false,
+                    };
+                    heard.insert(problem, when);
+                }
+                Ok(Sent::Gone) if device.is_new(now) => {
+                    failed = Some(format!("the browser of `{}` is not ready yet", device.name));
+                }
+                Ok(Sent::Gone) => {
+                    told.gone.insert(mark.clone());
+                    break;
+                }
+                // The next time again.
+                Err(e) => failed = Some(e),
+            }
+        }
+        told.devices.insert(mark, heard);
+    }
+    if told != before {
+        write_json(&told_file(dir), &told)?;
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+enum Sent {
+    Yes,
+    Gone,
+}
+
+fn send(
+    pair: &EcdsaKeyPair,
+    to: &Device,
+    problem: &str,
+    post: &impl Fn(&str, &str, &[u8]) -> Result<u16, String>,
+) -> Result<Sent, String> {
+    // Again here: the file could be older than this rule.
+    if !is_known(&to.to.endpoint) {
+        return Ok(Sent::Gone);
+    }
+    let spanish = to.lang == "es";
+    let text = json!({
+        "title": if spanish { "Tu servidor" } else { "Your server" },
+        "body": words(problem, spanish), "tag": problem
+    });
+    let body = seal(&to.to.keys, text.to_string().as_bytes())?;
+    let pass = pass(pair, &to.to.endpoint, now())?;
+    match post(&to.to.endpoint, &pass, &body)? {
+        200..=299 => Ok(Sent::Yes),
+        404 | 410 => Ok(Sent::Gone),
+        code => Err(format!(
+            "the service of the notices of `{}` answers {code}",
+            to.name
+        )),
+    }
+}
+
+fn post(endpoint: &str, pass: &str, body: &[u8]) -> Result<u16, String> {
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(Duration::from_secs(20))
+        .build();
+    let sent = agent
+        .post(endpoint)
+        .set("Authorization", pass)
+        .set("Content-Encoding", "aes128gcm")
+        .set("Content-Type", "application/octet-stream")
+        .set("TTL", &LIFE.to_string())
+        .set("Urgency", "high")
+        .send_bytes(body);
+    match sent {
+        Ok(r) => Ok(r.status()),
+        Err(ureq::Error::Status(code, _)) => Ok(code),
+        // Without its address, which is enough to bother that phone.
+        Err(ureq::Error::Transport(e)) => Err(format!(
+            "the service of the notices does not answer: {}",
+            e.kind()
+        )),
+    }
+}
+
+/// Who sends it, signed (RFC 8292).
+fn pass(pair: &EcdsaKeyPair, endpoint: &str, now: u64) -> Result<String, String> {
+    let origin = Url::parse(endpoint).map_err(|e| e.to_string())?.origin();
+    let part = |v: Value| B64.encode(v.to_string());
+    let says = json!({
+        "aud": origin.ascii_serialization(), "exp": now + 12 * 3600,
+        // Whom to write to if it bothers. Not the name of the server, which is of the user.
+        "sub": "https://github.com/guAzo-pixel/odiseus"
+    });
+    let text = format!(
+        "{}.{}",
+        part(json!({"typ": "JWT", "alg": "ES256"})),
+        part(says)
+    );
+    let sign = pair.sign(&SystemRandom::new(), text.as_bytes());
+    let sign = B64.encode(sign.map_err(|_| "cannot sign")?.as_ref());
+    let key = B64.encode(pair.public_key().as_ref());
+    Ok(format!("vapid t={text}.{sign}, k={key}"))
+}
+
+struct Length(usize);
+
+impl hkdf::KeyType for Length {
+    fn len(&self) -> usize {
+        self.0
+    }
+}
+
+fn derive(
+    salt: &[u8],
+    secret: &[u8],
+    info: &[&[u8]],
+    out: &mut [u8],
+) -> Result<(), ring::error::Unspecified> {
+    let key = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(secret);
+    key.expand(info, Length(out.len()))?.fill(out)
+}
+
+/// Encrypts it so that only that device reads it (RFC 8291 and 8188).
+fn seal(keys: &Keys, text: &[u8]) -> Result<Vec<u8>, String> {
+    let decode = |t: &str| B64.decode(t.trim_end_matches('='));
+    let (Ok(theirs), Ok(auth)) = (decode(&keys.p256dh), decode(&keys.auth)) else {
+        return Err("the keys of a device are damaged".into());
+    };
+    let sealed = || -> Result<Vec<u8>, ring::error::Unspecified> {
+        let random = SystemRandom::new();
+        let mine = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &random)?;
+        let public = mine.compute_public_key()?;
+        let mut salt = [0; 16];
+        random.fill(&mut salt)?;
+        let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &theirs);
+        let secret = agreement::agree_ephemeral(mine, &peer, <[u8]>::to_vec)?;
+        let (key, nonce) = keys_of(&secret, &auth, &theirs, public.as_ref(), &salt)?;
+        let key = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM, &key)?);
+        // 2: this is the last piece.
+        let mut body = [text, &[2]].concat();
+        let nonce = aead::Nonce::assume_unique_for_key(nonce);
+        key.seal_in_place_append_tag(nonce, aead::Aad::empty(), &mut body)?;
+        let size = 4096_u32.to_be_bytes();
+        let length = [public.as_ref().len() as u8];
+        Ok([&salt[..], &size, &length, public.as_ref(), &body].concat())
+    };
+    sealed().map_err(|_| "a notice cannot be encrypted for a device".into())
+}
+
+fn keys_of(
+    secret: &[u8],
+    auth: &[u8],
+    device: &[u8],
+    server: &[u8],
+    salt: &[u8],
+) -> Result<([u8; 16], [u8; 12]), ring::error::Unspecified> {
+    let (mut shared, mut key, mut nonce) = ([0; 32], [0; 16], [0; 12]);
+    derive(
+        auth,
+        secret,
+        &[b"WebPush: info\0", device, server],
+        &mut shared,
+    )?;
+    derive(salt, &shared, &[b"Content-Encoding: aes128gcm\0"], &mut key)?;
+    derive(salt, &shared, &[b"Content-Encoding: nonce\0"], &mut nonce)?;
+    Ok((key, nonce))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn device(n: u8) -> Subscription {
+        let random = SystemRandom::new();
+        let key = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &random);
+        Subscription {
+            endpoint: format!("https://web.push.apple.com/{n}"),
+            keys: Keys {
+                p256dh: B64.encode(key.unwrap().compute_public_key().unwrap().as_ref()),
+                auth: B64.encode([n; 16]),
+            },
+        }
+    }
+
+    #[test]
+    fn the_keys_are_the_ones_of_the_standard() {
+        // The example of RFC 8291, section 5 and appendix A.
+        let d = |t: &str| B64.decode(t).unwrap();
+        let (key, nonce) = keys_of(
+            &d("kyrL1jIIOHEzg3sM2ZWRHDRB62YACZhhSlknJ672kSs"),
+            &d("BTBZMqHH6r4Tts7J_aSIgg"),
+            &d("BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"),
+            &d("BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8"),
+            &d("DGv6ra1nlYgDCS1FRnbzlw"),
+        )
+        .unwrap();
+        assert_eq!(B64.encode(key), "oIhVW04MRdy2XN9CiKLxTg");
+        assert_eq!(B64.encode(nonce), "4h_95klXJ5E_qnoN");
+    }
+
+    #[test]
+    fn only_the_device_reads_it() {
+        let random = SystemRandom::new();
+        let mine =
+            agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &random).unwrap();
+        let public = mine.compute_public_key().unwrap();
+        let keys = Keys {
+            p256dh: B64.encode(public.as_ref()),
+            auth: B64.encode([7; 16]),
+        };
+        let sealed = seal(&keys, b"hello").unwrap();
+        let (salt, rest) = sealed.split_at(16);
+        assert_eq!(rest[..5], [0, 0, 16, 0, 65]);
+        let (server, body) = rest[5..].split_at(65);
+        let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, server);
+        let secret = agreement::agree_ephemeral(mine, &peer, <[u8]>::to_vec).unwrap();
+        let (key, nonce) = keys_of(&secret, &[7; 16], public.as_ref(), server, salt).unwrap();
+        let key = aead::UnboundKey::new(&aead::AES_128_GCM, &key).unwrap();
+        let nonce = aead::Nonce::assume_unique_for_key(nonce);
+        let mut body = body.to_vec();
+        let text = aead::LessSafeKey::new(key).open_in_place(nonce, aead::Aad::empty(), &mut body);
+        assert_eq!(text.unwrap(), b"hello\x02");
+    }
+
+    #[test]
+    fn it_calls_only_the_browsers() {
+        for good in [
+            "https://web.push.apple.com/QN1",
+            "https://fcm.googleapis.com/fcm/send/a:b",
+            "https://updates.push.services.mozilla.com/wpush/v2/x",
+            "https://db5p.notify.windows.com/w/?token=x",
+        ] {
+            assert!(is_known(good), "{good}");
+        }
+        for bad in [
+            "http://web.push.apple.com/x",
+            "https://192.168.1.1/x",
+            "https://localhost/x",
+            "https://push.apple.com.example.com/x",
+            "https://evilpush.apple.com.example/x",
+            "https://fcm.googleapis.com:8443/x",
+            "https://fcm.googleapis.com@example.com/x",
+            "https://a:b@fcm.googleapis.com/x",
+            "file:///etc/passwd",
+            "",
+        ] {
+            assert!(!is_known(bad), "{bad}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut wrong = device(1);
+        wrong.endpoint = "https://example.com/x".into();
+        assert_eq!(add(dir.path(), "x", "es", wrong), Err(Wrong::Device));
+        let mut wrong = device(1);
+        wrong.keys.auth = "AAAA".into();
+        assert_eq!(add(dir.path(), "x", "es", wrong), Err(Wrong::Device));
+    }
+
+    #[test]
+    fn the_signature_is_of_this_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let public = key(dir.path()).unwrap();
+        assert_eq!(key(dir.path()).unwrap(), public, "it is made once");
+        let saved: Saved = read(&saved_file(dir.path())).unwrap();
+        let pass = pass(
+            &pair(&saved.key).unwrap(),
+            "https://web.push.apple.com/abc?x=1",
+            1000,
+        );
+        let pass = pass.unwrap();
+        let (token, k) = pass
+            .strip_prefix("vapid t=")
+            .unwrap()
+            .split_once(", k=")
+            .unwrap();
+        assert_eq!(k, public);
+        let (text, sign) = token.rsplit_once('.').unwrap();
+        let says = B64.decode(text.split_once('.').unwrap().1).unwrap();
+        let says: Value = serde_json::from_slice(&says).unwrap();
+        assert_eq!(says["aud"], "https://web.push.apple.com");
+        assert_eq!(says["exp"], 1000 + 12 * 3600);
+        let public = B64.decode(public).unwrap();
+        let algorithm = &ring::signature::ECDSA_P256_SHA256_FIXED;
+        ring::signature::UnparsedPublicKey::new(algorithm, public)
+            .verify(text.as_bytes(), &B64.decode(sign).unwrap())
+            .unwrap();
+    }
+
+    #[test]
+    fn each_problem_is_told_once_and_again_after_a_week() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        key(dir).unwrap();
+        let sent = RefCell::new(Vec::new());
+        let answer = RefCell::new(Ok(201));
+        let post = |to: &str, _: &str, _: &[u8]| {
+            sent.borrow_mut()
+                .push(to.rsplit('/').next().unwrap().to_owned());
+            answer.borrow().clone()
+        };
+        let day = 86400;
+        let mut at = 100 * day;
+        let mut look = |after: u64, problems: &[&'static str]| {
+            at += after;
+            let done = care_with(dir, &problems.iter().copied().collect(), at, &post);
+            let mut said = sent.take();
+            said.sort();
+            (done.is_ok(), said.concat())
+        };
+        // Nobody to tell.
+        assert_eq!(look(0, &["disk"]), (true, "".into()));
+        let first = add(dir, "one", "es", device(1)).unwrap();
+        add(dir, "two", "en", device(2)).unwrap();
+        assert_eq!(list(dir).unwrap().len(), 2);
+        assert_eq!(look(0, &[]), (true, "".into()));
+        assert_eq!(look(600, &["disk"]), (true, "12".into()));
+        assert_eq!(look(600, &["disk"]), (true, "".into()));
+        assert_eq!(look(600, &["disk", "copies"]), (true, "12".into()));
+        assert_eq!(look(8 * day, &["disk"]), (true, "12".into()));
+        // It comes and goes: not more than once a day.
+        assert_eq!(look(600, &[]), (true, "".into()));
+        assert_eq!(look(600, &["disk"]), (true, "".into()));
+        assert_eq!(look(2 * day, &["disk"]), (true, "12".into()));
+        assert_eq!(look(600, &[]), (true, "".into()));
+        assert_eq!(look(2 * day, &[]), (true, "".into()));
+        // Without internet, the next time again.
+        *answer.borrow_mut() = Err("no".into());
+        assert_eq!(look(600, &["disk"]), (false, "12".into()));
+        *answer.borrow_mut() = Ok(500);
+        assert_eq!(look(600, &["disk"]), (false, "12".into()));
+        *answer.borrow_mut() = Ok(201);
+        assert_eq!(look(600, &["disk"]), (true, "12".into()));
+        // They do not exist any more.
+        *answer.borrow_mut() = Ok(410);
+        assert_eq!(look(600, &["space"]), (true, "12".into()));
+        assert_eq!(look(600, &["space"]), (true, "".into()));
+        assert_eq!(list(dir).unwrap().len(), 0);
+        // One of them again, and not in the same second as here. Its service does not know it yet.
+        fs::remove_file(told_file(dir)).unwrap();
+        assert_eq!(add(dir, "one", "es", device(1)).unwrap(), first);
+        let gone = |_: &str, _: &str, _: &[u8]| Ok(410);
+        assert!(care_with(dir, &["disk"].into(), now(), &gone).is_err());
+        assert_eq!(list(dir).unwrap().len(), 1);
+        assert!(care_with(dir, &["disk"].into(), now() + NEW, &gone).is_ok());
+        assert_eq!(list(dir).unwrap().len(), 0);
+        add(dir, "one", "es", device(1)).unwrap();
+        remove(dir, &first).unwrap();
+        assert_eq!(list(dir).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn every_problem_has_its_words() {
+        for problem in ["test", "copies", "photos", "stopped", "disk", "space"] {
+            for spanish in [false, true] {
+                assert_ne!(
+                    words(problem, spanish),
+                    words("other", spanish),
+                    "{problem}"
+                );
+            }
+        }
+    }
+}
