@@ -5,10 +5,10 @@ Defined in [decision 0023](decisions/0023-scope-v06.md).
 
 | # | Step | Spec | State |
 | --- | --- | --- | --- |
-| 1 | Draw every screen, in both styles | [panel-design](specs/panel-design.md) | Prototype made, waiting for Marcos |
+| 1 | Draw every screen, in both styles | [panel-design](specs/panel-design.md) | Accepted by the design and the audit, waiting for Marcos |
 | 2 | The spec, approved before any code | [panel-design](specs/panel-design.md) | Draft, waiting for Marcos |
-| 3 | The menu, the addresses and Classic | [panel-design](specs/panel-design.md) | |
-| 4 | Modern: the scenes, the ship and the search | [panel-design](specs/panel-design.md) | |
+| 3 | The pieces, and Classic in place of the old page | [panel-design](specs/panel-design.md) | |
+| 4 | Modern: the ship, the sea and the scenes | [panel-design](specs/panel-design.md) | |
 | 5 | The look in Settings, and the test with people | [panel-design](specs/panel-design.md) | |
 
 ## v0.5: your files at home
