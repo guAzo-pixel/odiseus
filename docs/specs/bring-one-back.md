@@ -29,6 +29,7 @@ second copy and is not on the server any more, chooses it, and downloads it.
 ## What the user must know
 - The trash of each app is quicker, and is the first place to look.
 - The photos in the trash of Immich are still on the server, so they do not appear here.
+- The date that is searched is the one the server gave it, in its own time zone.
 - A file that was moved or renamed appears as gone from where it was.
 - While something is taken out, the panel does nothing else. It is given up after two hours.
 - Whoever has a user of the server itself can see the name of what is being taken out while it lasts.
@@ -39,10 +40,11 @@ second copy and is not on the server any more, chooses it, and downloads it.
 ## Acceptance criteria
 - [x] R1-R4 Tests: what is found, in which copy, the words, and the folder.
 - [x] R6, R8 Tests: without a session, without the passkey, a path outside, and the headers.
-- [ ] R3, R5 Lab, in a browser at the width of a phone: a file, a folder and a photo that were deleted
+- [x] R3, R5 Lab, in a browser at the width of a phone: a file, a folder and a photo that were deleted
   come back identical.
-- [ ] R7 Lab: it disappears by itself, and a full disk is told.
-- [ ] R9 Lab: with the copy running.
+- [x] R7 Lab: it disappears by itself, and a full disk is told.
+- [x] R9 Lab: with the copy running.
+- [x] R1 Lab: 124 deleted files and a photo of 2019, all reachable, a part at a time and by date.
 
 ## Open questions
 - None.

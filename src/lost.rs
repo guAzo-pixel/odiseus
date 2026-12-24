@@ -195,12 +195,16 @@ pub fn look(base: &Layout, kept: &[PathBuf], dir: &Path) -> Result<usize, String
     let here = |path: &Path| {
         use std::io::ErrorKind::{NotADirectory, NotFound};
         use std::os::unix::fs::MetadataExt;
-        let path = base.data_root.join(path);
-        match std::fs::symlink_metadata(&path) {
-            Ok(m) => Ok(Some((m.len(), m.mtime()))),
-            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
-            Err(e) => Err(format!("{}: {e}", path.display())),
+        let failed = match std::fs::symlink_metadata(base.data_root.join(path)) {
+            Ok(m) => return Ok(Some((m.len(), m.mtime()))),
+            Err(e) => e,
+        };
+        // One that cannot be read is lost too, unless it is the whole disk.
+        if !matches!(failed.kind(), NotFound | NotADirectory) {
+            let root = &base.data_root;
+            std::fs::read_dir(root).map_err(|e| format!("{}: {e}", root.display()))?;
         }
+        Ok(None)
     };
     let mut names = std::collections::HashMap::new();
     for kind in ["files/users", "files/projects"] {

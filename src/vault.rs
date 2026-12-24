@@ -30,8 +30,9 @@ const WHOLE: &str = "whole";
 const PARTS: u64 = 13;
 /// The first copy can take many hours.
 const LONG: Duration = Duration::from_secs(36 * 3600);
-/// Nothing else can be asked for in the panel until it ends.
-const DUMP: Duration = Duration::from_secs(2 * 3600);
+/// To take something out, or to go through a whole copy. Nothing else can be asked for in the panel
+/// until it ends.
+const WALK: Duration = Duration::from_secs(2 * 3600);
 const SHORT: Duration = Duration::from_secs(10 * 60);
 
 /// What restic answers when some file could not be read.
@@ -450,6 +451,8 @@ impl Vault {
         below: Option<&Path>,
         each: &mut dyn FnMut(File) -> Result<(), String>,
     ) -> Result<(), String> {
+        // It also waits for `each`, which may look at a slow disk.
+        let limit = if below.is_some() { SHORT } else { WALK };
         #[derive(Deserialize)]
         struct Node {
             path: PathBuf,
@@ -489,7 +492,7 @@ impl Vault {
         };
         let all = self.command(&self.repo(), "--quiet", &args);
         let all: Vec<&str> = all.iter().map(String::as_str).collect();
-        let o = system::stream("setpriv", &all, None, Some(&mut lines), SHORT);
+        let o = system::stream("setpriv", &all, None, Some(&mut lines), limit);
         if let Some(e) = wrong {
             return Err(e);
         }
@@ -514,7 +517,7 @@ impl Vault {
             args.extend(["--archive", "zip"]);
         }
         args.extend([copy.as_str(), &what]);
-        self.good(&args, DUMP).map(drop)
+        self.good(&args, WALK).map(drop)
     }
 
     /// Is this path of a copy a file? Nothing if it is not there.

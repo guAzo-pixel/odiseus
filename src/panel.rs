@@ -1462,7 +1462,7 @@ impl Panel {
             true => lost::Found::default(),
             false => lost::search(&dir, &w.text, w.old, w.skip).map_err(No::Failed)?,
         };
-        if !sees && (found.at.is_some() || handed.is_some()) {
+        if !sees && (found.at.is_some() || handed.is_some() || failed.is_some()) {
             return Err(No::Again);
         }
         Ok(json!({
