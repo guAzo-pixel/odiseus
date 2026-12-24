@@ -9,7 +9,7 @@ Defined in [decision 0021](decisions/0021-scope-v04.md).
 | 2 | Invite devices and remove them | [who-enters](specs/who-enters.md) | Done |
 | 3 | What each one reaches | [who-enters](specs/who-enters.md) | Done |
 | 4 | History: who connected and when | [visits](specs/visits.md) | Done |
-| 5 | Notices on the phone when a backup or a disk fails | [notices](specs/notices.md) | In progress |
+| 5 | Notices on the phone when a backup or a disk fails | [notices](specs/notices.md) | Done |
 
 ## v0.3: your photos at home
 Defined in [decision 0020](decisions/0020-scope-v03.md).

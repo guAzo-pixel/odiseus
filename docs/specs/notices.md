@@ -40,10 +40,10 @@ Google, Mozilla or Microsoft), encrypted for that phone, so that service cannot 
 - A disk that is about to fail but still works: reading its health needs another program.
 
 ## Acceptance criteria
-- [ ] R2-R4, R6, R7 Tests. The encryption, opened by another implementation.
-- [ ] R1, R4 A real notice in a real browser.
-- [ ] R2, R3, R5 Lab: the disk taken away, without internet, back, and solved.
-- [ ] R1 In a browser at the width of a phone.
+- [x] R2-R4, R6, R7 Tests. The encryption, opened by another implementation.
+- [x] R1, R4 A real notice in a real browser.
+- [x] R2, R3, R5 Lab: a backup going on, the disk taken away, without internet, back, and solved.
+- [x] R1 In a browser at the width of a phone.
 - [ ] With Marcos: on his iPhone.
 
 ## Open questions

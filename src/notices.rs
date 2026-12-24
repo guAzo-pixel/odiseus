@@ -20,6 +20,9 @@ use crate::system;
 
 /// Where both files are. No backup has them: the notices are of this server.
 pub const DIR: &str = "/var/lib/odiseus";
+/// In memory: where it is remembered what was told while the disk is full or fails, which is just
+/// when these matter most.
+const SPARE: &str = "/run/odiseus-notices";
 const UNIT: &str = "odiseus-notice-test";
 /// Of a problem that goes on, and of one that comes and goes.
 const REMIND: u64 = 7 * 86400;
@@ -126,12 +129,13 @@ pub fn list(dir: &Path) -> Result<Vec<Value>, String> {
 /// The public half of the key of this server, which the browser needs. It is made once.
 pub fn key(dir: &Path) -> Result<String, String> {
     let file = saved_file(dir);
-    let mut saved = read::<Saved>(&file).unwrap_or_else(|e| {
+    let damaged = |text: Vec<u8>| serde_json::from_slice::<Saved>(&text).is_err();
+    if fs::read(&file).is_ok_and(damaged) {
         // The devices are lost, and turning them on again has to work.
-        eprintln!("notices: {e}");
-        let _ = fs::rename(&file, file.with_extension("json.damaged"));
-        Saved::default()
-    });
+        eprintln!("notices: {} is damaged, beginning again", file.display());
+        fs::rename(&file, file.with_extension("json.damaged")).map_err(|e| e.to_string())?;
+    }
+    let mut saved: Saved = read(&file)?;
     if saved.key.is_empty() {
         let new =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new());
@@ -306,11 +310,26 @@ fn due(told: &mut BTreeMap<String, When>, signs: &Signs, now: u64) -> Vec<String
 
 /// What the timer does.
 pub fn care(dir: &Path, signs: &Signs) -> Result<(), String> {
-    care_with(dir, signs, now(), &post)
+    care_with(dir, Path::new(SPARE), signs, now(), &post)
+}
+
+fn remember(dir: &Path, spare: &Path, told: &Told) -> Result<(), String> {
+    match write_json(&told_file(dir), told) {
+        Ok(()) => {
+            let _ = fs::remove_file(told_file(spare));
+            Ok(())
+        }
+        Err(e) => {
+            fs::create_dir_all(spare).map_err(|e| e.to_string())?;
+            write_json(&told_file(spare), told)?;
+            Err(e)
+        }
+    }
 }
 
 fn care_with(
     dir: &Path,
+    spare: &Path,
     signs: &Signs,
     now: u64,
     post: &impl Fn(&str, &str, &[u8]) -> Result<u16, String>,
@@ -321,7 +340,8 @@ fn care_with(
     }
     let began = Instant::now();
     // If it is damaged, somebody gets one twice.
-    let mut written: Told = read(&told_file(dir)).unwrap_or_default();
+    let from = [spare, dir].map(told_file).into_iter().find(|f| f.exists());
+    let mut written: Told = from.and_then(|f| read(&f).ok()).unwrap_or_default();
     let marks: BTreeSet<String> = saved.devices.iter().map(Device::mark).collect();
     let mut told = written.clone();
     told.devices.retain(|mark, _| marks.contains(mark));
@@ -364,7 +384,9 @@ fn care_with(
         }
         // Each time: if this is cut, nobody gets the same one twice.
         if told != written {
-            write_json(&told_file(dir), &told)?;
+            if let Err(e) = remember(dir, spare, &told) {
+                failed = Some(e);
+            }
             written = told.clone();
         }
     }
@@ -670,10 +692,24 @@ mod tests {
             if n == "2" { Err("no".into()) } else { Ok(201) }
         };
         let signs = signs(&["copies", "disk"], &[]);
-        assert!(care_with(dir, &signs, now(), &post).is_err());
+        assert!(care_with(dir, &dir.join("spare"), &signs, now(), &post).is_err());
         assert_eq!(sent.take(), "11233");
-        assert!(care_with(dir, &signs, now(), &post).is_err());
+        assert!(care_with(dir, &dir.join("spare"), &signs, now(), &post).is_err());
         assert_eq!(sent.take(), "2");
+        // The disk is full: what was told is remembered in memory, and everybody is told.
+        let day = 86400;
+        let full = told_file(dir);
+        fs::remove_file(&full).unwrap();
+        fs::create_dir_all(full.join("x")).unwrap();
+        let spare = dir.join("spare");
+        assert!(care_with(dir, &spare, &signs, now(), &post).is_err());
+        assert_eq!(sent.take(), "11233");
+        assert!(care_with(dir, &spare, &signs, now(), &post).is_err());
+        assert_eq!(sent.take(), "2");
+        fs::remove_dir_all(&full).unwrap();
+        assert!(care_with(dir, &spare, &signs, now() + 8 * day, &post).is_err());
+        assert_eq!(sent.take(), "11233");
+        assert!(full.exists() && !told_file(&spare).exists());
         for n in 4..=20 {
             add(dir, "x", "es", device(n)).unwrap();
         }
@@ -701,7 +737,7 @@ mod tests {
         let mut at = 100 * day;
         let mut look = |after: u64, problems: &[&'static str]| {
             at += after;
-            let done = care_with(dir, &signs(problems, &[]), at, &post);
+            let done = care_with(dir, &dir.join("spare"), &signs(problems, &[]), at, &post);
             let mut said = sent.take();
             said.sort();
             (done.is_ok(), said.concat())
@@ -739,9 +775,27 @@ mod tests {
         fs::remove_file(told_file(dir)).unwrap();
         assert_eq!(add(dir, "one", "es", device(1)).unwrap(), first);
         let gone = |_: &str, _: &str, _: &[u8]| Ok(410);
-        assert!(care_with(dir, &signs(&["disk"], &[]), now(), &gone).is_err());
+        assert!(
+            care_with(
+                dir,
+                &dir.join("spare"),
+                &signs(&["disk"], &[]),
+                now(),
+                &gone
+            )
+            .is_err()
+        );
         assert_eq!(list(dir).unwrap().len(), 1);
-        assert!(care_with(dir, &signs(&["disk"], &[]), now() + NEW, &gone).is_ok());
+        assert!(
+            care_with(
+                dir,
+                &dir.join("spare"),
+                &signs(&["disk"], &[]),
+                now() + NEW,
+                &gone
+            )
+            .is_ok()
+        );
         assert_eq!(list(dir).unwrap().len(), 0);
         add(dir, "one", "es", device(1)).unwrap();
         remove(dir, &first).unwrap();
