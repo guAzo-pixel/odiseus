@@ -98,7 +98,8 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
 ### Weight and safety
 - R24: Everything comes from the server itself, and nothing from the prototype that is only for trying
   it (the list of situations, the invented data) reaches the panel.
-- R25: The two fonts are files of the panel, with their licenses in the repository. The security policy
+- R25: The font is a file of the panel, with its license in the repository; the letters drawn in cells
+  use the one of the system. The security policy
   of the page gains `font-src 'self'` and nothing else: no style or script written inside the page. What
   the prototype does with inline styles is done in another way.
 - R26: All the files of the panel together weigh less than 400 KB without compressing.
@@ -117,8 +118,8 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
   looking.
 
 ## Steps
-Each one is one or more small PRs. The old page stays the only one that is served until step 3 is
-complete, so there are never two panels.
+Each one is one or more small PRs. The old page stays the only one on `main` until Marcos has
+seen the new one working, in both styles, so there are never two panels.
 1. The pieces: addresses, texts, search, and the look kept in the browser, with their tests.
 2. Classic, screen by screen, until everything of R3 is done with it.
 3. Classic replaces the old page.

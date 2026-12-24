@@ -1851,6 +1851,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/look.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/look.js"),
+            ),
+        )
+        .route(
             "/ship.js",
             file(
                 "text/javascript; charset=utf-8",
@@ -2629,6 +2636,7 @@ mod tests {
             "/",
             "/app.js",
             "/shell.js",
+            "/look.js",
             "/ship.js",
             "/sea.js",
             "/words.js",

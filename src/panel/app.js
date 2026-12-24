@@ -2,6 +2,7 @@
 import { lang, t } from "/words.js";
 import { menu, route, shut } from "/shell.js";
 import { sea } from "/sea.js";
+import { change, chosen, look } from "/look.js";
 
 document.documentElement.lang = lang;
 const main = document.getElementById("main");
@@ -17,8 +18,17 @@ function make(tag, props = {}, ...children) {
   e.append(...children.filter((c) => c != null));
   return e;
 }
+// One drawing for the whole panel. What is touched on it has a button in the page that does the same.
+let touched = () => {};
+const drawing = sea((place, id) => touched(place, id));
+const modern = () => look.style === "modern";
 // The pages before entering, and the ones that need the whole screen, have no menu.
-const show = (...parts) => { shut(); document.body.className = "out"; main.replaceChildren(...parts.filter(Boolean)); };
+const show = (...parts) => {
+  shut();
+  document.body.className = "out";
+  main.replaceChildren(...[modern() && drawing.canvas, ...parts].filter(Boolean));
+  drawing.at("door");
+};
 // Draws a part again without taking the focus away from the button that somebody is on.
 function redraw(box, parts) {
   const on = box.contains(document.activeElement) ? document.activeElement : null, like = on && `${on.tagName} ${on.textContent}`;
@@ -99,11 +109,22 @@ function button(label, action, kind = "") {
   b.addEventListener("click", () => run(b, action));
   return b;
 }
+// To the heading of what has just been drawn, so that a keyboard or a screen reader goes on from there.
+function head(box) {
+  const h = [...box.querySelectorAll("h1")].find((x) => x.offsetWidth);
+  if (!h) return;
+  h.tabIndex = -1;
+  h.focus({ preventScroll: true });
+}
 async function run(b, action) {
+  // Not `disabled`: that takes the focus away.
+  if (b.getAttribute("aria-disabled") === "true") return;
+  const mine = document.activeElement === b;
   b.parentElement.querySelector(".bad")?.remove();
-  b.disabled = true;
+  b.setAttribute("aria-disabled", "true");
   try {
     await action(b);
+    if (mine && !b.isConnected && document.activeElement === document.body) head(main);
   } catch (e) {
     if (!(e instanceof Refused)) console.error(e);
     const why = e instanceof Refused ? e.message : "failed";
@@ -112,7 +133,7 @@ async function run(b, action) {
     b.after(says);
     if (why === "again") says.after(button(t.enter, async () => { await enter(); await start(); }));
   } finally {
-    b.disabled = false;
+    b.removeAttribute("aria-disabled");
   }
 }
 
@@ -139,7 +160,19 @@ function codesPage(codes) {
   show(make("section", {},
     make("h1", {}, t.codes_title), make("p", {}, t.codes_why),
     make("ul", { class: "codes" }, ...codes.map((c) => make("li", {}, c))),
-    make("p", {}, copy), button(t.saved, start, "main")));
+    make("p", {}, copy), button(t.saved, () => (chosen() ? start() : stylePage()), "main")));
+}
+
+// The two ways to see the panel. It is changed as soon as one is touched.
+function styles(done) {
+  const pick = (style) => make("button", { type: "button", class: "style", "aria-pressed": String(look.style === style), onclick: () => { change({ style }); done(style); } },
+    make("span", { class: `sample ${style}`, "aria-hidden": "true" }), make("b", {}, t.style[style]), make("span", { class: "soft" }, t.style_why[style]));
+  return make("div", { class: "styles" }, pick("modern"), pick("classic"));
+}
+function stylePage() {
+  const again = (style) => { stylePage(); document.querySelector(`.sample.${style}`)?.parentElement.focus(); };
+  show(make("section", {}, make("h1", {}, t.style_pick), make("p", {}, t.style_later), styles(again),
+    make("div", { class: "buttons" }, button(t.style_go, () => { change({}); return start(); }, "main"))));
 }
 
 function picture({ width, dark }) {
@@ -181,13 +214,17 @@ const capital = (s) => t.parts[s] ?? ({ qbittorrent: "qBittorrent", opencloud: "
 const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.caddy : capital(about));
 
 // How the server is. It draws itself again while something is being done.
-function status(apps, bar) {
+function status(apps, bar, codes) {
   const part = (name) => make("section", { class: name });
-  const box = part("status"), rest = part("rest"), strip = sea(), cards = make("div", { class: "cards" }), news = part("news"), newer = part("news"), hands = part("news"), copies = part("news"), tunnel = part("news");
+  const box = part("status"), rest = part("rest"), strip = make("div", { class: "strip" }, box), cards = make("div", { class: "cards" }), news = part("news"), newer = part("news"), hands = part("news"), copies = part("news"), tunnel = part("news");
   const turns = make("tbody"), warned = make("div");
   let last = null;
   let drawn = "", clock, seen = false, tired = false, asked = false;
-  const want = (order) => async () => { await call("/api/do", order); seen = !["look", "plan"].includes(order.do); tired = false; await refresh(); };
+  const want = (order) => async () => {
+    await call("/api/do", order).catch((e) => { if (e.message === "net") refresh(); throw e; });
+    seen = !["look", "plan"].includes(order.do); tired = false;
+    await refresh();
+  };
 
   const matter = (m) => {
     const [what, hint] = t.kinds[m.kind] ?? t.kinds.unknown;
@@ -221,9 +258,19 @@ function status(apps, bar) {
 
   // While a person is choosing, or saving a key, what arrives does not redraw it.
   let choosing = false;
-  const again = async () => { choosing = false; drawn = ""; if (route().sub && route().at === "backups") location.hash = "backups"; else await refresh(); };
-  async function newKey(b) {
+  const again = async () => { choosing = false; drawn = ""; await refresh(); if (here().startsWith("backups/")) location.hash = "backups"; };
+  // A key is made when somebody asks for it with a button, never because of an address.
+  let sure_key = false;
+  const makeKey = () => { sure_key = true; opened = ""; if (here() === "backups/key") open(); else location.hash = "backups/key"; };
+  async function newKey(b, still) {
+    if (!sure_key) {
+      choosing = true;
+      copies.replaceChildren(make("h1", {}, t.key_new), make("p", {}, t.key_old), make("div", { class: "buttons" }, button(t.key_new, makeKey), button(t.cancel, again)));
+      return head(copies);
+    }
+    sure_key = false;
     const { key } = await call("/api/backup/key", {});
+    if (!still()) return;
     choosing = true;
     const end = make("input", { maxlength: 12, autocomplete: "off", autocapitalize: "characters", spellcheck: false });
     const copy = button(t.key_copy, async () => { await navigator.clipboard.writeText(key); copy.textContent = t.key_copied; });
@@ -236,11 +283,13 @@ function status(apps, bar) {
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       })),
       make("label", {}, t.key_end, end),
-      button(t.key_done, async () => { await call("/api/backup/key/keep", { end: end.value }); choosing = false; if (b.key && b.every !== "never") await again(); else location.hash = "backups/where"; }, "main"),
+      button(t.key_done, async () => { await call("/api/backup/key/keep", { end: end.value }); if (b.key && b.every !== "never") return again(); choosing = false; await refresh(); location.hash = "backups/where"; }, "main"),
       make("div", { class: "buttons" }, button(t.cancel, again)));
+    head(copies);
   }
-  async function choose(b) {
+  async function choose(b, still) {
     const p = await call("/api/backup/places", {});
+    if (!still()) return;
     choosing = true;
     const before = (d) => b?.folder.startsWith(`${d}/`) ?? false;
     const where = make("select", {},
@@ -256,6 +305,7 @@ function status(apps, bar) {
       make("label", {}, t.copies_every, every), make("p", { class: "soft" }, t.copies_night),
       button(t.copies_save, async () => { await call("/api/backup/every", { every: every.value, disk: where.value || null }); await again(); }, "main"),
       make("div", { class: "buttons" }, button(t.cancel, again)));
+    head(copies);
   }
   function photos(b, busy) {
     const p = b.photos, parts = [make("h3", {}, t.photos)];
@@ -293,14 +343,15 @@ function status(apps, bar) {
       if (b.own_disk) parts.push(make("p", { class: "bad" }, t.copies_own));
       buttons.push(button(t.copies_now, want({ do: "save" })));
     }
-    if (!b.key) buttons.push(button(t.copies_begin, () => { location.hash = "backups/key"; }, "main"));
+    if (!b.key) buttons.push(button(t.copies_begin, makeKey, "main"));
     else {
-      buttons.push(button(t.copies_change, () => { location.hash = "backups/where"; }), button(t.key_new, () => { if (confirm(t.key_old)) location.hash = "backups/key"; }));
+      buttons.push(button(t.copies_change, () => { location.hash = "backups/where"; }), button(t.key_new, () => { if (confirm(t.key_old)) makeKey(); }));
       parts.push(make("p", { class: "soft" }, t.copies_back));
     }
     if (!s.busy) parts.push(make("div", { class: "buttons" }, ...buttons));
     if (b.photos) parts.push(...photos(b, s.busy));
     lost.hidden = !b.photos?.last;
+    unlost.hidden = !lost.hidden;
     redraw(copies, parts);
   }
   // What is in the copies and not here. It has its own pace: what is typed is never redrawn.
@@ -385,7 +436,7 @@ function status(apps, bar) {
       make("p", {}, t.back_one_why), said, first, tools));
     return zone;
   }
-  const lost = rescue();
+  const lost = rescue(), unlost = make("section", { hidden: true }, make("h2", {}, t.gone_title), make("p", {}, t.gone_later), make("div", { class: "buttons" }, goto(["backups", t.go_backups])));
   // The access away from home: what is missing for it, one step at a time.
   let thinking = false, shown = null, adding = false, reading = false;
   // Who may come in from outside, and what each one opens.
@@ -402,7 +453,8 @@ function status(apps, bar) {
         make("div", { class: "buttons" }, button(t.who_save, async () => {
           await tell({ what: "person", person: p.id, apps: boxes.filter(([, b]) => b.checked).map(([a]) => a) })();
           thinking = false; drawn = ""; await refresh();
-        }), button(t.cancel, async () => { thinking = false; away(s); })));
+        }), button(t.cancel, async () => { thinking = false; away(last); })));
+      head(tunnel);
     };
     for (const p of o.who.people) {
       const open = p.apps.filter((a) => apps.has(a)).map(capital).join(", ");
@@ -410,7 +462,7 @@ function status(apps, bar) {
         make("p", {}, make("b", {}, p.mine ? t.who_you : p.login ?? t.who_nobody), make("br"),
           make("span", { class: "soft" }, p.mine ? t.who_all : open ? `${t.who_opens} ${open}` : t.who_none)),
         p.mine ? null : make("div", { class: "buttons" }, button(t.who_pick, async () => pick(p), open ? "" : "main")),
-        make("ul", {}, ...p.devices.map((d) => make("li", { class: "row" },
+        make("ul", {}, ...p.devices.map((d) => make("li", { class: "row", "data-id": d.id },
           make("span", {}, d.name, make("br"), make("span", { class: d.blocked ? "bad" : "soft" }, d.blocked ? t.who_blocked : [d.system, d.online ? t.who_now : d.seen ? `${t.who_seen} ${moment(d.seen)}` : ""].filter(Boolean).join(", "))),
           button(d.blocked ? t.who_allow : t.who_block, async () => { if (d.blocked || confirm(t.who_block_sure)) await tell({ what: "device", device: d.id, blocked: !d.blocked })(); }))))));
     }
@@ -489,10 +541,11 @@ function status(apps, bar) {
   }
   // A new server: everything comes back from a backup. What is written there is not redrawn.
   let bringing = false;
-  async function back() {
+  async function back(still) {
     const b = await call("/api/backup/found", {});
+    if (!still()) return;
     bringing = true;
-    if (!b.found.length) return news.replaceChildren(make("h1", {}, t.had), make("p", { class: "bad" }, t.back_none), make("div", { class: "buttons" }, button(t.look, back), button(t.cancel, () => { location.hash = "add"; })));
+    if (!b.found.length) return news.replaceChildren(make("h1", {}, t.had), make("p", { class: "bad" }, t.back_none), make("div", { class: "buttons" }, button(t.look, () => back(still)), button(t.cancel, () => { location.hash = "add"; }))), head(news);
     const date = (m) => new Date(...[[0, 4], [4, 6], [6, 8], [9, 11], [11, 13]].map(([a, z], i) => Number(m.slice(a, z)) - (i === 1)));
     const which = make("select", {}, ...b.found.map((f) => make("option", { value: f.file }, `${moment(date(f.made) / 1000)} (${size(f.size)}${f.photos ? `, ${t.back_photos}` : ""})`)));
     const films = make("select", {}, make("option", { value: "" }, `${t.own_disk} (${size(b.own)} ${t.will_free})`),
@@ -520,13 +573,14 @@ function status(apps, bar) {
         await refresh();
       }, "main")),
       make("div", { class: "buttons" }, button(t.cancel, () => { location.hash = "add"; })));
+    head(news);
   }
   // The packages that are not here yet: what installing one would do, and a yes.
   function install(s) {
     const ask = (name, disk) => async () => { asked = name; await want({ do: "plan", package: name, disk })(); };
     const p = s.plan, first = !apps.size;
     if (!asked || p?.package !== asked) {
-      const parts = s.offers.flatMap((name) => [make("h2", {}, t.packages[name].title), make("p", {}, t.packages[name].why),
+      const parts = s.offers.flatMap((name) => [make("h2", { "data-id": name }, t.packages[name].title), make("p", {}, t.packages[name].why),
         s.tight?.[name] ? make("p", { class: "bad" }, t.tight(s.tight[name]))
           : make("div", { class: "buttons" }, button(t.install_look, ask(name, null)))]);
       if (first) parts.push(make("h2", {}, t.had), make("p", {}, t.back_why), make("div", { class: "buttons" }, goto(["add/back", t.back_look])));
@@ -555,22 +609,63 @@ function status(apps, bar) {
     ].filter(Boolean);
   }
 
+  // The server does not answer: nothing of what was known is said as if it were now.
+  let gone = false;
   const problems = ["disk", "space", "port", "backup", "update", "stopped", "silent", "missing", "unfinished", "gone", "changed", "name", "save", "kept", "copies", "outside", "newer", "unknown"];
   // The last look, unless it says nothing about now.
-  const seenNow = (s) => (s.look_failed == null && !(s.old && !s.busy) ? s.report : null);
+  const seenNow = (s) => (!gone && s.look_failed == null && !(s.old && !s.busy) ? s.report : null);
   // Everything that is wrong, the most serious first. The backups know more than the last look.
   function wrong(s) {
-    // Solved since the last look, on the website of the tunnel.
-    const fine = !s.outside || s.outside.stage === "ready" && !(s.outside.expires < 30 && s.outside.expires != null);
-    const all = (seenNow(s)?.matters ?? []).filter((m) => !(fine && m.kind === "outside"));
+    const o = s.outside, b = s.backup;
+    // Solved since the last look, on the website of the tunnel. And what the person has to do there is not broken.
+    const fine = !o || ["asking", "signin", "approve"].includes(o.stage) || (o.stage === "ready" && !o.who?.damaged && !(o.expires != null && o.expires < 30));
+    let all = (seenNow(s)?.matters ?? []).filter((m) => !(fine && m.kind === "outside"));
+    if (gone) return [];
     const more = (kind) => all.push({ about: "host", kind, action: { do: "words" } });
-    if (s.backup?.key && s.backup.problem && !all.some((m) => m.kind === "copies")) more("save");
-    if (s.backup?.photos?.problem || s.backup?.photos?.damaged) more("kept");
+    if (!fine && !all.some((m) => m.kind === "outside")) more("outside");
+    // What the backups say of themselves is newer, and tells the apps from the photos.
+    const kept = b?.key && b.every !== "never" ? [b.problem && "save", b.late && !b.problem && "copies", (b.photos?.problem || b.photos?.damaged) && "kept"].filter(Boolean) : [];
+    if (kept.length) { all = all.filter((m) => m.kind !== "copies"); kept.forEach(more); }
+    // The same thing may be wrong in two ways that are said and solved alike.
+    const said = new Set(), once = (m) => { const k = [m.about, m.kind, m.action.id ?? m.action.app].join(); return !said.has(k) && said.add(k); };
     const rank = (m) => (problems.indexOf(m.kind) + problems.length + 1) % (problems.length + 1);
-    return all.sort((a, b) => rank(a) - rank(b));
+    return all.filter(once).sort((a, b) => rank(a) - rank(b));
   }
   // Who came in with an invitation and has nothing chosen.
   const waiting = (s) => (s.outside?.who?.people ?? []).filter((p) => !p.mine && p.login && !p.devices.every((d) => d.blocked) && !p.apps.some((a) => apps.has(a)));
+
+  // What is being done, step by step.
+  function doing(s) {
+    const step = s.looking || s.taking ? null : s.work?.step;
+    return [make("h1", {}, s.looking ? t.looking : s.taking ? t.back_taking : t.doing[s.work?.order.do] ?? t.doing.other),
+      step ? make("p", {}, t.step({ ...step, about: nameOf(step.about) })) : null,
+      // Only what is done: the step that is being done does not count yet.
+      step ? make("progress", { max: step.of, value: step.at - 1 }) : make("progress"),
+      s.looking ? null : make("p", { class: "soft" }, t.close_ok)];
+  }
+
+  // What the page knows, as things of the drawing. The apps of the films are one island.
+  const films = ["jellyfin", "seerr", "sonarr", "radarr", "prowlarr", "bazarr", "qbittorrent"];
+  let offers = [];
+  function drawn_from(s, r) {
+    const states = new Map(r?.apps ?? []), mine = [...apps.keys()], group = mine.filter((a) => films.includes(a)), rest = mine.filter((a) => !films.includes(a));
+    const isle = (id, name, all) => ({ id, name, off: all.every((a) => states.get(a) === "off"), wrong: all.some((a) => states.get(a) === "wrong") });
+    const step = s.busy && s.work?.order.do === "install" ? s.work : null;
+    // While one is being installed it is still an island that rises.
+    offers = step ? [...new Set([...offers, ...s.offers, step.order.package])] : s.offers;
+    // Always in the same order, so that nothing jumps when one begins.
+    offers = Object.keys(t.packages).filter((id) => offers.includes(id));
+    const kind = (d) => (/ios|android/i.test(d.system) ? "phone" : "computer");
+    const boats = (s.outside?.who?.damaged ? [] : s.outside?.who?.people ?? []).flatMap((p) => p.devices.map((d) => ({ id: d.id, name: d.name, kind: kind(d), online: d.online, blocked: d.blocked, waiting: waiting(s).includes(p) && !d.blocked })));
+    const weight = (d) => (d.waiting ? 0 : d.online ? 1 : d.blocked ? 3 : 2), b = s.backup;
+    return {
+      islands: [...(group.length > 1 ? [isle("cinema", t.films, group)] : group.map((a) => isle(a, capital(a), [a]))), ...rest.map((a) => isle(a, t.roles[a] ?? capital(a), [a]))],
+      offers: offers.map((id) => ({ id, name: { multimedia: t.films, photos: t.roles.immich, files: t.roles.opencloud }[id], step: step?.order.package === id && step.step ? (step.step.at - 1) / step.step.of : 0 })),
+      boats: boats.sort((x, y) => weight(x) - weight(y)),
+      copies: b?.key ? [b.last && `${t.last_backup}: ${moment(b.last.at)}`, b.photos?.last && `${t.at.files}: ${moment(b.photos.last)}`].filter(Boolean) : [],
+      photos: apps.has("immich"),
+    };
+  }
 
   function draw(s) {
     last = s;
@@ -580,20 +675,28 @@ function status(apps, bar) {
     // Once: after that it redraws itself.
     if (apps.size && !warned.firstChild) warned.append(notices(s.notices));
     const r = seenNow(s), parts = [], more = [], bad = wrong(s), waits = waiting(s);
-    if (s.busy) {
-      const step = s.looking || s.taking ? null : s.work?.step;
-      parts.push(make("h1", {}, s.looking ? t.looking : s.taking ? t.back_taking : t.doing[s.work?.order.do] ?? t.doing.other));
-      if (step) parts.push(make("p", {}, t.step({ ...step, about: nameOf(step.about) })));
-      // Only what is done: the step that is being done does not count yet.
-      parts.push(step ? make("progress", { max: step.of, value: step.at - 1 }) : make("progress"));
-      if (!s.looking) parts.push(make("p", { class: "soft" }, t.close_ok));
-    } else {
-      const first = bad[0], head = first && (t.heads[first.kind] ?? t.heads.unknown)(nameOf(first.about));
+    const b = s.backup, o = s.outside;
+    const todo = gone ? [] : [
+      ...waits.map((p) => [t.waits(p.login), t.waits_why, ["devices", t.go_devices]]),
+      b && !b.key ? [t.copies_none, t.no_copies_why, ["backups", t.go_backups]] : null,
+      b?.key && b.every === "never" ? [t.copies_off, t.no_copies_why, ["backups/where", t.copies_change]] : null,
+      b?.key && b.own_disk && b.every !== "never" ? [t.at.backups, t.copies_own, ["backups/where", t.copies_change]] : null,
+      o && ["signin", "approve"].includes(o.stage) ? [t.away_todo, t.away_todo_why, ["devices", t.go_devices]] : null,
+      codes < 3 ? [`${t.codes_left} ${codes}`, t.few_codes, ["settings", t.at.settings]] : null,
+    ].filter(Boolean);
+    const left = todo.length;
+    // New versions, but not while something is wrong or not known (R9).
+    const packs = !s.busy && r && !bad.length ? [...new Set(s.updates.map((u) => u.package))] : [];
+    if (packs.length) todo.push([t.update_title(s.updates.length), t.update_why, ["services", t.go_services]]);
+    if (gone) parts.push(make("h1", { class: "warn", role: "alert" }, t.e_net), make("div", { class: "buttons" }, button(t.look, refresh)));
+    else if (s.busy) parts.push(...doing(s));
+    else {
+      const first = bad[0], title = first && (t.heads[first.kind] ?? t.heads.unknown)(nameOf(first.about));
       if (!apps.size && r && !bad.length) parts.push(make("h1", {}, t.start_here), make("p", {}, t.start_here_why), make("div", { class: "buttons" }, make("a", { class: "button main", href: "#add" }, t.at.add)));
       else {
-        parts.push(make("h1", { class: !r || bad.length ? "warn" : "good" }, first ? head : !r ? (s.looked ? t.unsure : t.never) : t.all_good));
+        parts.push(make("h1", { class: !r || bad.length ? "warn" : "good" }, first ? title : !r ? (s.looked ? t.unsure : t.never) : left ? t.almost : t.all_good));
         if (bad.length > 1) parts.push(make("p", {}, t.and_more(bad.length - 1)));
-        else if (r && !first) parts.push(make("p", {}, t.nothing_to_do));
+        else if (r && !first && !left) parts.push(make("p", {}, t.nothing_to_do));
       }
       if (s.work && (seen || (s.work.recent && s.work.state !== "done"))) parts.push(make("p", { class: s.work.state === "done" ? "soft" : "bad" }, s.work.state === "done" ? t.work_done : bad.length || !r ? t.work_failed : t.work_failed_fine));
       if (s.look_failed != null) parts.push(make("p", { class: "bad" }, t.look_failed));
@@ -618,9 +721,8 @@ function status(apps, bar) {
     redraw(rest, more);
     // The ship says the same. While it is repaired it comes back step by step.
     const mending = s.busy && s.work?.order.do === "repair" && s.work.step;
-    strip.tell(mending ? 1 - (mending.at - 1) / mending.of : bad.length ? 1 : 0, (s.busy && !s.looking) || r ? 1 : 0);
-    // New versions, but not while something is wrong or not known (R9).
-    const packs = !s.busy && r && !bad.length ? [...new Set(s.updates.map((u) => u.package))] : [], extra = [];
+    drawing.tell({ hurt: mending ? 1 - (mending.at - 1) / mending.of : bad.length ? 1 : 0, known: !gone && ((s.busy && !s.looking) || !!r), ...drawn_from(s, r) });
+    const extra = [];
     for (const name of packs) {
       const mine = s.updates.filter((u) => u.package === name);
       extra.push(make("h2", {}, t.update_title(mine.length)),
@@ -631,7 +733,7 @@ function status(apps, bar) {
     redraw(newer, extra);
     redraw(hands, r?.manual.length && !s.busy ? [make("h2", {}, t.yours), make("p", { class: "soft" }, t.yours_why),
       make("ul", {}, ...r.manual.map((id) => make("li", { class: "row" }, make("span", {}, id), button(t.release, want({ do: "release", id })))))] : []);
-    if (!bringing) redraw(news, s.busy ? [make("h1", {}, t.at.add), make("p", { class: "soft" }, t.e_busy)] : install(s));
+    if (!bringing) redraw(news, s.busy ? (s.work?.order.do === "install" && !s.looking ? doing(s) : [make("h1", {}, t.at.add), make("p", { class: "soft" }, t.e_busy)]) : install(s));
     // New apps are here: the page is another one now.
     if (!s.busy && ["install", "bring"].includes(s.work?.order.do) && s.work.state === "done" && seen) {
       location.hash = "home";
@@ -639,34 +741,40 @@ function status(apps, bar) {
     }
     const states = new Map(r?.apps ?? []);
     const shown = (name) => { const state = states.get(name); return make("span", { class: `state ${state ?? "unknown"}` }, state ? t.states[state] : t.not_known); };
-    const row = (name, ...more) => make("tr", {}, make("td", {}, make("b", {}, capital(name)), t.roles[name] ? make("small", {}, t.roles[name]) : null), make("td", {}, shown(name)), ...more);
+    const named = (label, e) => { e.setAttribute("aria-label", label); return e; };
+    const called = (name) => { const [a, b] = modern() && t.roles[name] ? [t.roles[name], capital(name)] : [capital(name), t.roles[name]]; return [make("b", {}, a), b ? make("small", {}, b) : null]; };
+    const row = (name, ...more) => make("tr", { "data-id": name }, make("td", {}, ...called(name).filter(Boolean)), make("td", {}, shown(name)), ...more);
     redraw(turns, [...apps].map(([name, url]) => {
       const off = states.get(name) === "off";
       return row(name, make("td", { class: "do" }, off ? null : make("a", { class: "button", href: url, "aria-label": `${t.app_open} ${capital(name)}` }, t.app_open),
-        s.busy ? null : button(off ? t.app_on : t.app_off, async () => {
+        s.busy || gone ? null : named(`${off ? t.app_on : t.app_off} ${capital(name)}`, button(off ? t.app_on : t.app_off, async () => {
           if (off || confirm(t.off_sure(capital(name), (s.users[name] ?? []).map(capital).join(", ")))) await want({ do: off ? "start" : "stop", app: name })();
-        })));
+        }))));
     }));
     // The rest of Home: each thing with the way to its section.
-    const card = (kind, title, ...inside) => make("section", { class: `card ${kind}` }, make("h2", {}, title), ...inside), b = s.backup, o = s.outside;
-    const todo = [
-      ...waits.map((p) => [t.waits(p.login), t.waits_why, ["devices", t.go_devices]]),
-      b && !b.key ? [t.copies_none, t.no_copies_why, ["backups/key", t.copies_begin]] : null,
-      b?.key && b.every === "never" ? [t.copies_off, t.no_copies_why, ["backups/where", t.copies_change]] : null,
-      b?.key && b.own_disk && b.every !== "never" ? [t.at.backups, t.copies_own, ["backups/where", t.copies_change]] : null,
-      packs.length ? [t.update_title(s.updates.length), t.update_why, ["services", t.go_services]] : null,
-    ].filter(Boolean);
+    const card = (kind, title, ...inside) => make("section", { class: `card ${kind}` }, make("h2", {}, title), ...inside);
     const inside = (o?.who?.people ?? []).filter((p) => p.mine || p.apps.some((a) => apps.has(a))).flatMap((p) => p.devices).filter((d) => !d.blocked).length;
+    const told = chosen() ? null : card("wide", t.new_look, make("p", { class: "soft" }, t.new_look_why), make("div", { class: "buttons" }, button(t.new_look_ok, () => { change({}); told.remove(); }), goto(["settings", t.at.settings])));
+    // Not "nothing to do" while there is something above.
+    const jobs = !todo.length && (bad.length || !r) ? null : card("", t.todo, todo.length ? make("ul", {}, ...todo.map(([title, why, to]) => make("li", { class: "matter" }, make("p", {}, make("b", {}, title)), make("p", { class: "soft" }, why), goto(to)))) : make("p", { class: "soft" }, t.todo_none));
     redraw(cards, apps.size ? [
-      card("tall", t.at.services, make("table", {}, make("tbody", {}, ...[...apps.keys()].map((name) => row(name)))), make("div", { class: "buttons" }, goto(["services", t.see_all]))),
-      // Not "nothing to do" while there is something above.
-      !todo.length && (bad.length || !r) ? null : card("", t.todo, todo.length ? make("ul", {}, ...todo.map(([title, why, to]) => make("li", { class: "matter" }, make("p", {}, make("b", {}, title)), make("p", { class: "soft" }, why), goto(to)))) : make("p", { class: "soft" }, t.todo_none)),
+      told, todo.length ? jobs : null,
+      card("tall", t.at.services, make("table", {}, make("tbody", {}, ...[...apps].map(([name, url]) => {
+        const line = row(name), label = line.querySelector("b");
+        if (states.get(name) !== "off") label.replaceWith(make("a", { class: "name", href: url, "aria-label": `${t.app_open} ${capital(name)}` }, label.textContent));
+        return line;
+      }))), make("div", { class: "buttons" }, goto(["services", t.see_all]))),
+      todo.length ? null : jobs,
       card("half", t.last_backup, make("p", { class: "big" }, b?.last ? moment(b.last.at) : t.none_yet), make("div", { class: "buttons" }, goto(["backups", t.go_backups]))),
-      card("half", t.away, make("p", { class: "big" }, o?.stage === "ready" ? t.on : o ? t.not_known : t.off), make("p", { class: "soft" }, o?.stage === "ready" && !o.who?.damaged ? t.people_in(inside) : o ? t.heads.outside() : t.only_home), make("div", { class: "buttons" }, goto(["devices", t.manage]))),
+      card("half", t.away, make("p", { class: "big" }, !o ? t.off : o.stage === "ready" ? t.on : o.stage === "asking" ? t.working : t.away_half), make("p", { class: "soft" }, o?.stage === "ready" && !o.who?.damaged ? t.people_in(inside) : !o ? t.only_home : o.stage === "asking" ? "" : ["signin", "approve"].includes(o.stage) ? t.away_todo : t.heads.outside()), make("div", { class: "buttons" }, goto(["devices", t.manage]))),
     ] : []);
     const count = (...kinds) => bad.filter((m) => kinds.includes(m.kind)).length;
-    bar.mark(s.busy ? "waiting" : bad.length ? "wrong" : r ? "right" : "unknown", s.busy ? t.working : bad.length ? t.some_bad(bad.length) : r ? t.fine : t.not_known,
-      { home: bad.length, backups: count("save", "kept", "copies"), devices: waits.length + count("outside") });
+    bar.mark(gone ? "unknown" : s.busy ? "waiting" : bad.length ? "wrong" : r ? "right" : "unknown", gone ? t.offline : s.busy ? t.working : bad.length ? t.some_bad(bad.length) : r ? t.fine : t.not_known,
+      {
+        home: bad.length, services: bad.filter((m) => apps.has(m.about)).length, settings: codes < 3 ? 1 : 0,
+        backups: count("save", "kept", "copies", "backup") + (b && (!b.key || b.every === "never") ? 1 : 0),
+        devices: waits.length + count("outside") + (o && ["signin", "approve"].includes(o.stage) ? 1 : 0),
+      });
   }
 
   async function refresh() {
@@ -681,54 +789,75 @@ function status(apps, bar) {
         s = await call("/api/state");
       }
     } catch (e) {
+      if (!box.isConnected && drawn) return;
       if (e.message === "enter") return start();
       s = null;
     }
     if (!box.isConnected && drawn) return;
     if (s?.busy && s.work?.state === "running") seen = true;
     const now = JSON.stringify(s);
+    gone = !s;
     if (now !== drawn) {
-      const first = !last;
       drawn = now;
-      if (s) draw(s);
+      if (s ?? last) draw(s ?? last);
       else {
         redraw(box, [make("h1", { class: "warn", role: "alert" }, t.e_net), make("div", { class: "buttons" }, button(t.look, refresh))]);
         redraw(rest, []);
-        strip.tell(0, 0);
+        drawing.tell({ hurt: 0, known: false });
         bar.mark("unknown", t.offline, {});
       }
-      if (s && first) open();
     }
-    if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && (s.outside.stage !== "ready" || !s.outside.who || adding))) clock = setTimeout(refresh, s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
+    // Also when nothing changed: what the address opens may have been waiting for this.
+    if (s && box.isConnected) open();
+    const soon = !s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && (s.outside.stage !== "ready" || !s.outside.who || adding));
+    // A page left open does not go on saying what was true yesterday.
+    clearTimeout(clock);
+    if (soon || !document.hidden) clock = setTimeout(refresh, !soon ? 60000 : s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
   }
 
-  // What an address opens inside its section. Going away from it leaves what was being chosen.
-  const fail = (where, action) => action().catch((e) => {
+  const here = () => { const { at, sub } = route(); return `${at}/${sub}`; };
+  // What an address opens inside its section, when there is what it needs.
+  const forms = {
+    "backups/key": [copies, () => last.backup && (last.backup.key || sure_key), (still) => newKey(last.backup, still)],
+    "backups/where": [copies, () => last.backup?.key, (still) => choose(last.backup, still)],
+    "add/back": [news, () => !apps.size, back],
+  };
+  function fail(where, e, action) {
     if (e.message === "enter") return start();
+    if (where === copies) choosing = true; else bringing = true;
     const again = async () => { if (e.message === "again") await enter(); await action(); };
     where.replaceChildren(make("h1", {}, where === copies ? t.copies : t.had), make("p", { class: "bad", role: "alert" }, e.message === "again" ? t.again : t[`e_${e.message}`] ?? t.e_failed),
       make("div", { class: "buttons" }, button(e.message === "again" ? t.enter : t.look, again, "main"), button(t.cancel, () => { location.hash = where === copies ? "backups" : "add"; })));
-  });
-  let opened = "";
-  function open() {
-    const { at, sub } = route(), now = `${at}/${sub}`;
-    if (!last || now === opened) return;
-    const left = opened;
-    opened = now;
-    if (left.startsWith("backups/")) choosing = false;
-    if (left.startsWith("add/")) bringing = false;
-    if (left.startsWith("devices/")) thinking = false;
-    adding = now === "devices/add";
-    reading = now === "devices/visits";
-    const busy = last.busy, b = last.backup;
-    if (now === "backups/key" && b && !busy) { choosing = true; return void fail(copies, () => newKey(b)); }
-    if (now === "backups/where" && b?.key && !busy) { choosing = true; return void fail(copies, () => choose(b)); }
-    if (now === "add/back" && !apps.size && !busy) { bringing = true; return void fail(news, back); }
-    if (now === "files/recover" && !lost.hidden) lost.querySelector("details").open = true;
-    draw(last);
-    if (adding || reading) refresh();
+    head(where);
   }
-  return { box: make("div", { class: "strip" }, strip.canvas, box), rest, cards, news, newer, hands, turns, copies, lost, tunnel, notices: warned, refresh, open };
+  // Called when the address changes and after each answer: what cannot be opened yet waits.
+  let opened = "", been = null;
+  function open() {
+    if (!last) return;
+    const now = here();
+    if (now !== been) {
+      const first = been == null;
+      if (now !== "backups/key") sure_key = false;
+      been = now;
+      opened = "";
+      choosing = bringing = thinking = false;
+      adding = now === "devices/add";
+      reading = now === "devices/visits";
+      if (now === "files/recover" && !lost.hidden) lost.querySelector("details").open = true;
+      if (!first || now === "devices/what") draw(last);
+      if (!first) refresh();
+    }
+    const [where, can, action] = forms[now] ?? [];
+    if (!action || opened === now || last.busy || gone || !can()) return;
+    opened = now;
+    const still = () => here() === now && opened === now && where.isConnected;
+    const go = () => action(still);
+    // A key that was asked for is asked for again if the passkey is needed first.
+    const asked_key = sure_key;
+    go().catch((e) => { if (still()) fail(where, e, () => { sure_key = asked_key; return go(); }); });
+  }
+  if (!modern()) strip.prepend(drawing.canvas);
+  return { box: strip, rest, cards, news, newer, hands, turns, copies, lost, unlost, tunnel, notices: warned, refresh, open };
 }
 
 // Notices on this device when the data is not safe.
@@ -796,7 +925,7 @@ function connect(apps) {
 }
 
 function home(s) {
-  const apps = new Map(s.apps.map((a) => [a.name, a.url])), bar = menu(apps), how = status(apps, bar);
+  const apps = new Map(s.apps.map((a) => [a.name, a.url])), bar = menu(apps), how = status(apps, bar, s.codes);
   const device = (d) => make("li", { class: "row" },
     make("span", {}, d.name, make("br"), make("span", { class: "soft" }, `${t.added} ${day(d.added)}, ${t.used} ${day(d.used)}`)),
     button(t.remove, async () => {
@@ -824,10 +953,13 @@ function home(s) {
     services: s.apps.length ? [title("services"), make("div", { class: "buttons" }, password), secret,
       make("section", {}, make("table", { class: "services" }, make("thead", {}, make("tr", {}, make("th", {}, t.service), make("th", {}, t.state), make("th", {}))), how.turns)), how.newer, how.hands] : none("services", t.first_add),
     add: [how.news],
-    files: kept.length ? [title("files"), make("div", { class: "buttons" }, ...kept.map((a) => make("a", { class: "button", href: a.url }, `${t.app_open} ${capital(a.name)}`))), guides, how.lost] : none("files", t.files_none),
+    files: kept.length ? [title("files"), make("div", { class: "buttons" }, ...kept.map((a) => make("a", { class: "button", href: a.url }, `${t.app_open} ${capital(a.name)}`))), guides, how.lost, how.unlost] : none("files", t.files_none),
     devices: [how.tunnel],
     backups: [how.copies],
-    settings: [title("settings"), s.apps.length ? how.notices : null,
+    settings: [title("settings"),
+      make("section", {}, make("h2", {}, t.looks), make("p", { class: "soft" }, t.looks_why), styles((style) => { home(s); document.querySelector(`.sample.${style}`)?.parentElement.focus(); }),
+        modern() ? null : make("label", {}, t.light, make("select", { onchange: (e) => change({ light: e.target.value }) }, ...Object.entries(t.lights).map(([value, name]) => make("option", { value, selected: value === look.light }, name))))),
+      s.apps.length ? how.notices : null,
       make("section", {}, make("h2", {}, t.settings_devices), make("ul", {}, ...s.devices.map(device)),
         make("div", { class: "buttons" },
           button(t.add_other, async () => otherPage(await call("/api/device/link", {}))),
@@ -843,6 +975,15 @@ function home(s) {
   const boxes = Object.entries(sections).map(([name, parts]) => [name, make("div", { class: `at ${name}`, hidden: true }, ...parts)]);
   show(...boxes.map(([, box]) => box));
   document.body.className = "in";
+  touched = (place, id) => {
+    if (id === "photos") location.hash = "files/recover";
+    const here = boxes.find(([name]) => name === place)?.[1], cinema = ["qbittorrent", "sonarr", "radarr", "prowlarr", "bazarr", "seerr", "jellyfin"].filter((a) => apps.has(a));
+    const rows = (id === "cinema" ? cinema.reverse() : [id]).map((x) => here?.querySelector(`[data-id="${CSS.escape(x)}"]`)).filter(Boolean);
+    const row = rows.find((x) => x.querySelector(".state.wrong")) ?? rows[0];
+    if (!row) return;
+    row.scrollIntoView({ block: "center" });
+    (row.querySelector("a, button") ?? row.nextElementSibling?.nextElementSibling?.querySelector("button"))?.focus({ preventScroll: true });
+  };
   let before = "";
   move = () => {
     const { at, sub } = route(), moved = before && before !== `${at}/${sub}`;
@@ -851,6 +992,13 @@ function home(s) {
     if (at !== "services") hide();
     for (const [name, box] of boxes) box.hidden = name !== at;
     bar.here(at);
+    if (modern()) {
+      // Under the heading where it has a place of its own, and before the page where it has not.
+      if (at === "home") how.box.after(drawing.canvas);
+      else if (["services", "files"].includes(at) && boxes.find(([name]) => name === at)[1].firstElementChild) boxes.find(([name]) => name === at)[1].firstElementChild.after(drawing.canvas);
+      else main.prepend(drawing.canvas);
+    }
+    drawing.at(at);
     document.title = at === "home" ? "Odiseus" : `${t.at[at]} · Odiseus`;
     how.open();
     const here = boxes.find(([name]) => name === at)[1];
@@ -858,21 +1006,23 @@ function home(s) {
     // The address says it opens, and a touch shows it: the password is not asked for by itself.
     if (moved) {
       scrollTo(0, 0);
-      const to = sub === "password" ? password : here.querySelector(sub === "recover" ? "summary:has(h2)" : sub === "phone" || sub === "computer" ? `[data-guide="${sub}"] summary` : "h1") ?? here.querySelector("h1");
+      let to = sub === "password" ? password : here.querySelector(sub === "recover" ? "summary:has(h2)" : sub === "phone" || sub === "computer" ? `[data-guide="${sub}"] summary` : "h1") ?? here.querySelector("h1");
+      if (to && !to.offsetWidth) to = here.querySelector("h1");
       if (to?.tagName === "H1") to.tabIndex = -1;
       to?.focus({ preventScroll: to.tagName === "H1" });
     }
   };
   move();
+  look_again = how.refresh;
   how.refresh();
 }
 
 // What to do when the address changes, and when the page is left.
-let move = () => {}, leave = () => {};
-addEventListener("visibilitychange", () => { if (document.hidden) leave(); });
+let move = () => {}, leave = () => {}, look_again = () => {};
+addEventListener("visibilitychange", () => (document.hidden ? leave() : look_again()));
 
 async function start() {
-  move = leave = () => {};
+  move = leave = look_again = () => {};
   const link = new URLSearchParams(location.hash.slice(1)).get("link");
   if (link) {
     // Out of the address bar and of the history.
