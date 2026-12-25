@@ -587,7 +587,9 @@ pub fn caddy_config(package: &Package, domain: Option<&str>, outside: bool) -> S
             "match": [{"host": [domain]}],
             "handle": [{
                 "handler": "reverse_proxy",
-                "upstreams": [{"dial": format!("unix/{}/panel.sock", crate::service::PANEL_DIR)}]
+                "upstreams": [{"dial": format!("unix/{}/panel.sock", crate::service::PANEL_DIR)}],
+                // Only the door of the tunnel says which device it is.
+                "headers": {"request": {"delete": [crate::door::DEVICE]}}
             }],
             "terminal": true
         }));
@@ -605,6 +607,11 @@ pub fn caddy_config(package: &Package, domain: Option<&str>, outside: bool) -> S
                 let handle = route["handle"].as_array_mut().expect("written above");
                 // Or one that stays open would outlive a block.
                 handle[0]["stream_timeout"] = "1h".into();
+                if app == crate::door::PANEL {
+                    let device =
+                        serde_json::json!({crate::door::DEVICE: ["{http.request.remote.host}"]});
+                    handle[0]["headers"] = serde_json::json!({"request": {"set": device}});
+                }
                 handle.insert(0, ask_the_door(&app));
             }
             servers.insert(
@@ -934,6 +941,15 @@ mod caddy_tests {
                 let dial = &ask["upstreams"][0]["dial"];
                 assert_eq!(dial, "unix//run/odiseus-panel/door.sock");
                 let app = &ask["headers"]["request"]["set"]["X-Odiseus-App"][0];
+                // The panel is told who comes, by the tunnel only. The apps are not.
+                let headers = handle[0].as_object_mut().unwrap().get_mut("headers");
+                assert_eq!(headers.is_some(), app == "_panel");
+                if let Some(headers) = headers {
+                    let set =
+                        serde_json::json!({"X-Odiseus-Device": ["{http.request.remote.host}"]});
+                    assert_eq!(headers["request"], serde_json::json!({ "set": set }));
+                    *headers = serde_json::json!({"request": {"delete": ["X-Odiseus-Device"]}});
+                }
                 let host = route["match"][0]["host"][0].as_str().unwrap();
                 asked.push((app.as_str().unwrap().to_owned(), host.to_owned()));
             }
