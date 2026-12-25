@@ -101,6 +101,8 @@ export function files({ ask, trouble, enter }) {
   let picked = new Set(), several = false, last = null;
   // The first one found is chosen without being touched: it does not count with those that are.
   let given = false;
+  // What was undone while another page was seen is not told yet.
+  let unseen = false;
   // What is looked for in all the folders, and if only the files that are in none are seen.
   let seeking = false, sought = "", waits = 0, loose = false;
   const rows = new Map();
@@ -191,28 +193,34 @@ export function files({ ask, trouble, enter }) {
   // The name before is asked for only if it changed: one that came from outside may have a name that is not taken here.
   const go_back = (x, now) => { const back = { id: x[0], to: x[6] }; return now === x[1] ? ask("/api/files/put", back) : ask("/api/files/put", { ...back, name: x[1] }).catch((e) => { if (e.message !== "name") throw e; return ask("/api/files/put", back); }); };
   const both = (all) => (all.length ? t.send_other(all.slice(0, 3), all.length) : "");
+  // Undoes `done`, and what could not go back can be tried again. One that cannot does not stop the others.
+  const undoing = (done, undo) => el("div", "buttons", press(t.files_undo, async () => {
+    const now = [], first = done[0][0];
+    let bad = null;
+    for (const x of done.splice(0)) {
+      if (["net", "enter"].includes(bad?.message)) { done.push(x); continue; }
+      try { other_name(now, x, await undo(x)); } catch (e) { bad = e; if (e.message !== "gone") done.push(x); }
+    }
+    if (bad?.message === "enter") throw bad;
+    // The button that was touched goes away, and the focus is not lost with it.
+    const on = note.contains(document.activeElement);
+    say(bad ? el("p", "bad", why_not(bad)) : "", el("p", "", both(now) || (bad ? "" : t.files_undone)), done.length ? undoing(done, undo) : "");
+    // It may end when something else is seen: it is told on coming back.
+    unseen = !here;
+    if (unseen) return;
+    await look(false, on && !bad ? first : null);
+    if (on && document.activeElement === document.body) (note.querySelector("button") ?? title).focus({ preventScroll: true });
+  }));
   // One after another. What was done is told, also when the rest could not be, and can be undone.
   async function each(list, action, told, undo, leave = false) {
     const done = [], others = [], up = leave && out_of(list) && list[0][6];
     let wrong = null;
-    // One that cannot go back does not stop the others.
-    const back = () => el("div", "buttons", press(t.files_undo, async () => {
-      const now = [];
-      let bad = null;
-      for (const x of done.splice(0)) {
-        if (["net", "enter"].includes(bad?.message)) { done.push(x); continue; }
-        try { other_name(now, x, await undo(x)); } catch (e) { bad = e; if (e.message !== "gone") done.push(x); }
-      }
-      if (bad?.message === "enter") throw bad;
-      say(bad ? el("p", "bad", why_not(bad)) : "", el("p", "", both(now) || (bad ? "" : t.files_undone)), done.length ? back() : "");
-      await look();
-    }));
     for (const x of list) try { other_name(others, x, await action(x)); done.push(x); } catch (e) { wrong = e; break; }
     // Only what is deleted comes from a question. The end of a move does not close one that was opened meanwhile.
     unpick(!leave);
     if (done.length) {
       if (up) await go(up);
-      say(el("p", "", [told(done), both(others)].filter(Boolean).join(" ")), back());
+      say(el("p", "", [told(done), both(others)].filter(Boolean).join(" ")), undoing(done, undo));
       // What was touched is not there any more.
       note.querySelector("button").focus({ preventScroll: true });
       if (wrong) note.prepend(el("p", "bad", why_not(wrong)));
@@ -233,11 +241,17 @@ export function files({ ask, trouble, enter }) {
     if (name === x[1]) return unpick();
     const got = await ask("/api/files/put", { id: x[0], name });
     unpick();
-    say(el("p", "", t.files_renamed(got.name)), el("div", "buttons", press(t.files_undo, async () => { const now = []; other_name(now, x, await ask("/api/files/put", { id: x[0], name: x[1] })); say(el("p", "", both(now) || t.files_undone)); await look(false, x[0]); })));
+    say(el("p", "", t.files_renamed(got.name)), undoing([x], () => ask("/api/files/put", { id: x[0], name: x[1] })));
     await look(false, x[0]);
   });
-  const remove = (list) => question(t.files_sure(called(list), list.length), "", "", t.files_sure_yes, () =>
-    each(list, (x) => ask("/api/files/delete", { id: x[0] }), (done) => t.files_deleted(called(done), done.length), (x) => ask("/api/files/restore", { id: x[0] }), true));
+  // The answer of the first time may have been lost: what is not in the bin any more may be back in its folder.
+  const get_back = (x, from) => ask("/api/files/restore", { id: x[0] }).catch(async (e) => {
+    const back = e.message === "gone" && (await ask(`/api/files/folder/${from}`).catch(() => null))?.all.find((y) => y[0] === x[0]);
+    if (!back) throw e;
+    return { name: back[1] };
+  });
+  const remove = (list, from = folder) => question(t.files_sure(called(list), list.length), "", "", t.files_sure_yes, () =>
+    each(list, (x) => ask("/api/files/delete", { id: x[0] }), (done) => t.files_deleted(called(done), done.length), (x) => get_back(x, x[6] ?? from), true));
   // A browser does not say why a download fails, so it is asked before.
   async function one(id) {
     const url = `/api/files/get/${id}`, r = await fetch(url, { method: "HEAD" }).catch(() => null);
@@ -253,7 +267,7 @@ export function files({ ask, trouble, enter }) {
     const entire = self || (list.length > TOGETHER && list.length === raw.length);
     if (list.length > TOGETHER && !entire) return say(el("p", "", t.files_most(TOGETHER)));
     get(`/api/files/zip/${(await ask("/api/files/zip", { folder: self ? folder : (list[0][6] ?? folder), ids: entire ? [] : list.map((x) => x[0]) })).id}`);
-    if (several) unpick();
+    if (several) unpick(true);
     say(el("p", "", t.bring_on));
   }
   function get(url) {
@@ -718,7 +732,7 @@ export function files({ ask, trouble, enter }) {
     clearTimeout(rises);
     rises = setTimeout(() => {
       const under = tray.hidden || !b.isConnected ? 0 : b.getBoundingClientRect().bottom + 12 - tray.getBoundingClientRect().top;
-      if (under > 0) scrollBy({ top: under, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      if (under > 0) scrollBy({ top: under, behavior: document.documentElement.dataset.rests === "yes" ? "auto" : "smooth" });
     }, 350);
   });
   // With the mouse, one or those that are chosen are taken to a folder, or to one of the way above.
@@ -823,7 +837,7 @@ export function files({ ask, trouble, enter }) {
     at(on) {
       if (on === here) return;
       here = on;
-      if (on) { const had = !!raw; say(); follow(); if (had) look(); } else { clearTimeout(clock); if (large.open) large.close(); }
+      if (on) { const had = !!raw, told = unseen ? [...note.childNodes] : []; unseen = false; follow(); say(...told); if (had) look(); } else { clearTimeout(clock); if (large.open) large.close(); }
     },
     again() { if (here && !picked.size && !several && asks.hidden && (!seeking || sought)) look(); },
     // Where what is uploaded goes. What is looked for is not a folder.
