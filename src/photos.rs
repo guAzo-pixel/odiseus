@@ -20,11 +20,11 @@ const PERMISSIONS: [&str; 5] = [
 ];
 const KEY_NAME: &str = "Odiseus panel";
 /// For anything but a video, which can be long.
-const ALL: Duration = Duration::from_secs(20);
+pub(crate) const ALL: Duration = Duration::from_secs(20);
 /// How many photos go in one order.
 const MOST: usize = 1000;
 /// A page asks for many pictures at once: if there is no way in, the app is not asked for each.
-const NOT_AGAIN: Duration = Duration::from_secs(10);
+pub(crate) const NOT_AGAIN: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trouble {
@@ -44,7 +44,7 @@ pub enum Trouble {
     Broken(String),
 }
 
-fn trouble(e: ureq::Error) -> Trouble {
+pub(crate) fn trouble(e: ureq::Error) -> Trouble {
     match e {
         // What Caddy says when nobody is behind.
         ureq::Error::Transport(_) | ureq::Error::Status(502..=504, _) => Trouble::Away,
@@ -70,17 +70,21 @@ pub struct Photos {
 impl Default for Photos {
     fn default() -> Self {
         Photos {
-            // Without a limit for the whole answer: a video can be long.
-            agent: ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(3))
-                .timeout_read(Duration::from_secs(30))
-                .timeout_write(Duration::from_secs(30))
-                .max_idle_connections_per_host(8)
-                .redirects(0)
-                .build(),
+            agent: agent(),
             way: Mutex::default(),
         }
     }
+}
+
+/// Without a limit for the whole answer: a video can be long.
+pub(crate) fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(3))
+        .timeout_read(Duration::from_secs(30))
+        .timeout_write(Duration::from_secs(30))
+        .max_idle_connections_per_host(8)
+        .redirects(0)
+        .build()
 }
 
 /// Where the app is, and how to know the password that Odiseus gave it.
@@ -491,7 +495,7 @@ fn is_sum(text: &str) -> bool {
     text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn is_id(text: &str) -> bool {
+pub(crate) fn is_id(text: &str) -> bool {
     text.len() == 36
         && text.bytes().enumerate().all(|(i, b)| match i {
             8 | 13 | 18 | 23 => b == b'-',
@@ -499,12 +503,12 @@ fn is_id(text: &str) -> bool {
         })
 }
 
-fn odd() -> Trouble {
-    Trouble::Broken("the photos app answered something unknown".into())
+pub(crate) fn odd() -> Trouble {
+    Trouble::Broken("the app answered something unknown".into())
 }
 
 /// None: the key is not good.
-fn unless_refused(
+pub(crate) fn unless_refused(
     r: Result<ureq::Response, ureq::Error>,
 ) -> Result<Option<ureq::Response>, Trouble> {
     match r {
@@ -513,12 +517,12 @@ fn unless_refused(
     }
 }
 
-fn json_of(r: Result<ureq::Response, ureq::Error>) -> Result<Value, Trouble> {
+pub(crate) fn json_of(r: Result<ureq::Response, ureq::Error>) -> Result<Value, Trouble> {
     r.map_err(trouble)?.into_json().map_err(|_| odd())
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -527,9 +531,9 @@ mod tests {
     const ID: &str = "36d35ed4-4ac7-4bbf-8470-9eb6de579d3c";
 
     /// An app that answers to what it is asked: status, kind and body. It says what it was asked.
-    type Asked = Arc<Mutex<Vec<String>>>;
+    pub(crate) type Asked = Arc<Mutex<Vec<String>>>;
     static SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    fn server(
+    pub(crate) fn server(
         answer: impl Fn(&str, &str) -> (u16, &'static str, String) + Send + 'static,
     ) -> (u16, Asked) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

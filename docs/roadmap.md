@@ -7,8 +7,8 @@ Defined in [decision 0024](decisions/0024-scope-v07.md).
 | --- | --- | --- | --- |
 | 1 | Photos: see them | [photos-inside](specs/photos-inside.md) | Done |
 | 2 | Photos: upload and download | [photos-inside](specs/photos-inside.md) | Done |
-| 3 | Photos: delete and get back | [photos-inside](specs/photos-inside.md) | In progress |
-| 4 | Files, the same | | |
+| 3 | Photos: delete and get back | [photos-inside](specs/photos-inside.md) | Done, except on real devices |
+| 4 | Files, the same | [files-inside](specs/files-inside.md) | In progress |
 | 5 | Plain names in the whole panel | | |
 | 6 | The assistant for the access away from home | | |
 

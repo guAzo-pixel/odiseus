@@ -1,5 +1,6 @@
 // The panel. All text goes in as text, never as HTML.
 import { lang, t } from "/words.js";
+import { files as folders } from "/files.js";
 import { photos as gallery } from "/photos.js";
 import { sending } from "/send.js";
 import { brand, menu, route, shut } from "/shell.js";
@@ -898,7 +899,7 @@ function status(apps, bar, codes) {
         draw(s ?? last);
         if (over) return;
         // Turned off or on, here or elsewhere: what is seen of the photos may not be true any more.
-        if (was !== (was = of("immich"))) look_photos();
+        if (was !== (was = `${of("immich")} ${of("opencloud")}`)) look_photos();
       } else {
         redraw(box, [make("h1", { class: "warn", role: "alert" }, t.e_net), make("div", { class: "buttons" }, button(t.look, refresh))]);
         redraw(rest, []);
@@ -1072,20 +1073,22 @@ function home(s) {
     [...document.querySelectorAll(".looks button")].find((b) => b.textContent === on)?.focus({ preventScroll: true });
   };
   looks.append(...lookPage(relook));
-  // Why the photos are not seen, and what to do.
+  // Why the photos or the files are not seen, and what to do.
   let looked = 0;
-  const no_photos = (e, again) => {
-    const state = e.message === "photos" ? how.of("immich") : "", say = (title, why, ...rest) => make("div", {}, make("h2", {}, title), why ? make("p", {}, why) : null, ...rest);
+  const not_seen = (what, app, name, words) => (e, again) => {
+    const state = e.message === what ? how.of(app) : "", say = (title, why, ...rest) => make("div", {}, make("h2", {}, title), why ? make("p", {}, why) : null, ...rest);
     // It may have been turned off elsewhere since the last look: another one tells.
-    if (e.message === "photos" && !["off", "waiting"].includes(state) && Date.now() - looked > 60000) {
+    if (e.message === what && !["off", "waiting"].includes(state) && Date.now() - looked > 60000) {
       looked = Date.now();
       call("/api/do", { do: "look" }).then(how.refresh).catch(() => {});
     }
-    if (state === "waiting") return say(t.turned.start[0](t.at.photos), "", make("progress"));
-    if (state === "off") return say(t.gallery_off, t.gallery_off_why, make("div", { class: "buttons" }, button(t.app_on, async () => { await how.turn_on("immich"); await again(); }, "main")));
-    const [title, why] = e.message === "photos" ? [t.gallery_wait, t.gallery_wait_why] : [t[`e_${e.message}`] ?? t.e_failed, ""];
+    if (state === "waiting") return say(t.turned.start[0](name), "", make("progress"));
+    if (state === "off") return say(...words.off, make("div", { class: "buttons" }, button(t.app_on, async () => { await how.turn_on(app); await again(); }, "main")));
+    const [title, why] = e.message === what ? words.wait : [t[`e_${e.message}`] ?? t.e_failed, ""];
     return say(title, why, again ? make("div", { class: "buttons" }, button(t.look, again)) : null);
   };
+  const no_photos = not_seen("photos", "immich", t.at.photos, { off: [t.gallery_off, t.gallery_off_why], wait: [t.gallery_wait, t.gallery_wait_why] });
+  const seen_files = apps.has("opencloud") ? folders({ ask: call, trouble: not_seen("files", "opencloud", t.at.files, { off: [t.files_off, t.files_off_why], wait: [t.files_wait, t.files_wait_why] }), enter: start }) : null;
   const seen_photos = apps.has("immich") ? gallery({ ask: call, trouble: no_photos, enter: start }) : null;
   const send = seen_photos && sending({ ask: call, enter: start, changed: () => seen_photos.again(), here: () => route().at === "photos" && route().sub === "" });
   // One place to get back a photo: the trash, and below it what is only in the backups.
@@ -1099,7 +1102,7 @@ function home(s) {
     services: s.apps.length ? [title("services"), make("div", { class: "buttons" }, secret.show), secret.box,
       make("section", {}, make("table", { class: "services" }, make("thead", {}, make("tr", {}, make("th", {}, t.service), make("th", {}, t.state), make("th", {}))), how.turns)), how.newer, how.hands] : none("services", t.first_add),
     add: [how.news],
-    files: kept.length ? [title("files"), make("div", { class: "buttons" }, ...kept.map((a) => make("a", { class: "button", href: a.url }, t.open_mine[a.name]))), make("p", {}, t.files_ask), make("div", { class: "buttons" }, secret_files.show), secret_files.box, guides, lost_files, how.unlost] : none("files", t.files_none),
+    files: kept.length ? [title("files"), ...(seen_files ? [make("p", { class: "soft" }, t.files_yours), seen_files.box, make("h2", { class: "else" }, t.files_else)] : []), make("div", { class: "buttons" }, ...kept.map((a) => make("a", { class: "button", href: a.url }, t.open_mine[a.name]))), make("p", {}, t.files_ask), make("div", { class: "buttons" }, secret_files.show), secret_files.box, guides, lost_files, how.unlost] : none("files", t.files_none),
     devices: [how.tunnel],
     backups: [how.copies],
     settings: [title("settings"),
@@ -1140,7 +1143,7 @@ function home(s) {
     for (const [name, box] of boxes) box.hidden = name !== at;
     bar.here(at);
     // The photos are seen with nothing behind.
-    if (at === "photos") { if (modern()) drawing.canvas.remove?.(); }
+    if (at === "photos" || (at === "files" && seen_files)) { if (modern()) drawing.canvas.remove?.(); }
     else if (at === "settings") show_look.append(drawing.canvas);
     else if (!modern()) how.box.prepend(drawing.canvas);
     else {
@@ -1149,12 +1152,13 @@ function home(s) {
       else if (["services", "files"].includes(at) && boxes.find(([name]) => name === at)[1].firstElementChild) boxes.find(([name]) => name === at)[1].firstElementChild.after(drawing.canvas);
       else main.prepend(drawing.canvas);
     }
-    if (at !== "photos") drawing.at(at);
+    if (at !== "photos" && !(at === "files" && seen_files)) drawing.at(at);
     if (binned) { grid_page.hidden = bin; bin_page.hidden = !bin; }
     (bin ? lost_photos : lost_files).append(how.lost);
     document.title = at === "home" ? named_as() : `${bin ? t.bin_title : t.at[at]} · Odiseus`;
     how.open();
     seen_photos?.at(at === "photos" && !bin, at === "photos" && sub === "one");
+    seen_files?.at(at === "files");
     binned?.at(bin, bin && sub === "bin-one");
     const here = bin ? bin_page : boxes.find(([name]) => name === at)[1];
     for (const d of guides?.querySelectorAll("[data-guide]") ?? []) if (d.dataset.guide === sub) guides.open = d.open = true;
@@ -1169,7 +1173,7 @@ function home(s) {
   };
   move();
   look_again = how.refresh;
-  look_photos = () => { seen_photos?.again(); binned?.again(); };
+  look_photos = () => { seen_files?.again(); seen_photos?.again(); binned?.again(); };
   how.refresh();
 }
 

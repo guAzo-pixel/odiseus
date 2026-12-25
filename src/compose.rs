@@ -334,8 +334,10 @@ fn opencloud_block(package: &Package, s: &Service, layout: &Layout) -> String {
         // Its versions come with Odiseus.
         ("FRONTEND_CHECK_FOR_UPDATES", "false"),
         ("WEB_OPTION_DISABLE_FEEDBACK_LINK", "true"),
-        // A folder that is downloaded as one file: up to 10 GB, and not 1.
-        ("FRONTEND_ARCHIVER_MAX_SIZE", "10000000000"),
+        // A folder that is downloaded as one file. It would find out that it is too large in the
+        // middle, and what comes down would be broken without a word: so, with no real limit.
+        ("FRONTEND_ARCHIVER_MAX_NUM_FILES", "10000000"),
+        ("FRONTEND_ARCHIVER_MAX_SIZE", "1000000000000000"),
     ] {
         y.push_str(&format!("      {name}: {}\n", q(value)));
     }
@@ -856,6 +858,8 @@ mod caddy_tests {
             assert!(y.contains("\"odiseus.names\": \"opencloud.h.duckdns.org\""));
             assert!(y.contains("\"/srv/odiseus/data/files:/files\""));
             assert!(!y.contains("PASSWORD"), "{y}");
+            // Said twice, Docker does not start any of them.
+            assert_eq!(y.matches("FRONTEND_ARCHIVER_MAX_SIZE").count(), 1);
             assert_eq!(y.matches("    ports:").count(), 1, "only Caddy");
         }
         let read = |d| -> serde_json::Value {

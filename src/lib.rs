@@ -7,6 +7,7 @@ pub mod compose;
 pub mod doctor;
 pub mod door;
 pub mod engine;
+pub mod files;
 pub mod installed;
 pub mod large;
 pub mod lock;

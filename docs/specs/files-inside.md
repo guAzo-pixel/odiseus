@@ -1,0 +1,89 @@
+# Files inside Odiseus
+
+- Status: approved by Marcos on 2026-12-25
+- Decision: [0024](../decisions/0024-scope-v07.md)
+
+## Goal
+Whoever manages the server keeps their documents in the panel, in folders, with its look and without
+another password. The app underneath is not named.
+
+## What was tried
+On 2026-12-25, in the lab, with OpenCloud 9.1.2 and its public interface, in a folder made for the test.
+- Entering as its own page does, and making an access of its own that ends by itself and can be removed:
+  0.7 s in all.
+- Making a folder, uploading, listing (10 ms), moving, renaming, deleting, seeing the trash and getting
+  back from it.
+- **An upload with a name that exists replaces what was there,** even when asked not to. Moving does refuse.
+  So the panel uploads with a name of its own and then moves it to its place.
+- **This access cannot be limited** to the files, as the one of the photos is: it can do all that the
+  administrator can. The panel has to be the limit.
+- The trash of the app is not emptied by itself.
+
+## Requirements
+The screens are thought first for a computer, and work on a phone too.
+
+### Seeing
+- R1: The section Files shows folders first and then files, with name, size and date, in the order one
+  chooses. Above, the path, and each part of it takes there. Back in the browser goes to the folder before.
+- R2: Pictures, videos, sound and PDF open whole in the panel. Anything else is downloaded. On a phone, which
+  shows only the first sheet inside a page, a PDF opens in another tab.
+- R3: A folder with 5,000 files opens in under 2 s in the lab, and moves well.
+- R4: One can search by name in all the folders.
+
+### Doing
+- R5: **Upload** files or whole folders, choosing them or dropping them on the page, with the same screen as
+  the photos: how many are done, stop, and go on after a cut.
+- R6: **Nothing is replaced without a word.** If the name exists, both are kept and the new one gets a
+  number: "Letter (2).pdf". If they are the same, it is not uploaded again.
+- R7: **Download** a file, or a folder or several as one zip. Up to 100 are chosen for one zip, or the whole
+  folder: they go in the address with which the app is asked, which has a limit.
+- R8: **Make a folder, rename, move.** Moving is done with a list of the folders, and by dragging on a
+  computer.
+- R9: **Delete** asks once and sends to the trash, with Undo. It stays there 30 days, as the photos, and then
+  the server empties it at night. No button of the panel deletes for ever.
+- R10: **Get back** is one page, as in the photos: the trash and, below it, what is only in the backups. What
+  comes back goes to where it was. If something else has its name now, both are kept.
+- R11: If the files are off or do not answer, it says so and offers to turn them on. It never says that a
+  folder is empty if it could not look.
+
+### Safety
+- R12: The rules of the photos hold here: the browser only talks to the panel, the access is only in the
+  memory of the service, the panel passes on only what this spec needs, uploads are never whole in memory
+  and stop before the disk is full.
+- R13: The access lasts one hour and is made again while it is used. It is removed when the service stops,
+  and ends by itself if that fails.
+- R14: The browser never sends a path, only the last part of an id. The panel looks for it always inside the
+  files of whoever manages the server. New names are checked: no "..", no hidden control characters. Nothing gives a way to the accounts or the settings of the app.
+- R15: What is opened in the panel can never run as a page of it. A web page or a drawing that somebody
+  uploaded is only downloaded.
+
+### Whose files
+- R16: They are those of whoever manages the server. The family uses the app, each with their own account,
+  and the panel says so in one line.
+
+## Steps, one PR each
+1. The access, the folders, opening and downloading: R1 to R3, R7, R11 to R16.
+2. Uploading, making folders, renaming and moving: R5, R6, R8.
+3. Deleting, getting back, the trash that empties itself, and the search: R4, R9, R10.
+
+## Out of scope
+- Writing documents in the page.
+- Sharing with a link, and the folders shared between people.
+- Earlier versions of a file, which are still in the search of the backups.
+- Copying a folder of the computer by itself: that is the app of the computer.
+
+## Acceptance criteria
+- [ ] On a computer, somebody who does not know the app makes a folder, uploads two documents, opens one, moves
+  the other, deletes it and gets it back.
+- [ ] Two different files with the same name: both are there at the end, also with two uploads at once.
+- [ ] An upload cut in the middle leaves nothing half done in the folders.
+- [ ] Names with accents, spaces, quotes, `#`, `%`, `<b>` and an emoji go up, move and come down as they were.
+- [ ] A path outside, with a session, is refused. Without a session, everything is.
+- [ ] An HTML file and an SVG with code in them do nothing when they are opened.
+- [ ] What was deleted 31 days ago is gone, and what was deleted 29 days ago is not.
+- [ ] An independent audit of each step.
+
+## Decided by Marcos on 2026-12-25
+- R6: keep both when the name exists, and not ask each time.
+- R9: empty the trash after 30 days. Kept until somebody empties it, it would fill
+  the disk.

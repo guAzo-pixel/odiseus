@@ -686,7 +686,10 @@ fn listen(socket: &Path, door: &Path, jobs: Arc<Jobs>, panel: Panel) -> Result<(
         .build()
         .map_err(|e| e.to_string())?;
     let panel = Arc::new(panel);
-    runtime.block_on(async {
+    let ours = Arc::clone(&panel);
+    let end = runtime.block_on(async {
+        let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .map_err(|e| e.to_string())?;
         let root = bind(socket, 0o600)?;
         // Caddy runs as another user. What protects this one is the login behind it.
         let visitors = bind(door, 0o666)?;
@@ -712,14 +715,24 @@ fn listen(socket: &Path, door: &Path, jobs: Arc<Jobs>, panel: Panel) -> Result<(
         );
         let root = axum::serve(root, router(jobs, Arc::clone(&panel)));
         let visitors = axum::serve(visitors, panel::router(panel));
-        tokio::try_join!(
-            root.into_future(),
-            visitors.into_future(),
-            guard.into_future()
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-    })
+        let all = async {
+            tokio::try_join!(
+                root.into_future(),
+                visitors.into_future(),
+                guard.into_future()
+            )
+        };
+        tokio::select! {
+            end = all => end.map(|_| ()).map_err(|e| e.to_string()),
+            _ = stop.recv() => {
+                let _ = tokio::task::spawn_blocking(move || ours.close()).await;
+                Ok(())
+            }
+        }
+    });
+    // Whoever is still downloading does not keep it from stopping.
+    runtime.shutdown_background();
+    end
 }
 
 /// `odiseus serve`: what systemd runs.
