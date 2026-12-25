@@ -1,5 +1,6 @@
 // The drawing: the sea, and on it what each section is about. It says how things are, and the words
 // say it too. It asks nothing of the server: `tell` brings it what the page already knows.
+import { rests } from "/look.js";
 import { inks as made, moving, points, sails, whole } from "/ship.js";
 
 const hash = (x, y) => {
@@ -79,15 +80,15 @@ export function sea(pick = () => {}) {
   const canvas = document.createElement("canvas");
   canvas.className = "sea";
   canvas.setAttribute("aria-hidden", "true");
-  const g = canvas.getContext("2d"), calm = matchMedia("(prefers-reduced-motion: reduce)"), big = matchMedia("(min-width: 68.75em)");
+  const g = canvas.getContext("2d"), big = matchMedia("(min-width: 68.75em)");
   // Without a drawing the words are enough.
   if (!g) return { canvas, tell() {}, at() {}, wear() {} };
   let ship, wide = 0, high = 0, dense = 0, cell = 4, cols = 0, rows = 0, tiles = {}, depth, matter, light, shade, tall;
   let now = 0, before = 0, asked = 0, place = "home", came = 0, touch = [], over = null;
   let want = { hurt: 0, known: true, islands: [], offers: [], boats: [], copies: [], photos: false }, is = null;
   const grown = new Map();
-  let look = { sail: "eye", motion: "lively", labels: "yes" };
-  const resting = () => calm.matches || look.motion === "still";
+  let look = { sail: "eye", motion: "auto", labels: "yes" };
+  const resting = () => rests(look);
 
   const tile = (name, paint) => tiles[name] ??= (() => {
     const t = document.createElement("canvas"), k = t.getContext("2d");
@@ -367,13 +368,14 @@ export function sea(pick = () => {}) {
     if (rise > 0.6 && look.labels === "yes") for (const n of names) name(...n);
   }
 
-  // Thirty times a second is enough, and leaves the phone cool.
+  // Thirty times a second is enough, and leaves the phone cool. Where drawing is slow, fewer.
+  let cost = 0;
   function frame(ms) {
     asked = 0;
     if (!canvas.isConnected) return;
     const seen = canvas.offsetWidth && !document.hidden, still = resting();
-    if (seen && (ms - before > 30 || still)) {
-      const dt = Math.min(0.05, (ms - before) / 1000);
+    if (seen && (ms - before > Math.max(30, Math.min(cost * 2.5, 120)) || still)) {
+      const dt = Math.min(0.2, (ms - before) / 1000), began = performance.now();
       before = ms;
       // Not known: it does not move.
       if (want.known && !still) now += look.motion === "calm" ? dt / 2 : dt;
@@ -383,13 +385,14 @@ export function sea(pick = () => {}) {
       is.hurt += clamp(want.hurt - is.hurt, -dt * 0.45, dt * 0.9);
       // A drawing that fails leaves the page as it is.
       try { size(); if (wide && high) draw(dt); } catch (e) { console.warn(e); return canvas.remove(); }
+      cost += (performance.now() - began - cost) / 8;
     }
     // A still one is drawn again only when something changes.
     if (seen && !still) again();
   }
   const again = () => { asked ||= requestAnimationFrame(frame); };
   for (const what of ["visibilitychange", "resize"]) addEventListener(what, again);
-  for (const m of [calm, big]) m.addEventListener("change", again);
+  big.addEventListener("change", again);
   new ResizeObserver(again).observe(canvas);
   document.fonts?.ready.then(() => { tiles = {}; if (look.sail === "letter") ship = null; again(); });
   const what = (e) => { const b = canvas.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top; return touch.find((z) => x > z[0] && y > z[1] && x < z[2] && y < z[3])?.[4] ?? null; };

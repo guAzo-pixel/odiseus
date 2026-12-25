@@ -23,6 +23,7 @@ use webauthn_rs::prelude::{
 };
 
 use crate::door::Door;
+use crate::photos::{self, How, Photos, Trouble};
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
 use crate::{compose, installed, lost, names, notices, package, saving, tunnel};
 
@@ -46,6 +47,13 @@ const AT_ONCE: usize = 3;
 /// To save a new backup key and say how it ends.
 const KEY_LIFE: Duration = Duration::from_secs(30 * 60);
 const PATIENCE: Duration = Duration::from_secs(5);
+/// The small photos of a page, which come all at once, in a line of their own.
+const PHOTOS_AT_ONCE: usize = 6;
+const PHOTOS_PATIENCE: Duration = Duration::from_secs(30);
+/// A video that is stopped keeps its place for a while.
+static VIDEOS: Semaphore = Semaphore::const_new(8);
+/// More than any picture that the app prepares to be seen.
+const PICTURE: u64 = 16 << 20;
 const COOKIE: &str = "__Host-odiseus";
 
 /// What must survive a restart. No secrets: public keys and hashes.
@@ -140,6 +148,8 @@ pub struct Panel {
     jobs: Arc<Jobs>,
     strangers: Arc<Semaphore>,
     known: Arc<Semaphore>,
+    seeing: Arc<Semaphore>,
+    photos: Photos,
     tunnel: Arc<Mutex<Watched>>,
     door: Arc<Door>,
 }
@@ -204,6 +214,8 @@ enum No {
     ManyNotices,
     /// Something is being done already.
     Busy,
+    /// The app of the photos does not answer, or is not there.
+    Photos,
     /// Something broke; the reason is in the log.
     Failed(String),
 }
@@ -228,6 +240,7 @@ impl IntoResponse for No {
             No::Notices => (StatusCode::CONFLICT, "notices"),
             No::ManyNotices => (StatusCode::CONFLICT, "notices_many"),
             No::Busy => (StatusCode::CONFLICT, "busy"),
+            No::Photos => (StatusCode::SERVICE_UNAVAILABLE, "photos"),
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
                 (StatusCode::INTERNAL_SERVER_ERROR, "failed")
@@ -321,6 +334,8 @@ impl Panel {
             jobs,
             strangers: Arc::new(Semaphore::new(AT_ONCE)),
             known: Arc::new(Semaphore::new(AT_ONCE)),
+            seeing: Arc::new(Semaphore::new(PHOTOS_AT_ONCE)),
+            photos: Photos::default(),
             tunnel: Arc::default(),
         }
     }
@@ -1521,6 +1536,86 @@ impl Panel {
         }
     }
 
+    fn app_password(&self) -> Result<String, String> {
+        let folder = self.state.with_file_name("secrets");
+        let owner = fs::metadata("/proc/self").map_err(|e| e.to_string())?;
+        let owner = std::os::unix::fs::MetadataExt::uid(&owner);
+        let store = crate::secrets::SecretStore::open_existing(&folder, owner);
+        let store = store.map_err(|e| e.to_string())?;
+        store.get("admin.password").map_err(|e| e.to_string())
+    }
+
+    /// Asks for something of the photos, for who is in.
+    fn of_photos<T>(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        at: Instant,
+        ask: impl FnOnce(&Photos, &photos::App) -> Result<T, Trouble>,
+    ) -> Result<Result<T, StatusCode>, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let there = installed::server(&self.state.join("package")).map_err(No::Failed)?;
+        let app = there.services.iter().find(|s| s.app == "immich");
+        let port = app.and_then(|s| s.web_port).ok_or(No::Photos)?;
+        let password = || self.app_password();
+        let app = photos::App {
+            port,
+            password: &password,
+        };
+        match ask(&self.photos, &app) {
+            Ok(got) => Ok(Ok(got)),
+            Err(Trouble::None) => Ok(Err(StatusCode::NOT_FOUND)),
+            Err(Trouble::Part) => Ok(Err(StatusCode::RANGE_NOT_SATISFIABLE)),
+            Err(Trouble::Away) => Err(No::Photos),
+            Err(Trouble::Broken(why)) => Err(No::Failed(why)),
+        }
+    }
+
+    fn photo(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        (how, id): (How, &str),
+        range: Option<&str>,
+        at: Instant,
+    ) -> Result<Response, No> {
+        let seen = self.of_photos(domain, token, at, |p, app| p.see(app, id, how, range))?;
+        let from = match seen {
+            Ok(from) => from,
+            Err(status) => return Ok(status.into_response()),
+        };
+        if how != How::Video {
+            let kind = from.content_type().to_owned();
+            let mut all = Vec::new();
+            let mut whole = std::io::Read::take(from.into_reader(), PICTURE);
+            return match std::io::Read::read_to_end(&mut whole, &mut all) {
+                Ok(_) => Ok(([(header::CONTENT_TYPE, kind)], all).into_response()),
+                Err(_) => Err(No::Photos),
+            };
+        }
+        // Long ones wait for nobody.
+        let Ok(turn) = VIDEOS.try_acquire() else {
+            return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        };
+        let mut headers = HeaderMap::new();
+        for name in [
+            header::CONTENT_TYPE,
+            header::CONTENT_LENGTH,
+            header::CONTENT_RANGE,
+            header::ACCEPT_RANGES,
+        ] {
+            let value = from.header(name.as_str());
+            if let Some(value) = value.and_then(|v| HeaderValue::from_str(v).ok()) {
+                headers.insert(name, value);
+            }
+        }
+        let status = match from.status() {
+            206 => StatusCode::PARTIAL_CONTENT,
+            _ => StatusCode::OK,
+        };
+        Ok((status, headers, in_pieces(from.into_reader(), turn)).into_response())
+    }
+
     /// The login that opens every app. Only for who has just proved who they are.
     fn password(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
         let who = {
@@ -1528,12 +1623,7 @@ impl Panel {
             Self::recent(&live, token, at)?;
             Self::session(&live, token, at)?.who.clone()
         };
-        let failed = |e: crate::secrets::SecretError| No::Failed(e.to_string());
-        let folder = self.state.with_file_name("secrets");
-        let owner = fs::metadata("/proc/self").map_err(|e| No::Failed(e.to_string()))?;
-        let owner = std::os::unix::fs::MetadataExt::uid(&owner);
-        let store = crate::secrets::SecretStore::open_existing(&folder, owner).map_err(failed)?;
-        let password = store.get("admin.password").map_err(failed)?;
+        let password = self.app_password().map_err(No::Failed)?;
         log(&format!("{who:?} saw the password of the apps"));
         let there = installed::server(&self.state.join("package"));
         let immich = there.is_ok_and(|p| p.services.iter().any(|s| s.app == "immich"));
@@ -1639,7 +1729,7 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
     for (name, value) in [
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
@@ -1671,8 +1761,34 @@ async fn apart(
     } else {
         &panel.strangers
     };
-    let turn = Arc::clone(line).acquire_owned();
-    let Ok(Ok(turn)) = tokio::time::timeout(PATIENCE, turn).await else {
+    in_line(Arc::clone(line), PATIENCE, panel, visit, f).await
+}
+
+/// The same for the photos, which wait only for other photos. Nothing of them is for strangers.
+async fn seeing(
+    panel: Arc<Panel>,
+    visit: Visit,
+    f: impl FnOnce(&Panel, &str, Option<&str>) -> Result<Response, No> + Send + 'static,
+) -> Response {
+    let known = {
+        let live = panel.live_of(&visit.domain);
+        Panel::session(&live, visit.token.as_deref(), Instant::now()).map(|_| ())
+    };
+    if let Err(no) = known {
+        return no.into_response();
+    }
+    let line = Arc::clone(&panel.seeing);
+    in_line(line, PHOTOS_PATIENCE, panel, visit, f).await
+}
+
+async fn in_line(
+    line: Arc<Semaphore>,
+    patience: Duration,
+    panel: Arc<Panel>,
+    visit: Visit,
+    f: impl FnOnce(&Panel, &str, Option<&str>) -> Result<Response, No> + Send + 'static,
+) -> Response {
+    let Ok(Ok(turn)) = tokio::time::timeout(patience, line.acquire_owned()).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     tokio::task::spawn_blocking(move || {
@@ -1785,8 +1901,10 @@ fn attachment(name: &str) -> String {
     format!("attachment; filename*=UTF-8''{safe}")
 }
 
-fn in_pieces(mut file: fs::File, turn: tokio::sync::SemaphorePermit<'static>) -> axum::body::Body {
-    use std::io::Read;
+fn in_pieces(
+    mut file: impl std::io::Read + Send + 'static,
+    turn: tokio::sync::SemaphorePermit<'static>,
+) -> axum::body::Body {
     let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(4);
     let run = tokio::runtime::Handle::current();
     // It ends when the browser goes away too, or stops reading: nobody is there to receive.
@@ -1821,6 +1939,21 @@ struct Which {
 #[derive(Deserialize)]
 struct Leave {
     all: bool,
+}
+
+fn photo_of(how: How) -> axum::routing::MethodRouter<Arc<Panel>> {
+    get(
+        move |State(p): Shared,
+              Extension(v): Who,
+              UrlPath(id): UrlPath<String>,
+              headers: HeaderMap| {
+            let range = headers.get(header::RANGE).and_then(|r| r.to_str().ok());
+            let range = range.map(str::to_owned);
+            seeing(p, v, move |p, d, t| {
+                p.photo(d, t, (how, &id), range.as_deref(), Instant::now())
+            })
+        },
+    )
 }
 
 /// What Caddy reaches. Nothing of the root's socket is here (R8).
@@ -1869,6 +2002,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             file(
                 "text/javascript; charset=utf-8",
                 include_str!("panel/sea.js"),
+            ),
+        )
+        .route(
+            "/photos.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/photos.js"),
             ),
         )
         .route(
@@ -2107,6 +2247,30 @@ pub fn router(panel: Arc<Panel>) -> Router {
                 },
             ),
         )
+        .route(
+            "/api/photos/months",
+            get(|State(p): Shared, Extension(v): Who| {
+                seeing(p, v, |p, d, t| {
+                    let all = p.of_photos(d, t, Instant::now(), Photos::months)?;
+                    Ok(all.map(Json).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/photos/month/{month}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(month): UrlPath<String>| {
+                    seeing(p, v, move |p, d, t| {
+                        let ask = |all: &Photos, app: &photos::App| all.month(app, &month);
+                        let all = p.of_photos(d, t, Instant::now(), ask)?;
+                        Ok(all.map(Json).into_response())
+                    })
+                },
+            ),
+        )
+        .route("/api/photos/small/{id}", photo_of(How::Small))
+        .route("/api/photos/large/{id}", photo_of(How::Large))
+        .route("/api/photos/video/{id}", photo_of(How::Video))
         .route(
             "/api/enter/start",
             post(|State(p): Shared, Extension(v): Who| {
@@ -2639,6 +2803,7 @@ mod tests {
             "/look.js",
             "/ship.js",
             "/sea.js",
+            "/photos.js",
             "/words.js",
             "/host-grotesk.woff2",
             "/app.css",
@@ -2656,6 +2821,32 @@ mod tests {
         names::forget(d.path()).unwrap();
         assert_eq!(ask(NAME, "/").await.status(), 503);
         assert!(p.link().unwrap_err().contains("name set"));
+    }
+
+    #[tokio::test]
+    async fn the_photos_are_only_for_who_is_in() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let id = Uuid::new_v4();
+        let all = [
+            "months".to_owned(),
+            "month/2026-12".to_owned(),
+            format!("small/{id}"),
+            format!("large/{id}"),
+            format!("video/{id}"),
+        ];
+        let mut b = Browser::new();
+        for what in &all {
+            let got = b.send(&p, &format!("/api/photos/{what}"), None).await;
+            assert_eq!(got, (401, NO("enter")), "{what}");
+        }
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        for what in &all {
+            let (status, _) = b.send(&p, &format!("/api/photos/{what}"), None).await;
+            assert!(status >= 500, "there is no such app here: {what}");
+        }
+        let other = b.send(&p, "/api/photos/users/me", None).await;
+        assert_eq!(other.0, 404);
     }
 
     #[test]

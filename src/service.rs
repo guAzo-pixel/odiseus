@@ -1167,7 +1167,15 @@ mod tests {
             look_at_backups(j, &state, now, || right, r);
         };
         let r = &mut Resumes::default();
-        let new = |n: &str| Jobs::new(d.path().join(n), Box::new(|_| Ok(())));
+        // It says that it began, as a real one, or each would be waited for.
+        let new = |n: &str| {
+            let dir = d.path().join(n);
+            let to = dir.clone();
+            let begins = move |id: u64| {
+                fs::write(to.join(id.to_string()).join("output"), "").map_err(|e| e.to_string())
+            };
+            Jobs::new(dir, Box::new(begins))
+        };
         let j = new("a");
         look(&j, now, true, r);
         assert!(orders(&j).is_empty(), "no key");

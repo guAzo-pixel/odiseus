@@ -18,6 +18,7 @@ StateDirectoryMode=0700
 UMask=0077
 
 # It only answers on its socket and asks systemd to run the jobs, so it needs little.
+# By the network, only the apps of this same server: the photos are seen in the panel.
 # The jobs themselves run apart, without these limits.
 CapabilityBoundingSet=
 NoNewPrivileges=yes
@@ -28,7 +29,9 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
 RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
