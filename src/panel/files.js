@@ -188,21 +188,31 @@ export function files({ ask, trouble, enter }) {
   const out_of = (list) => list.some((x) => x[0] === folder);
   // Where it goes there may be another one with its name: both are kept, and its new name is said.
   const other_name = (all, x, got) => { if (got?.name && got.name !== x[1]) all.push(got.name); };
+  // The name before is asked for only if it changed: one that came from outside may have a name that is not taken here.
+  const go_back = (x, now) => { const back = { id: x[0], to: x[6] }; return now === x[1] ? ask("/api/files/put", back) : ask("/api/files/put", { ...back, name: x[1] }).catch((e) => { if (e.message !== "name") throw e; return ask("/api/files/put", back); }); };
   const both = (all) => (all.length ? t.send_other(all.slice(0, 3), all.length) : "");
   // One after another. What was done is told, also when the rest could not be, and can be undone.
   async function each(list, action, told, undo, leave = false) {
     const done = [], others = [], up = leave && out_of(list) && list[0][6];
     let wrong = null;
+    // One that cannot go back does not stop the others.
+    const back = () => el("div", "buttons", press(t.files_undo, async () => {
+      const now = [];
+      let bad = null;
+      for (const x of done.splice(0)) {
+        if (["net", "enter"].includes(bad?.message)) { done.push(x); continue; }
+        try { other_name(now, x, await undo(x)); } catch (e) { bad = e; if (e.message !== "gone") done.push(x); }
+      }
+      if (bad?.message === "enter") throw bad;
+      say(bad ? el("p", "bad", why_not(bad)) : "", el("p", "", both(now) || (bad ? "" : t.files_undone)), done.length ? back() : "");
+      await look();
+    }));
     for (const x of list) try { other_name(others, x, await action(x)); done.push(x); } catch (e) { wrong = e; break; }
-    unpick();
+    // Only what is deleted comes from a question. The end of a move does not close one that was opened meanwhile.
+    unpick(!leave);
     if (done.length) {
       if (up) await go(up);
-      say(el("p", "", [told(done), both(others)].filter(Boolean).join(" ")), el("div", "buttons", press(t.files_undo, async () => {
-        const now = [];
-        for (const x of [...done]) { other_name(now, x, await undo(x)); done.shift(); }
-        say(el("p", "", both(now) || t.files_undone));
-        await look();
-      })));
+      say(el("p", "", [told(done), both(others)].filter(Boolean).join(" ")), back());
       // What was touched is not there any more.
       note.querySelector("button").focus({ preventScroll: true });
       if (wrong) note.prepend(el("p", "bad", why_not(wrong)));
@@ -215,7 +225,8 @@ export function files({ ask, trouble, enter }) {
     // Nothing is moved to where it is.
     list = list.filter((x) => x[0] !== to && (x[6] ?? folder) !== to).map((x) => [...x.slice(0, 6), x[6] ?? folder]);
     if (!list.length) return say(el("p", "", t.files_same_place));
-    return each(list, (x) => ask("/api/files/put", { id: x[0], to }), (done) => t.files_moved(called(done), where, done.length), (x) => ask("/api/files/put", { id: x[0], to: x[6], name: x[1] }));
+    const names = new Map();
+    return each(list, async (x) => { const got = await ask("/api/files/put", { id: x[0], to }); names.set(x[0], got?.name ?? x[1]); return got; }, (done) => t.files_moved(called(done), where, done.length), (x) => go_back(x, names.get(x[0])));
   };
   const move_to = (list) => { shut(); choose_place(list, (to, where) => Promise.resolve(move(list, to, where)).catch(failed)); };
   const rename = (x) => question(t.files_rename_ask(x[1]), t.files_rename_name, x[1], t.files_save, async (name) => {
@@ -292,7 +303,7 @@ export function files({ ask, trouble, enter }) {
   // ---- What can be done with those that are chosen, always in the same place
   const chosen = () => those_of([...picked]);
   const which = el("p", "which"), open_it = press(t.files_open, () => open(chosen()[0]), "main"), bring = press(t.original, () => take(chosen())), away = press(t.files_move, () => move_to(chosen())), call_it = press(t.files_rename, () => rename(chosen()[0])), drop = press(t.files_delete, () => remove(chosen()));
-  const to_folder = press(t.files_its_folder, () => { const [x] = chosen(); at_last = x[0]; go(x[6]); }), all_of_them = press(t.files_all, () => { picked = new Set(all.map((x) => x[0])); bar(); paint(); }), stop = press(t.cancel, () => unpick());
+  const to_folder = press(t.files_its_folder, () => { const [x] = chosen(); at_last = x[0]; go(x[6]); }), all_of_them = press(t.files_all, () => { given = false; picked = new Set(all.map((x) => x[0])); bar(); paint(); }), stop = press(t.cancel, () => unpick());
   const others = press(t.files_more, () => { some.classList.add("whole"); (away.hidden ? call_it : away).focus({ preventScroll: true }); }, "thin");
   let at_last = null;
   which.setAttribute("role", "status");
@@ -317,11 +328,13 @@ export function files({ ask, trouble, enter }) {
     bring.disabled = !n || (seeking && n > 1);
     away.disabled = drop.disabled = !n;
     others.hidden = several;
+    if (several) some.classList.add("whole");
   }
-  function unpick() {
+  function unpick(keep = false) {
     const on = some.contains(document.activeElement);
-    picked = new Set(); several = false; last = null;
-    hush(); paint(); draw_found();
+    picked = new Set(); given = several = false; last = null;
+    if (keep) bar(); else hush();
+    paint(); draw_found();
     if (on) (rows.get(all[at]?.[0]) ?? title).focus({ preventScroll: true });
   }
   function open(x) {
@@ -502,7 +515,7 @@ export function files({ ask, trouble, enter }) {
       b.setAttribute("aria-pressed", picked.has(x[0]));
     }
   }
-  let soon = 0, was_wide = 0;
+  let soon = 0, was_wide = 0, rises = 0;
   // Made again, as with another style, this one does nothing more.
   const over = () => {
     if (box.isConnected) return false;
@@ -610,7 +623,7 @@ export function files({ ask, trouble, enter }) {
     const mine = ++turn, id = folder;
     clearTimeout(clock);
     if (moved) {
-      shut(); raw = null; all = []; places = []; picked = new Set(); several = false; at = 0; hush(); say();
+      shut(); raw = null; all = []; places = []; picked = new Set(); given = several = false; at = 0; hush(); say();
       show();
       said.replaceChildren(seeking && !sought ? "" : el("progress"));
       if (seeking && !sought) return;
@@ -701,6 +714,12 @@ export function files({ ask, trouble, enter }) {
     hush();
     paint();
     draw_found();
+    // What can be done with it comes over the last ones. Not before a second click has had its time.
+    clearTimeout(rises);
+    rises = setTimeout(() => {
+      const under = tray.hidden || !b.isConnected ? 0 : b.getBoundingClientRect().bottom + 12 - tray.getBoundingClientRect().top;
+      if (under > 0) scrollBy({ top: under, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    }, 350);
   });
   // With the mouse, one or those that are chosen are taken to a folder, or to one of the way above.
   let carried = null;
@@ -724,7 +743,7 @@ export function files({ ask, trouble, enter }) {
     Promise.resolve(move(list, id, b.dataset.to ? b.textContent.replace("‹ ", "") : all.find((x) => x[0] === id)[1])).catch(failed);
   });
   box.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || large.open) return;
+    if (e.key !== "Escape" || large.open || place.open) return;
     if (several || (picked.size && !seeking)) unpick(); else if (seeking) history.back();
   });
 

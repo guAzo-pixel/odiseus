@@ -121,7 +121,7 @@ async function run(files, ask, l, lost = []) {
     for (let tries = 0; ; tries++) {
       try {
         if (!l.kind.good(file) || (app === "photos" && !file.size)) throw new Error("kind");
-        s ??= await sum(file, () => w.stop).catch(() => { throw new Error("kind"); });
+        s ??= await sum(file, () => w.stop).catch(() => { throw new Error(app === "files" ? "read" : "kind"); });
         if (w.stop) break;
         if (one.dirs) await place(one, ask, made);
         const there = await have(ask, one, s, file.size);

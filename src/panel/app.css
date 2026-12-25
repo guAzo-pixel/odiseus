@@ -245,7 +245,7 @@ button.photo:focus-visible { outline-offset: 2px; z-index: 1; }
 dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: #000; color: #fff; overflow: hidden; }
 .large .cap-of { position: absolute; z-index: 2; inset: 0 0 auto; display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; padding: max(12px, env(safe-area-inset-top)) 16px 12px; background: linear-gradient(rgb(0 0 0 / .75), transparent); pointer-events: none; }
 .large .cap-of p { margin: 0; font-weight: 600; }
-.large .cap-of p::first-letter { text-transform: uppercase; }
+.large:not([data-as]) .cap-of p::first-letter { text-transform: uppercase; }
 .large .soft { color: #d5d8e2; }
 .large button, .large a.button { pointer-events: auto; flex: none; width: 48px; height: 48px; padding: 0; font-size: 1.4rem; line-height: 1; background: rgb(0 0 0 / .6); color: #fff; border-color: #aeb6ca; }
 .large button:hover, .large a.button:hover { background: #fff; color: #000; }
