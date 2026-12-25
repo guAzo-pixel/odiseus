@@ -65,9 +65,12 @@ const pictures = [
 function initial(name) {
   const side = 32, c = document.createElement("canvas"), k = c.getContext("2d", { willReadFrequently: true });
   c.width = c.height = side;
-  k.font = `600 40px "Host Grotesk", sans-serif`;
+  const text = [...name][0].toLocaleUpperCase(), sized = (px) => { k.font = `600 ${px}px "Host Grotesk", sans-serif`; };
   k.textAlign = "center";
-  k.fillText([...name][0].toLocaleUpperCase(), side / 2, 30);
+  // One with an accent is made smaller, and a wide one is narrowed, until it fits.
+  sized(40);
+  sized(40 * Math.min(1, 29 / k.measureText(text).actualBoundingBoxAscent));
+  k.fillText(text, side / 2, 30, side);
   const { data } = k.getImageData(0, 0, side, side), at = (v) => Math.floor((v / 0.62 + 0.5) * side);
   return (x, y) => { const i = at(x), j = at(y); return i >= 0 && j >= 0 && i < side && j < side && data[(j * side + i) * 4 + 3] > 110; };
 }
