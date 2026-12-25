@@ -340,7 +340,8 @@ function status(apps, bar, codes, secret) {
   const ask_in = (at, title, why, ...rest) => {
     held = at;
     views[at].quiet = true;
-    views[at].top.replaceChildren(...[make("h1", {}, title), why && make("p", { class: "first" }, why), ...rest].filter(Boolean));
+    const told = [why && make("p", { class: "first" }, why), ...rest].filter(Boolean);
+    views[at].top.replaceChildren(make("h1", {}, title), ...(modern() ? told : [make("section", { class: "leaf" }, ...told)]));
     tell_drawing();
     head(views[at].top);
   };

@@ -387,11 +387,26 @@ button.row-of:focus-visible { outline-offset: -3px; z-index: 1; }
   & #menu .places a[aria-current] em { background: var(--on-main); color: var(--main); }
   & .strip .top { position: relative; width: 50%; padding: 1.5rem 0 1.5rem 1.8rem; }
   & .strip h1 { font-size: 2.3rem; font-weight: 500; letter-spacing: -.04em; }
-  & .at:not(.home, .settings) > .top:not(:empty), & .foot > ul, & .out main > section { background: var(--card); padding: 1.3rem 1.6rem; margin-bottom: 14px; border-radius: calc(var(--round, 0px) * .8 + 4px); }
-  & .at.services > .top { background: none; padding: 0; }
+  & .foot > ul, & .out main > section { background: var(--card); padding: 1.3rem 1.6rem; margin-bottom: 14px; border-radius: calc(var(--round, 0px) * .8 + 4px); }
+  & .at:not(.home) > .top { margin-bottom: 14px; }
+  & .top > .first { color: var(--soft); margin-bottom: 12px; }
+  & .head { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: .6rem; }
+  & .head h1 { margin: 0; }
+  & .sheet { padding: 1rem 1.2rem; }
+  & .leaf { max-width: 56rem; }
+  & .leaf > :last-child { margin-bottom: 0; }
+  & .sheet table { margin: 0; }
+  & .sheet td:first-child, & .sheet th:first-child { padding-left: 6px; }
+  & .sift { width: 240px; margin: 0; }
+  & .halves { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
   & .top > :last-child { margin-bottom: 0; }
   & .top > .list { max-width: 46rem; margin: 14px 0; }
-  & .three { display: grid; grid-template-columns: 2fr 1fr 1.4fr; gap: 14px; }
+  & .three { display: grid; grid-template-columns: 2fr 1fr 1fr; grid-template-rows: auto 1fr; gap: 14px; }
+  & .three [data-part="services"] { grid-row: 1 / 3; position: relative; }
+  & .three [data-part="services"] > a { position: absolute; top: 1.1rem; right: 1.3rem; }
+  & .three > :is([data-part="away"], [data-part="must"]) { grid-column: 2 / 4; }
+  & .ideas li { display: block; }
+  & .ideas li > :is(button, .button) { margin-top: 6px; }
   & .three section { margin: 0; }
   & .foot > :is(.boats, .offers) li { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 14px; margin: 0; padding: 9px 0; border-top: 1px solid var(--line); }
   & .foot > :is(.boats, .offers) li:first-child { border-top: 0; }
@@ -408,7 +423,8 @@ button.row-of:focus-visible { outline-offset: -3px; z-index: 1; }
 }
 @media (max-width: 56.25em) {
   [data-style="classic"] {
-    & .three, & .pair.open { display: block; }
+    & .three, & .halves, & .pair.open { display: block; }
+    & .sift { width: 100%; max-width: none; }
     & .three section, & .pair section { margin-bottom: 14px; }
     & .strip .top { width: auto; padding: 1.3rem 1.3rem 0; }
     & .pair { display: flex !important; flex-direction: column-reverse; align-items: stretch; }

@@ -42,6 +42,11 @@ export function scenes(k) {
   const details = (name, ...inside) => make("details", {}, make("summary", {}, name), ...inside);
   const at_step = (s) => `${t.step_of(s.at, s.of)}${s.about ? `: ${s.about}` : ""}`;
 
+  // Classic: a table with a heading in each column, and a state with its mark.
+  const mark = (kind, text) => make("span", { class: `state ${kind}` }, text);
+  const sheet = (heads, all) => make("section", { class: "sheet" }, make("table", {}, heads ? make("thead", {}, make("tr", {}, ...heads.map((h) => make("th", {}, h)))) : null,
+    make("tbody", {}, ...all.map(([name, small, state, end]) => make("tr", {}, make("td", {}, make("b", {}, name), small ? make("small", {}, small) : null), state === undefined ? null : make("td", {}, state), make("td", { class: "do" }, end))))));
+
   // Below: a name under each island.
   const islands = (f) => make("ul", { class: `under${f.group ? " many" : ""}` }, ...f.islands.map((i) => make("li", { "data-id": i.id, class: i.wrong ? "wrong" : i.off ? "off" : "" },
     make("button", { type: "button", "aria-expanded": String(f.picked === i.id), onclick: () => k.touch(i.id) }, make("b", {}, i.name), make("span", {}, i.wrong ? t.isle_wrong : i.updating ? t.isle_updating : i.off ? t.isle_off : i.parts_off ? t.isle_parts(i.parts_off) : t.fors[i.id])))));
@@ -80,21 +85,30 @@ export function scenes(k) {
     });
     const b = s.backup, ideas = [];
     for (const [name, why, end] of f.todo) ideas.push(make("li", {}, make("b", {}, name), make("span", {}, why), end));
+    if (k.classic && waits.length && !bad.length) ideas.unshift(make("li", {}, make("b", { class: "bad" }, t.waits(nick(waits[0].login))), make("span", {}, t.waits_why), button(t.boat_choose, () => k.person(waits[0]))));
     const part = (name, head, ...inside) => make("section", { "data-part": name }, make("h2", {}, head), ...inside);
-    foot.push(make("div", { class: "three" },
-      k.classic ? part("services", t.at.services, lines(f, false)) : part("services", t.app_open, rows(...open)),
+    const outside = s.outside?.stage === "ready", inside = f.boats.filter(({ d }) => !d.blocked).length - waits.reduce((n, p) => n + p.devices.filter((d) => !d.blocked).length, 0);
+    const parts = [
+      k.classic ? part("services", t.at.services, word("services", t.see_all), lines(f, false)) : part("services", t.app_open, rows(...open)),
       part("copy", t.last_backup, ...(!b?.key || !b.last ? [make("p", {}, b?.key ? t.copies_first : t.copy_none), buttons(link("backups", b?.key ? t.go_backups : t.copy_begin))]
         : [make("p", { class: "grand" }, when(b.last.at)), make("p", { class: "soft" }, b.problem && !s.busy ? t.copies_problem : t.copy_has(b.photos?.last, b.own_disk)), buttons(link("backups", t.go_backups))])),
-      part(f.must ? "must" : "away", t.ideas, ideas.length ? make("ul", { class: "ideas" }, ...ideas) : make("p", { class: "soft" }, t.ideas_none))));
+      part(f.must ? "must" : "away", k.classic ? t.notices_now : t.ideas, ideas.length ? make("ul", { class: "ideas" }, ...ideas) : make("p", { class: "soft" }, t.ideas_none)),
+    ];
+    if (k.classic) parts.splice(1, 2, parts[2], parts[1], part("gate", t.gate_part, make("p", { class: "grand" }, outside ? t.gate_on : t.gate_off), make("p", { class: "soft" }, outside ? t.gate_count(inside) : t.gate_closed), buttons(outside ? link("devices", t.gate_run) : link("devices/what", t.away_look))));
+    foot.push(make("div", { class: "three" }, ...parts));
     return { top, foot };
   }
 
   // For who knows the name of each program: all of them, one under another.
   const state_of = (f, a) => { const now = f.turning && f.turned.order.app === a ? "waiting" : f.state(a); return make("span", { class: `state ${now ?? "unknown"}` }, now === "waiting" && f.turning ? t.working : now ? t.states[now] : t.not_known); };
-  const lines = (f, more) => make("table", {}, make("tbody", {}, ...[...k.apps].map(([a, url]) => make("tr", { "data-id": a, class: f.picked === a ? "picked" : "" },
+  const lines = (f, more) => make("table", {}, more ? make("thead", {}, make("tr", {}, make("th", {}, t.col_app), make("th", {}, t.col_state), make("th", {}))) : null, make("tbody", {}, ...[...k.apps].map(([a, url]) => make("tr", { "data-id": a, "data-find": more ? plain(`${role(a)} ${k.capital(a)} ${purpose(a)} ${t.fors[a] ?? ""}`) : null, class: f.picked === a ? "picked" : "" },
     make("td", {}, make("button", { type: "button", class: "name", onclick: () => (more ? k.touch(a) : k.show(a)) }, role(a)), more ? make("small", {}, `${purpose(a)}. ${t.fors[a] ?? ""}`) : null), make("td", {}, state_of(f, a)),
     more ? make("td", { class: "do" }, f.gone || f.turning ? null : f.state(a) === "off" ? (f.s.busy ? null : button(t.app_on, k.want({ do: "start", app: a }))) : f.state(a) === "wrong" ? null : link(own[a] ?? url, t.app_open)) : null))));
-  const table = (f) => make("div", { class: `pair${f.picked ? " open" : ""}` }, make("section", {}, lines(f, true)), f.picked ? card(f) : null);
+  let sought = "";
+  const plain = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  const sift = (box) => { for (const e of box.querySelectorAll("tr[data-find]")) e.hidden = !e.dataset.find.includes(plain(sought.trim())); return box; };
+  const seek = () => make("input", { type: "search", class: "sift", placeholder: t.sift, "aria-label": t.sift, value: sought, oninput: (e) => { sought = e.target.value; sift(document.querySelector(".at.services")); } });
+  const table = (f) => make("div", { class: `pair${f.picked ? " open" : ""}` }, make("section", { class: "sheet" }, sift(lines(f, true))), f.picked ? card(f) : null);
 
   // One service, without leaving the others.
   function card(f) {
@@ -125,8 +139,8 @@ export function scenes(k) {
     if (f.sub === "password") return { top: [...title(t.pass_title, t.pass_why), k.secret.box, buttons(k.secret.show, link("services", t.back))], foot };
     if (f.picked && !k.classic) return { top: [card(f)], foot };
     if (f.group && !k.classic) return { top: [...title(t.films_in, t.films_in_why), buttons(link("services", t.films_out))], foot };
-    const top = k.classic ? [make("h1", {}, t.at.services)] : [...title(t.isles, t.isles_why)];
-    top.push(buttons(button(t.pass_all, k.password), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name)))));
+    const top = k.classic ? [make("div", { class: "head" }, make("h1", {}, t.at.services), link("add", t.at.add, f.picked ? "" : "main"))] : [...title(t.isles, t.isles_why)];
+    top.push(buttons(k.classic && seek(), button(t.pass_all, k.password), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name)))));
     if (s.busy) top.push(...going(f.doing.step ? `${f.doing.name} ${at_step(f.doing.step)}` : f.doing.name, f.doing.step));
     if (f.report?.manual.length && !s.busy) top.push(details(t.yours, make("p", { class: "soft" }, t.yours_why), rows(...f.report.manual.map((id) => row(id, "", button(t.release, k.want({ do: "release", id })))))));
     return { top, foot };
@@ -135,7 +149,10 @@ export function scenes(k) {
   // The dotted island rises out of the water.
   function add(f) {
     const { s, plan } = f, here = k.apps.size > 0, going_on = s.busy && s.work?.order.do === "install" ? s.work : null;
-    const cat = make("ul", { class: "offers" }, ...Object.keys(packages).map((name) => {
+    const cat = k.classic ? sheet(null, [...Object.keys(packages).map((name) => {
+      const tight = s.tight?.[name], mine = going_on?.order.package === name;
+      return [t.packages[name].short, t.packages[name].what, undefined, mine ? mark("waiting", t.adding_now) : !f.offers.includes(name) ? mark("right", t.is_in) : tight ? mark("off", t.tight_short(tight)) : s.busy ? null : button(t.at.add, k.plan(name))];
+    }), ...later.map((name) => [...t.later[name], undefined, mark("off", t.later_on)])]) : make("ul", { class: "offers" }, ...Object.keys(packages).map((name) => {
       const have = !f.offers.includes(name), tight = s.tight?.[name], mine = going_on?.order.package === name;
       return make("li", { "data-id": name, class: tight ? "no" : "" }, make("b", {}, t.packages[name].short), make("span", {}, t.packages[name].what),
         mine ? make("i", { class: "load" }, t.adding_now) : have ? link(name === "multimedia" ? "services/films" : "mine", t.have) : tight ? make("i", {}, t.tight_short(tight)) : s.busy ? null : button(t.at.add, k.plan(name)));
@@ -174,7 +191,8 @@ export function scenes(k) {
     if (o.stage !== "ready") return { quiet: true, top: [...title(o.stage === "offline" ? t.no_tunnel : t.away_stopped, o.stage === "offline" ? t.no_tunnel_why : t.gate_closed_why, "warn"), note ?? buttons(o.stage !== "offline" && button(t.away_on, on, "main"), off)], foot: [] };
     if (!o.who) return { top: [...title(t.who, t.who_why), make("progress")], foot: [] };
     if (o.who.damaged) return { quiet: true, top: [...title(t.who_nobody_in, t.who_damaged, "warn"), buttons(button(t.who_over, async () => { if (confirm(t.who_over_sure)) await k.tell({ what: "startover" }); }, "main"), off)], foot: [] };
-    const waits = new Set(f.waits), people = o.who.people, list = make("ul", { class: "boats" }, ...f.boats.map(({ d, p }) => make("li", { "data-id": d.id, class: d.blocked ? "off" : waits.has(p) ? "new" : "" }, make("b", {}, d.name),
+    const waits = new Set(f.waits), people = o.who.people, list = k.classic ? sheet([t.col_device, t.col_state, ""], f.boats.map(({ d, p }) => { const asks = waits.has(p) && !d.blocked; return [d.name, asks ? t.boat_accepted : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", "),
+      mark(asks ? "wrong" : d.blocked ? "off" : "right", asks ? t.boat_asks : d.blocked ? t.who_blocked : t.boat_enters), button(p.mine ? t.boat_see : t.boat_opens, () => k.boat(d.id))]; })) : make("ul", { class: "boats" }, ...f.boats.map(({ d, p }) => make("li", { "data-id": d.id, class: d.blocked ? "off" : waits.has(p) ? "new" : "" }, make("b", {}, d.name),
       make("span", {}, d.blocked ? t.who_blocked : waits.has(p) ? t.boat_waits : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", ")),
       button(waits.has(p) && !d.blocked ? t.boat_choose : p.mine ? t.boat_see : t.boat_opens, () => k.boat(d.id)))));
     const foot = f.boats.length ? [list] : [], person = f.boat && f.boats.find(({ d }) => d.id === f.boat);
@@ -205,20 +223,24 @@ export function scenes(k) {
     else if (off) top.push(...title(t.copies_off, t.no_copies_why, "warn"));
     else if (b.problem && b.last?.clean !== false) top.push(...title(t.copy_failed, b.last ? t.copy_failed_why(small_first(when(b.last.at))) : "", "warn"));
     else top.push(...title(!b.last ? t.copies_soon : b.late ? t.copies_old : t.copies_fine, !b.last ? t.copies_first : t.copies_how(t.every[b.every], where), b.late ? "warn" : ""));
+    if (k.classic && !f.saving && !runs && !s.busy && !off) top[0] = make("div", { class: "head" }, top[0], button(t.copies_now, k.want({ do: "save" }), "main"));
     // As many as the server says that it keeps.
-    if (f.nights.length > 1) top.push(make("div", { class: "nights", role: "group", "aria-label": t.night_which }, ...f.nights.map((n, i) => { const at = when(n.at).split(",")[0]; return make("button", { type: "button", class: "night", "aria-pressed": String(i === night), "aria-label": when(n.at), onclick: () => k.night(i) }, make("i", {}), i || new Date(n.at * 1000).toDateString() !== new Date().toDateString() ? new Date(n.at * 1000).toLocaleDateString(lang, { weekday: "short" }) : at); })));
+    if (f.nights.length > 1 && !k.classic) top.push(make("div", { class: "nights", role: "group", "aria-label": t.night_which }, ...f.nights.map((n, i) => { const at = when(n.at).split(",")[0]; return make("button", { type: "button", class: "night", "aria-pressed": String(i === night), "aria-label": when(n.at), onclick: () => k.night(i) }, make("i", {}), i || new Date(n.at * 1000).toDateString() !== new Date().toDateString() ? new Date(n.at * 1000).toLocaleDateString(lang, { weekday: "short" }) : at); })));
     if (f.saving) top.push(...going(f.doing.step ? at_step(f.doing.step) : t.copying, f.doing.step));
     else if (runs) {
       top.push(make("p", { class: "load" }, runs.copied ? t.photos_ending : runs.total ? t.photos_done(k.size(runs.done), k.size(runs.total)) : t.photos_running), runs.total ? make("progress", { max: runs.total, value: runs.done }) : make("progress"));
       if (!s.busy && !runs.by_hand) top.push(buttons(button(t.photos_stop, async () => { if (confirm(t.photos_sure)) { await k.call("/api/backup/photos/stop", {}); await k.refresh(); } })));
-    } else if (night) top.push(make("p", {}, make("b", {}, t.night_was(small_first(when(f.nights[night].at)))), make("br"), make("span", { class: "soft" }, `${t.night_has} (${k.size(f.nights[night].size)})`)), buttons(link("mine/recover", t.night_take), button(t.night_back, () => k.night(0))));
+    } else if (k.classic) { /* each night has its line below */ }
+    else if (night) top.push(make("p", {}, make("b", {}, t.night_was(small_first(when(f.nights[night].at)))), make("br"), make("span", { class: "soft" }, `${t.night_has} (${k.size(f.nights[night].size)})`)), buttons(link("mine/recover", t.night_take), button(t.night_back, () => k.night(0))));
     else top.push(buttons(!s.busy && !off && button(t.copies_now, k.want({ do: "save" }), b.problem ? "main" : ""), p?.last && link("mine/recover", t.mine_back)));
-    if (night) return { top, quiet: true };
+    if (night && !k.classic) return { top, quiet: true };
     if (wrong) top.push(make("p", { class: "bad" }, wrong));
     for (const [is, text] of [[p?.damaged, t.photos_damaged], [p?.problem && !s.busy, t.photos_problem], [p && !p.last && off, t.photos_none], [b.own_disk && !off, t.copies_own]]) if (is) top.push(make("p", { class: "bad" }, text));
     if (b.problem || p?.problem) top.push(details(t.details, make("pre", {}, [b.problem, p?.problem].filter(Boolean).join("\n"))));
-    top.push(rows(row(`${t.every[b.every]}, ${where}`, `${t.copies_keeps(b.kept)}${p?.last ? ` ${t.photos_at(small_first(when(p.last)), k.size(p.size))}` : ""}`, s.busy ? null : link("backups/where", t.copies_change)),
-      row(t.copies_shut, t.copies_shut_why, s.busy ? null : link("backups/key", t.copies_change))));
+    const kept = `${t.copies_keeps(b.kept)}${p?.last ? ` ${t.photos_at(small_first(when(p.last)), k.size(p.size))}` : ""}`, change = (to) => (s.busy ? null : link(to, t.copies_change));
+    if (k.classic) return { top, foot: [f.nights.length ? sheet([t.col_night, t.col_holds, ""], f.nights.map((n) => [when(n.at), "", `${t.night_holds} (${k.size(n.size)})`, p?.last ? link("mine/recover", t.night_some) : null])) : null,
+      make("div", { class: "halves" }, make("section", {}, make("h2", {}, t.where_part), make("p", {}, `${t.every[b.every]}, ${where}. ${kept}`), buttons(change("backups/where"))), make("section", {}, make("h2", {}, t.key_part), make("p", {}, `${t.copies_shut_why}.`), buttons(change("backups/key"))))].filter(Boolean) };
+    top.push(rows(row(`${t.every[b.every]}, ${where}`, kept, change("backups/where")), row(t.copies_shut, t.copies_shut_why, change("backups/key"))));
     return { top };
   }
 
@@ -236,5 +258,9 @@ export function scenes(k) {
     return [...title(t.mine_title, t.mine_why), rows(photos && row(t.at.photos, t.mine_photos, link("photos", t.app_open)), files && row(t.at.files, t.mine_files, link("files", t.app_open))),
       buttons(link("mine/phone", t.mine_phone), link("mine/computer", t.mine_computer), link("mine/recover", t.mine_back)), small(`${t.mine_family} `, word("mine/family", t.mine_account))];
   }
-  return { home, services, add, devices, backups, mine };
+  // Classic: what is not a table goes on a card, with its heading over it.
+  const leaf = (all) => { const [h, ...rest] = all.filter(Boolean); return [h, make("section", { class: "leaf" }, ...rest)]; };
+  if (!k.classic) return { home, services, add, devices, backups, mine };
+  const paged = (draw) => (f) => { const page = draw(f); return page.quiet ? { ...page, top: leaf(page.top) } : page; };
+  return { home, services, add: paged(add), devices: paged(devices), backups, mine: (...all) => leaf(mine(...all)) };
 }
