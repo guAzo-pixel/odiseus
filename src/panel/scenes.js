@@ -13,7 +13,12 @@ export const purpose = (app) => t.roles[app] ?? `${app.charAt(0).toUpperCase()}$
 // Whoever comes with an address of mail is called by its first part.
 export const nick = (login) => { const n = login.split("@")[0].split(/[.+_\d-]/)[0] || login; return n.charAt(0).toLocaleUpperCase() + n.slice(1); };
 // Without a name yet, what is known is how the device is called, and anybody can call theirs "Ana".
-export const who = (p, inside = false) => (p.named !== false ? nick(p.login) : inside ? small_first(t.a_device(p.login)) : t.a_device(p.login));
+export const who = (p, inside = false) => {
+  if (p.named !== false) return nick(p.login);
+  // The one that opens when it is chosen.
+  const said = t.a_device((p.devices.find((d) => !d.blocked) ?? p.devices[0]).name);
+  return inside ? small_first(said) : said;
+};
 export const all_of = (names) => new Intl.ListFormat(lang, { type: "conjunction" }).format(names);
 
 export const ago = (at) => {
@@ -199,7 +204,7 @@ export function scenes(k) {
     if (o.stage !== "ready") return { quiet: true, top: [...title(o.stage === "offline" ? t.no_tunnel : t.away_stopped, o.stage === "offline" ? t.no_tunnel_why : t.gate_closed_why, "warn"), note ?? buttons(o.stage !== "offline" && button(t.away_on, on, "main"), off)], foot: [] };
     if (!o.who) return { top: [...title(t.who, t.who_why), make("progress"), buttons(!s.busy && off)], foot: [] };
     if (o.who.damaged) return { quiet: true, top: [...title(t.who_nobody_in, t.who_damaged, "warn"), buttons(button(t.who_over, async () => { if (confirm(t.who_over_sure)) await k.tell({ what: "startover" }); }, "main"), off)], foot: [] };
-    const waits = new Set(f.waits), people = o.who.people, list = k.classic ? sheet([t.col_device, t.col_state, ""], f.boats.map(({ d, p }) => { const asks = waits.has(p) && !d.blocked; return [d.name, asks ? t.boat_accepted : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", "),
+    const waits = new Set(f.waits), people = o.who.people, list = k.classic ? sheet([t.col_device, t.col_state, ""], f.boats.map(({ d, p }) => { const asks = waits.has(p) && !d.blocked; return [d.name, asks ? (p.named === false ? t.unsure : t.boat_accepted) : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", "),
       mark(asks ? "wrong" : d.blocked || !opens(p) ? "off" : "right", asks ? t.boat_asks : d.blocked ? t.who_blocked : opens(p) ? t.boat_enters : t.boat_nothing), button(p.mine ? t.boat_see : t.boat_opens, () => k.boat(d.id))]; })) : make("ul", { class: "boats" }, ...f.boats.map(({ d, p }) => make("li", { "data-id": d.id, class: d.blocked ? "off" : waits.has(p) ? "new" : "" }, make("b", {}, d.name),
       make("span", {}, d.blocked ? t.who_blocked : waits.has(p) ? t.boat_waits : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", ")),
       button(waits.has(p) && !d.blocked ? t.boat_choose : p.mine ? t.boat_see : t.boat_opens, () => k.boat(d.id)))));
@@ -208,7 +213,7 @@ export function scenes(k) {
       const { d, p } = person, block = button(d.blocked ? t.who_allow : waits.has(p) ? t.boat_refuse : t.boat_block, async () => { if (d.blocked || confirm(t.who_block_sure)) { await k.tell({ what: "device", device: d.id, blocked: !d.blocked }, d.blocked ? t.boat_in(d.name) : t.boat_out(d.name)); k.boat(null); } });
       const leave = button(t.back, () => k.boat(null));
       if (p.mine) return { quiet: true, top: [...title(`${d.name}.`, `${t.boat_mine} ${d.blocked ? t.boat_is_out : t.boat_lose}`), buttons(block, leave)], foot };
-      return { quiet: true, top: [...title(t.boat_what(p.login ? who(p, true) : d.name), p.login && p.named === false ? t.whose : t.boat_what_why(p.login ?? t.who_nobody)),
+      return { quiet: true, top: [...title(t.boat_what(!p.login ? d.name : p.named === false ? small_first(t.a_device(d.name)) : nick(p.login)), p.login && p.named === false ? t.whose_all : t.boat_what_why(p.login ?? t.who_nobody)),
         make("div", { class: "marks" }, ...[...k.apps.keys()].filter((a) => ["jellyfin", "seerr", "immich", "opencloud"].includes(a) || f.picks.has(a)).map((a) => make("label", {}, make("input", { type: "checkbox", checked: f.picks.has(a), onchange: (e) => (e.target.checked ? f.picks.add(a) : f.picks.delete(a)) }), role(a)))),
         buttons(button(waits.has(p) ? t.boat_let : t.who_save, async () => { const some = [...f.picks]; await k.tell({ what: "person", person: p.id, apps: some }, some.length ? t.boat_opens_now(p.login && p.named !== false ? nick(p.login) : d.name, all_of(some.map(role))) : ""); k.boat(null); }, "main"), block, leave)], foot };
     }
