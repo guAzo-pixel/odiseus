@@ -6,6 +6,10 @@ use super::*;
 /// How many days the trash keeps what is deleted (R9). Then it goes away for ever.
 pub const DAYS: u64 = 30;
 const DAY: u64 = 24 * 3600;
+/// 2020. A server never deleted anything before: its clock was wrong, or the app does not know.
+const FIRST_DATE: u64 = 1_577_836_800;
+/// How many go away for ever each time that the trash is looked at.
+const EACH: usize = 10;
 /// How many the app is asked for in a search.
 const MOST: usize = 500;
 
@@ -159,7 +163,8 @@ impl Files {
         }
     }
 
-    fn in_bin(&self, app: &App) -> Result<Vec<Gone>, Trouble> {
+    /// Each thing of the trash, or nothing for one that is not understood.
+    fn in_bin(&self, app: &App) -> Result<Vec<Option<Gone>>, Trouble> {
         let (said, _) = self.asked(app, |p| {
             let path = format!("/dav/spaces/trash-bin/{}", p.space);
             let r = self.request("PROPFIND", p, &path).set("Depth", "1");
@@ -171,27 +176,29 @@ impl Files {
         // The trash itself comes too, with nothing in this.
         let place = |one: &&str| of(one, "oc:trashbin-original-location") != Some(String::new());
         let all = each(&text).filter(place);
-        all.map(|one| {
-            let href = of(one, "d:href").ok_or_else(odd)?;
+        let read = |one: &str| {
+            let href = of(one, "d:href")?;
             let id = href.trim_end_matches('/').rsplit('/').next();
-            let mut above = parts(&of(one, "oc:trashbin-original-location").ok_or_else(odd)?);
-            let folder = one.contains("<d:collection");
-            Ok(Gone {
-                id: id.filter(|id| is_id(id)).ok_or_else(odd)?.to_owned(),
-                name: above.pop().ok_or_else(odd)?,
+            let mut above = parts(&of(one, "oc:trashbin-original-location")?);
+            let at = of(one, "oc:trashbin-delete-timestamp").and_then(|n| n.parse().ok());
+            Some(Gone {
+                id: id.filter(|id| is_id(id))?.to_owned(),
+                name: above.pop()?,
                 above,
-                folder,
+                folder: one.contains("<d:collection"),
                 size: of(one, "d:getcontentlength").and_then(|n| n.parse().ok()),
-                at: of(one, "oc:trashbin-delete-timestamp").and_then(|n| n.parse().ok()),
+                at: at.filter(|at| *at >= FIRST_DATE),
             })
-        })
-        .collect()
+        };
+        Ok(all.map(read).collect())
     }
 
     /// What was deleted, the last one first: id, name, if it is a folder, bytes, when it was
     /// deleted, and the folder where it was.
     pub fn bin(&self, app: &App) -> Result<Value, Trouble> {
-        let mut all = self.in_bin(app)?;
+        // One that is not understood is not left out in silence: it would look as if it was lost.
+        let all: Option<Vec<_>> = self.in_bin(app)?.into_iter().collect();
+        let mut all = all.ok_or_else(odd)?;
         all.retain(|one| !is_part(&one.name));
         all.sort_by_key(|one| std::cmp::Reverse(one.at));
         let all = all.iter().map(|one| {
@@ -226,7 +233,10 @@ impl Files {
     pub fn restore(&self, app: &App, id: &str) -> Result<(String, String), Trouble> {
         let turn = self.my_turn();
         let all = self.in_bin(app)?;
-        let one = all.iter().find(|one| one.id == id && !is_part(&one.name));
+        let one = all
+            .iter()
+            .flatten()
+            .find(|one| one.id == id && !is_part(&one.name));
         let one = one.ok_or(Trouble::None)?;
         let (to, way) = self.way_to(app, &one.above, &turn)?;
         let name = self.place(
@@ -242,28 +252,43 @@ impl Files {
     /// Takes away for ever what was deleted more than `DAYS` days ago, and what was half sent.
     /// Says how many. The clock has to be right.
     pub fn clear(&self, app: &App, now: u64) -> Result<usize, Trouble> {
-        let mut count = 0;
-        for one in self.in_bin(app)? {
-            let days = if is_part(&one.name) { 1 } else { DAYS };
-            // One that does not say when it was deleted stays.
-            if !one.at.is_some_and(|at| at.saturating_add(days * DAY) < now) {
-                continue;
-            }
+        let (mut count, mut tried, mut failed) = (0, HashSet::new(), None);
+        loop {
+            // Looked at again each time, in our turn: one that somebody got back and deleted again
+            // has the same id, and thirty days more.
             let _turn = self.my_turn();
-            let gone = self.asked(app, |p| {
-                // Without an id at the end it would be all of the trash. `in_bin` looked at it.
-                assert!(is_id(&one.id));
-                let path = format!("/dav/spaces/trash-bin/{}/{}", p.space, one.id);
-                unless_refused(self.request("DELETE", p, &path).timeout(ALL).call())
-            });
-            match gone {
-                Ok(_) => count += 1,
-                // Somebody was before.
-                Err(Trouble::None) => {}
-                Err(why) => return Err(why),
+            let all = self.in_bin(app)?;
+            let old = |one: &&Gone| {
+                let days = if is_part(&one.name) { 1 } else { DAYS };
+                // One that does not say when it was deleted stays.
+                one.at.is_some_and(|at| at.saturating_add(days * DAY) < now)
+            };
+            let old = all.iter().flatten().filter(old);
+            let old: Vec<_> = old
+                .filter(|one| !tried.contains(&one.id))
+                .take(EACH)
+                .collect();
+            if old.is_empty() {
+                break;
+            }
+            for one in old {
+                tried.insert(one.id.clone());
+                let gone = self.asked(app, |p| {
+                    // Without an id at the end it would be all of the trash. `in_bin` looked at it.
+                    assert!(is_id(&one.id));
+                    let path = format!("/dav/spaces/trash-bin/{}/{}", p.space, one.id);
+                    unless_refused(self.request("DELETE", p, &path).timeout(ALL).call())
+                });
+                match gone {
+                    Ok(_) => count += 1,
+                    Err(Trouble::None) => {}
+                    // It is off: the others would wait for nothing.
+                    Err(why @ (Trouble::Away | Trouble::Key)) => return Err(why),
+                    Err(why) => failed = Some(why),
+                }
             }
         }
-        Ok(count)
+        failed.map_or(Ok(count), Err)
     }
 
     /// Those with `text` in their name, in all the folders. As in a folder, and then the folder
@@ -326,7 +351,7 @@ impl Files {
                 id,
                 name,
                 folder,
-                size.unwrap_or(0),
+                size,
                 changed,
                 opens,
                 above,
@@ -372,6 +397,7 @@ mod tests {
     use crate::photos::tests::{Asked, server};
 
     const NOW: u64 = 1_800_000_000;
+    const BAD: &str = "44444444-fd66-4ecb-8715-93f050151a1c";
 
     fn gone(id: &str, place: &str, days: u64, folder: bool) -> String {
         let what = if folder { "<d:collection/>" } else { "" };
@@ -393,7 +419,22 @@ mod tests {
         server(move |ask, who| {
             let (method, path) = ask.split_once(' ').unwrap();
             let said = |status, body: String| (status, "application/xml", body);
+            let first = format!("/graph/v1.0/drives/{SPACE}/items/{SPACE}!{}", own());
             match method {
+                // The first folder is there, as in the app, and has none above.
+                "GET" if path == first => (
+                    200,
+                    "application/json",
+                    json!({"id": format!("{SPACE}!{}", own()), "name": "Admin", "folder": {},
+                        "parentReference": {"id": format!("{SPACE}!{HOUSE}")}})
+                    .to_string(),
+                ),
+                "PROPFIND" if path.ends_with("/Nueva") => said(
+                    207,
+                    format!("<oc:fileid>{SPACE}!{PAGE}</oc:fileid><d:collection/>"),
+                ),
+                "MKCOL" if path.ends_with("/Nueva") => said(201, String::new()),
+                "DELETE" if path.ends_with(BAD) => said(500, String::new()),
                 "PROPFIND" if path == own_bin => said(
                     207,
                     format!(
@@ -474,22 +515,71 @@ mod tests {
     }
 
     #[test]
+    fn what_comes_back_makes_its_folder_again() {
+        let (port, asked) = with(vec![gone(LETTER, "Nueva/a.txt", 5, false)]);
+        let back = Files::default().restore(&at(port), LETTER).unwrap();
+        assert_eq!(back, ("a.txt".into(), PAGE.into()));
+        assert_eq!(did(&asked, "MKCOL ").len(), 1);
+        assert!(did(&asked, "MOVE ")[0].contains(&format!("{SPACE}/Nueva/a.txt F")));
+    }
+
+    #[test]
     fn the_trash_keeps_thirty_days() {
-        let third = "33333333-fd66-4ecb-8715-93f050151a1c";
-        let unknown = gone(third, "x", 90, false).replace("delete-timestamp", "other");
+        let id = |n: u32| format!("{n:08}-fd66-4ecb-8715-93f050151a1c");
+        let unknown = gone(&id(1), "x", 90, false).replace("delete-timestamp", "other");
+        let zero = gone(&id(2), "x", NOW / DAY, false);
+        let part = |n: char| format!(".odiseus-{}.part", n.to_string().repeat(32));
         let (port, asked) = with(vec![
+            gone(BAD, "z", 40, false),
             gone(LETTER, "a", 31, false),
             gone(PAGE, "b", 29, false),
+            gone(&id(3), &part('a'), 2, false),
+            gone(&id(4), &part('b'), 0, false),
             unknown,
+            zero,
+            "<d:response>what is this</d:response>".into(),
         ]);
         let files = Files::default();
-        assert_eq!(files.clear(&at(port), NOW), Ok(1));
+        // One that does not go away does not stop the others.
+        assert!(matches!(
+            files.clear(&at(port), NOW),
+            Err(Trouble::Broken(_))
+        ));
         let all = did(&asked, "DELETE /dav/");
-        assert_eq!(all.len(), 1, "{all:?}");
-        let one = format!("DELETE /dav/spaces/trash-bin/{SPACE}/{LETTER} ");
-        assert!(all[0].starts_with(&one), "{all:?}");
+        let ids: Vec<_> = all
+            .iter()
+            .filter_map(|a| a.split(' ').nth(1)?.rsplit('/').next())
+            .collect();
+        assert_eq!(ids, [BAD, LETTER, &id(3)]);
         // A clock that went back deletes nothing.
         assert_eq!(files.clear(&at(port), 1000), Ok(0));
+        assert_eq!(did(&asked, "DELETE /dav/").len(), 3);
+        // The page says that it does not understand one.
+        assert!(files.bin(&at(port)).is_err());
+    }
+
+    #[test]
+    fn what_was_deleted_again_has_thirty_days_more() {
+        let id = |n: usize| format!("{n:08}-fd66-4ecb-8715-93f050151a1c");
+        let (door, _) = app(|_| true);
+        let mut looks = 0;
+        let (port, asked) = server(move |ask, who| {
+            let (method, path) = ask.split_once(' ').unwrap();
+            match method {
+                "PROPFIND" => {
+                    looks += 1;
+                    let days = |n| if looks > 1 && n == EACH { 0 } else { 31 };
+                    let first = if looks > 1 { EACH } else { 0 };
+                    let all = (first..=EACH).map(|n| gone(&id(n), "a", days(n), false));
+                    (207, "application/xml", all.collect())
+                }
+                "DELETE" if path.starts_with("/dav/") => (204, "text/plain", String::new()),
+                _ => pass_on(door, method, path, who),
+            }
+        });
+        assert_eq!(Files::default().clear(&at(port), NOW), Ok(EACH));
+        let all = did(&asked, "DELETE /dav/");
+        assert!(!all.iter().any(|a| a.contains(&id(EACH))), "{all:?}");
     }
 
     #[test]

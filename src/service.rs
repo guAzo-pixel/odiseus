@@ -693,13 +693,9 @@ fn listen(socket: &Path, door: &Path, jobs: Arc<Jobs>, panel: Panel) -> Result<(
         std::thread::sleep(FIRST_LOOK);
         let mut done = 0;
         loop {
-            look_at_bin(
-                now(),
-                &mut done,
-                saving::last_night,
-                clock_is_right,
-                |now| bin.clear_files(now),
-            );
+            look_at_bin(now, &mut done, saving::last_night, clock_is_right, |now| {
+                bin.clear_files(now)
+            });
             std::thread::sleep(BIN_PAUSE);
         }
     });
@@ -791,18 +787,20 @@ pub fn serve() -> Result<(), String> {
 /// Once each night, or when the server starts if it was off, the trash of the files loses what is
 /// older than a month. Never with a clock that may be wrong: that is not undone.
 fn look_at_bin(
-    now: u64,
+    now: impl Fn() -> u64,
     done: &mut u64,
     last_night: impl Fn(u64) -> Option<u64>,
     clock_is_right: impl Fn() -> bool,
     clear: impl FnOnce(u64) -> Result<usize, String>,
 ) {
-    let Some(night) = last_night(now).filter(|night| *night != *done) else {
-        return;
-    };
+    // In this order: the hour of before the clock was corrected would be wrong.
     if !clock_is_right() {
         return;
     }
+    let now = now();
+    let Some(night) = last_night(now).filter(|night| *night != *done) else {
+        return;
+    };
     match clear(now) {
         Ok(n) => {
             *done = night;
@@ -1028,14 +1026,21 @@ mod tests {
     fn the_trash_is_looked_at_once_a_night_and_with_a_good_clock() {
         let mut done = 0;
         let mut times = 0;
-        let mut look = |now: u64, right: bool, said: Result<usize, String>| {
+        let mut look = |hour: u64, right: bool, said: Result<usize, String>| {
             let night = |now: u64| Some(now / 100 * 100);
+            // Until it is asked, the clock is of another year.
+            let clock = std::cell::Cell::new(9_000_000);
+            let asks = || {
+                clock.set(hour);
+                right
+            };
             look_at_bin(
-                now,
+                || clock.get(),
                 &mut done,
                 night,
-                || right,
-                |_| {
+                asks,
+                |now| {
+                    assert_eq!(now, hour);
                     times += 1;
                     said
                 },

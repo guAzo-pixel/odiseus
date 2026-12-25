@@ -131,6 +131,20 @@ impl Default for Files {
     }
 }
 
+/// Of the uploads that the app says that expired, the ones to take away: those that were cut. One that came whole may be the only one there is, so it stays.
+pub fn cut(list: &str) -> Vec<String> {
+    let all = list.lines().find(|l| l.starts_with('['));
+    let all: Vec<Value> = all
+        .and_then(|l| serde_json::from_str(l).ok())
+        .unwrap_or_default();
+    let cut = |one: &&Value| {
+        let sent = one["offset"].as_u64().zip(one["size"].as_u64());
+        one["processing"] == false && sent.is_some_and(|(sent, size)| sent < size)
+    };
+    let ids = all.iter().filter(cut).filter_map(|one| one["id"].as_str());
+    ids.filter(|id| is_id(id)).map(str::to_owned).collect()
+}
+
 /// How the page can open it. Only what cannot run as a page: neither HTML nor SVG (R15).
 pub fn opens(name: &str) -> Option<(&'static str, &'static str)> {
     let (_, end) = name.rsplit_once('.')?;
@@ -1255,6 +1269,17 @@ mod tests {
         ] {
             assert_eq!(good(bad), Err(Trouble::Name), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn only_an_upload_that_was_cut_is_taken_away() {
+        let one = |id: &str, sent: u64, busy: bool| json!({"id": id, "offset": sent, "size": 9, "processing": busy});
+        let all = json!([
+            one(LETTER, 5, false), one(PAGE, 9, false), one(HOUSE, 5, true),
+            one("--clean", 5, false), {"id": PAGE, "processing": false}
+        ]);
+        assert_eq!(cut(&format!("a warning\n{all}\n")), [LETTER]);
+        assert!(cut("[]").is_empty() && cut("what").is_empty());
     }
 
     #[test]

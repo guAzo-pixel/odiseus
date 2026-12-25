@@ -89,9 +89,10 @@ fn main() -> ExitCode {
         Ok(Command::NameCare) => {
             // First, because the others can take long or fail.
             let _ = or_fail(notices_care());
-            files_care();
             let name = or_fail(name_care());
-            match or_fail(outside_care()) {
+            let outside = or_fail(outside_care());
+            files_care();
+            match outside {
                 ExitCode::SUCCESS => name,
                 failed => failed,
             }
@@ -2792,12 +2793,27 @@ fn files_care() {
     if !runs(&name) {
         return;
     }
-    let args = "opencloud storage-users uploads sessions --expired --clean";
-    let args: Vec<_> = ["exec", &name].into_iter().chain(args.split(' ')).collect();
-    let limit = std::time::Duration::from_secs(120);
-    match odiseus::system::run("docker", &args, None, limit) {
-        Ok(o) if o.ok() => {}
-        _ => eprintln!("what cut uploads left in the files was not cleaned"),
+    let ask = |more: &[&str]| {
+        let mut args = vec![
+            "exec",
+            &name,
+            "opencloud",
+            "storage-users",
+            "uploads",
+            "sessions",
+        ];
+        args.extend(more);
+        let limit = std::time::Duration::from_secs(60);
+        let said = odiseus::system::run("docker", &args, None, limit).ok()?;
+        said.ok().then_some(said.stdout)
+    };
+    let list = ask(&["--expired", "--json"]);
+    let done = list.map(|list| {
+        let cut = odiseus::files::cut(&list);
+        cut.iter().all(|id| ask(&["--id", id, "--clean"]).is_some())
+    });
+    if done != Some(true) {
+        eprintln!("what cut uploads left in the files was not cleaned");
     }
 }
 

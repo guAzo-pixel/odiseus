@@ -60,6 +60,8 @@ static OPENED: Semaphore = Semaphore::const_new(8);
 static COMING: Semaphore = Semaphore::const_new(8);
 /// The page sends them one by one. Two, for who has it open in two places.
 static UPLOADS: Semaphore = Semaphore::const_new(2);
+/// Out of a backup, one at a time: pressing twice would leave two.
+static BRINGING: Semaphore = Semaphore::const_new(1);
 /// The end of the year 9999, in seconds.
 const LAST_DATE: u64 = 253_402_300_799;
 /// What a photo that comes must leave free: the apps need some to go on.
@@ -1678,6 +1680,7 @@ impl Panel {
         // A folder is handed over as a zip: that is only to download.
         let whole = what.path.file_name().is_some_and(|n| *n == *what.name);
         let path = what.path.to_str().filter(|_| whole).ok_or(No::Kind)?;
+        let _one = BRINGING.try_acquire().map_err(|_| No::Busy)?;
         let _held = self.hold(what.size)?;
         let ask = |f: &Files, app: &files::App| f.bring(app, path, what.size, file);
         let back = self.of_files(domain, token, at, ask)?;
