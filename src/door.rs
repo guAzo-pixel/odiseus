@@ -314,7 +314,7 @@ impl Door {
         let mut people: Vec<Value> = Vec::new();
         let mut ids: Vec<&String> = net.devices.iter().map(|d| &d.person).collect();
         // The administrator goes first.
-        ids.sort_by_key(|id| (**id != net.owner, net.people.get(*id)));
+        ids.sort_by_key(|id| (**id != net.owner, net.people.get(*id), *id));
         ids.dedup();
         for id in ids {
             let mut devices: Vec<&Device> =
@@ -322,8 +322,8 @@ impl Door {
             devices.sort_by_key(|d| (&d.name, &d.id));
             // The tunnel may say who somebody is much later than that their device is here. Until
             // then they are called as it: without a name nobody would see that they wait.
-            let login = net.people.get(id).filter(|login| !login.is_empty());
-            let login = login.or(devices.first().map(|d| &d.name).filter(|_| *id != TAGGED));
+            let known = net.people.get(id).filter(|login| !login.is_empty());
+            let login = known.or(devices.first().map(|d| &d.name).filter(|_| *id != TAGGED));
             let devices: Vec<Value> = devices
                 .iter()
                 .map(|d| {
@@ -332,7 +332,7 @@ impl Door {
                 })
                 .collect();
             people.push(json!({
-                "id": id, "login": login, "mine": *id == net.owner,
+                "id": id, "login": login, "named": known.is_some(), "mine": *id == net.owner,
                 "apps": rules.people.get(id).cloned().unwrap_or_default(), "devices": devices
             }));
         }
@@ -802,10 +802,21 @@ mod tests {
         for unnamed in [Value::Null, json!({ "LoginName": "" })] {
             let mut said = status();
             said["User"]["22"] = unnamed;
+            // A second device of theirs, with the others in between.
+            let peers = said["Peer"].as_object_mut().unwrap();
+            let mut second = peers.values().find(|p| p["UserID"] == 22).unwrap().clone();
+            second["ID"] = json!("n9");
+            peers.insert("zz".into(), second);
             d.learn(&said);
             let list = d.list();
             let people = list["people"].as_array().unwrap();
-            let leo = people.iter().find(|p| p["id"] == "22").unwrap();
+            let theirs: Vec<_> = people.iter().filter(|p| p["id"] == "22").collect();
+            assert_eq!(theirs.len(), 1);
+            let leo = theirs[0];
+            assert_eq!(leo["devices"].as_array().unwrap().len(), 2);
+            // A device can be called like somebody: the page can say that it is only that.
+            assert_eq!(leo["named"], false);
+            assert_eq!(people[0]["named"], true);
             assert_eq!(leo["login"], leo["devices"][0]["name"]);
             assert!(leo["login"].is_string());
             // One with a tag is still of nobody.
