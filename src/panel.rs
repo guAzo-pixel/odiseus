@@ -23,6 +23,7 @@ use webauthn_rs::prelude::{
 };
 
 use crate::door::Door;
+use crate::files::{self, Files};
 use crate::photos::{self, How, Photos, Trouble};
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
 use crate::{compose, installed, lost, names, notices, package, saving, tunnel};
@@ -54,6 +55,9 @@ const PHOTOS_AT_ONCE: usize = 6;
 const PHOTOS_PATIENCE: Duration = Duration::from_secs(30);
 /// A video that is stopped keeps its place for a while.
 static VIDEOS: Semaphore = Semaphore::const_new(8);
+/// The files that are seen, and those that come down, which can take hours.
+static OPENED: Semaphore = Semaphore::const_new(8);
+static COMING: Semaphore = Semaphore::const_new(8);
 /// The page sends them one by one. Two, for who has it open in two places.
 static UPLOADS: Semaphore = Semaphore::const_new(2);
 /// What a photo that comes must leave free: the apps need some to go on.
@@ -156,13 +160,18 @@ pub struct Panel {
     known: Arc<Semaphore>,
     seeing: Arc<Semaphore>,
     photos: Photos,
+    files: Files,
     /// The size of the photos that are on their way.
     held: Mutex<u64>,
     /// What somebody chose to download together: a browser only downloads an address.
     chosen: Mutex<Vec<(String, Instant, Vec<String>)>>,
+    /// The same of the files, and how each zip is called.
+    packed: Mutex<Vec<(String, Instant, Packed)>>,
     tunnel: Arc<Mutex<Watched>>,
     door: Arc<Door>,
 }
+
+type Packed = (Vec<String>, String);
 
 /// The tunnel as it was a moment ago. Asking it can take long, and the page does not wait.
 #[derive(Default)]
@@ -228,6 +237,11 @@ enum No {
     Photos,
     /// Somebody changed its password.
     PhotosKey,
+    /// The same two, of the app of the files.
+    Files,
+    FilesKey,
+    /// Too many come down at once.
+    Many,
     /// It is not a photo nor a video.
     Kind,
     /// It does not fit in the disk.
@@ -260,6 +274,9 @@ impl IntoResponse for No {
             No::Busy => (StatusCode::CONFLICT, "busy"),
             No::Photos => (StatusCode::SERVICE_UNAVAILABLE, "photos"),
             No::PhotosKey => (StatusCode::SERVICE_UNAVAILABLE, "photos_key"),
+            No::Files => (StatusCode::SERVICE_UNAVAILABLE, "files"),
+            No::Many => (StatusCode::TOO_MANY_REQUESTS, "many"),
+            No::FilesKey => (StatusCode::SERVICE_UNAVAILABLE, "files_key"),
             No::Kind => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "kind"),
             No::Full => (StatusCode::INSUFFICIENT_STORAGE, "full"),
             No::Binless => (StatusCode::CONFLICT, "no_bin"),
@@ -358,8 +375,10 @@ impl Panel {
             known: Arc::new(Semaphore::new(AT_ONCE)),
             seeing: Arc::new(Semaphore::new(PHOTOS_AT_ONCE)),
             photos: Photos::default(),
+            files: Files::default(),
             held: Mutex::default(),
             chosen: Mutex::default(),
+            packed: Mutex::default(),
             tunnel: Arc::default(),
         }
     }
@@ -1586,17 +1605,109 @@ impl Panel {
             port,
             password: &password,
         };
-        match ask(&self.photos, &app) {
-            Ok(got) => Ok(Ok(got)),
-            Err(Trouble::None) => Ok(Err(StatusCode::NOT_FOUND)),
-            Err(Trouble::Part) => Ok(Err(StatusCode::RANGE_NOT_SATISFIABLE)),
-            Err(Trouble::Away) => Err(No::Photos),
-            Err(Trouble::Key) => Err(No::PhotosKey),
-            Err(Trouble::Kind) => Err(No::Kind),
-            Err(Trouble::NoBin) => Err(No::Binless),
-            // Nobody is there to be told.
-            Err(Trouble::Cut) => Ok(Err(StatusCode::BAD_REQUEST)),
-            Err(Trouble::Broken(why)) => Err(No::Failed(why)),
+        told(ask(&self.photos, &app), No::Photos, No::PhotosKey)
+    }
+
+    /// The same, of the files.
+    fn of_files<T>(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        at: Instant,
+        ask: impl FnOnce(&Files, &files::App) -> Result<T, Trouble>,
+    ) -> Result<Result<T, StatusCode>, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let there = installed::server(&self.state.join("package")).map_err(No::Failed)?;
+        let app = there.services.iter().find(|s| s.app == "opencloud");
+        let (port, name) = app
+            .and_then(|s| Some((s.web_port?, format!("{}.{domain}", s.name))))
+            .ok_or(No::Files)?;
+        let password = || self.app_password();
+        let app = files::App {
+            port,
+            name,
+            password: &password,
+        };
+        told(ask(&self.files, &app), No::Files, No::FilesKey)
+    }
+
+    /// What has to be done before the service stops.
+    pub fn close(&self) {
+        self.files.close();
+    }
+
+    fn see_file(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        id: &str,
+        range: Option<&str>,
+        at: Instant,
+    ) -> Result<Response, No> {
+        let seen = self.of_files(domain, token, at, |f, app| f.see(app, id, range))?;
+        let (from, kind) = match seen {
+            Ok(got) => got,
+            Err(status) => return Ok(status.into_response()),
+        };
+        let Ok(turn) = OPENED.try_acquire() else {
+            return Err(No::Many);
+        };
+        let mut headers = pieces_of(&from);
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+        let status = match from.status() {
+            206 => StatusCode::PARTIAL_CONTENT,
+            _ => StatusCode::OK,
+        };
+        Ok((status, headers, in_pieces(from.into_reader(), turn)).into_response())
+    }
+
+    fn get_file(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        id: &str,
+        at: Instant,
+    ) -> Result<Response, No> {
+        match self.of_files(domain, token, at, |f, app| f.get(app, id))? {
+            Ok((from, name)) => to_keep(from, &name, &COMING).ok_or(No::Many),
+            Err(status) => Ok(status.into_response()),
+        }
+    }
+
+    fn pack(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        (folder, ids): (&str, &[String]),
+        at: Instant,
+    ) -> Result<Response, No> {
+        // A browser does not say why a download fails, so it is asked before.
+        let some = match self.of_files(domain, token, at, |f, app| f.takes(app, folder, ids))? {
+            Ok(some) => some,
+            Err(StatusCode::NOT_FOUND) => return Ok(gone()),
+            Err(status) => return Ok(status.into_response()),
+        };
+        if COMING.available_permits() == 0 {
+            return Err(No::Many);
+        }
+        let id = keep(&self.packed, some, at);
+        Ok(Json(json!({ "id": id })).into_response())
+    }
+
+    fn packed(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        id: &str,
+        at: Instant,
+    ) -> Result<Response, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let Some((ids, name)) = kept(&self.packed, id, at) else {
+            return Ok(StatusCode::NOT_FOUND.into_response());
+        };
+        match self.of_files(domain, token, at, |f, app| f.zip(app, &ids))? {
+            Ok(from) => to_keep(from, &name, &COMING).ok_or(No::Many),
+            Err(status) => Ok(status.into_response()),
         }
     }
 
@@ -1626,18 +1737,7 @@ impl Panel {
         let Ok(turn) = VIDEOS.try_acquire() else {
             return Err(No::Photos);
         };
-        let mut headers = HeaderMap::new();
-        for name in [
-            header::CONTENT_TYPE,
-            header::CONTENT_LENGTH,
-            header::CONTENT_RANGE,
-            header::ACCEPT_RANGES,
-        ] {
-            let value = from.header(name.as_str());
-            if let Some(value) = value.and_then(|v| HeaderValue::from_str(v).ok()) {
-                headers.insert(name, value);
-            }
-        }
+        let headers = pieces_of(&from);
         let status = match from.status() {
             206 => StatusCode::PARTIAL_CONTENT,
             _ => StatusCode::OK,
@@ -1656,21 +1756,7 @@ impl Panel {
             Ok(got) => got,
             Err(status) => return Ok(status.into_response()),
         };
-        let Ok(turn) = VIDEOS.try_acquire() else {
-            return Err(No::Photos);
-        };
-        // Whatever it is, it is kept and not opened.
-        let mut headers = HeaderMap::new();
-        let plain = HeaderValue::from_static("application/octet-stream");
-        headers.insert(header::CONTENT_TYPE, plain);
-        let size = from.header("content-length").map(HeaderValue::from_str);
-        if let Some(Ok(size)) = size {
-            headers.insert(header::CONTENT_LENGTH, size);
-        }
-        if let Ok(name) = HeaderValue::from_str(&attachment(&name)) {
-            headers.insert(header::CONTENT_DISPOSITION, name);
-        }
-        Ok((headers, in_pieces(from.into_reader(), turn)).into_response())
+        to_keep(from, &name, &VIDEOS).ok_or(No::Photos)
     }
 
     fn together(
@@ -1687,13 +1773,7 @@ impl Panel {
         if VIDEOS.available_permits() == 0 {
             return Err(No::Photos);
         }
-        let id = Uuid::new_v4().to_string();
-        let mut all = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|(_, when, _)| at.duration_since(*when) < STILL);
-        // The last ones are enough.
-        let extra = all.len().saturating_sub(9);
-        all.drain(..extra);
-        all.push((id.clone(), at, ids));
+        let id = keep(&self.chosen, ids, at);
         Ok(Json(json!({ "id": id })).into_response())
     }
 
@@ -1705,14 +1785,7 @@ impl Panel {
         at: Instant,
     ) -> Result<Response, No> {
         Self::session(&self.live_of(domain), token, at)?;
-        let ids = {
-            let all = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
-            let one = all
-                .iter()
-                .find(|(i, when, _)| i == id && at.duration_since(*when) < STILL);
-            one.map(|(_, _, ids)| ids.clone())
-        };
-        let Some(ids) = ids else {
+        let Some(ids) = kept(&self.chosen, id, at) else {
             return Ok(StatusCode::NOT_FOUND.into_response());
         };
         let from = match self.of_photos(domain, token, at, |p, app| p.zip(app, &ids))? {
@@ -1852,6 +1925,8 @@ fn cookie(headers: &HeaderMap) -> Option<String> {
 /// For every request: only for this name, orders only from its own page, and headers that
 /// leave other pages and other sites out.
 async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next) -> Response {
+    // A PDF opens inside the page. The page itself goes inside nothing.
+    let inside = request.uri().path().starts_with("/api/files/see/");
     let headers = request.headers();
     let says = |h: header::HeaderName| headers.get(h).and_then(|v| v.to_str().ok());
     let mut response = match panel.domain() {
@@ -1875,7 +1950,11 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
     for (name, value) in [
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            if inside {
+                "default-src 'none'; frame-ancestors 'self'"
+            } else {
+                "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self'; frame-ancestors 'none'"
+            },
         ),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
@@ -2138,6 +2217,79 @@ fn attachment(name: &str) -> String {
     format!("attachment; filename*=UTF-8''{safe}")
 }
 
+fn gone() -> Response {
+    (StatusCode::NOT_FOUND, Json(json!({ "error": "gone" }))).into_response()
+}
+
+/// How the page is told what an app said.
+fn told<T>(said: Result<T, Trouble>, away: No, key: No) -> Result<Result<T, StatusCode>, No> {
+    match said {
+        Ok(got) => Ok(Ok(got)),
+        Err(Trouble::None) => Ok(Err(StatusCode::NOT_FOUND)),
+        Err(Trouble::Part) => Ok(Err(StatusCode::RANGE_NOT_SATISFIABLE)),
+        Err(Trouble::Away) => Err(away),
+        Err(Trouble::Key) => Err(key),
+        Err(Trouble::Kind) => Err(No::Kind),
+        Err(Trouble::NoBin) => Err(No::Binless),
+        // Nobody is there to be told.
+        Err(Trouble::Cut) => Ok(Err(StatusCode::BAD_REQUEST)),
+        Err(Trouble::Broken(why)) => Err(No::Failed(why)),
+    }
+}
+
+type Kept<T> = Mutex<Vec<(String, Instant, T)>>;
+
+fn keep<T>(all: &Kept<T>, one: T, at: Instant) -> String {
+    let id = Uuid::new_v4().to_string();
+    let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+    all.retain(|(_, when, _)| at.duration_since(*when) < STILL);
+    // The last ones are enough.
+    let extra = all.len().saturating_sub(9);
+    all.drain(..extra);
+    all.push((id.clone(), at, one));
+    id
+}
+
+fn kept<T: Clone>(all: &Kept<T>, id: &str, at: Instant) -> Option<T> {
+    let all = all.lock().unwrap_or_else(PoisonError::into_inner);
+    all.iter()
+        .find(|(i, when, _)| i == id && at.duration_since(*when) < STILL)
+        .map(|(_, _, one)| one.clone())
+}
+
+/// What a browser needs to know to ask for a part.
+fn pieces_of(from: &ureq::Response) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for name in [
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::CONTENT_RANGE,
+        header::ACCEPT_RANGES,
+    ] {
+        let value = from.header(name.as_str());
+        if let Some(value) = value.and_then(|v| HeaderValue::from_str(v).ok()) {
+            headers.insert(name, value);
+        }
+    }
+    headers
+}
+
+/// Whatever it is, it is kept and not opened. Nothing if too many come down already.
+fn to_keep(from: ureq::Response, name: &str, places: &'static Semaphore) -> Option<Response> {
+    let turn = places.try_acquire().ok()?;
+    let mut headers = HeaderMap::new();
+    let plain = HeaderValue::from_static("application/octet-stream");
+    headers.insert(header::CONTENT_TYPE, plain);
+    let size = from.header("content-length").map(HeaderValue::from_str);
+    if let Some(Ok(size)) = size {
+        headers.insert(header::CONTENT_LENGTH, size);
+    }
+    if let Ok(name) = HeaderValue::from_str(&attachment(name)) {
+        headers.insert(header::CONTENT_DISPOSITION, name);
+    }
+    Some((headers, in_pieces(from.into_reader(), turn)).into_response())
+}
+
 fn in_pieces(
     mut file: impl std::io::Read + Send + 'static,
     turn: tokio::sync::SemaphorePermit<'static>,
@@ -2204,6 +2356,12 @@ struct Several {
     ids: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct Inside {
+    folder: String,
+    ids: Vec<String>,
+}
+
 type Doing = fn(&Photos, &photos::App, &[String]) -> Result<(), Trouble>;
 
 fn photos_do(what: Doing) -> axum::routing::MethodRouter<Arc<Panel>> {
@@ -2215,9 +2373,7 @@ fn photos_do(what: Doing) -> axum::routing::MethodRouter<Arc<Panel>> {
                 Ok(match done {
                     Ok(()) => Json(json!({})).into_response(),
                     // One of them is not there: the app does nothing with the others either.
-                    Err(StatusCode::NOT_FOUND) => {
-                        (StatusCode::NOT_FOUND, Json(json!({ "error": "gone" }))).into_response()
-                    }
+                    Err(StatusCode::NOT_FOUND) => gone(),
                     Err(status) => status.into_response(),
                 })
             })
@@ -2293,6 +2449,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             file(
                 "text/javascript; charset=utf-8",
                 include_str!("panel/send.js"),
+            ),
+        )
+        .route(
+            "/files.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/files.js"),
             ),
         )
         .route(
@@ -2559,6 +2722,62 @@ pub fn router(panel: Arc<Panel>) -> Router {
             get(
                 |State(p): Shared, Extension(v): Who, UrlPath(m): UrlPath<String>| {
                     of_month(p, v, m, true)
+                },
+            ),
+        )
+        .route(
+            "/api/files/folder/{id}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(id): UrlPath<String>| {
+                    seeing(p, v, move |p, d, t| {
+                        let all = p.of_files(d, t, Instant::now(), |f, app| f.folder(app, &id))?;
+                        Ok(match all {
+                            Ok(all) => Json(all).into_response(),
+                            Err(StatusCode::NOT_FOUND) => gone(),
+                            Err(status) => status.into_response(),
+                        })
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/files/see/{id}",
+            get(
+                |State(p): Shared,
+                 Extension(v): Who,
+                 UrlPath(id): UrlPath<String>,
+                 headers: HeaderMap| {
+                    let range = headers.get(header::RANGE).and_then(|r| r.to_str().ok());
+                    let range = range.filter(|r| photos::is_range(r)).map(str::to_owned);
+                    seeing(p, v, move |p, d, t| {
+                        p.see_file(d, t, &id, range.as_deref(), Instant::now())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/files/get/{id}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(id): UrlPath<String>| {
+                    seeing(p, v, move |p, d, t| p.get_file(d, t, &id, Instant::now()))
+                },
+            ),
+        )
+        .route(
+            "/api/files/zip",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(some): Json<Inside>| {
+                    seeing(p, v, move |p, d, t| {
+                        p.pack(d, t, (&some.folder, &some.ids), Instant::now())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/files/zip/{id}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(id): UrlPath<String>| {
+                    seeing(p, v, move |p, d, t| p.packed(d, t, &id, Instant::now()))
                 },
             ),
         )
@@ -3147,6 +3366,7 @@ mod tests {
             "/look.js",
             "/ship.js",
             "/sea.js",
+            "/files.js",
             "/photos.js",
             "/send.js",
             "/words.js",
@@ -3166,6 +3386,39 @@ mod tests {
         names::forget(d.path()).unwrap();
         assert_eq!(ask(NAME, "/").await.status(), 503);
         assert!(p.link().unwrap_err().contains("name set"));
+    }
+
+    #[tokio::test]
+    async fn the_files_are_only_for_who_is_in() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let id = Uuid::new_v4();
+        let all = [
+            "folder/top".to_owned(),
+            format!("folder/{id}"),
+            format!("see/{id}"),
+            format!("get/{id}"),
+        ];
+        let some = || Some(json!({"folder": "top", "ids": [id]}));
+        let zip = format!("/api/files/zip/{id}");
+        let mut b = Browser::new();
+        for what in &all {
+            let got = b.send(&p, &format!("/api/files/{what}"), None).await;
+            assert_eq!(got, (401, NO("enter")), "{what}");
+        }
+        assert_eq!(b.send(&p, &zip, None).await, (401, NO("enter")));
+        let got = b.send(&p, "/api/files/zip", some()).await;
+        assert_eq!(got, (401, NO("enter")));
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        assert_eq!(b.send(&p, &zip, None).await.0, 404, "nobody chose it");
+        for what in &all {
+            let (status, _) = b.send(&p, &format!("/api/files/{what}"), None).await;
+            assert!(status >= 500, "there is no such app here: {what}");
+        }
+        assert!(b.send(&p, "/api/files/zip", some()).await.0 >= 500);
+        for other in ["/api/files/users", "/api/files/get/a/b"] {
+            assert_eq!(b.send(&p, other, None).await.0, 404, "{other}");
+        }
     }
 
     #[tokio::test]
