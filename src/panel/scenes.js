@@ -12,6 +12,13 @@ const later = ["music", "books"];
 export const purpose = (app) => t.roles[app] ?? `${app.charAt(0).toUpperCase()}${app.slice(1)}`;
 // Whoever comes with an address of mail is called by its first part.
 export const nick = (login) => { const n = login.split("@")[0].split(/[.+_\d-]/)[0] || login; return n.charAt(0).toLocaleUpperCase() + n.slice(1); };
+// Without a name yet, what is known is how the device is called, and anybody can call theirs "Ana".
+export const who = (p, inside = false) => {
+  if (p.named !== false) return nick(p.login);
+  // The one that opens when it is chosen.
+  const said = t.a_device((p.devices.find((d) => !d.blocked) ?? p.devices[0]).name);
+  return inside ? small_first(said) : said;
+};
 export const all_of = (names) => new Intl.ListFormat(lang, { type: "conjunction" }).format(names);
 
 export const ago = (at) => {
@@ -67,10 +74,10 @@ export function scenes(k) {
       if (mends && decides) top.push(make("p", {}, t.decide_first));
       const app = k.apps.has(f.owner(first.about)) ? f.owner(first.about) : null;
       top.push(buttons(mends && !decides && button(t.repair, k.want({ do: "repair" }), "main"), ["save", "kept", "copies"].includes(first.kind) && link("backups", t.go_backups, "main"), first.kind === "outside" && link("devices", t.go_devices, "main"), app && button(t.see_what, () => k.show(app)), ["disk", "space", "port"].includes(first.kind) && button(t.look, k.want({ do: "look" }), "main")));
-      if (waits.length) top.push(make("p", { class: "also" }, t.also_waits(nick(waits[0].login)), " ", word("devices", t.waits_see)));
+      if (waits.length) top.push(make("p", { class: "also" }, t.also_waits(who(waits[0], true)), " ", word("devices", t.waits_see)));
     } else if (!f.report) top.push(...title(s.looked ? t.unsure_now : t.never, s.looked ? t.unsure_why(ago(s.looked)) : "", "warn"), buttons(button(t.look, k.want({ do: "look" }), "main")));
     else if (!k.apps.size) top.push(...title(t.empty, t.empty_why), buttons(link("add", t.empty_go, "main")));
-    else if (waits.length) top.push(...title(t.wants_in(nick(waits[0].login)), t.wants_in_why), buttons(button(t.wants_in_go, () => k.person(waits[0]), "main")));
+    else if (waits.length) top.push(...title(t.wants_in(who(waits[0])), waits[0].named === false ? t.whose : t.wants_in_why), buttons(button(t.wants_in_go, () => k.person(waits[0]), "main")));
     else {
       const off = [...k.apps.keys()].filter((a) => f.state(a) === "off");
       top.push(...title(t.fine_now, f.todo.length ? t.fine_todo : off.length ? t.fine_off(all_of(off.map(role))) : t.nothing_to_do, "good"));
@@ -88,7 +95,7 @@ export function scenes(k) {
     });
     const b = s.backup, ideas = [];
     for (const [name, why, end] of f.todo) ideas.push(make("li", {}, make("b", {}, name), make("span", {}, why), end));
-    if (k.classic && waits.length && !bad.length) ideas.unshift(make("li", {}, make("b", { class: "bad" }, t.waits(nick(waits[0].login))), make("span", {}, t.waits_why), button(t.boat_choose, () => k.person(waits[0]))));
+    if (k.classic && waits.length && !bad.length) ideas.unshift(make("li", {}, make("b", { class: "bad" }, t.waits(who(waits[0]))), make("span", {}, t.waits_why), button(t.boat_choose, () => k.person(waits[0]))));
     const part = (name, head, ...inside) => make("section", { "data-part": name }, make("h2", {}, head), ...inside);
     const outside = s.outside?.stage === "ready", inside = f.boats.filter(({ d, p }) => !d.blocked && opens(p)).length;
     const parts = [
@@ -197,7 +204,7 @@ export function scenes(k) {
     if (o.stage !== "ready") return { quiet: true, top: [...title(o.stage === "offline" ? t.no_tunnel : t.away_stopped, o.stage === "offline" ? t.no_tunnel_why : t.gate_closed_why, "warn"), note ?? buttons(o.stage !== "offline" && button(t.away_on, on, "main"), off)], foot: [] };
     if (!o.who) return { top: [...title(t.who, t.who_why), make("progress"), buttons(!s.busy && off)], foot: [] };
     if (o.who.damaged) return { quiet: true, top: [...title(t.who_nobody_in, t.who_damaged, "warn"), buttons(button(t.who_over, async () => { if (confirm(t.who_over_sure)) await k.tell({ what: "startover" }); }, "main"), off)], foot: [] };
-    const waits = new Set(f.waits), people = o.who.people, list = k.classic ? sheet([t.col_device, t.col_state, ""], f.boats.map(({ d, p }) => { const asks = waits.has(p) && !d.blocked; return [d.name, asks ? t.boat_accepted : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", "),
+    const waits = new Set(f.waits), people = o.who.people, list = k.classic ? sheet([t.col_device, t.col_state, ""], f.boats.map(({ d, p }) => { const asks = waits.has(p) && !d.blocked; return [d.name, asks ? (p.named === false ? t.unsure : t.boat_accepted) : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", "),
       mark(asks ? "wrong" : d.blocked || !opens(p) ? "off" : "right", asks ? t.boat_asks : d.blocked ? t.who_blocked : opens(p) ? t.boat_enters : t.boat_nothing), button(p.mine ? t.boat_see : t.boat_opens, () => k.boat(d.id))]; })) : make("ul", { class: "boats" }, ...f.boats.map(({ d, p }) => make("li", { "data-id": d.id, class: d.blocked ? "off" : waits.has(p) ? "new" : "" }, make("b", {}, d.name),
       make("span", {}, d.blocked ? t.who_blocked : waits.has(p) ? t.boat_waits : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", ")),
       button(waits.has(p) && !d.blocked ? t.boat_choose : p.mine ? t.boat_see : t.boat_opens, () => k.boat(d.id)))));
@@ -206,13 +213,13 @@ export function scenes(k) {
       const { d, p } = person, block = button(d.blocked ? t.who_allow : waits.has(p) ? t.boat_refuse : t.boat_block, async () => { if (d.blocked || confirm(t.who_block_sure)) { await k.tell({ what: "device", device: d.id, blocked: !d.blocked }, d.blocked ? t.boat_in(d.name) : t.boat_out(d.name)); k.boat(null); } });
       const leave = button(t.back, () => k.boat(null));
       if (p.mine) return { quiet: true, top: [...title(`${d.name}.`, `${t.boat_mine} ${d.blocked ? t.boat_is_out : t.boat_lose}`), buttons(block, leave)], foot };
-      return { quiet: true, top: [...title(t.boat_what(p.login ? nick(p.login) : d.name), t.boat_what_why(p.login ?? t.who_nobody)),
+      return { quiet: true, top: [...title(t.boat_what(!p.login ? d.name : p.named === false ? small_first(t.a_device(d.name)) : nick(p.login)), p.login && p.named === false ? t.whose_all : t.boat_what_why(p.login ?? t.who_nobody)),
         make("div", { class: "marks" }, ...[...k.apps.keys()].filter((a) => ["jellyfin", "seerr", "immich", "opencloud"].includes(a) || f.picks.has(a)).map((a) => make("label", {}, make("input", { type: "checkbox", checked: f.picks.has(a), onchange: (e) => (e.target.checked ? f.picks.add(a) : f.picks.delete(a)) }), role(a)))),
-        buttons(button(waits.has(p) ? t.boat_let : t.who_save, async () => { const some = [...f.picks]; await k.tell({ what: "person", person: p.id, apps: some }, some.length ? t.boat_opens_now(p.login ? nick(p.login) : d.name, all_of(some.map(role))) : ""); k.boat(null); }, "main"), block, leave)], foot };
+        buttons(button(waits.has(p) ? t.boat_let : t.who_save, async () => { const some = [...f.picks]; await k.tell({ what: "person", person: p.id, apps: some }, some.length ? t.boat_opens_now(p.login && p.named !== false ? nick(p.login) : d.name, all_of(some.map(role))) : ""); k.boat(null); }, "main"), block, leave)], foot };
     }
     if (sub === "add") return { quiet: true, top: [...title(t.boat_add, t.boat_add_why), make("div", { class: "two" }, make("div", {}, make("h2", {}, t.boat_own), steps(t.who_mine_steps.slice(0, 2)), k.picture(o.get)), make("div", {}, make("h2", {}, t.who_other), steps(t.who_other_steps), buttons(site(o.invite, t.boat_invite)))), buttons(link("devices", t.back)), details(t.away_doubt, make("ul", { class: "said" }, ...t.away_doubts.map((x) => make("li", {}, x))), o.account ? small(`${t.away_as} ${o.account}`) : null, o.expires >= 30 ? small(...ends(o)) : null)], foot };
     if (sub === "visits") return { quiet: true, top: [...title(t.visits_title, t.visits_why), k.visits, buttons(link("devices", t.back))], foot };
-    return { top: [...title(t.who, waits.size ? t.who_waits(nick(f.waits[0].login)) : t.who_why), buttons(link("devices/add", t.boat_add_to), link("devices/visits", t.visits), !s.busy && off),
+    return { top: [...title(t.who, waits.size ? t.who_waits(who(f.waits[0])) : t.who_why), buttons(link("devices/add", t.boat_add_to), link("devices/visits", t.visits), !s.busy && off),
       o.expires != null && o.expires < 30 ? make("p", { class: "bad" }, ...ends(o)) : null,
       people.every((p) => !p.devices.length) ? make("p", {}, t.boat_none) : null], foot };
   }

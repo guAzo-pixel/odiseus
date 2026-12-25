@@ -36,7 +36,7 @@ ul.said { list-style: disc; padding-left: 1.2rem; }
 li + li { margin-top: .3rem; }
 .soft { color: var(--soft); font-size: .94rem; }
 .bad { color: var(--bad); }
-code { overflow-wrap: anywhere; }
+code, main :is(p, b) { overflow-wrap: anywhere; }
 
 /* A corner cut at two sides, as the cards of the identity. */
 main section { background: var(--card); padding: 1.1rem 1.3rem; margin-bottom: 1rem; clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px); }
