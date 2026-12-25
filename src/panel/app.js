@@ -1,6 +1,6 @@
 // The panel. All text goes in as text, never as HTML.
 import { lang, t } from "/words.js";
-import { files as folders } from "/files.js";
+import { files as folders, trash } from "/files.js";
 import { photos as gallery } from "/photos.js";
 import { sending } from "/send.js";
 import { films, packages, purpose, scenes, when, who } from "/scenes.js";
@@ -137,6 +137,19 @@ async function addDevice(name, link) {
 }
 
 // A button that works once at a time and says what went wrong next to it.
+// What a copy had in the files of whoever manages this can go back there by itself. A folder is given in a zip.
+function to_files(h) {
+  if (!h.path?.startsWith("files/users/") || h.path.split("/").at(-1) !== h.name) return null;
+  const b = button(t.back_home, async () => {
+    let said;
+    try { said = make("p", { role: "status" }, t.files_back((await call("/api/files/bring", { id: h.id })).name)); } catch (e) {
+      if (e.message === "enter") throw e;
+      said = make("p", { class: "bad", role: "alert" }, t.files_e[e.message] ?? t[`e_${e.message}`] ?? t.e_failed);
+    }
+    b.replaceWith(said);
+  });
+  return b;
+}
 function button(label, action, kind = "") {
   const b = make("button", { type: "button", class: kind }, label);
   b.addEventListener("click", () => run(b, action));
@@ -443,7 +456,7 @@ function status(apps, bar, codes, secret) {
         parts.push(make("h3", {}, t.back_ready), make("p", { class: "link" }, `${h.name} (${size(h.size)})`));
         // Not every browser knows every kind of picture.
         if (/\.(jpe?g|png|gif|webp|avif|hei[cf])$/i.test(h.name)) parts.push(make("img", { src: url, alt: "", class: "seen", onerror: (e) => e.target.remove() }));
-        parts.push(make("a", { class: "button main", href: url, download: h.name }, t.back_save), make("p", { class: "soft" }, t.back_then));
+        parts.push(make("div", { class: "buttons" }, make("a", { class: "button main", href: url, download: h.name }, t.back_save), to_files(h)), make("p", { class: "soft" }, t.back_then));
       }
       said.replaceChildren(...parts);
       // While something is taken out, the list stays as it was.
@@ -923,13 +936,19 @@ function home(s) {
     return say(title, why, again ? make("div", { class: "buttons" }, button(t.look, again)) : null);
   };
   const no_photos = not_seen("photos", "immich", t.at.photos, { off: [t.gallery_off, t.gallery_off_why], wait: [t.gallery_wait, t.gallery_wait_why] });
-  const seen_files = apps.has("opencloud") ? folders({ ask: call, trouble: not_seen("files", "opencloud", t.at.files, { off: [t.files_off, t.files_off_why], wait: [t.files_wait, t.files_wait_why] }), enter: start }) : null;
+  const no_files = not_seen("files", "opencloud", t.at.files, { off: [t.files_off, t.files_off_why], wait: [t.files_wait, t.files_wait_why] });
+  const seen_files = apps.has("opencloud") ? folders({ ask: call, trouble: no_files, enter: start }) : null;
+  const thrown = seen_files && trash({ ask: call, trouble: no_files, enter: start });
+  const send_files = seen_files && sending({ ask: call, enter: start, changed: () => seen_files.again(), here: seen_files.seen, into: seen_files.folder });
   const seen_photos = apps.has("immich") ? gallery({ ask: call, trouble: no_photos, enter: start }) : null;
   const send = seen_photos && sending({ ask: call, enter: start, changed: () => seen_photos.again(), here: () => route().at === "photos" && route().sub === "" });
   const bin_days = make("p", { class: "soft" }), up = (to, name) => make("p", { class: "up" }, make("a", { href: `#${to}` }, `‹ ${name}`));
   const binned = seen_photos && gallery({ ask: call, trouble: no_photos, enter: start, bin: true, days: (n) => { bin_days.textContent = n ? t.bin_why(n) : ""; } });
   const bin_page = binned && make("div", { hidden: true }, up("photos", t.at.photos), make("h1", {}, t.bin_title), bin_days, binned.box, make("p", { class: "else" }, t.bin_else), make("div", { class: "buttons" }, goto(["mine/recover", t.mine_back])));
   const grid_page = seen_photos && make("div", {}, up("mine", t.at.mine), make("h1", {}, `${t.at.photos}.`), make("p", { class: "soft" }, t.photos_yours, " ", make("a", { href: "#photos/bin" }, t.photos_more)), send, seen_photos.box);
+  const thrown_page = thrown && make("div", { hidden: true }, thrown.box);
+  const files_page = seen_files && make("div", {}, seen_files.box);
+  seen_files?.uploads(send_files);
   const none = (at) => [make("h1", {}, `${t.at[at]}.`), make("p", { class: "first" }, t.mine_none_why), make("div", { class: "buttons" }, goto(["add", t.at.add]))];
   const v = how.views, close = make("a", { class: "close", href: "#home" }, t.close);
   const sections = Object.fromEntries(Object.entries(v).map(([name, { top, foot }]) => [name, [top, foot]]));
@@ -938,7 +957,7 @@ function home(s) {
   if (!modern()) sections.home = [strip, v.home.foot];
   Object.assign(sections, {
     photos: seen_photos ? [grid_page, bin_page] : none("photos"),
-    files: seen_files ? [up("mine", t.at.mine), make("h1", {}, `${t.at.files}.`), make("p", { class: "soft" }, t.files_yours), seen_files.box] : none("files"),
+    files: seen_files ? [files_page, thrown_page] : none("files"),
     settings: [make("div", { class: "cap" }, make("h1", {}, t.at.settings), close),
       make("section", {}, make("h2", {}, t.looks), make("p", { class: "soft" }, t.looks_why), styles((style) => { home(s); document.querySelector(`.sample.${style}`)?.parentElement.focus(); }), show_look, looks),
       s.apps.length ? how.notices : null,
@@ -967,7 +986,7 @@ function home(s) {
   };
   let before = "", under = "home";
   move = () => {
-    const { at, sub } = route(), bin = at === "photos" && sub.startsWith("bin") && !!binned, flat = (at === "photos" && !!seen_photos) || (at === "files" && !!seen_files);
+    const { at, sub } = route(), bin = at === "photos" && sub.startsWith("bin") && !!binned, away = at === "files" && sub === "bin" && !!thrown, flat = (at === "photos" && !!seen_photos) || (at === "files" && !!seen_files && !modern());
     // Opening one photo is not going to another place.
     const now = `${at}/${sub.replace(/-?one$/, "")}`, moved = before && before !== now;
     // In Modern, Settings open at one side of where one was.
@@ -982,19 +1001,25 @@ function home(s) {
     }
     document.body.classList.toggle("flat", flat);
     document.body.classList.toggle("over", over);
+    // The files are over a sea of their own, which stays below however long they are.
+    const afloat = modern() && (over ? under : at) === "files" && !!seen_files;
+    document.body.classList.toggle("afloat", afloat);
+    if (over ? false : afloat) document.body.classList.toggle("sunken", away);
     bar.here(over ? under : at);
     // The photos are seen with nothing behind.
     if (flat) drawing.canvas.remove?.();
     else if (modern()) document.body.prepend(drawing.canvas);
     else (at === "settings" ? show_look : strip).prepend(drawing.canvas);
-    if (!flat) drawing.at(over ? under : modern() ? at : "home", !!moved && modern());
+    if (!flat) drawing.at(over ? under : modern() ? (at === "files" && !seen_files ? "mine" : at) : "home", !!moved && modern());
     if (binned) { grid_page.hidden = bin; bin_page.hidden = !bin; }
-    document.title = at === "home" ? named_as() : `${bin ? t.bin_title : t.at[at]} · Odiseus`;
+    if (thrown) { files_page.hidden = away; thrown_page.hidden = !away; }
+    document.title = at === "home" ? named_as() : `${bin ? t.bin_title : away ? t.files_bin : t.at[at]} · Odiseus`;
     how.open();
     seen_photos?.at(at === "photos" && !bin, at === "photos" && sub === "one");
-    seen_files?.at(at === "files");
+    seen_files?.at(at === "files" && !away);
+    thrown?.at(away);
     binned?.at(bin, bin && sub === "bin-one");
-    const here = bin ? bin_page : box_of(at);
+    const here = bin ? bin_page : away ? thrown_page : box_of(at);
     if (moved) {
       scrollTo(0, 0);
       if (!over) for (const e of here.querySelectorAll(":scope > :is(.top, .foot)")) { e.classList.remove("enters"); void e.offsetWidth; e.classList.add("enters"); e.came = Date.now(); }
@@ -1004,7 +1029,7 @@ function home(s) {
   };
   move();
   look_again = how.refresh;
-  look_photos = () => { seen_files?.again(); seen_photos?.again(); binned?.again(); };
+  look_photos = () => { seen_files?.again(); thrown?.again(); seen_photos?.again(); binned?.again(); };
   how.refresh();
 }
 

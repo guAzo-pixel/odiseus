@@ -23,12 +23,17 @@ On 2026-12-25, in the lab, with OpenCloud 9.1.2 and its public interface, in a f
 The screens are thought first for a computer, and work on a phone too.
 
 ### Seeing
-- R1: The section Files shows folders first and then files, with name, size and date, in the order one
-  chooses. Above, the path, and each part of it takes there. Back in the browser goes to the folder before.
+- R1: (Look approved by Marcos on 2026-12-25.) The section Files opens with the names of the first folders, in
+  large. Inside one, each name is larger the more it takes, from A to Z, with a drawing of its own for each of
+  the twelve kinds of file. The order can be changed. Above, the path, and each part of it takes there. Back in
+  the browser goes to the folder before.
+- R1b: One button changes it all to **a list like the one of any file manager**: name, kind, size and date, and
+  touching the title of a column orders by it, and again the other way. Folders go first. The browser remembers
+  the last way chosen. What can be done is the same in both, also with the keyboard.
 - R2: Pictures, videos, sound and PDF open whole in the panel. Anything else is downloaded. On a phone, which
   shows only the first sheet inside a page, a PDF opens in another tab.
 - R3: A folder with 5,000 files opens in under 2 s in the lab, and moves well.
-- R4: One can search by name in all the folders.
+- R4: One can search by name in all the folders. The search takes the whole screen, and says where each one is.
 
 ### Doing
 - R5: **Upload** files or whole folders, choosing them or dropping them on the page, with the same screen as
@@ -41,8 +46,8 @@ The screens are thought first for a computer, and work on a phone too.
   computer.
 - R9: **Delete** asks once and sends to the trash, with Undo. It stays there 30 days, as the photos, and then
   the server empties it at night. No button of the panel deletes for ever.
-- R10: **Get back** is one page, as in the photos: the trash and, below it, what is only in the backups. What
-  comes back goes to where it was. If something else has its name now, both are kept.
+- R10: **Get back** is one page: the trash, as things that sink in the sea, deeper the fewer days they have
+  left, and below a link to look in the backups. In Classic it is a list. What comes back goes to where it was. If something else has its name now, both are kept.
 - R11: If the files are off or do not answer, it says so and offers to turn them on. It never says that a
   folder is empty if it could not look.
 
@@ -93,6 +98,7 @@ The screens are thought first for a computer, and work on a phone too.
 - [ ] A path outside, with a session, is refused. Without a session, everything is.
 - [ ] An HTML file and an SVG with code in them do nothing when they are opened.
 - [ ] What was deleted 31 days ago is gone, and what was deleted 29 days ago is not.
+- [ ] The list orders by each column, both ways, and is still a list after closing the browser.
 - [ ] An independent audit of each step.
 
 ## Decided by Marcos on 2026-12-25

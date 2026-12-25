@@ -2,6 +2,7 @@
 // say it too. It asks nothing of the server: `tell` brings it what the page already knows.
 // Two matters on one grid: what belongs to the person is written, with letters, and the sea is
 // counted, with squares that grow with the light. They only touch in the white foam.
+import { cells } from "/kinds.js";
 import { rests } from "/look.js";
 import { inks as made, moving, points, sails, whole } from "/ship.js";
 
@@ -486,6 +487,7 @@ export function sea(pick = () => {}) {
     if (place === "backups" || place === "door") return usual;
     return Math.max(usual, Math.min(top_end + page * 0.045, (foot_top || high * 0.9) - page * 0.05) / high);
   }
+  const wipe = () => { g.setTransform(dense, 0, 0, dense, 0, 0); g.clearRect(0, 0, wide, high); };
   function draw(dt) {
     const small = innerWidth < 900, [spot_x, , spot_r, spot_d] = spots[place], t = now, page = Math.min(high, innerHeight * 1.2), still = resting();
     if (measured++ > 10) measure();
@@ -509,8 +511,7 @@ export function sea(pick = () => {}) {
     near("open", place === "door" ? 0 : 1, 2.2);
     mouse.a += (mouse.to_x - mouse.a) * (1 - Math.exp(-dt * 3));
     mouse.b += (mouse.to_y - mouse.b) * (1 - Math.exp(-dt * 3));
-    g.setTransform(dense, 0, 0, dense, 0, 0);
-    g.clearRect(0, 0, wide, high);
+    wipe();
 
     const step = wide * 1.12, cam = is.cam * step, under = is.under, small_ship = Math.min(small ? wide * 0.27 : page * 0.215, wide * 0.16, (is.b * high - 92) / 1.52), jump = small_ship * 1.95, down = is.night * jump;
     const base = is.b * high - down, rises = (small ? 7 : page * 0.0135) * (1 - under * 0.5), deep = small ? wide * 0.24 : page * is.d, box = canvas.getBoundingClientRect(), mx = mouse.x - box.left, my = mouse.y - box.top;
@@ -676,11 +677,72 @@ export function sea(pick = () => {}) {
       g.fillText(text, x, y);
     }
     guide(line);
+    rain(dt, line);
+    is.line = line;
+  }
+  function rain(dt, line) {
     for (const p of drops) {
       p.t -= dt; p.vy += 560 * dt; p.x += p.vx * dt; p.y += p.vy * dt;
       if (p.t > 0 && p.y < line(p.x) + cell * 2 && room(p.x, p.y, cell * 2) >= 1) put(p.t < 0.25 ? point(p.c) : full(p.c), snap(p.x), snap(p.y));
     }
     for (let i = drops.length; i--;) if (drops[i].t <= 0) drops.splice(i, 1);
+  }
+
+  // ---- The files. The page says where: `data-sea` is where the water begins, `data-thing` a place for something
+  // written, as large as that place, and `data-boat` the one of the ship. What is broken comes back to squares.
+  const born = new WeakMap(), seen = (e) => e.getClientRects().length;
+  function afloat(dt) {
+    const t = now, still = resting(), edge = [...document.querySelectorAll("[data-sea]")].find(seen), to = edge ? edge.getBoundingClientRect().top : high, deep = edge?.dataset.sea === "deep";
+    // The water comes from where it was.
+    is.lift = still ? 0 : (is.lift ?? clamp((is.base ?? to) - to, -high, high)) * Math.exp(-dt * 4);
+    const base = to + is.lift, line = (X) => base + Math.sin(X * 0.0075 + t * 0.55) * 7 + Math.sin(X * 0.021 + 1.3 - t * 0.7) * 3;
+    wipe();
+    shade.fill(0);
+    touch = [];
+    if (edge && "stars" in edge.dataset) for (let i = 0; i < 60; i++) {
+      const X = hash(i, 7) * wide, Y = 90 + hash(i, 8) * (Math.min(base, high) - 90);
+      if (Y > 80 && Y < base - 150 && room(X, Y, 24) >= 1) put(point(hash(i, 4) > 0.8 && Math.sin(t * 1.5 + i) > -0.6 ? (paper ? "#6f86c4" : spray) : paper ? "#a9b4d2" : "#3a4468"), snap(X), snap(Y));
+    }
+    const far = deep ? Math.max(high, 700) : Math.max(60, high - to) * 1.05, glare = wide * (0.62 + 0.24 * Math.sin(t * 0.09));
+    for (let i = 0; i < cols; i++) {
+      const X = i * cell, y0 = line(X), j0 = Math.max(0, Math.ceil(y0 / cell));
+      if (j0 >= rows) continue;
+      // What goes under the water is not seen through it.
+      g.fillStyle = `rgb(${ground})`;
+      g.fillRect(X, j0 * cell, cell, high - j0 * cell);
+      const bend = Math.sin(X * 0.006 + t * 0.12) * 2.6, a = X * 0.004 + t * 0.03, b = X * 0.006 + 3;
+      for (let j = j0; j < rows; j++) {
+        const Y = j * cell, y = Y - y0, d = clamp(y / far);
+        if (y < cell) { put(square(water[hash(i >> 1, 3) > 0.25 ? 4 : 3], 10), X, Y); continue; }
+        const w = Math.sin(y * 0.09 + bend + noise(a, y * 0.02) * 7 - t * 0.35), l = noise(b, y * 0.022 + t * 0.05), lit = Math.max(0, 1 - Math.hypot((X - glare + y * 1.4) / 150, (y - 30) / 46));
+        const k = clamp(0.52 + w * 0.34 + (l - 0.5) * 0.5 - d * 0.62 + (y < cell * 3 ? 0.35 : 0) + lit * 0.7, 0.1);
+        const c = lit * k > 0.45 ? (paper ? water[3] : water[4]) : k > 0.86 ? water[3] : k > 0.6 ? water[2] : k > 0.36 ? water[1] : water[0];
+        put(square(c, Math.max(1, Math.round((0.22 + k * 0.68) * (1 - d * 0.35) * 10))), X, Y);
+      }
+    }
+    const ship_at = [...document.querySelectorAll("[data-boat]")].find(seen)?.getBoundingClientRect();
+    if (ship_at && ship_at.bottom > -40 && base > -60) {
+      const r = ship_at.width / 2.5, cx = (ship_at.left + ship_at.right) / 2;
+      rooms = rooms.filter((q) => q[0] > ship_at.right);
+      vessel(cx, line(cx) - r * 0.15, r, { line, oars: true, turn: turn_of() });
+    }
+    for (const e of document.querySelectorAll("[data-thing]")) {
+      const r = e.getBoundingClientRect();
+      if (!r.width || r.bottom < -40 || r.top > high + 40) continue;
+      if (!born.has(e)) born.set(e, t);
+      const { all, end } = cells(e.dataset.thing), n = Math.max(8, Math.round(r.width / cell)), broken = +e.dataset.broken || 0, there = still ? 1 : clamp((t - born.get(e)) / 0.45);
+      const floats = broken > 0, s = r.left * 0.02 + r.top * 0.003, X0 = snap(r.left + (floats ? Math.sin(t * 0.5 + s) * cell * 1.4 : 0)), Y0 = snap(r.top + (floats ? Math.sin(t * 0.8 + s) * cell * 1.2 : (1 - end / 16) * n * cell)), lean = floats ? Math.sin(t * 0.4 + s * 3) * 0.09 : 0;
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+        const c = all[Math.floor((j + 0.5) * 16 / n) * 16 + Math.floor((i + 0.5) * 16 / n)];
+        if (!c || (there < 1 && hash(i + 5, j) > there)) continue;
+        const X = X0 + (i + Math.round((n / 2 - j) * lean)) * cell, Y = Y0 + (j + Math.round((i - n / 2) * lean)) * cell;
+        if (hash(i, j + 31) >= broken) { written(c, X, Y, 0.42); continue; }
+        // Some of what comes loose goes with the water, and the rest is not there any more.
+        if (hash(i + 3, j) > 0.45) put(square(c, 4 + Math.round(hash(j, i) * 4)), X + (hash(i, j) - 0.5) * 60 * broken + Math.sin(t + i) * 3, Y + (hash(j, i + 9) - 0.5) * 50 * broken + Math.sin(t * 0.7 + j) * 3);
+      }
+    }
+    rain(dt, line);
+    is.base = base;
     is.line = line;
   }
 
@@ -693,8 +755,7 @@ export function sea(pick = () => {}) {
     shade.fill(0);
     is.hurt = resting() ? want.hurt : is.hurt + clamp(want.hurt - is.hurt, -dt * 0.45, dt * 0.9);
     is.sure = want.known ? 1 : 0.45;
-    g.setTransform(dense, 0, 0, dense, 0, 0);
-    g.clearRect(0, 0, wide, high);
+    wipe();
     for (let i = 0; i < 40; i++) put(point(hash(i, 4) > 0.8 && Math.sin(now * 1.5 + i) > -0.6 ? spray : "#46568c"), snap(x0 + hash(i, 1) * (wide - x0)), snap(hash(i, 2) * base * 0.92));
     vessel(x1, base - r * 0.08, r, { line, hurt: is.hurt, alpha: is.sure, oars: true });
     for (let i = Math.floor(x0 / cell); i < cols; i++) {
@@ -724,7 +785,7 @@ export function sea(pick = () => {}) {
     eased = dt;
     // Nobody knows how it is: it does not move either.
     if (!still && want.known) now += dt * (look.motion === "calm" ? 0.4 : 1);
-    if (stage) { if (still || measured > 10) measure(); draw(dt); } else strip(dt);
+    if (stage) { if (still || measured > 10) measure(); if (place === "files") { measured++; afloat(dt); } else draw(dt); } else strip(dt);
     // A still one is drawn again only when something changes.
     if (!still) again();
   }
@@ -781,8 +842,15 @@ export function sea(pick = () => {}) {
     tell(news) { want = { ...want, ...news }; moved(); },
     // `travel`: the camera goes there. Without it, one is there already.
     at(name, travel = false) {
-      const to = placed(name);
-      if (to !== place) {
+      const to = name === "files" ? name : placed(name);
+      if (to === "files" && to !== place) {
+        // These are beside the photos: from there one leaves.
+        place = to;
+        is.cam = order.indexOf("mine");
+        is.on = 1;
+        is.lift = null;
+        point_at(null, false);
+      } else if (to !== place) {
         const n = Math.abs(order.indexOf(to) - is.cam);
         is.way = order.indexOf(to) >= is.cam ? 1 : -1;
         is.from = travel ? { cam: is.cam, x: is.x > 1.2 || is.x < -0.2 ? (is.way > 0 ? -0.35 : 1.4) : is.x, b: is.b, r: is.r, d: is.d } : null;
