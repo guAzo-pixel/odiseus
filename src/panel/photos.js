@@ -145,6 +145,8 @@ export function photos({ ask, trouble, enter }) {
     e.preventDefault();
     to(Number(e.target.dataset.n) + step);
   });
+  // Moving one with the mouse would give its small picture as a file.
+  field.addEventListener("dragstart", (e) => e.preventDefault());
   field.addEventListener("click", (e) => {
     const b = e.target.closest(".photo");
     if (!b) return;

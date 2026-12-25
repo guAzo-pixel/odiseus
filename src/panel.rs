@@ -156,6 +156,8 @@ pub struct Panel {
     known: Arc<Semaphore>,
     seeing: Arc<Semaphore>,
     photos: Photos,
+    /// The size of the photos that are on their way.
+    held: Mutex<u64>,
     tunnel: Arc<Mutex<Watched>>,
     door: Arc<Door>,
 }
@@ -351,6 +353,7 @@ impl Panel {
             known: Arc::new(Semaphore::new(AT_ONCE)),
             seeing: Arc::new(Semaphore::new(PHOTOS_AT_ONCE)),
             photos: Photos::default(),
+            held: Mutex::default(),
             tunnel: Arc::default(),
         }
     }
@@ -1672,10 +1675,18 @@ impl Panel {
         at: Instant,
     ) -> Result<Response, No> {
         Self::session(&self.live_of(domain), token, at)?;
-        self.fits(new.size)?;
+        let _held = self.hold(new.size)?;
         let added = self.of_photos(domain, token, at, |p, app| p.add(app, new, from))?;
         let added = added.map(|new| Json(json!({ "new": new })));
         Ok(added.into_response())
+    }
+
+    /// Room for one that begins now, kept until it ends.
+    fn hold(&self, size: u64) -> Result<Held<'_>, No> {
+        let mut all = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        self.fits(all.saturating_add(size))?;
+        *all = all.saturating_add(size);
+        Ok(Held(&self.held, size))
     }
 
     fn fits(&self, size: u64) -> Result<(), No> {
@@ -1864,6 +1875,15 @@ impl std::io::Read for Coming {
 }
 
 /// A photo or a video comes: it goes to the app piece by piece, and is never whole here.
+struct Held<'a>(&'a Mutex<u64>, u64);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *all = all.saturating_sub(self.1);
+    }
+}
+
 async fn add_photo(panel: Arc<Panel>, visit: Visit, request: Request) -> Response {
     let known = {
         let live = panel.live_of(&visit.domain);
@@ -2447,7 +2467,11 @@ pub fn router(panel: Arc<Panel>) -> Router {
                         let ask = |all: &Photos, app: &photos::App| all.have(app, &new.sums);
                         let all = p.of_photos(d, t, Instant::now(), ask)?;
                         // Said before it is sent: a browser may not hear it in the middle.
-                        p.fits(new.size)?;
+                        if all.as_ref().is_ok_and(|a| {
+                            a.as_array().is_some_and(|a| a.iter().any(|x| x == "no"))
+                        }) {
+                            p.fits(new.size)?;
+                        }
                         Ok(all.map(Json).into_response())
                     })
                 },
@@ -3040,6 +3064,18 @@ mod tests {
         }
         let other = b.send(&p, "/api/photos/users/me", None).await;
         assert_eq!(other.0, 404);
+    }
+
+    #[test]
+    fn two_uploads_do_not_share_the_same_room() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        fs::create_dir_all(d.path().join("data")).unwrap();
+        let first = p.hold(1).ok().unwrap();
+        assert!(p.hold(u64::MAX).is_err());
+        assert_eq!(*p.held.lock().unwrap(), 1, "what is refused holds nothing");
+        drop(first);
+        assert_eq!(*p.held.lock().unwrap(), 0);
     }
 
     #[test]
