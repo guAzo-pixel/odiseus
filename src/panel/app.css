@@ -401,6 +401,7 @@ button.row-of:focus-visible { outline-offset: -3px; z-index: 1; }
   & .sheet td:first-child, & .sheet th:first-child { padding-left: 6px; }
   & .sift { width: 240px; margin: 0; }
   & .halves { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  & .lost + * { margin-top: 14px; }
   & .top > :last-child { margin-bottom: 0; }
   & .top > .list { max-width: 46rem; margin: 14px 0; }
   & .three { display: grid; grid-template-columns: 2fr 1fr 1fr; grid-template-rows: auto 1fr; gap: 14px; }

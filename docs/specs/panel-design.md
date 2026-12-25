@@ -82,9 +82,9 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
   When they do not all fit, a button shows the others. On a phone five are drawn and the list has all.
 - R18: The drawing never says something that the words do not. It is hidden from screen readers. If it
   fails, the screen stays and everything can be done.
-- R19: It is made in the browser with our own code, without libraries. It reaches 60 pictures a second on
-  a common computer and 30 on a phone; Backups, which draws several ships, may go down to 50 on a
-  computer. It stops when the tab is hidden, and is still when the person or the device asks for less
+- R19: It is made in the browser with our own code, without libraries. The waves are drawn 30 times a
+  second, so that the drawing does not take a whole processor; a journey between places and the
+  pointer have all the pictures that the device gives. It stops when the tab is hidden, and is still when the person or the device asks for less
   movement. What the person chooses in this browser goes before what the device asks (Marcos,
   2026-12-25), and Settings says so. Where drawing is slow, it draws fewer pictures.
 - R20: The ship is one file, `ship.js`, that says how it is made and nothing else. Replacing the ship is

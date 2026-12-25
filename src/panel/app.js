@@ -510,7 +510,8 @@ function status(apps, bar, codes, secret) {
   const seenNow = (s) => (!gone && s.look_failed == null && !(s.old && !s.busy) ? s.report : null);
   // Everything that is wrong, the most serious first. The backups know more than the last look.
   // The gate is being opened: until then it is not stopped, it has not arrived.
-  const opening = (s) => !["ready", "signin", "approve", "asking"].includes(s.outside?.stage) && s.work?.order.do === "outside" && s.work.order.on && (s.busy ? s.work.state === "running" : s.work.state === "done" && Date.now() / 1000 - s.work.ended < 45);
+  const opening = (s) => !["ready", "signin", "approve", "asking"].includes(s.outside?.stage) && s.work?.order.do === "outside" && s.work.order.on && (s.busy ? s.work.state === "running" : s.work.state === "done" && Date.now() < arrives);
+  let arrives = 0;
   function wrong(s) {
     const o = s.outside, b = s.backup;
     // Solved since the last look, on the website of the tunnel. And what the person has to do there is not broken.
@@ -661,6 +662,7 @@ function status(apps, bar, codes, secret) {
       over = true;
       return void start();
     }
+    if (told_gone !== gone) draw_mine();
     for (const [name, v] of Object.entries(views)) {
       if (name === held || name === "mine") continue;
       const said = say_all[name](f);
@@ -679,8 +681,10 @@ function status(apps, bar, codes, secret) {
       });
   }
   const urls = Object.fromEntries(apps);
+  let told_gone = false;
   function draw_mine() {
-    redraw(views.mine.top, say_all.mine(route().sub, { photos: apps.has("immich"), files: apps.has("opencloud"), urls }).filter(Boolean));
+    told_gone = gone;
+    redraw(views.mine.top, [...(gone ? lost_it() : []), ...say_all.mine(route().sub, { photos: apps.has("immich"), files: apps.has("opencloud"), urls })].filter(Boolean));
   }
   // What was asked for has ended: it is said once, wherever one is.
   let was_doing = null, mended = null;
@@ -719,11 +723,14 @@ function status(apps, bar, codes, secret) {
     if (!s?.looking) unasked = false;
     if (unasked && last && !gone) { clearTimeout(clock); clock = setTimeout(refresh, 1000); drawn = ""; return bar.mark("waiting", t.working); }
     if (s?.busy && s.work?.state === "running") seen = true;
+    // It has 45 seconds from when it is done, by the clock of this browser.
+    if (s?.busy && s.work?.order.do === "outside" && s.work.state === "running") arrives = Date.now() + 45000;
     ended(s);
     // One answer that does not come, as when the network of the apps changes, is asked for again at once.
     missed = s ? 0 : missed + 1;
     if (missed === 1 && last && !gone) { clearTimeout(clock); clock = setTimeout(refresh, 1000); return; }
-    const now = JSON.stringify(s);
+    // The same answer says another thing once the gate had its time.
+    const now = JSON.stringify([s, !!s && opening(s)]);
     gone = !s;
     if (now !== drawn) {
       drawn = now;

@@ -94,7 +94,7 @@ export function scenes(k) {
     const parts = [
       k.classic ? part("services", t.at.services, word("services", t.see_all), lines(f, false)) : part("services", t.app_open, rows(...open)),
       part("copy", t.last_backup, ...(!b?.key || !b.last ? [make("p", {}, b?.key ? t.copies_first : t.copy_none), buttons(link("backups", b?.key ? t.go_backups : t.copy_begin))]
-        : [make("p", { class: "grand" }, when(b.last.at)), make("p", { class: "soft" }, b.problem && !s.busy ? t.copies_problem : t.copy_has(b.photos?.last, b.own_disk)), buttons(link("backups", t.go_backups))])),
+        : [make("p", { class: "grand" }, when(b.last.at)), make("p", { class: "soft" }, b.problem && !s.busy ? t.copies_problem : t.copy_has(b.photos?.last && !b.photos.problem && !b.photos.damaged, b.own_disk)), buttons(link("backups", t.go_backups))])),
       part(f.must ? "must" : "away", k.classic ? t.notices_now : t.ideas, ideas.length ? make("ul", { class: "ideas" }, ...ideas) : make("p", { class: "soft" }, t.ideas_none)),
     ];
     if (k.classic) parts.splice(1, 2, parts[2], parts[1], part("gate", t.gate_part, make("p", { class: "grand" }, outside ? t.gate_on : !s.outside || s.outside.stage === "stopped" ? t.gate_off : s.outside.stage === "offline" ? t.no_tunnel : t.away_todo), make("p", { class: "soft" }, outside ? (s.outside.who ? t.gate_count(inside) : "") : t.gate_closed), buttons(outside ? link("devices", t.gate_run) : link("devices/what", t.away_look))));
