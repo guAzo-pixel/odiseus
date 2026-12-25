@@ -288,7 +288,7 @@ fn json_of(r: Result<ureq::Response, ureq::Error>) -> Result<Value, Trouble> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::Arc;
 
@@ -306,7 +306,8 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
-                let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
+                let mut from = BufReader::new(&stream);
+                let mut lines = from.by_ref().lines().map(Result::unwrap);
                 let first = lines.next().unwrap_or_default();
                 let heads: Vec<_> = lines.take_while(|l| !l.is_empty()).collect();
                 let of = |name: &str| {
@@ -316,6 +317,9 @@ mod tests {
                     };
                     heads.iter().find_map(find).unwrap_or_default()
                 };
+                // All of it: closing with something unread cuts the answer.
+                let mut body = vec![0; of("content-length").parse().unwrap_or(0)];
+                from.read_exact(&mut body).unwrap();
                 let ask = first.trim_end_matches(" HTTP/1.1").to_owned();
                 let who = format!("{}{}", of("x-api-key"), of("authorization"));
                 list.lock()
