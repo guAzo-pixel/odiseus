@@ -1627,6 +1627,14 @@ impl Panel {
         ask: impl FnOnce(&Files, &files::App) -> Result<T, Trouble>,
     ) -> Result<Result<T, StatusCode>, No> {
         Self::session(&self.live_of(domain), token, at)?;
+        told(self.with_files(domain, ask)?, No::Files, No::FilesKey)
+    }
+
+    fn with_files<T>(
+        &self,
+        domain: &str,
+        ask: impl FnOnce(&Files, &files::App) -> Result<T, Trouble>,
+    ) -> Result<Result<T, Trouble>, No> {
         let there = installed::server(&self.state.join("package")).map_err(No::Failed)?;
         let app = there.services.iter().find(|s| s.app == "opencloud");
         let (port, name) = app
@@ -1638,7 +1646,44 @@ impl Panel {
             name,
             password: &password,
         };
-        told(ask(&self.files, &app), No::Files, No::FilesKey)
+        Ok(ask(&self.files, &app))
+    }
+
+    /// The trash of the files empties itself (R9). Says how many went away. `now` has to be right.
+    pub fn clear_files(&self, now: u64) -> Result<usize, String> {
+        let Some(domain) = self.domain()? else {
+            return Ok(0);
+        };
+        match self.with_files(&domain, |f, app| f.clear(app, now)) {
+            Ok(Ok(n)) => Ok(n),
+            // There is no such app here.
+            Err(No::Files) => Ok(0),
+            Ok(Err(why)) => Err(format!("{why:?}")),
+            Err(_) => Err("the packages cannot be read".into()),
+        }
+    }
+
+    /// A file that was taken out of a backup goes to where it was (R10).
+    fn bring_file(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        id: &str,
+        at: Instant,
+    ) -> Result<Response, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let Some((what, file)) = lost::open(&self.back(), id) else {
+            return Ok(gone());
+        };
+        // A folder is handed over as a zip: that is only to download.
+        let whole = what.path.file_name().is_some_and(|n| *n == *what.name);
+        let path = what.path.to_str().filter(|_| whole).ok_or(No::Kind)?;
+        let _held = self.hold(what.size)?;
+        let ask = |f: &Files, app: &files::App| f.bring(app, path, what.size, file);
+        let back = self.of_files(domain, token, at, ask)?;
+        Ok(or_gone(back.map(
+            |(name, folder)| json!({ "name": name, "folder": folder }),
+        )))
     }
 
     /// What has to be done before the service stops.
@@ -2458,6 +2503,11 @@ struct There {
     sum: String,
 }
 
+#[derive(Deserialize)]
+struct Text {
+    text: String,
+}
+
 type Doing = fn(&Photos, &photos::App, &[String]) -> Result<(), Trouble>;
 
 fn photos_do(what: Doing) -> axum::routing::MethodRouter<Arc<Panel>> {
@@ -2931,6 +2981,63 @@ pub fn router(panel: Arc<Panel>) -> Router {
                     let what = |h: &HeaderMap| new_file(h, folder);
                     coming(p, v, r, what, |p, (d, t), new, from| {
                         p.add_file(d, t, new, from, Instant::now())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/files/delete",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(one): Json<Which>| {
+                    seeing(p, v, move |p, d, t| {
+                        let id = one.id.to_string();
+                        let ask = |f: &Files, app: &files::App| f.delete(app, &id);
+                        let gone = p.of_files(d, t, Instant::now(), ask)?;
+                        Ok(or_gone(gone.map(|()| json!({}))))
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/files/bin",
+            get(|State(p): Shared, Extension(v): Who| {
+                seeing(p, v, |p, d, t| {
+                    Ok(or_gone(p.of_files(d, t, Instant::now(), Files::bin)?))
+                })
+            }),
+        )
+        .route(
+            "/api/files/restore",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(one): Json<Which>| {
+                    seeing(p, v, move |p, d, t| {
+                        let id = one.id.to_string();
+                        let ask = |f: &Files, app: &files::App| f.restore(app, &id);
+                        let back = p.of_files(d, t, Instant::now(), ask)?;
+                        Ok(or_gone(back.map(
+                            |(name, folder)| json!({ "name": name, "folder": folder }),
+                        )))
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/files/search",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(one): Json<Text>| {
+                    seeing(p, v, move |p, d, t| {
+                        let ask = |f: &Files, app: &files::App| f.search(app, &one.text);
+                        Ok(or_gone(p.of_files(d, t, Instant::now(), ask)?))
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/files/bring",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(one): Json<Which>| {
+                    seeing(p, v, move |p, d, t| {
+                        p.bring_file(d, t, &one.id.to_string(), Instant::now())
                     })
                 },
             ),
@@ -3556,6 +3663,7 @@ mod tests {
             format!("folder/{id}"),
             format!("see/{id}"),
             format!("get/{id}"),
+            "bin".to_owned(),
         ];
         let some = || Some(json!({"folder": "top", "ids": [id]}));
         let zip = format!("/api/files/zip/{id}");
@@ -3574,6 +3682,10 @@ mod tests {
                 "have",
                 json!({"folder": "top", "name": "a", "size": 1, "sum": "0".repeat(40)}),
             ),
+            ("delete", json!({ "id": id })),
+            ("restore", json!({ "id": id })),
+            ("search", json!({"text": "a"})),
+            ("bring", json!({ "id": id })),
             ("add/top", json!({})),
         ];
         for (what, body) in &doing {
@@ -3594,7 +3706,9 @@ mod tests {
             let status = got.await.0;
             // One that is sent without saying its name is not taken.
             assert!(
-                status >= 500 || *what == "add/top" && status == 400,
+                status >= 500
+                    || *what == "add/top" && status == 400
+                    || *what == "bring" && status == 404,
                 "{what}"
             );
         }

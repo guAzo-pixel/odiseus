@@ -89,6 +89,7 @@ fn main() -> ExitCode {
         Ok(Command::NameCare) => {
             // First, because the others can take long or fail.
             let _ = or_fail(notices_care());
+            files_care();
             let name = or_fail(name_care());
             match or_fail(outside_care()) {
                 ExitCode::SUCCESS => name,
@@ -320,8 +321,11 @@ impl InstallArgs {
 }
 
 fn caddy_runs() -> bool {
-    let name = compose::container(compose::CADDY);
-    let args = ["inspect", "-f", "{{.State.Running}}", &name];
+    runs(&compose::container(compose::CADDY))
+}
+
+fn runs(name: &str) -> bool {
+    let args = ["inspect", "-f", "{{.State.Running}}", name];
     odiseus::system::run("docker", &args, None, std::time::Duration::from_secs(15))
         .is_ok_and(|o| o.stdout.trim() == "true")
 }
@@ -2779,6 +2783,22 @@ fn outside_off() -> Result<ExitCode, String> {
         println!("The apps open only at home, as before.");
     }
     Ok(code)
+}
+
+/// An upload that was cut leaves its bytes in a folder of the app, which does not take them away
+/// by itself. After a day nobody goes on with it (spec: files-inside).
+fn files_care() {
+    let name = compose::container("opencloud");
+    if !runs(&name) {
+        return;
+    }
+    let args = "opencloud storage-users uploads sessions --expired --clean";
+    let args: Vec<_> = ["exec", &name].into_iter().chain(args.split(' ')).collect();
+    let limit = std::time::Duration::from_secs(120);
+    match odiseus::system::run("docker", &args, None, limit) {
+        Ok(o) if o.ok() => {}
+        _ => eprintln!("what cut uploads left in the files was not cleaned"),
+    }
 }
 
 /// Tells the phones of the administrator that the data is not safe (spec: notices).

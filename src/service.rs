@@ -44,6 +44,7 @@ const UNITS: [(&str, &str); 3] = [
 /// How often the service looks if it is time for a backup.
 const FIRST_LOOK: Duration = Duration::from_secs(30);
 const BACKUP_PAUSE: Duration = Duration::from_secs(5 * 60);
+const BIN_PAUSE: Duration = Duration::from_secs(30 * 60);
 const KEPT_JOBS: usize = 20;
 const KEPT_LOOKS: usize = 4;
 /// Of what was looked for or taken out of the copies.
@@ -687,6 +688,21 @@ fn listen(socket: &Path, door: &Path, jobs: Arc<Jobs>, panel: Panel) -> Result<(
         .map_err(|e| e.to_string())?;
     let panel = Arc::new(panel);
     let ours = Arc::clone(&panel);
+    let bin = Arc::clone(&panel);
+    std::thread::spawn(move || {
+        std::thread::sleep(FIRST_LOOK);
+        let mut done = 0;
+        loop {
+            look_at_bin(
+                now(),
+                &mut done,
+                saving::last_night,
+                clock_is_right,
+                |now| bin.clear_files(now),
+            );
+            std::thread::sleep(BIN_PAUSE);
+        }
+    });
     let end = runtime.block_on(async {
         let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .map_err(|e| e.to_string())?;
@@ -770,6 +786,33 @@ pub fn serve() -> Result<(), String> {
     });
     let panel = Panel::new(PANEL_FILE.into(), state, Arc::clone(&jobs));
     listen(Path::new(SOCKET), &dir.join("panel.sock"), jobs, panel)
+}
+
+/// Once each night, or when the server starts if it was off, the trash of the files loses what is
+/// older than a month. Never with a clock that may be wrong: that is not undone.
+fn look_at_bin(
+    now: u64,
+    done: &mut u64,
+    last_night: impl Fn(u64) -> Option<u64>,
+    clock_is_right: impl Fn() -> bool,
+    clear: impl FnOnce(u64) -> Result<usize, String>,
+) {
+    let Some(night) = last_night(now).filter(|night| *night != *done) else {
+        return;
+    };
+    if !clock_is_right() {
+        return;
+    }
+    match clear(now) {
+        Ok(n) => {
+            *done = night;
+            if n > 0 {
+                eprintln!("files: {n} went out of the trash after a month");
+            }
+        }
+        // Later, then.
+        Err(e) => eprintln!("files: the trash was not looked at: {e}"),
+    }
 }
 
 /// How often the apps that a cut backup left stopped were started. One of them may not be able
@@ -979,6 +1022,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("job {id} does not end");
+    }
+
+    #[test]
+    fn the_trash_is_looked_at_once_a_night_and_with_a_good_clock() {
+        let mut done = 0;
+        let mut times = 0;
+        let mut look = |now: u64, right: bool, said: Result<usize, String>| {
+            let night = |now: u64| Some(now / 100 * 100);
+            look_at_bin(
+                now,
+                &mut done,
+                night,
+                || right,
+                |_| {
+                    times += 1;
+                    said
+                },
+            );
+            times
+        };
+        assert_eq!(look(150, false, Ok(0)), 0);
+        assert_eq!(look(151, true, Err("off".into())), 1);
+        assert_eq!(look(152, true, Ok(2)), 2);
+        assert_eq!(look(199, true, Ok(0)), 2);
+        assert_eq!(look(200, true, Ok(0)), 3);
     }
 
     #[test]
