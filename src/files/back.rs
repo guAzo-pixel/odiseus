@@ -256,7 +256,7 @@ impl Files {
         loop {
             // Looked at again each time, in our turn: one that somebody got back and deleted again
             // has the same id, and thirty days more.
-            let _turn = self.my_turn();
+            let turn = self.my_turn();
             let all = self.in_bin(app)?;
             let old = |one: &&Gone| {
                 let days = if is_part(&one.name) { 1 } else { DAYS };
@@ -287,6 +287,9 @@ impl Files {
                     Err(why) => failed = Some(why),
                 }
             }
+            // The lock promises nothing to who waits: now it is for them.
+            drop(turn);
+            std::thread::sleep(Duration::from_millis(150));
         }
         failed.map_or(Ok(count), Err)
     }

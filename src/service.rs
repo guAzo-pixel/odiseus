@@ -809,7 +809,7 @@ fn look_at_bin(
             }
         }
         // Later, then.
-        Err(e) => eprintln!("files: the trash was not looked at: {e}"),
+        Err(e) => eprintln!("files: not all that is old went out of the trash: {e}"),
     }
 }
 
