@@ -1,6 +1,6 @@
 # Photos inside Odiseus
 
-- Status: draft
+- Status: approved by Marcos on 2026-12-25
 - Decision: [0024](../decisions/0024-scope-v07.md)
 
 ## Goal
@@ -15,6 +15,7 @@ the accounts, the settings and other keys. Lists and small pictures took about 1
 back. A new one had its small picture in 0.6 s.
 
 ## Requirements
+The screens are thought first for a computer, and work on a phone too.
 
 ### Seeing
 - R1: "Photos and files" becomes two sections, **Photos** and **Files**. Until files are done, Files keeps
@@ -26,7 +27,7 @@ back. A new one had its small picture in 0.6 s.
 - R4: Photos are seen with their own colors, whatever the look of the panel is.
 
 ### Doing
-- R5: **Upload:** one chooses photos and videos, and sees how many are done and which one is on its way.
+- R5: **Upload:** one chooses photos and videos, or drops them on the page, and sees how many are done and which one is on its way.
   It says that the page must stay open. If it is cut, choosing the same ones again uploads only what is
   missing. The original is kept as the phone gives it.
 - R6: **Download** gives the original file.
@@ -40,9 +41,11 @@ back. A new one had its small picture in 0.6 s.
 ### Safety
 - R11: The browser only talks to the panel, with the session it already has. It never gets the password nor
   the access key of the app.
-- R12: Odiseus makes itself an access with those six permissions and nothing else, and keeps it with the
-  other secrets: only root reads it, and it is never in a log. If the app no longer accepts it, as after
-  bringing back a backup, it makes another one and removes the old one.
+- R12: Odiseus makes itself an access with the permissions that the steps already done need, never more than
+  those six. It is only in the memory of the service: it is not written on the disk nor in a log. If there
+  is none, or the app no longer accepts it, as after bringing back a backup, it makes another one and
+  removes the old one.
+- R12b: The service gets to use the network only to talk to the apps of this same server, by 127.0.0.1.
 - R13: The panel passes on only the requests of this spec, one by one, with their identifiers checked. It
   is not an open door to the app.
 - R14: Uploading and deleting need the same proof that the order comes from the panel's page as every other
@@ -65,7 +68,7 @@ back. A new one had its small picture in 0.6 s.
 - The photos of other accounts.
 
 ## Acceptance criteria
-- [ ] On an iPhone, entering only with the face: see the photos, open one, upload two, download one, delete
+- [ ] On a computer, and on an iPhone entering only with the face: see the photos, open one, upload two, download one, delete
   one and get it back, without reading the name of any app.
 - [ ] A photo of an iPhone keeps its date, and one in HEIC is seen in every browser.
 - [ ] With 20,000 photos made for the test, the page opens in under 2 s in the lab and moves without gaps

@@ -1184,6 +1184,10 @@ mod tests {
         look(&j, now, true, r);
         assert!(orders(&j).is_empty(), "something is running");
         drop(busy);
+        // A program that another test starts may have it open for an instant more.
+        while lock::acquire(&state.join("lock")).is_err() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         look(&j, now, true, r);
         assert_eq!(orders(&j), [Order::Save {}]);
         fs::write(state.join(STOPPED_FOR_BACKUP), "").unwrap();
