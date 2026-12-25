@@ -9,7 +9,9 @@ const TOP = "top", TOGETHER = 100;
 const letters = new Intl.Collator(lang, { numeric: true });
 const num = (n) => n.toLocaleString(lang);
 const plain = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+// The search does not know what a folder takes.
 function weight(n) {
+  if (n == null) return "";
   let i = 0;
   while (n >= 999.5 && i < 4) { n /= 1000; i++; }
   return `${n.toLocaleString(lang, { maximumFractionDigits: n < 10 && i ? 1 : 0 })} ${["B", "KB", "MB", "GB", "TB"][i]}`;
@@ -23,8 +25,9 @@ const sheets = () => navigator.pdfViewerEnabled && matchMedia("(hover: hover) an
 // Of one: id, name, if it is a folder, bytes, when it changed, how it opens, and if it was looked for, its folder and where that is.
 const why_not = (e) => t.files_e[e.message] ?? t[`e_${e.message}`] ?? t.e_failed;
 const kind = (x) => kind_of(x[1], x[2], x[5]);
-// Its end says what it is, and the drawing says it already.
-const short = (x) => (x[2] ? x[1] : x[1].replace(/(.)\.[a-z0-9]{1,5}$/i, "$1"));
+// The name and its end apart. The end is smaller, and always seen: "bill.pdf.exe" is not a PDF.
+const parted = (x) => (x[2] ? null : /^(.+?)(\.[^.\s]{1,12})$/.exec(x[1]))?.slice(1) ?? [x[1], ""];
+const named = (x, name = parted(x)[0]) => { const end = parted(x)[1]; return el("span", "both", el("span", "called", name), end ? el("i", "ends", end) : ""); };
 
 // How one likes to see them is kept in this browser.
 const key = "odiseus-files", orders = [1, 3, 4, 2];
@@ -49,12 +52,12 @@ function mixed(all, W, more) {
   const places = [], rows = [];
   let row = null;
   all.forEach((x, n) => {
-    const name = short(x), long = wide(name);
+    const [name, end] = parted(x), long = wide(name), tail = wide(end);
     let f = lo + (hi - lo) * part[n];
-    const side = (f) => Math.max(16, Math.round(f * 0.74 / 8) * 8), whole = (f) => side(f) + f * 0.27 + long * f;
+    const side = (f) => Math.max(16, Math.round(f * 0.74 / 8) * 8), whole = (f) => side(f) + f * 0.27 + long * f + tail * Math.max(f * 0.42, 12.8 * more);
     if (whole(f) > W) f = Math.max(lo, f * W / whole(f));
     // A finger needs its room.
-    const w = Math.min(W, Math.ceil(whole(f)) + 1), h = Math.max(phone ? 34 : 28, Math.round(f * 1.14 + 4)), p = places[n] = { f, w, h, s: side(f), lit: Math.min(1, f / (phone ? 44 : 80)) };
+    const w = Math.min(W, Math.ceil(whole(f)) + 3), h = Math.max(phone ? 34 : 28, Math.round(f * 1.14 + 4)), p = places[n] = { f, w, h, s: side(f), lit: Math.min(1, f / (phone ? 44 : 80)) };
     const c = row?.cells.at(-1);
     if (c && c.all.length < 3 && c.h + h <= tallest && Math.max(c.f, f) < hi * 0.62 && row.w - c.w + Math.max(c.w, w) + least * (row.cells.length - 1) <= W) { row.w += Math.max(0, w - c.w); c.w = Math.max(c.w, w); c.h += h; c.f = Math.max(c.f, f); c.all.push(p); return; }
     if (!row || row.w + least * row.cells.length + w > W) rows.push(row = { w: 0, cells: [] });
@@ -96,6 +99,8 @@ export function files({ ask, trouble, enter }) {
   let folder = TOP, path = [], raw = null, all = [], places = [], here = false, went = 0, turn = 0, clock = 0, at = 0;
   // Those that are chosen, and if each touch adds one.
   let picked = new Set(), several = false, last = null;
+  // The first one found is chosen without being touched: it does not count with those that are.
+  let given = false;
   // What is looked for in all the folders, and if only the files that are in none are seen.
   let seeking = false, sought = "", waits = 0, loose = false;
   const rows = new Map();
@@ -146,10 +151,13 @@ export function files({ ask, trouble, enter }) {
   tools.append(seek_one, order, make_too, as_list, more);
 
   // ---- One question at a time, over the water: with a name to write, or only to say yes
+  let working = false;
   function hush() { asks.hidden = true; asks.replaceChildren(); bar(); }
   function question(title, label, value, yes, action) {
+    // The one before is still being done: its end would close this one.
+    if (working) return say(el("p", "", `${t.working}…`));
     const go = el("button", "main", yes), bad = el("p", "bad"), name = label ? el("input") : null, from = document.activeElement;
-    const leave = () => { hush(); if (from?.isConnected && from.offsetWidth) from.focus({ preventScroll: true }); };
+    const leave = () => { if (working) return; hush(); if (from?.isConnected && from.offsetWidth) from.focus({ preventScroll: true }); };
     bad.setAttribute("role", "alert");
     asks.replaceChildren(el("p", "asked", title));
     if (name) { Object.assign(name, { type: "text", value, maxLength: 255, autocomplete: "off", required: true }); name.setAttribute("aria-label", label); asks.append(name); }
@@ -157,13 +165,15 @@ export function files({ ask, trouble, enter }) {
     asks.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); leave(); } };
     asks.onsubmit = async (e) => {
       e.preventDefault();
-      if (go.getAttribute("aria-disabled") === "true") return;
+      if (working) return;
+      working = true;
       go.setAttribute("aria-disabled", "true");
       bad.textContent = "";
       try { await action(name?.value.trim()); hush(); } catch (e) {
+        working = false;
         // What is wrong with a name is said beside it.
-        if (name && ["name", "taken"].includes(e.message)) bad.textContent = why_not(e); else { leave(); failed(e); }
-      } finally { go.removeAttribute("aria-disabled"); }
+        if (name && go.isConnected && ["name", "taken"].includes(e.message)) bad.textContent = why_not(e); else { leave(); failed(e); }
+      } finally { working = false; go.removeAttribute("aria-disabled"); }
     };
     shut();
     asks.hidden = false;
@@ -176,17 +186,21 @@ export function files({ ask, trouble, enter }) {
   const called = (list) => (list.length === 1 ? list[0][1] : num(list.length));
   // Out of a folder that is not there any more, to the one where it was.
   const out_of = (list) => list.some((x) => x[0] === folder);
+  // Where it goes there may be another one with its name: both are kept, and its new name is said.
+  const other_name = (all, x, got) => { if (got?.name && got.name !== x[1]) all.push(got.name); };
+  const both = (all) => (all.length ? t.send_other(all.slice(0, 3), all.length) : "");
   // One after another. What was done is told, also when the rest could not be, and can be undone.
   async function each(list, action, told, undo, leave = false) {
-    const done = [], up = leave && out_of(list) && list[0][6];
+    const done = [], others = [], up = leave && out_of(list) && list[0][6];
     let wrong = null;
-    for (const x of list) try { await action(x); done.push(x); } catch (e) { wrong = e; break; }
+    for (const x of list) try { other_name(others, x, await action(x)); done.push(x); } catch (e) { wrong = e; break; }
     unpick();
     if (done.length) {
       if (up) await go(up);
-      say(el("p", "", told(done)), el("div", "buttons", press(t.files_undo, async () => {
-        for (const x of [...done]) { await undo(x); done.shift(); }
-        say(el("p", "", t.files_undone));
+      say(el("p", "", [told(done), both(others)].filter(Boolean).join(" ")), el("div", "buttons", press(t.files_undo, async () => {
+        const now = [];
+        for (const x of [...done]) { other_name(now, x, await undo(x)); done.shift(); }
+        say(el("p", "", both(now) || t.files_undone));
         await look();
       })));
       // What was touched is not there any more.
@@ -201,14 +215,14 @@ export function files({ ask, trouble, enter }) {
     // Nothing is moved to where it is.
     list = list.filter((x) => x[0] !== to && (x[6] ?? folder) !== to).map((x) => [...x.slice(0, 6), x[6] ?? folder]);
     if (!list.length) return say(el("p", "", t.files_same_place));
-    return each(list, (x) => ask("/api/files/put", { id: x[0], to }), (done) => t.files_moved(called(done), where, done.length), (x) => ask("/api/files/put", { id: x[0], to: x[6] }));
+    return each(list, (x) => ask("/api/files/put", { id: x[0], to }), (done) => t.files_moved(called(done), where, done.length), (x) => ask("/api/files/put", { id: x[0], to: x[6], name: x[1] }));
   };
   const move_to = (list) => { shut(); choose_place(list, (to, where) => Promise.resolve(move(list, to, where)).catch(failed)); };
   const rename = (x) => question(t.files_rename_ask(x[1]), t.files_rename_name, x[1], t.files_save, async (name) => {
     if (name === x[1]) return unpick();
     const got = await ask("/api/files/put", { id: x[0], name });
     unpick();
-    say(el("p", "", t.files_renamed(got.name)), el("div", "buttons", press(t.files_undo, async () => { await ask("/api/files/put", { id: x[0], name: x[1] }); say(el("p", "", t.files_undone)); await look(false, x[0]); })));
+    say(el("p", "", t.files_renamed(got.name)), el("div", "buttons", press(t.files_undo, async () => { const now = []; other_name(now, x, await ask("/api/files/put", { id: x[0], name: x[1] })); say(el("p", "", both(now) || t.files_undone)); await look(false, x[0]); })));
     await look(false, x[0]);
   });
   const remove = (list) => question(t.files_sure(called(list), list.length), "", "", t.files_sure_yes, () =>
@@ -320,6 +334,8 @@ export function files({ ask, trouble, enter }) {
 
   // ---- The folders of the beginning, and at one side what is inside the one that is pointed at
   const inside = new Map();
+  // Which ones were asked for since the folder was read: a window that changes its size does not ask again.
+  let asked = new Set();
   let pointed = null;
   // What there is most of, at most five.
   const sorts_of = (list) => { const sum = {}; for (const x of list) sum[kind(x)] = (sum[kind(x)] ?? 0) + Math.sqrt(x[3] + 1e4); return Object.keys(sum).sort((a, b) => sum[b] - sum[a]).slice(0, 5); };
@@ -339,7 +355,9 @@ export function files({ ask, trouble, enter }) {
     for (const [n, x] of list.entries()) names.children[n].style.fontSize = `${Math.max(W < 600 ? 26 : 36, Math.min(f, (W - 70) / wide(x[1])))}px`;
     for (const x of list) number(x[0]);
     point(list.some((x) => x[0] === pointed) ? pointed : list[0][0]);
-    read_inside(list.map((x) => x[0]).filter((id) => id !== "loose"));
+    const left = list.map((x) => x[0]).filter((id) => id !== "loose" && !asked.has(id));
+    for (const id of left) asked.add(id);
+    if (left.length) read_inside(left);
   }
   const name_of = (id) => [...names.children].find((b) => b.dataset.id === id);
   function number(id) {
@@ -443,15 +461,15 @@ export function files({ ask, trouble, enter }) {
     b.type = "button";
     b.dataset.id = id;
     const said = [t.files_kinds[what], weight(size), day(changed)];
-    if (now === "big") b.append(picture(what), el("span", "", short(x)));
+    if (now === "big") b.append(picture(what), named(x));
     else if (now === "list") b.append(picture(what), el("span", "called", name), ...said.map((s, i) => el("span", ["sort", "size", "when"][i], s)));
     else {
       // What was written is seen in the name.
-      const s = short(x), one = [...s].map((c) => plain(c) || c), i = one.join("").indexOf(plain(sought)), n = one.length;
+      const [s] = parted(x), one = [...s].map((c) => plain(c) || c), i = one.join("").indexOf(plain(sought)), n = one.length;
       let a = 0, z = 0;
       if (i >= 0) { for (let k = 0; a < n && k < i; a++) k += one[a].length; z = a; for (let k = 0; z < n && k < plain(sought).length; z++) k += one[z].length; }
       const cut = [...s];
-      b.append(picture(what), el("span", "called", el("span", "", cut.slice(0, a).join(""), el("mark", "", cut.slice(a, z).join("")), cut.slice(z).join(""))), el("small", "", t.files_in(t.files_kinds[what], where)));
+      b.append(picture(what), named(x, el("span", "", cut.slice(0, a).join(""), el("mark", "", cut.slice(a, z).join("")), cut.slice(z).join(""))), el("small", "", t.files_in(t.files_kinds[what], where)));
     }
     if (is_folder) b.classList.add("is-folder");
     b.setAttribute("aria-label", [name, ...said, x.length > 6 ? where : "", is_folder || x[5] ? "" : t.files_down_only].filter(Boolean).join(", "));
@@ -487,7 +505,7 @@ export function files({ ask, trouble, enter }) {
   let soon = 0, was_wide = 0;
   // Made again, as with another style, this one does nothing more.
   const over = () => {
-    if (!here || box.isConnected) return false;
+    if (box.isConnected) return false;
     here = false;
     clearTimeout(clock);
     for (const [what, how] of [["scroll", later], ["resize", again], ["popstate", follow]]) removeEventListener(what, how);
@@ -527,7 +545,7 @@ export function files({ ask, trouble, enter }) {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const n = Number(e.target.dataset.n ?? at), big = mode() === "big";
     if (e.key === "Enter" && all[n] && !several) { e.preventDefault(); return void open(all[n]); }
-    if (e.key === "Delete" && all[n]) { e.preventDefault(); if (!picked.size) { picked.add(all[n][0]); bar(); paint(); } return remove(chosen()); }
+    if (e.key === "Delete" && all[n]) { e.preventDefault(); if (!picked.has(all[n][0])) { picked = new Set([all[n][0]]); given = several = false; bar(); paint(); draw_found(); } return remove(chosen()); }
     const page = Math.max(1, Math.floor(innerHeight / (places[0]?.h ?? 50)) - 5);
     const next = { ArrowUp: () => (big ? beside(n, -1) : n - 1), ArrowDown: () => (big ? beside(n, 1) : n + 1), ArrowLeft: () => n - 1, ArrowRight: () => n + 1, PageUp: () => n - page, PageDown: () => n + page, Home: () => 0, End: () => all.length }[e.key];
     if (!next) return;
@@ -564,7 +582,7 @@ export function files({ ask, trouble, enter }) {
   // The first one is chosen already.
   function draw_found() {
     if (mode() !== "found") return;
-    if (!picked.size && !several && all.length && asks.hidden) { picked.add(all[0][0]); bar(); paint(); }
+    if (!picked.size && !several && all.length && asks.hidden) { picked.add(all[0][0]); given = true; bar(); paint(); }
     const [x] = chosen(), now = x ? kind(x) : "";
     if (figure.dataset.of === `? ${now}` ) return;
     figure.dataset.of = `? ${now}`;
@@ -603,6 +621,7 @@ export function files({ ask, trouble, enter }) {
       const focused = field.contains(document.activeElement) && document.activeElement.dataset.id;
       path = got.path;
       raw = got.all;
+      asked = new Set();
       // A place that has nothing more in it is not one.
       const ids = new Set(raw.map((x) => x[0]));
       for (const x of picked) if (!ids.has(x)) picked.delete(x);
@@ -653,7 +672,9 @@ export function files({ ask, trouble, enter }) {
       done = look(true, next ?? null, !same);
       if (opened) { words.focus({ preventScroll: true }); size_of(); }
     }
-    if (one) { if (!large.open) { large.showModal(); see(one); } else if (shown !== one) see(one); }
+    // What was looked for is not kept, so what was opened from there is not known after opening the page again.
+    if (one && looks && !sought) history.replaceState({ folder, loose, seek: true }, "", "#files");
+    else if (one) { if (!large.open) { large.showModal(); see(one); } else if (shown !== one) see(one); }
     else if (large.open) large.close();
     return done;
   }
@@ -667,6 +688,8 @@ export function files({ ask, trouble, enter }) {
     if (e.detail > 1 && Date.now() - went < 600) return;
     const x = all[n], [id] = x;
     at = n;
+    if (given && (e.shiftKey || e.ctrlKey || e.metaKey)) picked = new Set();
+    given = false;
     const start = e.shiftKey && last ? all.findIndex((y) => y[0] === last) : -1;
     if (start >= 0) for (const y of all.slice(Math.min(start, n), Math.max(start, n) + 1)) picked.add(y[0]);
     else if (several || e.ctrlKey || e.metaKey) { if (!picked.delete(id)) picked.add(id); }
@@ -781,12 +804,12 @@ export function files({ ask, trouble, enter }) {
     at(on) {
       if (on === here) return;
       here = on;
-      if (on) { const had = !!raw; follow(); if (had) look(); } else { clearTimeout(clock); if (large.open) large.close(); }
+      if (on) { const had = !!raw; say(); follow(); if (had) look(); } else { clearTimeout(clock); if (large.open) large.close(); }
     },
     again() { if (here && !picked.size && !several && asks.hidden && (!seeking || sought)) look(); },
     // Where what is uploaded goes. What is looked for is not a folder.
     folder: () => folder,
-    seen: () => here && !large.open && !place.open,
+    seen: () => here && !seeking && !large.open && !place.open,
     // What uploads, with its two buttons among the others.
     uploads(send) {
       [upload, whole] = send.buttons;
@@ -818,20 +841,20 @@ export function trash({ ask, trouble, enter }) {
   const press = presser((e) => (e.message === "enter" ? enter() : note.replaceChildren(el("p", "bad", why_not(e)))));
   function more() {
     list.append(...all.slice(shown, shown + 60).map(([id, name, is_folder, size, at, where]) => {
-      const left = Math.max(0, Math.ceil(long - (Date.now() / 1000 - at) / 86400)), gone = 1 - left / long, what = kind_of(name, is_folder), line = el("li"), thing = el("i"), back = press(t.bin_back, async () => {
+      const left = at ? Math.max(0, Math.ceil(long - (Date.now() / 1000 - at) / 86400)) : null, gone = left === null ? 0 : 1 - left / long, what = kind_of(name, is_folder), line = el("li"), thing = el("i"), back = press(t.bin_back, async () => {
         const got = await ask("/api/files/restore", { id }), next = line.nextElementSibling ?? line.previousElementSibling, see = el("a", "", t.files_see);
         see.href = "#files";
         see.addEventListener("click", (e) => { e.preventDefault(); history.pushState({ folder: got.folder }, "", "#files"); dispatchEvent(new HashChangeEvent("hashchange")); });
         note.replaceChildren(el("p", "", `${t.files_back(got.name)} `, see));
         line.remove();
-        (next?.querySelector("button") ?? see).focus({ preventScroll: true });
-        if (!list.children.length) empty();
+        if (!list.children.length) { if (shown < all.length) more(); else empty(); }
+        ((next?.isConnected ? next : list).querySelector("button") ?? see).focus({ preventScroll: true });
       });
       back.setAttribute("aria-label", `${t.bin_back}: ${name}`);
       thing.dataset.thing = what;
       thing.dataset.broken = (0.03 + gone * 0.55).toFixed(2);
       thing.append(picture(what));
-      line.append(thing, el("div", "", el("b", "", name), el("span", "", t.files_left(left)), el("span", "", [where || t.at.files, size == null ? "" : weight(size)].filter(Boolean).join(", "))), back);
+      line.append(thing, el("div", "", el("b", "", name), left === null ? "" : el("span", "", t.files_left(left)), el("span", "", [where || t.at.files, size == null ? "" : weight(size)].filter(Boolean).join(", "))), back);
       return line;
     }));
     shown += 60;

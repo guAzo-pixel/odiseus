@@ -107,9 +107,10 @@ function send(one, w, l, sum) {
 // What nobody solves by going on with the next one.
 const all_stop = ["net", "photos", "photos_key", "files", "files_key", "enter", "busy"];
 
-async function run(files, ask, l) {
+// `lost` are those that could not even be read.
+async function run(files, ask, l, lost = []) {
   const { app, have } = l.kind, made = new Map();
-  const w = (l.work = { files, at: 0, sent: 0, fresh: 0, same: 0, bin: 0, other: [], bad: [], why: "", over: false, stop: false, now: null });
+  const w = (l.work = { files, at: 0, sent: 0, fresh: 0, same: 0, bin: 0, other: [], bad: lost.map((name) => [{ file: { name } }, "read"]), why: "", over: false, stop: false, now: null });
   let told = Date.now();
   l.draw();
   for (; w.at < files.length && !w.stop; w.at++) {
@@ -173,7 +174,7 @@ export function sending({ ask, changed, enter, here, into }) {
   if (!into) pick.accept = "image/*,video/*,.heic,.heif,.mov";
   pick.hidden = true;
   const free = () => !l.work || l.work.over;
-  const start = (files) => { if (files.length && free()) run(files, ask, l); };
+  const start = (files, lost = []) => { if (files.length + lost.length && free()) run(files, ask, l, lost); };
   // Each file with the folder where it goes, and those that have to be made on the way.
   const as_one = (file, dirs = file.webkitRelativePath?.split("/").slice(0, -1) ?? []) => (into ? { file, dirs, into: into() } : { file });
   pick.addEventListener("change", () => { start([...pick.files].map((f) => as_one(f))); pick.value = ""; });
@@ -219,10 +220,10 @@ export function sending({ ask, changed, enter, here, into }) {
     if (w.bin) { const a = el("a", "", t.bin_see); a.href = "#photos/bin"; end.lastChild.append(" ", a); }
     if (w.stop && left.length) end.append(el("p", "", t.send_left(num(left.length), left.length)));
     if (w.bad.length) {
-      end.append(el("p", "", t.send_bad(num(w.bad.length), w.bad.length)), el("ul", "", ...w.bad.slice(0, 5).map(([{ file: f }, e]) => el("li", "", `${f.name}: ${e === "kind" ? t.send_kind : e === "full" ? t.send_full : e === "name" ? t.files_name : t.send_failed}`))));
+      end.append(el("p", "", t.send_bad(num(w.bad.length), w.bad.length)), el("ul", "", ...w.bad.slice(0, 5).map(([{ file: f }, e]) => el("li", "", `${f.name}: ${e === "kind" ? t.send_kind : e === "read" ? t.send_unread : e === "full" ? t.send_full : e === "name" ? t.files_name : t.send_failed}`))));
       if (w.bad.length > 5) end.append(el("p", "soft", t.send_more(num(w.bad.length - 5))));
     }
-    const again = [...w.bad.filter(([, e]) => e !== "kind").map(([f]) => f), ...(w.stop ? left : [])];
+    const again = [...w.bad.filter(([, e]) => !["kind", "read"].includes(e)).map(([f]) => f), ...(w.stop ? left : [])];
     end.append(el("div", "buttons", again.length ? press(t.send_again, () => { shown = null; start(again); }, "main") : "", press(t.send_ok, () => { l.work = null; shown = null; l.draw(); choose.focus({ preventScroll: true }); })));
     said.replaceChildren();
     if (lost && here()) end.querySelector("button").focus({ preventScroll: true });
@@ -231,15 +232,17 @@ export function sending({ ask, changed, enter, here, into }) {
 
   // A folder that is dropped is read here, piece by piece. The browser forgets what was dropped as soon as this waits.
   async function drop(data) {
-    const all = into ? [...data.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean) : [], found = [];
+    const all = into ? [...data.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean) : [], found = [], lost = [];
     if (!all.some((e) => e.isDirectory)) return start([...data.files].map((f) => as_one(f, [])));
-    const read = async (entry, dirs) => {
+    // One that cannot be read is told at the end, and the others go on.
+    const read = (entry, dirs) => inside(entry, dirs).catch(() => { lost.push([...dirs, entry.name].join("/")); });
+    const inside = async (entry, dirs) => {
       if (entry.isFile) return void found.push(as_one(await new Promise((ok, no) => entry.file(ok, no)), dirs));
       const r = entry.createReader();
       for (let some; (some = await new Promise((ok, no) => r.readEntries(ok, no))).length;) for (const e of some) await read(e, [...dirs, entry.name]);
     };
-    for (const e of all) await read(e, []).catch(() => {});
-    start(found);
+    for (const e of all) await read(e, []);
+    start(found, lost);
   }
   // A file that is dropped a little out of place does not take the page away.
   const files = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");

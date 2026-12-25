@@ -794,6 +794,10 @@ export function sea(pick = () => {}) {
   const moved = () => { measured = 99; again(); };
   for (const what of ["visibilitychange", "resize"]) addEventListener(what, again);
   new ResizeObserver(moved).observe(canvas);
+  // A sea that is still is drawn again when the places of the files change or are scrolled.
+  const still_files = () => { if (place === "files" && resting()) moved(); };
+  addEventListener("scroll", still_files, { passive: true });
+  new MutationObserver(still_files).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "data-mode"] });
   document.addEventListener("animationend", moved);
   document.addEventListener("toggle", moved, true);
   Promise.all([document.fonts?.load('700 16px "JetBrains Mono"'), document.fonts?.ready]).catch(() => {}).then(() => { tiles = {}; if (look.sail === "letter") ship = null; moved(); });

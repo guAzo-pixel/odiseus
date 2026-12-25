@@ -341,6 +341,10 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
 .folder .row-of.big { letter-spacing: -.035em; line-height: 1.14; color: color-mix(in srgb, var(--ink) var(--lit), var(--soft)); }
 .big > .kind { width: var(--s); }
 .big > span { padding-right: .06em; }
+.both { display: flex; align-items: baseline; min-width: 0; }
+.both > .called { overflow: hidden; text-overflow: ellipsis; }
+.both > .ends { flex: none; font-size: max(.42em, .8rem); font-style: normal; letter-spacing: -.035em; color: var(--soft); }
+.big[aria-pressed="true"] .ends { color: inherit; }
 .folder .row-of.big:hover { color: var(--ink); text-decoration: underline; text-decoration-thickness: .05em; text-underline-offset: .14em; }
 .folder .row-of:is(.big, .lined)[aria-pressed="true"] { background: #ffd83d; color: #14120a; box-shadow: -9px 0 #ffd83d, 9px 0 #ffd83d; text-decoration: none; }
 .row-of:focus-visible { z-index: 1; }
@@ -456,7 +460,7 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
   .folder .row-of.found { font-size: 27px; gap: 14px; padding-bottom: 22px; }
   .found > .kind { width: 32px; margin-top: 20px; }
   .found small { position: absolute; left: 46px; bottom: 10px; margin: 0; max-width: calc(100% - 50px); }
-  .found > .called { padding-bottom: 6px; }
+  .found > .both { padding-bottom: 6px; }
   .doing { gap: .5rem; }
   .which b { margin-right: .5rem; }
   .which { width: 100%; font-size: .94rem; }

@@ -21,8 +21,9 @@ const ends = {
   note: "txt md doc docx odt rtf pages log", sheet: "xls xlsx ods csv tsv numbers", slides: "ppt pptx odp key", book: "epub mobi azw azw3 cbz cbr djvu",
   packed: "zip rar 7z tar gz tgz bz2 xz zst iso", mail: "eml msg mbox",
 };
-const by_end = Object.fromEntries(Object.entries(ends).flatMap(([kind, all]) => all.split(" ").map((e) => [e, kind])));
-export const kind_of = (name, folder, opens) => (folder ? "folder" : by_end[/\.([^.]+)$/.exec(name)?.[1].toLowerCase()] ?? opens ?? "other");
+// Not an object, which has names of its own: a file can end in ".constructor".
+const by_end = new Map(Object.entries(ends).flatMap(([kind, all]) => all.split(" ").map((e) => [e, kind])));
+export const kind_of = (name, folder, opens) => (folder ? "folder" : by_end.get(/\.([^.]+)$/.exec(name)?.[1].toLowerCase()) ?? opens ?? "other");
 
 const pieces = (kind) => drawn[kind].split(" ").flatMap((p) => p.slice(6).match(/..../g).map((r) => [`#${p.slice(0, 6)}`, ...[...r].map((n) => parseInt(n, 17))]));
 // The colour of each cell, or nothing, and where the drawing ends below.

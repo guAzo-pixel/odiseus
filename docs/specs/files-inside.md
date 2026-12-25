@@ -25,7 +25,8 @@ The screens are thought first for a computer, and work on a phone too.
 ### Seeing
 - R1: (Look approved by Marcos on 2026-12-25.) The section Files opens with the names of the first folders, in
   large. Inside one, each name is larger the more it takes, from A to Z, with a drawing of its own for each of
-  the twelve kinds of file. The order can be changed. Above, the path, and each part of it takes there. Back in
+  the twelve kinds of file. The end of the name (`.pdf`, `.exe`) goes beside it, small and dim, and always whole:
+  without it a program could pass for a document. The order can be changed. Above, the path, and each part of it takes there. Back in
   the browser goes to the folder before.
 - R1b: One button changes it all to **a list like the one of any file manager**: name, kind, size and date, and
   touching the title of a column orders by it, and again the other way. Folders go first. The browser remembers
