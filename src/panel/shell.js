@@ -119,6 +119,8 @@ export function menu(apps) {
     mark(how, text, counts) {
       state.className = `state ${how}`;
       if (state.textContent !== text) state.textContent = text;
+      // Without counts, the ones it has stay.
+      if (!counts) return;
       for (const [name, { a, count }] of links) {
         const n = counts[name] ?? 0;
         count.hidden = !n;

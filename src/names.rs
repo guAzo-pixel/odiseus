@@ -352,7 +352,7 @@ pub enum Certificates {
 
 /// With less than a sixth of its life left, renewing it has been failing for long.
 fn late((from, until): (i64, i64), now: i64) -> Option<i64> {
-    (now >= until - (until - from) / 6).then(|| (until - now) / 86400)
+    (now >= until - (until - from) / 6).then_some((until - now) / 86400)
 }
 
 pub fn certificates(layout: &Layout, domain: &str) -> Certificates {

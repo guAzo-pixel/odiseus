@@ -230,6 +230,8 @@ dialog li a:hover, dialog li a:focus-visible { background: var(--over); }
   [data-style="modern"] #page { max-width: none; padding-inline: 34px; pointer-events: none; }
   [data-style="modern"] #page > *, [data-style="modern"] .out main > section, [data-style="modern"] .out main > p { position: relative; pointer-events: auto; }
   [data-style="modern"] main { pointer-events: none !important; }
+  /* Over the drawing, or it takes its clicks. */
+  [data-style="modern"] #bar { z-index: 2; }
   [data-style="modern"] #bar, [data-style="modern"] main > .at { width: 43%; }
   [data-style="modern"] main > .at { position: relative; pointer-events: auto; }
   [data-style="modern"] .out main { max-width: none; padding: 6vh 34px; }
