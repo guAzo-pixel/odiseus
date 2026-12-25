@@ -1,6 +1,7 @@
 // The panel. All text goes in as text, never as HTML.
 import { lang, t } from "/words.js";
 import { photos as gallery } from "/photos.js";
+import { sending } from "/send.js";
 import { brand, menu, route, shut } from "/shell.js";
 import { grounds, hulls, sea, tones } from "/sea.js";
 import { allowed, change, chosen, code as lookCode, decode, follow, less, longest, look, parts as homeParts, read as readLook, sets, suits } from "/look.js";
@@ -1086,8 +1087,9 @@ function home(s) {
     return say(title, why, again ? make("div", { class: "buttons" }, button(t.look, again)) : null);
   };
   const seen_photos = apps.has("immich") ? gallery({ ask: call, trouble: no_photos, enter: start }) : null;
+  const send = seen_photos && sending({ ask: call, enter: start, changed: () => seen_photos.again(), here: () => route().at === "photos" && route().sub !== "one" });
   const sections = {
-    photos: seen_photos ? [title("photos"), make("p", { class: "soft" }, t.photos_yours, " ", make("a", { href: "#files" }, t.photos_more)), seen_photos.box] : none("photos", t.photos_none_here),
+    photos: seen_photos ? [title("photos"), make("p", { class: "soft" }, t.photos_yours, " ", make("a", { href: "#files" }, t.photos_more)), send, seen_photos.box] : none("photos", t.photos_none_here),
     home: [how.box, how.rest, how.cards],
     services: s.apps.length ? [title("services"), make("div", { class: "buttons" }, secret.show), secret.box,
       make("section", {}, make("table", { class: "services" }, make("thead", {}, make("tr", {}, make("th", {}, t.service), make("th", {}, t.state), make("th", {}))), how.turns)), how.newer, how.hands] : none("services", t.first_add),

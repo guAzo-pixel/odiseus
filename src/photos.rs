@@ -1,15 +1,17 @@
 //! The photos inside the panel (spec: docs/specs/photos-inside.md). The app that keeps them is asked
 //! through Caddy, in this same server. The browser never knows of it: it only talks to the panel.
 
+use std::io::Read;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use webauthn_rs::prelude::Uuid;
 
 use crate::media::IMMICH_USER;
 
 /// What the panel may do with the photos: only what it already offers (R12).
-const PERMISSIONS: [&str; 2] = ["asset.read", "asset.view"];
+const PERMISSIONS: [&str; 4] = ["asset.read", "asset.view", "asset.upload", "asset.download"];
 const KEY_NAME: &str = "Odiseus panel";
 /// For anything but a video, which can be long.
 const ALL: Duration = Duration::from_secs(20);
@@ -25,6 +27,10 @@ pub enum Trouble {
     Part,
     /// It does not take the password of Odiseus: somebody changed it there.
     Key,
+    /// What was sent is not a photo nor a video that the app knows.
+    Kind,
+    /// The browser stopped sending.
+    Cut,
     Broken(String),
 }
 
@@ -169,11 +175,10 @@ impl Photos {
     }
 
     fn get(&self, app: &App, path: &str, range: Option<&str>) -> Result<ureq::Response, Trouble> {
-        // None: that key is not good.
-        let ask = |key: &str| {
+        self.with_key(app, |key| {
             let r = self.agent.get(&app.at(path)).set("x-api-key", key);
             // An app that hangs does not keep the others waiting for long.
-            let r = match path.ends_with("/video/playback") {
+            let r = match path.ends_with("/video/playback") || path.ends_with("/original") {
                 true => r,
                 false => r.timeout(ALL),
             };
@@ -181,11 +186,15 @@ impl Photos {
                 Some(range) => r.set("Range", range),
                 None => r,
             };
-            match r.call() {
-                Err(ureq::Error::Status(401, _)) => Ok(None),
-                r => r.map(Some).map_err(trouble),
-            }
-        };
+            unless_refused(r.call())
+        })
+    }
+
+    fn with_key(
+        &self,
+        app: &App,
+        ask: impl Fn(&str) -> Result<Option<ureq::Response>, Trouble>,
+    ) -> Result<ureq::Response, Trouble> {
         let key = self.key(app, None)?;
         if let Some(r) = ask(&key)? {
             return Ok(r);
@@ -232,6 +241,94 @@ impl Photos {
         Ok(ids.iter().enumerate().filter_map(one).collect())
     }
 
+    /// Which of these files, told by their SHA-1, are already there: "no", "yes" or "bin".
+    pub fn have(&self, app: &App, sums: &[String]) -> Result<Value, Trouble> {
+        if sums.len() > 500 || !sums.iter().all(|s| is_sum(s)) {
+            return Err(Trouble::None);
+        }
+        let list: Vec<_> = (sums.iter().enumerate())
+            .map(|(i, s)| json!({"id": i.to_string(), "checksum": s}))
+            .collect();
+        let list = json!({ "assets": list });
+        let all = json_of(Ok(self.with_key(app, |key| {
+            let ask = self.agent.post(&app.at("/assets/bulk-upload-check"));
+            let ask = ask.set("x-api-key", key).timeout(ALL);
+            unless_refused(ask.send_json(&list))
+        })?))?;
+        let all = all["results"].as_array().ok_or_else(odd)?;
+        let of = |i: usize| {
+            let one = all.iter().find(|r| r["id"] == i.to_string().as_str());
+            match one.map(|r| (&r["reason"], &r["isTrashed"])) {
+                Some((why, bin)) if why == "duplicate" => {
+                    if bin == true {
+                        "bin"
+                    } else {
+                        "yes"
+                    }
+                }
+                _ => "no",
+            }
+        };
+        Ok((0..sums.len()).map(of).collect())
+    }
+
+    /// Takes a file to the app while it comes. True: it was not there.
+    pub fn add(&self, app: &App, new: &New, from: impl Read) -> Result<bool, Trouble> {
+        // What comes can be read only once, so the key has to be good before.
+        self.have(app, &["0".repeat(40)])?;
+        let key = self.key(app, None)?;
+        // It cannot be in a photo: nobody knows it before.
+        let mark = Uuid::new_v4().simple().to_string();
+        let part =
+            |name: &str| format!("--{mark}\r\nContent-Disposition: form-data; name=\"{name}\"");
+        let mut head = String::new();
+        for name in ["fileCreatedAt", "fileModifiedAt"] {
+            head += &format!("{}\r\n\r\n{}\r\n", part(name), new.taken);
+        }
+        head += &format!(
+            "{}; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n",
+            part("assetData"),
+            in_quotes(&new.name)
+        );
+        let tail = format!("\r\n--{mark}--\r\n");
+        let long = head.len() as u64 + new.size + tail.len() as u64;
+        let mut whole = Whole {
+            from,
+            left: new.size,
+            cut: false,
+        };
+        let sent = self
+            .agent
+            .post(&app.at("/assets"))
+            .set("x-api-key", &key)
+            .set(
+                "Content-Type",
+                &format!("multipart/form-data; boundary={mark}"),
+            )
+            .set("Content-Length", &long.to_string())
+            .send(head.as_bytes().chain(&mut whole).chain(tail.as_bytes()));
+        match sent {
+            _ if whole.cut => Err(Trouble::Cut),
+            Err(ureq::Error::Status(400 | 415, _)) => Err(Trouble::Kind),
+            r => match json_of(r)?["status"].as_str() {
+                Some("created") => Ok(true),
+                Some("duplicate") => Ok(false),
+                _ => Err(odd()),
+            },
+        }
+    }
+
+    /// The very file that was uploaded, and its name.
+    pub fn original(&self, app: &App, id: &str) -> Result<(ureq::Response, String), Trouble> {
+        if !is_id(id) {
+            return Err(Trouble::None);
+        }
+        let about = json_of(Ok(self.get(app, &format!("/assets/{id}"), None)?))?;
+        let name = about["originalFileName"].as_str().unwrap_or("photo");
+        let file = self.get(app, &format!("/assets/{id}/original"), None)?;
+        Ok((file, name.to_owned()))
+    }
+
     /// A photo to be seen, small for the list or large, or a video, whole or a piece of it.
     pub fn see(
         &self,
@@ -269,6 +366,63 @@ pub enum How {
     Video,
 }
 
+/// A file that somebody sends.
+pub struct New {
+    pub name: String,
+    /// As the app wants it: 2026-12-25T02:46:23.000Z
+    pub taken: String,
+    pub size: u64,
+}
+
+/// Fails if it ends before what was said, so that half a photo is never kept as a whole one.
+struct Whole<R> {
+    from: R,
+    left: u64,
+    cut: bool,
+}
+
+impl<R: Read> Read for Whole<R> {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        let most = usize::try_from(self.left).map_or(to.len(), |n| n.min(to.len()));
+        if most == 0 {
+            return Ok(0);
+        }
+        match self.from.read(&mut to[..most]) {
+            Ok(n) if n > 0 => {
+                self.left -= n as u64;
+                Ok(n)
+            }
+            _ => {
+                self.cut = true;
+                Err(std::io::ErrorKind::UnexpectedEof.into())
+            }
+        }
+    }
+}
+
+/// As browsers write the name of a file in a form.
+fn in_quotes(name: &str) -> String {
+    let clean = name.replace('"', "%22");
+    clean.replace(|c: char| c.is_control(), " ")
+}
+
+/// `2026-12-25T02:46:23.000Z`, as browsers write a moment.
+pub fn is_moment(text: &str) -> bool {
+    let like = b"0000-00-00T00:00:00.000Z";
+    text.len() == like.len()
+        && (text.bytes().zip(like)).all(|(b, l)| {
+            if *l == b'0' {
+                b.is_ascii_digit()
+            } else {
+                b == *l
+            }
+        })
+}
+
+fn is_sum(text: &str) -> bool {
+    text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn is_id(text: &str) -> bool {
     text.len() == 36
         && text.bytes().enumerate().all(|(i, b)| match i {
@@ -281,6 +435,16 @@ fn odd() -> Trouble {
     Trouble::Broken("the photos app answered something unknown".into())
 }
 
+/// None: the key is not good.
+fn unless_refused(
+    r: Result<ureq::Response, ureq::Error>,
+) -> Result<Option<ureq::Response>, Trouble> {
+    match r {
+        Err(ureq::Error::Status(401, _)) => Ok(None),
+        r => r.map(Some).map_err(trouble),
+    }
+}
+
 fn json_of(r: Result<ureq::Response, ureq::Error>) -> Result<Value, Trouble> {
     r.map_err(trouble)?.into_json().map_err(|_| odd())
 }
@@ -288,7 +452,7 @@ fn json_of(r: Result<ureq::Response, ureq::Error>) -> Result<Value, Trouble> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::Arc;
 
@@ -296,6 +460,7 @@ mod tests {
 
     /// An app that answers to what it is asked: status, kind and body. It says what it was asked.
     type Asked = Arc<Mutex<Vec<String>>>;
+    static SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
     fn server(
         answer: impl Fn(&str, &str) -> (u16, &'static str, String) + Send + 'static,
     ) -> (u16, Asked) {
@@ -319,7 +484,13 @@ mod tests {
                 };
                 // All of it: closing with something unread cuts the answer.
                 let mut body = vec![0; of("content-length").parse().unwrap_or(0)];
-                from.read_exact(&mut body).unwrap();
+                if from.read_exact(&mut body).is_err() {
+                    continue;
+                }
+                let body = String::from_utf8_lossy(&body).into_owned();
+                if body.contains("form-data") {
+                    SENT.lock().unwrap().push(body);
+                }
                 let ask = first.trim_end_matches(" HTTP/1.1").to_owned();
                 let who = format!("{}{}", of("x-api-key"), of("authorization"));
                 list.lock()
@@ -490,6 +661,55 @@ mod tests {
                 [ID, "2026-12-02T08:00:00", 0, true, 5000]
             ]))
         );
+    }
+
+    #[test]
+    fn a_file_goes_whole_or_not_at_all() {
+        let (port, asked) = server(|ask, _| {
+            login(ask, "k").unwrap_or_else(|| match ask {
+                "POST /api/assets" => (201, JSON, json!({"status": "created"}).to_string()),
+                _ => {
+                    let bin = json!({"id": "1", "reason": "duplicate", "isTrashed": true});
+                    let yes = json!({"id": "2", "reason": "duplicate", "isTrashed": false});
+                    let no = json!({"id": "0", "action": "accept"});
+                    (200, JSON, json!({"results": [bin, yes, no]}).to_string())
+                }
+            })
+        });
+        let (p, app) = (Photos::default(), app(port));
+        let sums = ["a", "b", "c"].map(|c| c.repeat(40));
+        assert_eq!(p.have(&app, &sums), Ok(json!(["no", "bin", "yes"])));
+        assert_eq!(p.have(&app, &["x".into()]), Err(Trouble::None));
+
+        let new = |size| New {
+            name: "a\"\r\nb.jpg".into(),
+            taken: "2026-12-25T02:46:23.000Z".into(),
+            size,
+        };
+        // More than what was said is not taken.
+        assert_eq!(p.add(&app, &new(5), "photo and more".as_bytes()), Ok(true));
+        {
+            let sent = SENT.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].contains("filename=\"a%22  b.jpg\"\r\n"), "{sent:?}");
+            assert!(sent[0].contains("\r\n\r\nphoto\r\n--"), "{sent:?}");
+        }
+        assert_eq!(p.add(&app, &new(50), "photo".as_bytes()), Err(Trouble::Cut));
+        assert_eq!(SENT.lock().unwrap().len(), 1, "half a photo was taken");
+        assert!(asked.lock().unwrap().iter().any(|a| a.contains("bulk")));
+    }
+
+    #[test]
+    fn a_moment_is_as_browsers_write_it() {
+        assert!(is_moment("2026-12-25T02:46:23.000Z"));
+        for bad in [
+            "",
+            "2026-12-25",
+            "2026-12-25T02:46:23.000Z\r\n",
+            "2026-12-25T02:46:23+00:00Z",
+        ] {
+            assert!(!is_moment(bad), "{bad}");
+        }
     }
 
     #[test]

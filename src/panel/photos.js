@@ -161,7 +161,12 @@ export function photos({ ask, trouble, enter }) {
   before.classList.add("before"); after.classList.add("after");
   date.setAttribute("role", "status");
   large.setAttribute("aria-label", t.photo);
-  large.append(el("div", "top", el("div", "", date, count), close), stage, before, after);
+  // The original, as it was uploaded.
+  const get = el("a", "button", "↓");
+  get.setAttribute("aria-label", t.original);
+  get.title = t.original;
+  get.setAttribute("download", "");
+  large.append(el("div", "top", el("div", "", date, count), el("div", "acts", get, close)), stage, before, after);
   let turn = 0;
   function label() {
     // A button that goes away leaves the focus on the other one, or the keys would not be heard.
@@ -196,6 +201,8 @@ export function photos({ ask, trouble, enter }) {
     if (!one(at)) try { await load(month_of(at)); } catch (e) { return fail(e); }
     if (mine !== turn) return;
     remember();
+    get.hidden = !one(at);
+    if (one(at)) get.href = `/api/photos/original/${one(at)[0]}`;
     const what = one(at), url = (how) => `/api/photos/${how}/${what[0]}`;
     if (!what) return nothing(t.photo_not);
     date.textContent = dated(what, { dateStyle: "full", timeStyle: "short" });

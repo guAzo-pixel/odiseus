@@ -1,0 +1,201 @@
+// Uploading photos and videos (docs/specs/photos-inside.md). One goes after another. It goes on while
+// one looks at other sections, and stops if the page is closed.
+import { lang, t } from "/words.js";
+
+// The SHA-1 of a file, piece by piece: the browser's own needs it whole in memory, and a video can be
+// larger than that. It only tells if a file is already there; it protects nothing.
+export function sha1() {
+  const h = new Int32Array([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]), w = new Int32Array(80), rest = new Uint8Array(64);
+  let kept = 0, long = 0;
+  function block(b, at) {
+    for (let i = 0; i < 16; i++, at += 4) w[i] = (b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3];
+    for (let i = 16; i < 80; i++) { const x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]; w[i] = (x << 1) | (x >>> 31); }
+    let [a, b1, c, d, e] = h;
+    for (let i = 0; i < 80; i++) {
+      const f = i < 20 ? ((b1 & c) | (~b1 & d)) + 0x5a827999 : i < 40 ? (b1 ^ c ^ d) + 0x6ed9eba1 : i < 60 ? ((b1 & c) | (b1 & d) | (c & d)) + 0x8f1bbcdc : (b1 ^ c ^ d) + 0xca62c1d6;
+      const x = (((a << 5) | (a >>> 27)) + f + e + w[i]) | 0;
+      e = d; d = c; c = (b1 << 30) | (b1 >>> 2); b1 = a; a = x;
+    }
+    h[0] += a; h[1] += b1; h[2] += c; h[3] += d; h[4] += e;
+  }
+  function add(b) {
+    long += b.length;
+    let at = 0;
+    if (kept) {
+      at = Math.min(64 - kept, b.length);
+      rest.set(b.subarray(0, at), kept);
+      kept += at;
+      if (kept < 64) return;
+      block(rest, 0);
+      kept = 0;
+    }
+    for (; at + 64 <= b.length; at += 64) block(b, at);
+    rest.set(b.subarray(at));
+    kept = b.length - at;
+  }
+  return {
+    add,
+    end() {
+      const bits = long * 8, last = new Uint8Array((kept < 56 ? 56 : 120) - kept + 8), v = new DataView(last.buffer);
+      last[0] = 0x80;
+      v.setUint32(last.length - 8, Math.floor(bits / 2 ** 32));
+      v.setUint32(last.length - 4, bits >>> 0);
+      add(last);
+      return [...h].map((x) => (x >>> 0).toString(16).padStart(8, "0")).join("");
+    },
+  };
+}
+async function sum(file, stopped) {
+  const s = sha1();
+  for (let at = 0; at < file.size; at += 1 << 20) {
+    if (stopped()) return null;
+    s.add(new Uint8Array(await file.slice(at, at + (1 << 20)).arrayBuffer()));
+  }
+  return s.end();
+}
+
+// What browsers leave without a kind, as Chrome does with those of an iPhone.
+const ends = /\.(heic|heif|avif|jxl|dng|cr2|cr3|nef|arw|raf|orf|rw2|mov|mp4|m4v|mkv|avi|3gp|webm|mts|m2ts|jpe?g|png|gif|webp|tiff?)$/i;
+const good = (f) => /^(image|video)\//.test(f.type) || ends.test(f.name);
+
+const el = (tag, cls = "", ...children) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.append(...children);
+  return e;
+};
+const press = (label, action, cls = "") => { const b = el("button", cls, label); b.type = "button"; b.addEventListener("click", action); return b; };
+
+// What is on its way lives here and not in the page, which is made again now and then.
+let work = null, draw = () => {}, came = () => {}, go_in = () => {};
+
+function send(file, w) {
+  return new Promise((ok, no) => {
+    const r = new XMLHttpRequest();
+    w.now = r;
+    r.open("POST", "/api/photos/add");
+    r.setRequestHeader("X-Name", encodeURIComponent(file.name));
+    r.setRequestHeader("X-Taken", new Date(file.lastModified).toISOString());
+    r.setRequestHeader("Content-Type", "application/octet-stream");
+    r.responseType = "json";
+    r.upload.addEventListener("progress", (e) => { w.sent = e.loaded; draw(); });
+    r.addEventListener("load", () => (r.status === 200 ? ok(r.response?.new) : no(new Error(r.response?.error ?? (r.status === 502 || r.status === 400 ? "net" : "failed")))));
+    for (const why of ["error", "abort", "timeout"]) r.addEventListener(why, () => no(new Error("net")));
+    r.send(file);
+  });
+}
+
+// What nobody solves by going on with the next one.
+const all_stop = ["net", "photos", "photos_key", "full", "enter", "busy"];
+
+async function run(files, ask) {
+  const w = (work = { files, at: 0, sent: 0, fresh: 0, same: 0, bin: 0, bad: [], why: "", over: false, stop: false, now: null });
+  let told = Date.now();
+  draw();
+  for (; w.at < files.length && !w.stop; w.at++) {
+    const file = files[w.at];
+    w.sent = 0;
+    draw();
+    for (let tries = 0; ; tries++) {
+      try {
+        if (!good(file) || !file.size) throw new Error("kind");
+        const s = await sum(file, () => w.stop).catch(() => { throw new Error("kind"); });
+        if (w.stop) break;
+        const [there] = await ask("/api/photos/have", { sums: [s], size: file.size });
+        if (w.stop) break;
+        if (there === "bin") w.bin++;
+        else if (there === "yes" || !(await send(file, w))) w.same++;
+        else w.fresh++;
+        break;
+      } catch (e) {
+        if (w.stop) break;
+        // A cut of a moment is not told.
+        if (["net", "busy"].includes(e.message) && tries < 3) { w.sent = 0; await new Promise((ok) => setTimeout(ok, 2000 * (tries + 1))); if (w.stop) break; continue; }
+        if (all_stop.includes(e.message)) { w.why = e.message; w.stop = true; } else w.bad.push([file, e.message]);
+        break;
+      }
+    }
+    if (w.stop) break;
+    if (Date.now() - told > 5000) { told = Date.now(); came(); }
+  }
+  w.over = true;
+  w.now = null;
+  came();
+  draw();
+  if (w.why === "enter") go_in();
+}
+
+addEventListener("beforeunload", (e) => { if (work && !work.over) e.preventDefault(); });
+
+// `ask` is how the page calls the server, `changed` what to do when there are new ones, `enter` without a
+// session, and `here` says if the photos are what is seen.
+export function sending({ ask, changed, enter, here }) {
+  const box = el("div", "send"), pick = el("input"), said = el("div");
+  pick.type = "file";
+  pick.multiple = true;
+  // With these names an iPhone gives the original.
+  pick.accept = "image/*,video/*,.heic,.heif,.mov";
+  pick.hidden = true;
+  const start = (files) => { files = [...files]; if (files.length && (!work || work.over)) run(files, ask); };
+  pick.addEventListener("change", () => { start(pick.files); pick.value = ""; });
+  const choose = press(t.send, () => pick.click(), "main"), first = el("div", "buttons", choose, el("span", "soft drop", t.send_drop));
+  box.append(first, pick, said);
+
+  const num = (n) => n.toLocaleString(lang), bar = el("progress"), line = el("p"), name = el("p", "soft name"), stay = el("p", "soft", t.send_stay);
+  const stop = press(t.send_stop, () => { if (work) { work.stop = true; work.now?.abort(); } });
+  const going = el("div", "going", line, bar, name, stay, el("div", "buttons", stop));
+  let shown = null;
+  came = changed;
+  go_in = enter;
+  draw = () => {
+    const w = work;
+    // What just ended is closed first: one thing to press at a time.
+    first.hidden = !!w;
+    if (!w) return said.replaceChildren();
+    if (!w.over) {
+      const file = w.files[w.at];
+      if (shown !== w) { said.replaceChildren(going); if (document.activeElement === document.body && here()) stop.focus({ preventScroll: true }); }
+      shown = w;
+      line.textContent = t.send_going(num(Math.min(w.at + 1, w.files.length)), num(w.files.length));
+      bar.max = w.files.length;
+      // The end of a large one is the app keeping it.
+      bar.value = w.at + (file?.size ? Math.min(w.sent / file.size, 1) * 0.98 : 0);
+      bar.setAttribute("aria-label", line.textContent);
+      name.textContent = file?.name ?? "";
+      return;
+    }
+    if (shown === "over") return;
+    shown = "over";
+    const left = w.files.slice(w.at), some = [w.fresh && t.send_fresh(num(w.fresh), w.fresh), w.same && t.send_same(num(w.same), w.same), w.bin && t.send_bin(num(w.bin), w.bin)].filter(Boolean);
+    const why = w.why && w.why !== "enter" ? (t.send_why[w.why] ?? t[`e_${w.why}`] ?? t.e_failed) : "";
+    const end = el("div", "", el("h2", "", w.why ? t.send_cut : w.stop ? t.send_stopped : t.send_done));
+    end.setAttribute("role", "status");
+    if (why) end.append(el("p", "", why));
+    for (const x of some) end.append(el("p", "", x));
+    if (w.stop && left.length) end.append(el("p", "", t.send_left(num(left.length), left.length)));
+    if (w.bad.length) {
+      end.append(el("p", "", t.send_bad(num(w.bad.length), w.bad.length)), el("ul", "", ...w.bad.slice(0, 5).map(([f, e]) => el("li", "", `${f.name}: ${e === "kind" ? t.send_kind : t.e_failed}`))));
+      if (w.bad.length > 5) end.append(el("p", "soft", t.send_more(num(w.bad.length - 5))));
+    }
+    const again = [...w.bad.filter(([, e]) => e !== "kind").map(([f]) => f), ...(w.stop ? left : [])];
+    end.append(el("div", "buttons", again.length ? press(t.send_again, () => { shown = null; start(again); }, "main") : "", press(t.send_ok, () => { work = null; shown = null; draw(); choose.focus({ preventScroll: true }); })));
+    said.replaceChildren(end);
+  };
+  draw();
+
+  // A file that is dropped a little out of place does not take the page away.
+  const files = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
+  let over = 0;
+  const off = () => { over = 0; document.documentElement.classList.remove("dropping"); };
+  const on = {
+    dragenter: (e) => { if (files(e) && here()) { over++; e.preventDefault(); document.documentElement.classList.add("dropping"); } },
+    dragover: (e) => { if (files(e)) { e.preventDefault(); e.dataTransfer.dropEffect = here() && (!work || work.over) ? "copy" : "none"; } },
+    dragleave: () => { if (over && !--over) off(); },
+    drop: (e) => { if (!files(e)) return; e.preventDefault(); off(); if (here()) start(e.dataTransfer.files); },
+  };
+  hands?.abort();
+  hands = new AbortController();
+  for (const [name, f] of Object.entries(on)) addEventListener(name, f, { signal: hands.signal });
+  return box;
+}
+let hands = null;

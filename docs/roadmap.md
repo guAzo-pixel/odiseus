@@ -5,8 +5,8 @@ Defined in [decision 0024](decisions/0024-scope-v07.md).
 
 | # | Step | Spec | State |
 | --- | --- | --- | --- |
-| 1 | Photos: see them | [photos-inside](specs/photos-inside.md) | In progress |
-| 2 | Photos: upload and download | [photos-inside](specs/photos-inside.md) | |
+| 1 | Photos: see them | [photos-inside](specs/photos-inside.md) | Done |
+| 2 | Photos: upload and download | [photos-inside](specs/photos-inside.md) | In progress |
 | 3 | Photos: delete and get back | [photos-inside](specs/photos-inside.md) | |
 | 4 | Files, the same | | |
 | 5 | Plain names in the whole panel | | |
