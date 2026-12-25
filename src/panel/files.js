@@ -23,7 +23,7 @@ function day(text) {
 // There a PDF is seen whole inside the page. A phone shows only its first sheet.
 const sheets = () => navigator.pdfViewerEnabled && matchMedia("(hover: hover) and (min-width: 56.25em)").matches;
 // Of one: id, name, if it is a folder, bytes, when it changed, how it opens, and if it was looked for, its folder and where that is.
-const why_not = (e) => t.files_e[e.message] ?? t[`e_${e.message}`] ?? t.e_failed;
+const why_not = (e) => (e.message === "files" ? t.files_wait : t.files_e[e.message] ?? t[`e_${e.message}`] ?? t.e_failed);
 const kind = (x) => kind_of(x[1], x[2], x[5]);
 // The name and its end apart. The end is smaller, and always seen: "bill.pdf.exe" is not a PDF.
 const parted = (x) => (x[2] ? null : /^(.+?)(\.[^.\s]{1,12})$/.exec(x[1]))?.slice(1) ?? [x[1], ""];
@@ -115,7 +115,7 @@ export function files({ ask, trouble, enter }) {
   const say = (...what) => { note.replaceChildren(...what); bar(); };
   const failed = (e) => {
     if (e.message === "enter") return void enter();
-    say(el("p", "", e.message === "files" ? t.files_wait : why_not(e)));
+    say(el("p", "", why_not(e)));
     if (e.message === "gone") look();
   };
 
@@ -208,8 +208,11 @@ export function files({ ask, trouble, enter }) {
     // It may end when something else is seen: it is told on coming back.
     unseen = !here;
     if (unseen) return;
-    await look(false, on && !bad ? first : null);
-    if (on && document.activeElement === document.body) (note.querySelector("button") ?? title).focus({ preventScroll: true });
+    await look();
+    // Not if something else was opened or chosen while the folder was read.
+    if (!on || !here || document.activeElement !== document.body) return;
+    const n = bad || mode() === "menu" ? -1 : all.findIndex((x) => x[0] === first);
+    if (n >= 0) to(n); else (note.querySelector("button") ?? (mode() === "menu" ? name_of(first) : null) ?? title).focus({ preventScroll: true });
   }));
   // One after another. What was done is told, also when the rest could not be, and can be undone.
   async function each(list, action, told, undo, leave = false) {
