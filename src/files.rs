@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::io::Read;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -633,8 +633,10 @@ impl Files {
     /// Takes away what was left half sent when the service or the server stopped.
     fn tidy(&self, app: &App, folder: &str) {
         // Whoever opens a folder does not wait for this: another day will do.
-        let Ok(_turn) = self.turn.try_lock() else {
-            return;
+        let _turn = match self.turn.try_lock() {
+            Ok(turn) => turn,
+            Err(TryLockError::Poisoned(turn)) => turn.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
         };
         for one in self.all_inside(app, folder).unwrap_or_default() {
             if part_of(&one)
@@ -745,18 +747,22 @@ impl Files {
             .collect())
     }
 
-    /// Gives it a name in a folder, and says which: with a number if that one is taken.
+    /// Gives it a name in a folder, and says which: with a number if that one is taken. `now` is
+    /// its name, if it is in that folder already.
     fn place(
         &self,
         app: &App,
         id: &str,
         (to, name): (&str, &str),
-        folder: bool,
+        (folder, now): (bool, Option<&str>),
         _turn: &MutexGuard<()>,
     ) -> Result<String, Trouble> {
         let mut taken = HashSet::new();
         for n in 1..=SAME {
             let called = numbered(name, n, folder);
+            if now == Some(called.as_str()) {
+                return Ok(called);
+            }
             if taken.contains(&called) {
                 continue;
             }
@@ -787,7 +793,12 @@ impl Files {
     /// The answer was lost or came late: it may be done, or about to be. Nobody else gives a name
     /// meanwhile.
     fn got_there(&self, app: &App, id: &str, (to, name): (&str, &str)) -> bool {
+        let since = Instant::now();
         (0..3).any(|n| {
+            // An app that hangs must not keep everybody waiting.
+            if since.elapsed() > Duration::from_secs(10) {
+                return false;
+            }
             std::thread::sleep(Duration::from_secs(n));
             self.item(app, id).is_ok_and(|(item, pass)| {
                 let above = item["parentReference"]["id"].as_str();
@@ -824,7 +835,8 @@ impl Files {
             self.is_folder(app, to)?;
         }
         let folder = item["folder"].is_object();
-        self.place(app, id, (to, name), folder, &turn)
+        let now = (to == above).then_some(now);
+        self.place(app, id, (to, name), (folder, now), &turn)
     }
 
     /// A folder inside another: its id, its name, and if it is new. With `join`, one that is there
@@ -836,8 +848,8 @@ impl Files {
         join: bool,
     ) -> Result<(String, String, bool), Trouble> {
         good(name)?;
-        let _turn = self.my_turn();
         self.is_folder(app, above)?;
+        let _turn = self.my_turn();
         let mut taken = HashSet::new();
         for n in 1..=SAME {
             let called = numbered(name, n, true);
@@ -885,7 +897,9 @@ impl Files {
         coming().insert(part.clone());
         let done = self.send(app, new, &part, from).and_then(|id| {
             let to = (new.folder.as_str(), new.name.as_str());
-            let name = self.place(app, &id, to, false, &self.my_turn());
+            // Until it is away: a late answer must not find the name given to another.
+            let turn = self.my_turn();
+            let name = self.place(app, &id, to, (false, None), &turn);
             if name.is_err() {
                 self.away(app, &new.folder, &part);
             }
@@ -1462,6 +1476,18 @@ mod tests {
         assert_eq!(gone.len(), 1, "{gone:?}");
         // Not by its id, which it would keep if it had got its name just now.
         assert!(gone[0].contains(&old), "what is coming now stays: {gone:?}");
+    }
+
+    #[test]
+    fn its_own_number_is_not_taken_by_another() {
+        let (port, _) = keeps(&["Carta.pdf", "Carta (2).pdf"]);
+        let (files, app) = (Files::default(), at(port));
+        let to = |now| {
+            let to = (TOP, "Carta.pdf");
+            files.place(&app, LETTER, to, (false, now), &files.my_turn())
+        };
+        assert_eq!(to(Some("Carta (2).pdf")).unwrap(), "Carta (2).pdf");
+        assert_eq!(to(None).unwrap(), "Carta (3).pdf");
     }
 
     #[test]

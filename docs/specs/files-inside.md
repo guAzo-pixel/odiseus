@@ -72,6 +72,12 @@ The screens are thought first for a computer, and work on a phone too.
 - Earlier versions of a file, which are still in the search of the backups.
 - Copying a folder of the computer by itself: that is the app of the computer.
 
+## Known limits
+- Odiseus gives names one at a time, but it does not see what the app itself does at that very moment. If the
+  same name is given there and here in the same instant, the app can keep only one.
+- A name with an accent can be written in two ways that look the same. They are two names.
+- An upload that is cut leaves its bytes in a folder of the app that nobody sees, until step 3 cleans it.
+
 ## Acceptance criteria
 - [ ] On a computer, somebody who does not know the app makes a folder, uploads two documents, opens one, moves
   the other, deletes it and gets it back.
