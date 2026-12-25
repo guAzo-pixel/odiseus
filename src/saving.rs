@@ -442,6 +442,8 @@ pub struct Found {
     pub file: PathBuf,
     /// As it is in its name: `20261223-140007`.
     pub made: String,
+    /// The same moment in seconds. The name has the hour of the server, and who looks may have another.
+    pub at: Option<u64>,
     pub size: u64,
     /// There are copies of large folders beside it.
     pub photos: bool,
@@ -469,6 +471,7 @@ pub fn found(disks: &[PathBuf]) -> Vec<Found> {
                 all.push(Found {
                     file,
                     made,
+                    at: None,
                     size,
                     photos,
                 });
@@ -476,7 +479,32 @@ pub fn found(disks: &[PathBuf]) -> Vec<Found> {
         }
     }
     all.sort_by(|a, b| (&b.made, &a.file).cmp(&(&a.made, &b.file)));
+    let at = moments(&all.iter().map(|f| f.made.as_str()).collect::<Vec<_>>());
+    for (one, at) in all.iter_mut().zip(at) {
+        one.at = Some(at);
+    }
     all
+}
+
+/// `20261223-140007` in the hour of the server, in seconds. All of them, or none.
+fn moments(names: &[&str]) -> Vec<u64> {
+    let line = |m: &&str| {
+        let (day, time) = m.split_once('-').unwrap_or_default();
+        format!("{day} {}:{}:{}\n", &time[..2], &time[2..4], &time[4..])
+    };
+    let asked: String = names.iter().map(line).collect();
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    let limit = std::time::Duration::from_secs(5);
+    let said = crate::system::run("date", &["-f", "-", "+%s"], Some(&asked), limit);
+    let said = said.map(|o| o.stdout).unwrap_or_default();
+    let all: Vec<u64> = said.lines().filter_map(|l| l.parse().ok()).collect();
+    if all.len() == names.len() {
+        all
+    } else {
+        Vec::new()
+    }
 }
 
 pub fn is_encrypted(path: &Path) -> Result<bool, String> {
@@ -522,6 +550,16 @@ mod tests {
             ]
         );
         assert_eq!(got[0].size, 3);
+        // The hour of the server, whatever it is: a day between each two.
+        let at: Vec<u64> = got.iter().filter_map(|f| f.at).collect();
+        assert_eq!(at.len(), 3);
+        assert!(
+            at.windows(2)
+                .all(|w| (82_800..=90_000).contains(&(w[0] - w[1])))
+        );
+        // One that is not a date leaves all of them without it, and none moves to another.
+        assert!(moments(&["20261224-040000", "20269924-040000"]).is_empty());
+        assert!(moments(&[]).is_empty());
     }
 
     fn plan(every: Every, since: u64, made: &[u64]) -> Plan {
