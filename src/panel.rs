@@ -36,6 +36,8 @@ const SEEING: Duration = Duration::from_secs(30 * 60);
 /// Downloads at once, and how long a browser can stop reading.
 static DOWNLOADS: Semaphore = Semaphore::const_new(3);
 const STILL: Duration = Duration::from_secs(5 * 60);
+/// A phone that goes out of range does not keep its place for long.
+const SENDING: Duration = Duration::from_secs(60);
 /// To answer with the fingerprint.
 const ANSWER_LIFE: Duration = Duration::from_secs(5 * 60);
 const CODES: usize = 10;
@@ -52,6 +54,10 @@ const PHOTOS_AT_ONCE: usize = 6;
 const PHOTOS_PATIENCE: Duration = Duration::from_secs(30);
 /// A video that is stopped keeps its place for a while.
 static VIDEOS: Semaphore = Semaphore::const_new(8);
+/// The page sends them one by one. Two, for who has it open in two places.
+static UPLOADS: Semaphore = Semaphore::const_new(2);
+/// What a photo that comes must leave free: the apps need some to go on.
+const LEFT_FREE: u64 = crate::preflight::MIN_FREE_INSTALLED;
 /// More than any picture that the app prepares to be seen.
 const PICTURE: u64 = 16 << 20;
 const COOKIE: &str = "__Host-odiseus";
@@ -150,6 +156,8 @@ pub struct Panel {
     known: Arc<Semaphore>,
     seeing: Arc<Semaphore>,
     photos: Photos,
+    /// The size of the photos that are on their way.
+    held: Mutex<u64>,
     tunnel: Arc<Mutex<Watched>>,
     door: Arc<Door>,
 }
@@ -218,6 +226,10 @@ enum No {
     Photos,
     /// Somebody changed its password.
     PhotosKey,
+    /// It is not a photo nor a video.
+    Kind,
+    /// It does not fit in the disk.
+    Full,
     /// Something broke; the reason is in the log.
     Failed(String),
 }
@@ -244,6 +256,8 @@ impl IntoResponse for No {
             No::Busy => (StatusCode::CONFLICT, "busy"),
             No::Photos => (StatusCode::SERVICE_UNAVAILABLE, "photos"),
             No::PhotosKey => (StatusCode::SERVICE_UNAVAILABLE, "photos_key"),
+            No::Kind => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "kind"),
+            No::Full => (StatusCode::INSUFFICIENT_STORAGE, "full"),
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
                 (StatusCode::INTERNAL_SERVER_ERROR, "failed")
@@ -339,6 +353,7 @@ impl Panel {
             known: Arc::new(Semaphore::new(AT_ONCE)),
             seeing: Arc::new(Semaphore::new(PHOTOS_AT_ONCE)),
             photos: Photos::default(),
+            held: Mutex::default(),
             tunnel: Arc::default(),
         }
     }
@@ -1571,6 +1586,9 @@ impl Panel {
             Err(Trouble::Part) => Ok(Err(StatusCode::RANGE_NOT_SATISFIABLE)),
             Err(Trouble::Away) => Err(No::Photos),
             Err(Trouble::Key) => Err(No::PhotosKey),
+            Err(Trouble::Kind) => Err(No::Kind),
+            // Nobody is there to be told.
+            Err(Trouble::Cut) => Ok(Err(StatusCode::BAD_REQUEST)),
             Err(Trouble::Broken(why)) => Err(No::Failed(why)),
         }
     }
@@ -1618,6 +1636,67 @@ impl Panel {
             _ => StatusCode::OK,
         };
         Ok((status, headers, in_pieces(from.into_reader(), turn)).into_response())
+    }
+
+    fn original(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        id: &str,
+        at: Instant,
+    ) -> Result<Response, No> {
+        let (from, name) = match self.of_photos(domain, token, at, |p, app| p.original(app, id))? {
+            Ok(got) => got,
+            Err(status) => return Ok(status.into_response()),
+        };
+        let Ok(turn) = VIDEOS.try_acquire() else {
+            return Err(No::Photos);
+        };
+        // Whatever it is, it is kept and not opened.
+        let mut headers = HeaderMap::new();
+        let plain = HeaderValue::from_static("application/octet-stream");
+        headers.insert(header::CONTENT_TYPE, plain);
+        let size = from.header("content-length").map(HeaderValue::from_str);
+        if let Some(Ok(size)) = size {
+            headers.insert(header::CONTENT_LENGTH, size);
+        }
+        if let Ok(name) = HeaderValue::from_str(&attachment(&name)) {
+            headers.insert(header::CONTENT_DISPOSITION, name);
+        }
+        Ok((headers, in_pieces(from.into_reader(), turn)).into_response())
+    }
+
+    fn add_photo(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        new: &photos::New,
+        from: impl std::io::Read,
+        at: Instant,
+    ) -> Result<Response, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let _held = self.hold(new.size)?;
+        let added = self.of_photos(domain, token, at, |p, app| p.add(app, new, from))?;
+        let added = added.map(|new| Json(json!({ "new": new })));
+        Ok(added.into_response())
+    }
+
+    /// Room for one that begins now, kept until it ends.
+    fn hold(&self, size: u64) -> Result<Held<'_>, No> {
+        let mut all = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        self.fits(all.saturating_add(size))?;
+        *all = all.saturating_add(size);
+        Ok(Held(&self.held, size))
+    }
+
+    fn fits(&self, size: u64) -> Result<(), No> {
+        // One that cannot be read is where it always was.
+        let disk = fs::read_to_string(self.state.join("data-root"));
+        let disk = disk.map_or_else(|_| self.root().join("data"), PathBuf::from);
+        match crate::preflight::free_bytes_if_known(&disk) {
+            Some(free) if free < size.saturating_add(LEFT_FREE) => Err(No::Full),
+            _ => Ok(()),
+        }
     }
 
     /// The login that opens every app. Only for who has just proved who they are.
@@ -1766,6 +1845,97 @@ async fn apart(
         &panel.strangers
     };
     in_line(Arc::clone(line), PATIENCE, panel, visit, f).await
+}
+
+/// What is going to be sent: the SHA-1 of each file, and the size of the greatest.
+#[derive(Deserialize)]
+struct Asked {
+    sums: Vec<String>,
+    size: u64,
+}
+
+/// What a visitor sends, for who reads it from a thread.
+struct Coming {
+    from: tokio::sync::mpsc::Receiver<axum::body::Bytes>,
+    piece: axum::body::Bytes,
+}
+
+impl std::io::Read for Coming {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        while self.piece.is_empty() {
+            match self.from.blocking_recv() {
+                Some(piece) => self.piece = piece,
+                None => return Ok(0),
+            }
+        }
+        let n = self.piece.len().min(to.len());
+        to[..n].copy_from_slice(&self.piece.split_to(n));
+        Ok(n)
+    }
+}
+
+/// Gives back the room when the upload ends, however it ends.
+struct Held<'a>(&'a Mutex<u64>, u64);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *all = all.saturating_sub(self.1);
+    }
+}
+
+/// A photo or a video comes: it goes to the app piece by piece, and is never whole here.
+async fn add_photo(panel: Arc<Panel>, visit: Visit, request: Request) -> Response {
+    let known = {
+        let live = panel.live_of(&visit.domain);
+        Panel::session(&live, visit.token.as_deref(), Instant::now()).map(|_| ())
+    };
+    if let Err(no) = known {
+        return no.into_response();
+    }
+    let (head, body) = request.into_parts();
+    let says = |name: &str| head.headers.get(name).and_then(|v| v.to_str().ok());
+    let name = says("x-name").and_then(|n| {
+        let line = format!("n={n}");
+        let whole = url::form_urlencoded::parse(line.as_bytes()).next()?;
+        Some(whole.1.into_owned()).filter(|n| !n.is_empty() && n.len() <= 1000)
+    });
+    let new = (|| {
+        Some(photos::New {
+            name: name?,
+            taken: says("x-taken").filter(|t| photos::is_moment(t))?.to_owned(),
+            size: says("content-length")?.parse().ok().filter(|n| *n > 0)?,
+        })
+    })();
+    let Some(new) = new else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(Ok(turn)) = tokio::time::timeout(PHOTOS_PATIENCE, UPLOADS.acquire()).await else {
+        return No::Busy.into_response();
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let work = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        let from = Coming {
+            from: rx,
+            piece: axum::body::Bytes::new(),
+        };
+        let (domain, token) = (&visit.domain, visit.token.as_deref());
+        panel
+            .add_photo(domain, token, &new, from, Instant::now())
+            .unwrap_or_else(IntoResponse::into_response)
+    });
+    use futures_util::StreamExt;
+    let mut body = body.into_data_stream();
+    // It ends too if the browser stops sending, or if the app wants no more.
+    while let Ok(Some(Ok(piece))) = tokio::time::timeout(SENDING, body.next()).await {
+        if tx.send(piece).await.is_err() {
+            break;
+        }
+    }
+    drop(tx);
+    let failed = |_| No::Failed("a request broke".into()).into_response();
+    work.await.unwrap_or_else(failed)
 }
 
 /// The same for the photos, which wait only for other photos. Nothing of them is for strangers.
@@ -2006,6 +2176,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             file(
                 "text/javascript; charset=utf-8",
                 include_str!("panel/sea.js"),
+            ),
+        )
+        .route(
+            "/send.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/send.js"),
             ),
         )
         .route(
@@ -2275,6 +2452,36 @@ pub fn router(panel: Arc<Panel>) -> Router {
         .route("/api/photos/small/{id}", photo_of(How::Small))
         .route("/api/photos/large/{id}", photo_of(How::Large))
         .route("/api/photos/video/{id}", photo_of(How::Video))
+        .route(
+            "/api/photos/original/{id}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(id): UrlPath<String>| {
+                    seeing(p, v, move |p, d, t| p.original(d, t, &id, Instant::now()))
+                },
+            ),
+        )
+        .route(
+            "/api/photos/have",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(new): Json<Asked>| {
+                    seeing(p, v, move |p, d, t| {
+                        let ask = |all: &Photos, app: &photos::App| all.have(app, &new.sums);
+                        let all = p.of_photos(d, t, Instant::now(), ask)?;
+                        // Said before it is sent: a browser may not hear it in the middle.
+                        if all.as_ref().is_ok_and(|a| {
+                            a.as_array().is_some_and(|a| a.iter().any(|x| x == "no"))
+                        }) {
+                            p.fits(new.size)?;
+                        }
+                        Ok(all.map(Json).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/photos/add",
+            post(|State(p): Shared, Extension(v): Who, r: Request| add_photo(p, v, r)),
+        )
         .route(
             "/api/enter/start",
             post(|State(p): Shared, Extension(v): Who| {
@@ -2808,6 +3015,7 @@ mod tests {
             "/ship.js",
             "/sea.js",
             "/photos.js",
+            "/send.js",
             "/words.js",
             "/host-grotesk.woff2",
             "/app.css",
@@ -2838,10 +3046,16 @@ mod tests {
             format!("small/{id}"),
             format!("large/{id}"),
             format!("video/{id}"),
+            format!("original/{id}"),
         ];
         let mut b = Browser::new();
         for what in &all {
             let got = b.send(&p, &format!("/api/photos/{what}"), None).await;
+            assert_eq!(got, (401, NO("enter")), "{what}");
+        }
+        for what in ["have", "add"] {
+            let some = Some(json!({"sums": [], "size": 1}));
+            let got = b.send(&p, &format!("/api/photos/{what}"), some).await;
             assert_eq!(got, (401, NO("enter")), "{what}");
         }
         b.add(&p, Some(&secret(&p.link().unwrap()))).await;
@@ -2851,6 +3065,18 @@ mod tests {
         }
         let other = b.send(&p, "/api/photos/users/me", None).await;
         assert_eq!(other.0, 404);
+    }
+
+    #[test]
+    fn two_uploads_do_not_share_the_same_room() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        fs::create_dir_all(d.path().join("data")).unwrap();
+        let first = p.hold(1).ok().unwrap();
+        assert!(p.hold(u64::MAX).is_err());
+        assert_eq!(*p.held.lock().unwrap(), 1, "what is refused holds nothing");
+        drop(first);
+        assert_eq!(*p.held.lock().unwrap(), 0);
     }
 
     #[test]
