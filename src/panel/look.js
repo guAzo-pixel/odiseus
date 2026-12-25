@@ -2,12 +2,12 @@
 const key = "odiseus-look";
 // Every choice, the first one being how it comes. The short code gives what is out of Home and then
 // the place of each one, in this order:
-// what is new goes at the end, and nothing changes its place.
+// what is new goes at the end, and nothing changes its place once it is in a public version.
 export const allowed = {
   style: ["modern", "classic"], light: ["auto", "light", "dark"], ground: ["black", "blue", "wine", "paper"],
   tone: ["odyssey", "olympus", "cyclops", "ithaca"], hull: ["red", "blue", "olive", "gold"],
   sail: ["eye", "sun", "waves", "stripes", "letter", "plain"], edges: ["soft", "round", "straight"],
-  size: ["normal", "large"], contrast: ["normal", "high"], motion: ["lively", "calm", "still"], labels: ["yes", "no"],
+  size: ["normal", "large"], contrast: ["normal", "high"], motion: ["auto", "calm", "still", "lively"], labels: ["yes", "no"],
 };
 // What can be taken out of Home. What needs a look is not here: it is always seen.
 export const parts = ["services", "copy", "away"];
@@ -37,6 +37,12 @@ export function decode(text) {
   return { ...Object.fromEntries(names.map((name, i) => [name, allowed[name][+digits[i + 1]]]).filter(([, value]) => value)), hide: parts.filter((_, i) => hide >> i & 1) };
 }
 
+// Movement: who chose some in this browser gets it, also where the system asks for less.
+export const less = matchMedia("(prefers-reduced-motion: reduce)");
+export const rests = (now) => now.motion === "still" || (now.motion === "auto" && less.matches);
+// A ready set is not that choice: it never brings movement where the system asks for less.
+export const suits = (set) => (set.motion === "calm" && less.matches ? { ...set, motion: "auto" } : set);
+
 const stored = () => { try { return localStorage.getItem(key); } catch { return null; } };
 export let look = read(stored());
 let told = false, tell = () => {};
@@ -47,6 +53,7 @@ function wear() {
   const on = document.documentElement.dataset;
   for (const name of Object.keys(allowed)) on[name] = look[name];
   on.hide = look.hide.join(" ");
+  on.rests = rests(look) ? "yes" : "no";
   tell(look);
 }
 export function change(what) {
@@ -56,4 +63,5 @@ export function change(what) {
   try { localStorage.setItem(key, JSON.stringify(look)); } catch { /* private window */ }
   wear();
 }
+less.addEventListener("change", wear);
 wear();

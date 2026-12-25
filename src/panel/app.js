@@ -1,8 +1,9 @@
 // The panel. All text goes in as text, never as HTML.
 import { lang, t } from "/words.js";
+import { photos as gallery } from "/photos.js";
 import { brand, menu, route, shut } from "/shell.js";
 import { grounds, hulls, sea, tones } from "/sea.js";
-import { allowed, change, chosen, code as lookCode, decode, follow, longest, look, parts as homeParts, read as readLook, sets } from "/look.js";
+import { allowed, change, chosen, code as lookCode, decode, follow, less, longest, look, parts as homeParts, read as readLook, sets, suits } from "/look.js";
 
 document.documentElement.lang = lang;
 const main = document.getElementById("main");
@@ -194,7 +195,7 @@ function lookPage(again) {
   const own = make("code", {}), other = make("input", { autocomplete: "off", spellcheck: "false", placeholder: "ODI-", maxlength: 60 }), said = make("p", { role: "status" });
   // The style and the name stay when everything else changes at once.
   const all = (what) => { change({ ...readLook("{}"), style: look.style, server: look.server, ...what }); again(); };
-  const ready = Object.entries(sets).map(([name, set]) => { const b = button(t.look_sets[name], () => all(set)); return [b, readLook(JSON.stringify(set))]; });
+  const ready = Object.entries(sets).map(([name, set]) => { const b = button(t.look_sets[name], () => all(suits(set))); return [b, readLook(JSON.stringify(suits(set)))]; });
   const mark = () => {
     own.textContent = lookCode();
     for (const [b, set] of ready) b.setAttribute("aria-pressed", String(Object.keys(allowed).every((k) => k === "style" || look[k] === set[k]) && !look.hide.length));
@@ -204,7 +205,7 @@ function lookPage(again) {
     make("h3", {}, t.look_ready), make("div", { class: "buttons sets" }, ...ready.map(([b]) => b)),
     group(t.look_colors, one(modern() ? "ground" : "light"), one("tone")),
     group(t.look_ship, make("label", {}, t.look_server, server), one("sail"), one("hull"), modern() ? one("labels") : null),
-    group(t.look_read, one("size"), one("contrast"), one("motion"), one("edges")),
+    group(t.look_read, one("size"), one("contrast"), one("motion"), less.matches ? make("p", { class: "soft" }, t.look_less) : null, one("edges")),
     group(t.at.home, shown),
     group(t.look_copy, make("p", {}, t.look_copy_why), make("p", {}, own),
       make("label", {}, t.look_other, other), make("div", { class: "buttons" }, button(t.look_use, () => {
@@ -895,6 +896,8 @@ function status(apps, bar, codes) {
       if (s ?? last) {
         draw(s ?? last);
         if (over) return;
+        // Turned off or on, here or elsewhere: what is seen of the photos may not be true any more.
+        if (was !== (was = of("immich"))) look_photos();
       } else {
         redraw(box, [make("h1", { class: "warn", role: "alert" }, t.e_net), make("div", { class: "buttons" }, button(t.look, refresh))]);
         redraw(rest, []);
@@ -954,7 +957,10 @@ function status(apps, bar, codes) {
     go().catch((e) => { if (still()) fail(where, e, () => { sure_key = asked_key; return go(); }); });
   }
   if (!modern()) strip.prepend(drawing.canvas);
-  return { box: strip, rest, cards, news, newer, hands, turns, copies, lost, unlost, tunnel, notices: warned, refresh, open };
+  // How an app is, for the parts of the page that show what it has.
+  const of = (name) => (last?.busy && last.work?.order.app === name && last.work.order.do === "start" ? "waiting" : new Map((last && seenNow(last)?.apps) ?? []).get(name));
+  let was;
+  return { of, turn_on: (name) => want({ do: "start", app: name })(), box: strip, rest, cards, news, newer, hands, turns, copies, lost, unlost, tunnel, notices: warned, refresh, open };
 }
 
 // Notices on this device when the data is not safe.
@@ -1065,7 +1071,23 @@ function home(s) {
     [...document.querySelectorAll(".looks button")].find((b) => b.textContent === on)?.focus({ preventScroll: true });
   };
   looks.append(...lookPage(relook));
+  // Why the photos are not seen, and what to do.
+  let looked = 0;
+  const no_photos = (e, again) => {
+    const state = e.message === "photos" ? how.of("immich") : "", say = (title, why, ...rest) => make("div", {}, make("h2", {}, title), why ? make("p", {}, why) : null, ...rest);
+    // It may have been turned off elsewhere since the last look: another one tells.
+    if (e.message === "photos" && !["off", "waiting"].includes(state) && Date.now() - looked > 60000) {
+      looked = Date.now();
+      call("/api/do", { do: "look" }).then(how.refresh).catch(() => {});
+    }
+    if (state === "waiting") return say(t.turned.start[0](t.at.photos), "", make("progress"));
+    if (state === "off") return say(t.gallery_off, t.gallery_off_why, make("div", { class: "buttons" }, button(t.app_on, async () => { await how.turn_on("immich"); await again(); }, "main")));
+    const [title, why] = e.message === "photos" ? [t.gallery_wait, t.gallery_wait_why] : [t[`e_${e.message}`] ?? t.e_failed, ""];
+    return say(title, why, again ? make("div", { class: "buttons" }, button(t.look, again)) : null);
+  };
+  const seen_photos = apps.has("immich") ? gallery({ ask: call, trouble: no_photos, enter: start }) : null;
   const sections = {
+    photos: seen_photos ? [title("photos"), make("p", { class: "soft" }, t.photos_yours, " ", make("a", { href: "#files" }, t.photos_more)), seen_photos.box] : none("photos", t.photos_none_here),
     home: [how.box, how.rest, how.cards],
     services: s.apps.length ? [title("services"), make("div", { class: "buttons" }, secret.show), secret.box,
       make("section", {}, make("table", { class: "services" }, make("thead", {}, make("tr", {}, make("th", {}, t.service), make("th", {}, t.state), make("th", {}))), how.turns)), how.newer, how.hands] : none("services", t.first_add),
@@ -1102,13 +1124,15 @@ function home(s) {
   };
   let before = "";
   move = () => {
-    const { at, sub } = route(), moved = before && before !== `${at}/${sub}`;
+    const { at, sub } = route(), one = at === "photos" && before.startsWith("photos/"), moved = before && !one && before !== `${at}/${sub}`;
     before = `${at}/${sub}`;
     shut();
     if (moved) hide();
     for (const [name, box] of boxes) box.hidden = name !== at;
     bar.here(at);
-    if (at === "settings") show_look.append(drawing.canvas);
+    // The photos are seen with nothing behind.
+    if (at === "photos") { if (modern()) drawing.canvas.remove?.(); }
+    else if (at === "settings") show_look.append(drawing.canvas);
     else if (!modern()) how.box.prepend(drawing.canvas);
     else {
       // Under the heading where it has a place of its own, and before the page where it has not.
@@ -1116,9 +1140,10 @@ function home(s) {
       else if (["services", "files"].includes(at) && boxes.find(([name]) => name === at)[1].firstElementChild) boxes.find(([name]) => name === at)[1].firstElementChild.after(drawing.canvas);
       else main.prepend(drawing.canvas);
     }
-    drawing.at(at);
+    if (at !== "photos") drawing.at(at);
     document.title = at === "home" ? named_as() : `${t.at[at]} · Odiseus`;
     how.open();
+    seen_photos?.at(at === "photos", sub === "one" && at === "photos");
     const here = boxes.find(([name]) => name === at)[1];
     for (const d of guides?.querySelectorAll("[data-guide]") ?? []) if (d.dataset.guide === sub) guides.open = d.open = true;
     // The address says it opens, and a touch shows it: the password is not asked for by itself.
@@ -1132,15 +1157,16 @@ function home(s) {
   };
   move();
   look_again = how.refresh;
+  look_photos = () => seen_photos?.again();
   how.refresh();
 }
 
 // What to do when the address changes, and when the page is left.
-let move = () => {}, leave = () => {}, look_again = () => {};
+let move = () => {}, leave = () => {}, look_again = () => {}, look_photos = () => {};
 addEventListener("visibilitychange", () => (document.hidden ? leave() : look_again()));
 
 async function start() {
-  move = leave = look_again = () => {};
+  move = leave = look_again = look_photos = () => {};
   const link = new URLSearchParams(location.hash.slice(1)).get("link");
   if (link) {
     // Out of the address bar and of the history.

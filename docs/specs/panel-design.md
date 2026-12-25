@@ -81,7 +81,8 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
 - R19: It is made in the browser with our own code, without libraries. It reaches 60 pictures a second on
   a common computer and 30 on a phone; Backups, which draws several ships, may go down to 50 on a
   computer. It stops when the tab is hidden, and is still when the person or the device asks for less
-  movement.
+  movement. What the person chooses in this browser goes before what the device asks (Marcos,
+  2026-12-25), and Settings says so. Where drawing is slow, it draws fewer pictures.
 - R20: The ship is one file, `ship.js`, that says how it is made and nothing else. Replacing the ship is
   replacing that file.
 
