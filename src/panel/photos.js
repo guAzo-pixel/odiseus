@@ -92,7 +92,7 @@ export function photos({ ask, trouble, enter }) {
     return b;
   }
   // In the page they go in their order too, for who hears it: the months may come in another one.
-  const put = (e) => field.insertBefore(e, [...field.children].findLast((x) => Number(x.dataset.n) < Number(e.dataset.n))?.nextSibling ?? field.firstChild);
+  const put = (e) => { const last = [...field.children].findLast((x) => Number(x.dataset.n) < Number(e.dataset.n)); if (last) last.after(e); else field.prepend(e); };
   function paint() {
     if (!here || !months.length || !measure()) return;
     const up = field.getBoundingClientRect().top, from = -up - innerHeight, to = -up + innerHeight * 2, keep = new Set(), titles = new Set();
