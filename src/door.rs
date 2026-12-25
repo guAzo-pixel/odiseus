@@ -34,6 +34,9 @@ const FORGET: Duration = Duration::from_secs(20);
 /// An unknown device cannot make us ask more often.
 const PAUSE: Duration = Duration::from_secs(2);
 
+/// Who has a device with a tag: nobody.
+const TAGGED: &str = "tagged";
+
 /// Requests with less time than this between them are one visit, in seconds.
 const VISIT: u64 = 30 * 60;
 const KEPT: u64 = 90 * 86400;
@@ -83,7 +86,7 @@ fn net(status: &Value) -> Option<Net> {
         // One with a tag is of nobody, whoever added it.
         person: match p["Tags"].as_array().is_none_or(Vec::is_empty) {
             true => p["UserID"].to_string(),
-            false => "tagged".into(),
+            false => TAGGED.into(),
         },
         addresses: serde_json::from_value(p["TailscaleIPs"].clone()).unwrap_or_default(),
         online: p["Online"] == true,
@@ -311,12 +314,16 @@ impl Door {
         let mut people: Vec<Value> = Vec::new();
         let mut ids: Vec<&String> = net.devices.iter().map(|d| &d.person).collect();
         // The administrator goes first.
-        ids.sort_by_key(|id| (**id != net.owner, net.people.get(*id)));
+        ids.sort_by_key(|id| (**id != net.owner, net.people.get(*id), *id));
         ids.dedup();
         for id in ids {
             let mut devices: Vec<&Device> =
                 net.devices.iter().filter(|d| d.person == *id).collect();
             devices.sort_by_key(|d| (&d.name, &d.id));
+            // The tunnel may say who somebody is much later than that their device is here. Until
+            // then they are called as it: without a name nobody would see that they wait.
+            let known = net.people.get(id).filter(|login| !login.is_empty());
+            let login = known.or(devices.first().map(|d| &d.name).filter(|_| *id != TAGGED));
             let devices: Vec<Value> = devices
                 .iter()
                 .map(|d| {
@@ -325,7 +332,7 @@ impl Door {
                 })
                 .collect();
             people.push(json!({
-                "id": id, "login": net.people.get(id), "mine": *id == net.owner,
+                "id": id, "login": login, "named": known.is_some(), "mine": *id == net.owner,
                 "apps": rules.people.get(id).cloned().unwrap_or_default(), "devices": devices
             }));
         }
@@ -786,6 +793,36 @@ mod tests {
         assert_eq!(people[2]["apps"], json!(["immich"]));
         assert_eq!(people[2]["devices"][0]["blocked"], true);
         assert_eq!(people[2]["devices"][0]["seen"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn somebody_without_a_name_yet_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = door(&dir);
+        for unnamed in [Value::Null, json!({ "LoginName": "" })] {
+            let mut said = status();
+            said["User"]["22"] = unnamed;
+            // A second device of theirs, with the others in between.
+            let peers = said["Peer"].as_object_mut().unwrap();
+            let mut second = peers.values().find(|p| p["UserID"] == 22).unwrap().clone();
+            second["ID"] = json!("n9");
+            peers.insert("zz".into(), second);
+            d.learn(&said);
+            let list = d.list();
+            let people = list["people"].as_array().unwrap();
+            let theirs: Vec<_> = people.iter().filter(|p| p["id"] == "22").collect();
+            assert_eq!(theirs.len(), 1);
+            let leo = theirs[0];
+            assert_eq!(leo["devices"].as_array().unwrap().len(), 2);
+            // A device can be called like somebody: the page can say that it is only that.
+            assert_eq!(leo["named"], false);
+            assert_eq!(people[0]["named"], true);
+            assert_eq!(leo["login"], leo["devices"][0]["name"]);
+            assert!(leo["login"].is_string());
+            // One with a tag is still of nobody.
+            let nobody = people.iter().find(|p| p["id"] == TAGGED).unwrap();
+            assert_eq!(nobody["login"], Value::Null);
+        }
     }
 
     #[tokio::test]
