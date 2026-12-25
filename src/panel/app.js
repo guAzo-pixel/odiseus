@@ -38,13 +38,14 @@ const show = (...parts) => {
   main.replaceChildren(...[modern() && drawing.canvas, ...parts].filter(Boolean));
   drawing.at("door");
 };
+// `data-own`: a part that opens itself, by what the page remembers of it.
 // Draws a part again without taking the focus away from the button that somebody is on.
 function redraw(box, parts) {
   const on = box.contains(document.activeElement) ? document.activeElement : null, like = on && `${on.tagName} ${on.textContent}`;
   const at = on ? [...box.querySelectorAll(on.tagName)].filter((e) => `${e.tagName} ${e.textContent}` === like).indexOf(on) : 0;
   const opened = [...box.querySelectorAll("details[open] > summary")].map((e) => e.textContent);
   box.replaceChildren(...parts.filter((p) => p != null));
-  for (const e of box.querySelectorAll("details > summary")) if (opened.includes(e.textContent)) e.parentElement.open = true;
+  for (const e of box.querySelectorAll("details > summary")) if (opened.includes(e.textContent) && !e.parentElement.hasAttribute("data-own")) e.parentElement.open = true;
   if (on) [...box.querySelectorAll(on.tagName)].filter((e) => `${e.tagName} ${e.textContent}` === like)[at]?.focus({ preventScroll: true });
 }
 const goto = (to) => make("a", { class: "button", href: `#${to[0]}` }, to[1]);
@@ -266,7 +267,7 @@ function status(apps, bar, codes) {
   let last = null;
   let drawn = "", clock, seen = false, tired = false, asked = false, over = false, making = false;
   // A look that nobody asked for does not take away what somebody is reading.
-  let unasked = false;
+  let unasked = false, heard = 0;
   const want = (order) => async () => {
     for (let left = 60; ; left--) {
       try { await call("/api/do", order); break; } catch (e) {
@@ -527,7 +528,7 @@ function status(apps, bar, codes) {
     const list = (all) => make("ol", {}, ...all.map((x) => make("li", {}, x)));
     const link = (url, label) => make("a", { class: "button", href: url, target: "_blank", rel: "noreferrer" }, label);
     // Whoever is added appears by itself while this is open.
-    parts.push(make("details", { open: adding, ontoggle: (e) => { if (adding !== e.target.open) { adding = e.target.open; if (adding) refresh(); } } }, make("summary", {}, t.who_add),
+    parts.push(make("details", { "data-own": true, open: adding, ontoggle: (e) => { if (adding !== e.target.open) { adding = e.target.open; if (adding) refresh(); } } }, make("summary", {}, t.who_add),
       make("h3", {}, t.who_mine), list(t.who_mine_steps), picture(o.get),
       make("h3", {}, t.who_other), list(t.who_other_steps), link(o.invite, t.who_invite)));
     // Asked for when somebody looks.
@@ -541,7 +542,7 @@ function status(apps, bar, codes) {
           make("span", { class: "soft" }, v.person)))) : [make("li", { class: "soft" }, t.visits_none)]));
     };
     const failed = (e) => came.replaceChildren(make("li", { class: "bad" }, t[`e_${e.message}`] ?? t.e_failed));
-    parts.push(make("details", { open: reading, ontoggle: (e) => { reading = e.target.open; if (reading) look().catch(failed); } }, make("summary", {}, t.visits), make("p", { class: "soft" }, t.visits_why), came));
+    parts.push(make("details", { "data-own": true, open: reading, ontoggle: (e) => { reading = e.target.open; if (reading) look().catch(failed); } }, make("summary", {}, t.visits), make("p", { class: "soft" }, t.visits_why), came));
     return parts;
   }
   function away(s) {
@@ -697,6 +698,8 @@ function status(apps, bar, codes) {
   // One is being made now: what was wrong with the last one is not said meanwhile.
   const saving = (s) => s.busy && !s.looking && s.work?.order.do === "save";
   // What is being done, step by step.
+  // The server is still empty, because its backup did not come back.
+  const back_failed = (s) => !apps.size && !s.busy && s.work?.order.do === "bring" && s.work.state !== "done" && (seen || s.work.recent);
   function doing(s) {
     const step = s.looking || s.taking ? null : s.work?.step;
     return [make("h1", {}, s.looking ? t.looking : s.taking ? t.back_taking : t.doing[s.work?.order.do] ?? t.doing.other),
@@ -755,7 +758,7 @@ function status(apps, bar, codes) {
     else {
       const first = bad[0], title = first && (t.heads[first.kind] ?? t.heads.unknown)(nameOf(first.about));
       // The server is still empty because its backup did not come back: that comes first.
-      const back = !apps.size && s.work?.order.do === "bring" && s.work.state !== "done" && (seen || s.work.recent);
+      const back = back_failed(s);
       if (back) parts.push(make("h1", { class: "warn" }, t.back_not), make("p", {}, t.back_not_why), make("div", { class: "buttons" }, make("a", { class: "button main", href: "#add/back" }, t.back_retry)));
       else if (!apps.size && r && !bad.length) parts.push(make("h1", {}, t.start_here), make("p", {}, t.start_here_why), make("div", { class: "buttons" }, make("a", { class: "button main", href: "#add" }, t.at.add)));
       else {
@@ -770,7 +773,7 @@ function status(apps, bar, codes) {
         else parts.push(make("div", { class: "buttons" }, button(t.repair, want({ do: "repair" }), "main")), make("p", { class: "soft" }, t.repair_why));
       }
       // One that the heading and the button above already say is not said again.
-      if (bad.length > 1 || first && first.action.do !== "repair") more.push(make("ul", {}, ...bad.map(matter)));
+      if (bad.length > 1 || first && (back_failed(s) || first.action.do !== "repair")) more.push(make("ul", {}, ...bad.map(matter)));
       const when = s.looked && moment(s.looked);
       parts.push(make("div", { class: "buttons looked" }, when ? make("span", { class: "soft" }, `${t.looked} ${when}`) : null, button(t.look, want({ do: "look" }), "plain")));
       // As in the terminal, with its own titles.
@@ -800,7 +803,7 @@ function status(apps, bar, codes) {
       make("ul", {}, ...r.manual.map((id) => make("li", { class: "row" }, make("span", {}, id), button(t.release, want({ do: "release", id })))))] : []);
     if (!bringing) redraw(news, s.busy ? (s.work?.order.do === "install" && !s.looking ? doing(s) : [make("h1", {}, t.at.add), make("p", { class: "soft" }, t.e_busy)]) : install(s));
     // New apps are here: the page is another one now.
-    if (!s.busy && ["install", "bring"].includes(s.work?.order.do) && s.work.state === "done" && seen) {
+    if (!s.busy && ["install", "bring"].includes(s.work?.order.do) && (s.work.state === "done" || s.work.order.do === "bring") && seen) {
       location.hash = "home";
       over = true;
       return void start();
@@ -851,7 +854,7 @@ function status(apps, bar, codes) {
       if (s.old && !tired) {
         // Once: if it cannot even begin, a person has to ask again.
         tired = true;
-        await call("/api/do", { do: "look" }).then(() => { tired = false; unasked = !!last; }, (e) => { if (e.message === "enter") throw e; });
+        await call("/api/do", { do: "look" }).then(() => { tired = false; unasked = !!last && Date.now() - heard < 180000; }, (e) => { if (e.message === "enter") throw e; });
         s = await call("/api/state");
       }
     } catch (e) {
@@ -861,6 +864,8 @@ function status(apps, bar, codes) {
     }
     if (!box.isConnected && drawn) return;
     if (s && !s.old) tired = false;
+    // What was said long ago is not kept on the page while it is looked at again.
+    if (s && !s.looking && !s.old) heard = Date.now();
     if (!s?.looking) unasked = false;
     if (unasked && last && !gone) { clearTimeout(clock); clock = setTimeout(refresh, 1000); drawn = ""; return bar.mark("waiting", t.working); }
     if (s?.busy && s.work?.state === "running") seen = true;

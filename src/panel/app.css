@@ -62,6 +62,7 @@ section .main:focus-visible { outline-color: var(--on-main); }
 label { display: block; margin-bottom: 1rem; }
 input, select, textarea { display: block; width: 100%; max-width: 30rem; font: inherit; min-height: 46px; margin-top: .3rem; padding: .5rem .75rem; color: inherit; background: var(--ground); border: 1px solid var(--edge); }
 input[type="checkbox"] { display: inline-block; width: 1.4rem; min-height: 1.4rem; margin: 0 .7rem 0 0; accent-color: var(--ring); }
+::placeholder { color: var(--soft); opacity: 1; }
 label.pick { display: flex; align-items: center; min-height: 48px; margin: 0; }
 progress { appearance: none; display: block; border: 0; width: min(100%, 26rem); height: 10px; margin-bottom: 1rem; background: color-mix(in srgb, var(--main) 28%, transparent); mask: repeating-linear-gradient(90deg, #000 0 8px, transparent 8px 10px); }
 progress::-webkit-progress-bar { background: transparent; }
@@ -248,6 +249,7 @@ dialog li a:hover, dialog li a:focus-visible { background: var(--over); }
 }
 @media (min-width: 56.3125em) and (max-width: 68.6875em) {
   [data-style="modern"] #menu { padding: 0 16px; }
+  [data-style="modern"] #menu .brand { max-width: 9rem; }
   [data-style="modern"] #menu a { padding: 0 7px; font-size: .95rem; }
 }
 @media (min-width: 68.75em) {
@@ -263,6 +265,8 @@ dialog li a:hover, dialog li a:focus-visible { background: var(--over); }
   [data-style="modern"] .out header { max-width: none; padding-inline: 34px; margin: 0; }
   [data-style="modern"] .out main > :not(.sea) { width: 43%; }
   [data-style="modern"] .sea { pointer-events: auto; }
+  /* In Settings it would cover the choices, and nothing on it can be touched there. */
+  [data-style="modern"] .try .sea { pointer-events: none; }
   [data-style="modern"] main > .at > :not(.sea) { position: relative; z-index: 1; }
 }
 @media (max-width: 56.25em) {

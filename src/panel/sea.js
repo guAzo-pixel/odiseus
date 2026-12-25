@@ -233,7 +233,7 @@ export function sea(pick = () => {}) {
     let s = text;
     while (s.length > 2 && g.measureText(s).width > room) s = `${s.replace(/…$/, "").slice(0, -1).trimEnd()}…`;
     const w = g.measureText(s).width;
-    g.globalAlpha = 0.82;
+    g.globalAlpha = 0.94;
     g.fillStyle = ground;
     g.fillRect(x - w / 2 - 7, y - 4, w + 14, high > 420 ? 26 : 21);
     g.globalAlpha = 1;

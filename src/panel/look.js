@@ -29,11 +29,12 @@ export function read(text) {
 }
 // The name of the server stays out: it is not part of the look.
 export const code = () => `ODI-${parts.reduce((n, p, i) => n + (look.hide.includes(p) ? 1 << i : 0), 0)}${Object.entries(allowed).map(([name, all]) => all.indexOf(look[name])).join("")}`;
+// What this panel does not know, as a color of a later one, is left as it is.
 export function decode(text) {
   const digits = /^\s*ODI-(\d{12,40})\s*$/i.exec(text)?.[1];
-  if (!digits) return null;
+  if (!digits || +digits[0] >= 1 << parts.length) return null;
   const names = Object.keys(allowed), hide = +digits[0];
-  return { ...Object.fromEntries(names.map((name, i) => [name, allowed[name][+digits[i + 1]]])), hide: parts.filter((_, i) => hide >> i & 1) };
+  return { ...Object.fromEntries(names.map((name, i) => [name, allowed[name][+digits[i + 1]]]).filter(([, value]) => value)), hide: parts.filter((_, i) => hide >> i & 1) };
 }
 
 const stored = () => { try { return localStorage.getItem(key); } catch { return null; } };
