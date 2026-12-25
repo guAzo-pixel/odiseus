@@ -76,7 +76,13 @@ The screens are thought first for a computer, and work on a phone too.
 - Odiseus gives names one at a time, but it does not see what the app itself does at that very moment. If the
   same name is given there and here in the same instant, the app can keep only one.
 - A name with an accent can be written in two ways that look the same. They are two names.
-- An upload that is cut leaves its bytes in a folder of the app that nobody sees, until step 3 cleans it.
+- An upload that is cut leaves its bytes in a folder of the app that nobody sees. They are cleaned after a day.
+- The trash is all the one of whoever manages the server: also what was deleted with the app goes after 30 days.
+- After bringing back an old backup, the trash that comes with it may have more than 30 days already.
+- If the clock of the server was behind when something was deleted, it can go away before its 30 days.
+- What comes back from a backup has the date of the day when it came back.
+- The search finds what the app has already read: something new can take some seconds.
+- From a backup, a file goes back to its place. A folder is downloaded as a zip.
 
 ## Acceptance criteria
 - [ ] On a computer, somebody who does not know the app makes a folder, uploads two documents, opens one, moves

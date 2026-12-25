@@ -5,6 +5,8 @@
 //! So the panel is the limit: the browser only sends the last part of an id, never a path, and here it
 //! is always looked for inside the space of whoever manages the server.
 
+mod back;
+
 use std::collections::HashSet;
 use std::io::Read;
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
@@ -127,6 +129,20 @@ impl Default for Files {
             coming: Mutex::default(),
         }
     }
+}
+
+/// Of the uploads that the app says that expired, the ones to take away: those that were cut. One that came whole may be the only one there is, so it stays.
+pub fn cut(list: &str) -> Vec<String> {
+    let all = list.lines().find(|l| l.starts_with('['));
+    let all: Vec<Value> = all
+        .and_then(|l| serde_json::from_str(l).ok())
+        .unwrap_or_default();
+    let cut = |one: &&Value| {
+        let sent = one["offset"].as_u64().zip(one["size"].as_u64());
+        one["processing"] == false && sent.is_some_and(|(sent, size)| sent < size)
+    };
+    let ids = all.iter().filter(cut).filter_map(|one| one["id"].as_str());
+    ids.filter(|id| is_id(id)).map(str::to_owned).collect()
 }
 
 /// How the page can open it. Only what cannot run as a page: neither HTML nor SVG (R15).
@@ -748,11 +764,12 @@ impl Files {
     }
 
     /// Gives it a name in a folder, and says which: with a number if that one is taken. `now` is
-    /// its name, if it is in that folder already.
+    /// its name, if it is in that folder already. With `bin`, it is in the trash,
+    /// and that is the way to the folder: from there the app takes no id of one.
     fn place(
         &self,
         app: &App,
-        id: &str,
+        (id, bin): (&str, Option<&[String]>),
         (to, name): (&str, &str),
         (folder, now): (bool, Option<&str>),
         _turn: &MutexGuard<()>,
@@ -767,9 +784,18 @@ impl Files {
                 continue;
             }
             let moved = self.asked(app, |p| {
-                let there = p.whole(to)?;
+                let (from, there) = match bin {
+                    Some(way) if is_id(id) => {
+                        let way = way.iter().map(|n| format!("/{}", in_address(n)));
+                        let there = format!("{}{}", p.space, way.collect::<String>());
+                        (format!("trash-bin/{}/{id}", p.space), there)
+                    }
+                    Some(_) => return Err(Trouble::None),
+                    None => (p.whole(id)?, p.whole(to)?),
+                };
+                let from = format!("/dav/spaces/{from}");
                 let there = format!("{}/dav/spaces/{there}/{}", p.base, in_address(&called));
-                let r = self.request("MOVE", p, &format!("/dav/spaces/{}", p.whole(id)?));
+                let r = self.request("MOVE", p, &from);
                 let r = r.set("Destination", &there).set("Overwrite", "F");
                 unless_taken(r.timeout(ALL).call())
             });
@@ -836,7 +862,7 @@ impl Files {
         }
         let folder = item["folder"].is_object();
         let now = (to == above).then_some(now);
-        self.place(app, id, (to, name), (folder, now), &turn)
+        self.place(app, (id, None), (to, name), (folder, now), &turn)
     }
 
     /// A folder inside another: its id, its name, and if it is new. With `join`, one that is there
@@ -849,7 +875,16 @@ impl Files {
     ) -> Result<(String, String, bool), Trouble> {
         good(name)?;
         self.is_folder(app, above)?;
-        let _turn = self.my_turn();
+        self.make_in(app, (above, name), join, &self.my_turn())
+    }
+
+    fn make_in(
+        &self,
+        app: &App,
+        (above, name): (&str, &str),
+        join: bool,
+        _turn: &MutexGuard<()>,
+    ) -> Result<(String, String, bool), Trouble> {
         let mut taken = HashSet::new();
         for n in 1..=SAME {
             let called = numbered(name, n, true);
@@ -899,7 +934,7 @@ impl Files {
             let to = (new.folder.as_str(), new.name.as_str());
             // Until it is away: a late answer must not find the name given to another.
             let turn = self.my_turn();
-            let name = self.place(app, &id, to, (false, None), &turn);
+            let name = self.place(app, (&id, None), to, (false, None), &turn);
             if name.is_err() {
                 self.away(app, &new.folder, &part);
             }
@@ -953,10 +988,11 @@ mod tests {
     use crate::photos::tests::{Asked, server};
     use std::io::Read;
 
-    const SPACE: &str = "7fc0475b-4bb1-42ea-a4db-d3bf4604e51d$065079b4-c7f3-40d0-961e-1f1e4c7b127a";
-    const HOUSE: &str = "dd367ea3-92fd-4c47-afbf-11e72ad70014";
-    const LETTER: &str = "efd78ee4-fd66-4ecb-8715-93f050151a1c";
-    const PAGE: &str = "128f75fd-ebed-4fe5-9443-762b56d2ca6a";
+    pub(super) const SPACE: &str =
+        "7fc0475b-4bb1-42ea-a4db-d3bf4604e51d$065079b4-c7f3-40d0-961e-1f1e4c7b127a";
+    pub(super) const HOUSE: &str = "dd367ea3-92fd-4c47-afbf-11e72ad70014";
+    pub(super) const LETTER: &str = "efd78ee4-fd66-4ecb-8715-93f050151a1c";
+    pub(super) const PAGE: &str = "128f75fd-ebed-4fe5-9443-762b56d2ca6a";
 
     fn one(id: &str, name: &str, folder: bool, above: &str) -> Value {
         let mut one = json!({
@@ -968,12 +1004,12 @@ mod tests {
         one
     }
 
-    fn own() -> &'static str {
+    pub(super) fn own() -> &'static str {
         SPACE.split_once('$').unwrap().1
     }
 
     /// The app, with a folder that has a letter and a page. `good` says which way in it takes.
-    fn app(good: impl Fn(&str) -> bool + Send + 'static) -> (u16, Asked) {
+    pub(super) fn app(good: impl Fn(&str) -> bool + Send + 'static) -> (u16, Asked) {
         let count = std::sync::atomic::AtomicUsize::new(0);
         server(move |ask, who| {
             let json = |v: Value| (200, "application/json", v.to_string());
@@ -1014,6 +1050,7 @@ mod tests {
                     {"driveType": "virtual", "id": "a$b"}, {"driveType": "personal", "id": SPACE}
                 ]})),
                 _ if path == format!("/graph/v1.0/drives/{SPACE}") => json(json!({})),
+                _ if path == "/graph/v1.0/me" => json(json!({ "id": PAGE })),
                 Some(x) if x == HOUSE => json(one(HOUSE, "Casa", true, own())),
                 Some(x) if x == LETTER => json(one(LETTER, "Carta.PDF", false, HOUSE)),
                 Some(x) if x == PAGE => json(one(PAGE, "a.svg", false, HOUSE)),
@@ -1032,7 +1069,7 @@ mod tests {
         })
     }
 
-    fn at(port: u16) -> App<'static> {
+    pub(super) fn at(port: u16) -> App<'static> {
         App {
             port,
             name: "files.h.test".into(),
@@ -1235,6 +1272,17 @@ mod tests {
     }
 
     #[test]
+    fn only_an_upload_that_was_cut_is_taken_away() {
+        let one = |id: &str, sent: u64, busy: bool| json!({"id": id, "offset": sent, "size": 9, "processing": busy});
+        let all = json!([
+            one(LETTER, 5, false), one(PAGE, 9, false), one(HOUSE, 5, true),
+            one("--clean", 5, false), {"id": PAGE, "processing": false}
+        ]);
+        assert_eq!(cut(&format!("a warning\n{all}\n")), [LETTER]);
+        assert!(cut("[]").is_empty() && cut("what").is_empty());
+    }
+
+    #[test]
     fn the_second_one_gets_a_number() {
         for (name, n, folder, called) in [
             ("Carta.pdf", 1, false, "Carta.pdf"),
@@ -1338,7 +1386,12 @@ mod tests {
         })
     }
 
-    fn pass_on(port: u16, method: &str, path: &str, who: &str) -> (u16, &'static str, String) {
+    pub(super) fn pass_on(
+        port: u16,
+        method: &str,
+        path: &str,
+        who: &str,
+    ) -> (u16, &'static str, String) {
         let ask = ureq::AgentBuilder::new().redirects(0).build();
         let ask = ask.request(method, &format!("http://127.0.0.1:{port}{path}"));
         let said = match ask.set("Authorization", who).call() {
@@ -1484,7 +1537,7 @@ mod tests {
         let (files, app) = (Files::default(), at(port));
         let to = |now| {
             let to = (TOP, "Carta.pdf");
-            files.place(&app, LETTER, to, (false, now), &files.my_turn())
+            files.place(&app, (LETTER, None), to, (false, now), &files.my_turn())
         };
         assert_eq!(to(Some("Carta (2).pdf")).unwrap(), "Carta (2).pdf");
         assert_eq!(to(None).unwrap(), "Carta (3).pdf");
