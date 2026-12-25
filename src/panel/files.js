@@ -37,14 +37,16 @@ export function files({ ask, trouble, enter }) {
   box.append(way, tools, note, said, sorts, field);
   // The folder that is seen, the way to it, and what is in it in the order that was chosen:
   // id, name, if it is a folder, bytes, when it changed, and how it opens.
-  let folder = TOP, path = [], all = null, by = 1, down = false, here = false, turn = 0, clock = 0, at = 0;
+  let folder = TOP, path = [], all = null, by = 1, down = false, here = false, went = 0, turn = 0, clock = 0, at = 0;
   let picked = null, last = null;
   const rows = new Map();
 
   const press = (label, action, cls = "") => {
     const b = el("button", cls, label);
     b.type = "button";
-    b.addEventListener("click", async () => {
+    b.addEventListener("click", async (e) => {
+      // The second of a double click on a folder is not for what has come under it.
+      if (e.detail > 1 && Date.now() - went < 600) return;
       // Not `disabled`, which would take the focus away.
       if (b.getAttribute("aria-disabled") === "true") return;
       b.setAttribute("aria-disabled", "true");
@@ -193,7 +195,7 @@ export function files({ ask, trouble, enter }) {
   });
 
   // The addresses: one entry of the history for each folder, and one for what is open.
-  const go = (id) => { history.pushState({ folder: id }, "", "#files"); follow(); };
+  const go = (id) => { went = Date.now(); history.pushState({ folder: id }, "", "#files"); follow(); };
   function drawWay() {
     const parts = [[TOP, t.at.files], ...path];
     way.replaceChildren(...parts.flatMap(([id, name], i) => {
