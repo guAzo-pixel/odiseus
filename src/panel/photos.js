@@ -86,11 +86,16 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   const press = (label, action, cls = "") => {
     const b = el("button", cls, label);
     b.type = "button";
-    b.addEventListener("click", async () => { if (b.disabled) return; b.disabled = true; try { await action(); } catch (e) { failed(e); } finally { b.disabled = false; bar(); } });
+    b.addEventListener("click", async () => {
+      // Not `disabled`, which would take the focus away.
+      if (b.getAttribute("aria-disabled") === "true") return;
+      b.setAttribute("aria-disabled", "true");
+      try { await action(); } catch (e) { failed(e); } finally { b.removeAttribute("aria-disabled"); bar(); }
+    });
     return b;
   };
   // What happened goes where one is looking.
-  const say = (...what) => { note.replaceChildren(); told.replaceChildren(); (large.open ? told : note).replaceChildren(...what); };
+  const say = (...what) => { note.replaceChildren(); told.replaceChildren(); (large.open ? told : note).replaceChildren(...what); if (what.length && document.activeElement === document.body) (large.open ? close : pick).focus({ preventScroll: true }); };
   const failed = (e) => (e.message === "enter" ? enter() : say(el("p", "", e.message === "photos" ? t.gallery_wait : t[`e_${e.message}`] ?? t.e_failed)));
   const num = (n) => n.toLocaleString(lang);
 
@@ -117,18 +122,38 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   function unpick() { const on = tools.contains(document.activeElement); picked = null; bar(); paint(); if (on) pick.focus({ preventScroll: true }); }
   // One that is not here any more is not chosen.
   function prune(month, ids) { if (!picked) return; for (const [id, m] of picked) if (m === month && !ids.has(id)) picked.delete(id); bar(); }
-  async function toggle(n, range) {
-    const id = one(n)?.[0];
-    if (!id) return;
-    const start = range && last ? tiles.get(last)?.dataset.n ?? null : null, on = !picked.has(id);
-    last = id;
-    let [a, b] = start === null ? [n, n] : [Math.min(n, Number(start)), Math.max(n, Number(start))];
-    for (; a <= b; a++) {
-      if (!one(a)) await load(month_of(a)).catch(() => {});
-      const x = one(a);
-      if (!picked || !x) break;
-      if (start === null && !on) picked.delete(x[0]);
-      else if (picked.size < MOST || picked.has(x[0])) picked.set(x[0], month_of(a).name);
+  // What is chosen, deleted or opened is told by its id and never by its number, which changes when
+  // others come or go. Its number of now, once its month is known, or -1 if it is gone.
+  async function where(id, month) {
+    for (;;) {
+      const m = months.find((x) => x.name === month);
+      if (!m) return -1;
+      if (m.all && !m.old) { const i = m.all.findIndex((x) => x[0] === id); return i < 0 ? -1 : m.first + i; }
+      await load(m);
+    }
+  }
+  async function toggle(id, month, range) {
+    let ids = [[id, month]];
+    const start = range && last?.id !== id ? last : null;
+    for (;;) {
+      const b = await where(id, month), a = start ? await where(start.id, start.month) : b;
+      if (!picked) return;
+      // It went away meanwhile: it is not chosen, and neither is the one that took its place.
+      if (b < 0) return void paint();
+      if (a < 0) break;
+      const from = Math.min(a, b), to = Math.max(a, b), all = months.filter((m) => m.first <= to && m.first + m.count > from);
+      const not = all.find((m) => !m.all || m.old);
+      if (not) { await load(not); continue; }
+      // The numbers can have changed while the last one was read. From here on nothing waits.
+      if (one(b)?.[0] !== id || (start && one(a)?.[0] !== start.id)) continue;
+      ids = all.flatMap((m) => m.all.filter((_, i) => m.first + i >= from && m.first + i <= to).map((x) => [x[0], m.name]));
+      break;
+    }
+    const off = !start && picked.has(id);
+    last = { id, month };
+    for (const [x, m] of ids) {
+      if (off) picked.delete(x);
+      else if (picked.size < MOST || picked.has(x)) picked.set(x, m);
       else { say(el("p", "", t.pick_most(num(MOST)))); break; }
     }
     bar();
@@ -147,6 +172,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
     unpick();
     say(el("p", "", t.bring_on));
   }
+  async function fresh() { while (asking) await new Promise((ok) => setTimeout(ok, 50)); await look(); }
   // To the trash, or out of it. It asks once before deleting, and says for how long it can be got back.
   async function change(ids, undo = false) {
     const back = bin || undo, n = ids.length;
@@ -154,11 +180,15 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
       const { days } = await ask("/api/photos/bin/months");
       if (!confirm(t.bin_sure(num(n), n, num(days)))) return;
     }
-    await ask(`/api/photos/${back ? "restore" : "delete"}`, { ids });
+    const open = large.open && seen, touched = new Set([...(picked?.values() ?? []), open?.month]);
+    try { await ask(`/api/photos/${back ? "restore" : "delete"}`, { ids }); } catch (e) {
+      // Some may not be there any more, or it may be half done: what there is now is seen, and chosen.
+      await fresh();
+      for (const m of months.filter((x) => touched.has(x.name))) await load(m).catch(() => {});
+      throw e;
+    }
     if (picked) unpick();
-    const open = large.open && seen;
-    while (asking) await new Promise((ok) => setTimeout(ok, 50));
-    await look();
+    await fresh();
     const m = open && months.find((x) => x.name === open.month);
     if (m) await load(m).catch(() => {});
     if (large.open && !total) { history.back(); await new Promise((ok) => large.addEventListener("close", ok, { once: true })); }
@@ -177,7 +207,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   function tile(n, what) {
     const b = el("button", "photo");
     b.type = "button";
-    b.dataset.n = n;
+    Object.assign(b.dataset, { n, id: what[0], month: month_of(n).name });
     picture(b, what[0]);
     if (what[3]) b.append(el("span", "lasts", `▶ ${lasts(what[4])}`));
     b.setAttribute("aria-label", `${what[3] ? t.video : t.photo}, ${dated(what, { dateStyle: "long", timeStyle: "short" })}`);
@@ -211,7 +241,20 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
         Object.assign(b.style, { top: `${top_of(n)}px`, left: `${(i % columns) * (side + GAP)}px`, width: `${side}px`, height: `${side}px` });
       }
     }
-    for (const [id, b] of tiles) if (!keep.has(id) && b !== document.activeElement) { b.remove(); tiles.delete(id); }
+    let lost = false;
+    for (const [id, b] of tiles) {
+      if (keep.has(id)) continue;
+      const m = months.find((x) => x.name === b.dataset.month), i = m?.all?.findIndex((x) => x[0] === id) ?? -1, on = b === document.activeElement;
+      // The one with the focus stays though it is far, if it is still among the photos.
+      if (on && m && (i >= 0 || !m.all || m.old)) {
+        if (i >= 0) { b.dataset.n = m.first + i; Object.assign(b.style, { top: `${top_of(m.first + i)}px`, left: `${(i % columns) * (side + GAP)}px` }); }
+        continue;
+      }
+      lost ||= on;
+      b.remove();
+      tiles.delete(id);
+    }
+    if (lost) ([...tiles.values()].find((b) => Number(b.dataset.n) === at) ?? pick).focus({ preventScroll: true });
     for (const [name, h] of heads) if (!titles.has(name)) { h.remove(); heads.delete(name); }
     // With the keyboard one always gets to the first that is seen.
     if (![...tiles.values()].some((b) => b.tabIndex === 0)) [...tiles.values()].sort((a, b) => a.dataset.n - b.dataset.n).find((b) => b.getBoundingClientRect().top >= 0)?.setAttribute("tabindex", "0");
@@ -232,19 +275,23 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
     paint();
     [...tiles.values()].find((b) => Number(b.dataset.n) === at)?.focus({ preventScroll: true });
   }
-  field.addEventListener("keydown", (e) => {
+  field.addEventListener("keydown", async (e) => {
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns, Home: -total, End: total }[e.key];
     if (!step || e.ctrlKey || e.altKey || e.metaKey || !e.target.dataset.n) return;
     e.preventDefault();
-    to(Number(e.target.dataset.n) + step);
+    const { id, month, n } = e.target.dataset, now = await where(id, month).catch(() => -1);
+    to((now < 0 ? Number(n) : now) + step);
   });
   // Moving one with the mouse would give its small picture as a file.
   field.addEventListener("dragstart", (e) => e.preventDefault());
-  field.addEventListener("click", (e) => {
+  field.addEventListener("click", async (e) => {
     const b = e.target.closest(".photo");
     if (!b) return;
-    at = Number(b.dataset.n);
-    if (picked) return void toggle(at, e.shiftKey);
+    const { id, month } = b.dataset;
+    if (picked) return void toggle(id, month, e.shiftKey).catch(failed);
+    const n = await where(id, month).catch(() => Number(b.dataset.n));
+    if (n < 0) return paint();
+    at = n;
     remember();
     // An address of its own, so that Back closes it. Which one it is does not go in the address.
     location.hash = bin ? "photos/bin-one" : "photos/one";
@@ -264,10 +311,11 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   get.setAttribute("aria-label", t.original);
   get.title = t.original;
   get.setAttribute("download", "");
-  const away = press(bin ? t.bin_back : t.delete, () => (one(at) ? change([one(at)[0]]) : null), "word"), told = el("div", "told");
+  const away = press(bin ? t.bin_back : t.delete, () => (shown ? change([shown]) : null), "word"), told = el("div", "told");
   told.setAttribute("role", "status");
   large.append(el("div", "top", el("div", "", date, count), el("div", "acts", away, get, close)), stage, before, after, told);
-  let turn = 0;
+  // The id of the one on the screen, and of no other.
+  let turn = 0, shown = null;
   function label() {
     // A button that goes away leaves the focus on the other one, or the keys would not be heard.
     const first = at <= 0, last = at >= total - 1, on = document.activeElement;
@@ -296,14 +344,16 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
       if (why) fail(new Error(why)); else nothing(text);
     };
     // What was there stops, or a video would go on.
-    if (!again) { stage.replaceChildren(); date.textContent = ""; }
+    if (!again) { stage.replaceChildren(); date.textContent = ""; shown = null; }
     seen = null;
     if (!one(at)) try { await load(month_of(at)); } catch (e) { return fail(e); }
     if (mine !== turn) return;
     remember();
-    get.hidden = away.hidden = !one(at);
-    if (one(at)) get.href = `/api/photos/original/${one(at)[0]}`;
-    const what = one(at), url = (how) => `/api/photos/${how}/${what[0]}`;
+    const what = one(at);
+    shown = what?.[0] ?? null;
+    get.hidden = away.hidden = !what;
+    if (what) get.href = `/api/photos/original/${what[0]}`;
+    const url = (how) => `/api/photos/${how}/${what[0]}`;
     if (!what) return nothing(t.photo_not);
     date.textContent = dated(what, { dateStyle: "full", timeStyle: "short" });
     if (what[3]) {
@@ -402,7 +452,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
       if (on) { paint(); look(); }
       else { if (picked) unpick(); note.replaceChildren(); }
       if (open && !total) return void history.replaceState(null, "", `#${home}`);
-      if (open && !large.open) { large.showModal(); see(); }
+      if (open && !large.open) { large.showModal(); close.focus(); see(); }
       else if (!open && large.open) { turn++; stage.replaceChildren(); told.replaceChildren(); large.close(); to(at); }
     },
   };

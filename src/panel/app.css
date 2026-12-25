@@ -374,6 +374,10 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
 /* Choosing several. */
 .tools { margin-top: 1rem; }
 .tools.on { position: sticky; top: 0; z-index: 3; padding: .6rem 0; background: var(--ground); }
+@media (min-width: 56.3125em) {
+  /* Below the menu, which stays there too. */
+  [data-style="modern"] .tools.on { top: 66px; }
+}
 .some { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem 1rem; }
 .some p, .some .buttons, .note p { margin: 0; }
 .note { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; margin-top: .6rem; }

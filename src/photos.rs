@@ -21,9 +21,9 @@ const PERMISSIONS: [&str; 5] = [
 const KEY_NAME: &str = "Odiseus panel";
 /// For anything but a video, which can be long.
 const ALL: Duration = Duration::from_secs(20);
-/// A page asks for many pictures at once: if there is no way in, the app is not asked for each.
 /// How many photos go in one order.
 const MOST: usize = 1000;
+/// A page asks for many pictures at once: if there is no way in, the app is not asked for each.
 const NOT_AGAIN: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,6 +353,14 @@ impl Photos {
         let what = json!({ "ids": ids });
         self.many(app, ids, "POST", "/trash/restore/assets", &what)
             .map(|_| ())
+    }
+
+    /// Does it answer, and would it take these?
+    pub fn takes(&self, app: &App, ids: &[String]) -> Result<(), Trouble> {
+        if ids.is_empty() || ids.len() > MOST || !ids.iter().all(|i| is_id(i)) {
+            return Err(Trouble::None);
+        }
+        self.have(app, &["0".repeat(40)]).map(|_| ())
     }
 
     /// The originals of several, together in one file.

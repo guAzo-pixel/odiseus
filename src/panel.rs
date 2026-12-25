@@ -1680,7 +1680,13 @@ impl Panel {
         ids: Vec<String>,
         at: Instant,
     ) -> Result<Response, No> {
-        Self::session(&self.live_of(domain), token, at)?;
+        // A browser does not say why a download fails, so it is asked before.
+        if let Err(status) = self.of_photos(domain, token, at, |p, app| p.takes(app, &ids))? {
+            return Ok(status.into_response());
+        }
+        if VIDEOS.available_permits() == 0 {
+            return Err(No::Photos);
+        }
         let id = Uuid::new_v4().to_string();
         let mut all = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
         all.retain(|(_, when, _)| at.duration_since(*when) < STILL);
@@ -2206,7 +2212,14 @@ fn photos_do(what: Doing) -> axum::routing::MethodRouter<Arc<Panel>> {
             seeing(p, v, move |p, d, t| {
                 let ask = |all: &Photos, app: &photos::App| what(all, app, &some.ids);
                 let done = p.of_photos(d, t, Instant::now(), ask)?;
-                Ok(done.map(|()| Json(json!({}))).into_response())
+                Ok(match done {
+                    Ok(()) => Json(json!({})).into_response(),
+                    // One of them is not there: the app does nothing with the others either.
+                    Err(StatusCode::NOT_FOUND) => {
+                        (StatusCode::NOT_FOUND, Json(json!({ "error": "gone" }))).into_response()
+                    }
+                    Err(status) => status.into_response(),
+                })
             })
         },
     )
