@@ -735,6 +735,7 @@ function status(apps, bar, codes) {
       boats: boats.sort((x, y) => weight(x) - weight(y)),
       copies: b?.key ? [b.last && `${t.last_backup}: ${moment(b.last.at)}`, b.photos?.last && `${t.at.files}: ${moment(b.photos.last)}`].filter(Boolean) : [],
       photos: apps.has("immich"),
+      guide: t.mine_guide,
     };
   }
 
@@ -1016,7 +1017,7 @@ const stores = {
 
 function connect(apps) {
   const immich = apps.find((a) => a.name === "immich"), files = apps.find((a) => a.name === "opencloud");
-  const guide = (title, steps, app, note, kind, from) => make("details", { class: "in", "data-guide": from === "computer" ? "computer" : from ? "phone" : null }, make("summary", {}, title),
+  const guide = (title, steps, app, note, kind, from) => make("details", { class: "in", "data-guide": from === "computer" ? "computer" : from ? "phone" : "family" }, make("summary", {}, title),
     make("ol", {}, ...steps.map((x) => make("li", {}, x))),
     make("div", { class: "buttons" }, ...(stores[from] ?? []).map(([name, url]) => make("a", { class: "button", href: url, target: "_blank", rel: "noreferrer" }, name)),
       from ? button(t.copy_url, async (b) => { await navigator.clipboard.writeText(app.url); b.textContent = t.copied_url; }) : null),
@@ -1095,14 +1096,22 @@ function home(s) {
   const bin_days = make("p", { class: "soft" }), lost_files = make("div", {}, how.lost), lost_photos = make("div", {}, make("p", { class: "else" }, t.bin_else));
   const binned = seen_photos && gallery({ ask: call, trouble: no_photos, enter: start, bin: true, days: (n) => { bin_days.textContent = n ? t.bin_why(n) : ""; } });
   const bin_page = binned && make("div", { hidden: true }, make("p", {}, make("a", { href: "#photos" }, `‹ ${t.at.photos}`)), make("h1", {}, t.bin_title), bin_days, binned.box, lost_photos);
-  const grid_page = seen_photos && make("div", {}, title("photos"), make("p", { class: "soft" }, t.photos_yours, " ", make("a", { href: "#photos/bin" }, t.photos_more)), send, seen_photos.box);
+  const grid_page = seen_photos && make("div", {}, make("p", { class: "up" }, make("a", { href: "#mine" }, `‹ ${t.at.mine}`)), title("photos"), make("p", { class: "soft" }, t.photos_yours, " ", make("a", { href: "#photos/bin" }, t.photos_more)), send, seen_photos.box);
+  // The place of what one keeps: each thing opens from here.
+  const thing = (name, why, to) => make("li", { class: "row" }, make("span", {}, make("b", {}, name), make("br"), make("span", { class: "soft" }, why)), make("a", { class: "button", href: `#${to}`, "aria-label": `${t.app_open} ${name}` }, t.app_open));
+  const up = () => make("p", { class: "up" }, make("a", { href: "#mine" }, `‹ ${t.at.mine}`));
+  const mine = [make("h1", {}, t.mine_title), make("p", { class: "first" }, t.mine_why),
+    make("ul", { class: "things" }, seen_photos ? thing(t.at.photos, t.mine_photos, "photos") : null, seen_files ? thing(t.at.files, t.mine_files, "files") : null),
+    make("div", { class: "buttons" }, goto(["files/phone", t.mine_phone]), seen_files ? goto(["files/computer", t.mine_computer]) : null, goto([binned ? "photos/bin" : "files/recover", t.mine_back])),
+    seen_files ? make("p", { class: "soft" }, t.mine_family, " ", make("a", { href: "#files/family" }, t.mine_account)) : null];
   const sections = {
+    mine: kept.length ? mine : [make("h1", {}, t.mine_title), make("p", { class: "first" }, t.files_none), make("div", { class: "buttons" }, goto(["add", t.at.add]))],
     photos: seen_photos ? [grid_page, bin_page] : none("photos", t.photos_none_here),
     home: [how.box, how.rest, how.cards],
     services: s.apps.length ? [title("services"), make("div", { class: "buttons" }, secret.show), secret.box,
       make("section", {}, make("table", { class: "services" }, make("thead", {}, make("tr", {}, make("th", {}, t.service), make("th", {}, t.state), make("th", {}))), how.turns)), how.newer, how.hands] : none("services", t.first_add),
     add: [how.news],
-    files: kept.length ? [title("files"), ...(seen_files ? [make("p", { class: "soft" }, t.files_yours), seen_files.box, make("h2", { class: "else" }, t.files_else)] : []), make("div", { class: "buttons" }, ...kept.map((a) => make("a", { class: "button", href: a.url }, t.open_mine[a.name]))), make("p", {}, t.files_ask), make("div", { class: "buttons" }, secret_files.show), secret_files.box, guides, lost_files, how.unlost] : none("files", t.files_none),
+    files: kept.length ? [up(), title("files"), ...(seen_files ? [make("p", { class: "soft" }, t.files_yours), seen_files.box, make("h2", { class: "else" }, t.files_else)] : []), make("div", { class: "buttons" }, ...kept.map((a) => make("a", { class: "button", href: a.url }, t.open_mine[a.name]))), make("p", {}, t.files_ask), make("div", { class: "buttons" }, secret_files.show), secret_files.box, guides, lost_files, how.unlost] : none("files", t.files_none),
     devices: [how.tunnel],
     backups: [how.copies],
     settings: [title("settings"),
@@ -1120,10 +1129,11 @@ function home(s) {
         button(t.leave, async () => { await call("/api/leave", { all: false }); await start(); }),
         button(t.leave_all, async () => { await call("/api/leave", { all: true }); await start(); })))],
   };
-  const boxes = Object.entries(sections).map(([name, parts]) => [name, make("div", { class: `at ${name}`, hidden: true }, ...parts)]);
+  const boxes = Object.entries(sections).map(([name, parts]) => [name, make("div", { class: `at ${name}${name === "mine" ? " scene" : ""}`, hidden: true }, ...parts)]);
   show(...boxes.map(([, box]) => box));
   document.body.className = "in";
   touched = (place, id) => {
+    if (place === "mine") return void (location.hash = binned ? "photos/bin" : "files/recover");
     if (place === "files") return void (location.hash = "files/recover");
     const here = boxes.find(([name]) => name === place)?.[1], cinema = ["qbittorrent", "sonarr", "radarr", "prowlarr", "bazarr", "seerr", "jellyfin"].filter((a) => apps.has(a));
     const rows = (id === "cinema" ? cinema.reverse() : [id]).map((x) => here?.querySelector(`[data-id="${CSS.escape(x)}"]`)).filter(Boolean);
@@ -1149,7 +1159,7 @@ function home(s) {
     else {
       // Under the heading where it has a place of its own, and before the page where it has not.
       if (at === "home") how.box.after(drawing.canvas);
-      else if (["services", "files"].includes(at) && boxes.find(([name]) => name === at)[1].firstElementChild) boxes.find(([name]) => name === at)[1].firstElementChild.after(drawing.canvas);
+      else if (["services", "files", "mine"].includes(at) && boxes.find(([name]) => name === at)[1].firstElementChild) boxes.find(([name]) => name === at)[1].firstElementChild.after(drawing.canvas);
       else main.prepend(drawing.canvas);
     }
     if (at !== "photos" && !(at === "files" && seen_files)) drawing.at(at);
@@ -1165,7 +1175,7 @@ function home(s) {
     // The address says it opens, and a touch shows it: the password is not asked for by itself.
     if (moved) {
       scrollTo(0, 0);
-      let to = sub === "password" ? secret.show : here.querySelector(sub === "recover" ? "summary:has(h2)" : sub === "phone" || sub === "computer" ? `[data-guide="${sub}"] summary` : "h1") ?? here.querySelector("h1");
+      let to = sub === "password" ? secret.show : here.querySelector(sub === "recover" ? "summary:has(h2)" : ["phone", "computer", "family"].includes(sub) ? `[data-guide="${sub}"] summary` : "h1") ?? here.querySelector("h1");
       if (to && !to.offsetWidth) to = here.querySelector("h1");
       if (to?.tagName === "H1") to.tabIndex = -1;
       to?.focus({ preventScroll: to.tagName === "H1" });

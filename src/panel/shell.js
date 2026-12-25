@@ -3,7 +3,7 @@ import { t } from "/words.js";
 
 // Every address there is. Anything else opens Home, and none holds a name, a code or a key.
 export const places = {
-  home: [], services: ["password"], add: ["back"], photos: ["one", "bin", "bin-one"], files: ["one", "recover", "phone", "computer"],
+  home: [], services: ["password"], add: ["back"], mine: [], photos: ["one", "bin", "bin-one"], files: ["one", "recover", "phone", "computer", "family"],
   devices: ["what", "add", "visits"], backups: ["where", "key"], settings: [],
 };
 export function route() {
@@ -16,6 +16,7 @@ const grids = {
   home: "....#....|...###...|..#####..|.#######.|#########|.#######.|.##...##.|.##.#.##.|.##.#.##.",
   services: ".........|...#.....|..###....|..###..#.|.#####.##|.########|#########|.........|.........",
   add: "...###...|...###...|...###...|#########|#########|#########|...###...|...###...|...###...",
+  mine: ".........|#########|#.....#.#|#....####|#.#...#.#|####.##.#|#######.#|#########|.........",
   photos: ".........|#########|#.....#.#|#....####|#.#...#.#|####.##.#|#######.#|#########|.........",
   files: ".........|####.....|#...#....|#########|#.......#|#.......#|#.......#|#########|.........",
   file: ".#####...|.#...##..|.#...###.|.#.....#.|.#.###.#.|.#.....#.|.#.###.#.|.#.....#.|.#######.",
@@ -24,6 +25,7 @@ const grids = {
   devices: ".........|.#######.|.#.....#.|.#.....#.|.#.....#.|.#######.|#########|.........|.........",
   backups: "..#######|..#.....#|#######.#|#.....#.#|#.....#.#|#.....###|#.....#..|#######..|.........",
   settings: ".........|..#......|#####.###|..#......|......#..|###.#####|......#..|.........|.........",
+  all: "##.##.##.|##.##.##.|.........|##.##.##.|##.##.##.|.........|##.##.##.|##.##.##.|.........",
   find: ".####....|#....#...|#....#...|#....#...|#....#...|.#####...|.....##..|......##.|.......#.",
 };
 function draw(name, box, ...lines) {
@@ -78,7 +80,9 @@ field.spellcheck = false;
 field.maxLength = 80;
 function list() {
   const all = find(field.value, has);
-  found.replaceChildren(...(all.length ? all.map(([to, name]) => el("li", "", link(to, name))) : [el("li", "soft", t.find_none)]));
+  // By what they are for. Where the window is small the names are enough, one under another.
+  const groups = t.find_groups.map(([name, sign], i) => [name, sign, all.filter((f) => f[4] === i)]).filter(([, , some]) => some.length);
+  found.replaceChildren(...(all.length ? groups.map(([name, sign, some]) => el("li", "group", el("h2", "", icon(sign), name), el("ul", "", ...some.map(([to, name, , , , why]) => el("li", "", link(to, el("b", "", name), el("span", "", why))))))) : [el("li", "soft", t.find_none)]));
 }
 field.addEventListener("input", list);
 field.addEventListener("keydown", (e) => {
@@ -89,10 +93,44 @@ found.addEventListener("click", (e) => { if (e.target.closest("a")) box.close();
 box.addEventListener("click", (e) => { if (e.target === box) box.close(); });
 box.setAttribute("aria-label", t.find);
 field.setAttribute("aria-label", t.find);
-const close = el("button", "", t.cancel);
+const close = el("button", "", t.close);
 close.type = "button";
 close.addEventListener("click", () => box.close());
 box.append(el("div", "ask", field, close), found);
+// The bar below, on a computer: what one writes is found over it.
+const low = el("form", "low"), word = el("input"), some = el("div", "some-found"), every = el("button", "every"), seek = el("button", "seek", t.find_do);
+every.type = "button";
+every.append(icon("all"), el("span", "", t.find_all));
+word.type = "search";
+word.autocomplete = "off";
+word.spellcheck = false;
+word.maxLength = 80;
+word.setAttribute("aria-label", t.find);
+some.setAttribute("role", "status");
+low.setAttribute("role", "search");
+low.append(some, every, word, seek);
+function suggest() {
+  const all = word.value.trim() ? find(word.value, has).slice(0, 5) : [];
+  some.replaceChildren(...(!word.value.trim() ? [] : all.length ? all.map(([to, name, , , group, why]) => link(to, icon(t.find_groups[group][1]), el("b", "", name), el("span", "", why))) : [el("p", "", t.find_none)]));
+}
+const clear = () => { word.value = ""; suggest(); };
+word.addEventListener("input", suggest);
+low.addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!word.value.trim()) return search();
+  some.querySelector("a")?.click();
+});
+low.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { clear(); word.focus(); }
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const all = [...some.querySelectorAll("a")], next = all.indexOf(document.activeElement) + (e.key === "ArrowDown" ? 1 : -1);
+  if (!all.length) return;
+  e.preventDefault();
+  (next < 0 ? word : all[next] ?? word).focus();
+});
+some.addEventListener("click", (e) => { if (e.target.closest("a")) clear(); });
+low.addEventListener("focusout", (e) => { if (e.relatedTarget && !low.contains(e.relatedTarget)) clear(); });
+every.addEventListener("click", () => search());
 function search() {
   if (box.open || !document.body.classList.contains("in")) return;
   field.value = "";
@@ -103,7 +141,8 @@ function search() {
 addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k" && document.body.classList.contains("in")) {
     e.preventDefault();
-    search();
+    if (low.offsetWidth && !box.open) word.focus();
+    else search();
   }
 });
 
@@ -111,10 +150,12 @@ addEventListener("keydown", (e) => {
 export function menu(apps, called) {
   has = (name) => apps.has(name);
   const side = document.getElementById("menu"), links = new Map();
+  // What is not in the menu of a style, or of a window that small, is hidden by its style.
   const item = (at) => {
     const count = el("em"), a = link(at, icon(at), el("span", "long", t.at[at]), el("span", "short", t.at_short[at] ?? t.at[at]), count);
     a.setAttribute("aria-label", t.at[at]);
     count.hidden = true;
+    a.dataset.to = at;
     links.set(at, { a, count });
     return a;
   };
@@ -127,11 +168,14 @@ export function menu(apps, called) {
   ask.addEventListener("click", search);
   state.setAttribute("role", "status");
   document.getElementById("bar").replaceChildren(ask, state);
-  document.body.append(box);
+  word.placeholder = `${t.find_what} ${t.find_as[Math.floor(Math.random() * t.find_as.length)]}`;
+  field.placeholder = t.find_what;
+  clear();
+  document.body.append(box, low);
   return {
     here(at) {
       for (const [name, { a }] of links) {
-        if (name === at) a.setAttribute("aria-current", "page");
+        if (name === at || (name === "mine" && (at === "photos" || at === "files"))) a.setAttribute("aria-current", "page");
         else a.removeAttribute("aria-current");
       }
     },
@@ -141,7 +185,7 @@ export function menu(apps, called) {
       // Without counts, the ones it has stay.
       if (!counts) return;
       for (const [name, { a, count }] of links) {
-        const n = counts[name] ?? 0;
+        const n = (name === "mine" ? (counts.photos ?? 0) + (counts.files ?? 0) : counts[name]) ?? 0;
         count.hidden = !n;
         count.textContent = n || "";
         a.setAttribute("aria-label", n ? `${t.at[name]}. ${t.needs}: ${n}` : t.at[name]);

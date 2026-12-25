@@ -29,11 +29,13 @@ export const tones = {
   cyclops: [["#0b6a50", "#14a877", "#8cf0c2", "#ffffff"], ["#2b1650", "#50289a", "#7d4be0", "#a98bff", "#d9ccff", "#ffffff"]],
   ithaca: [["#8a3d10", "#e0701e", "#ffbe73", "#ffffff"], ["#0c2f3d", "#14566b", "#1f8a9c", "#53c1c4", "#b4ecdf", "#ffffff"]],
 };
+// What is far, over the water and deep in it.
+const deeps = { odyssey: "#0e1b52", olympus: "#241052", cyclops: "#06332a", ithaca: "#3a1a08" };
 export const hulls = { red: ["#ff6a4d", "#2f5cff"], blue: ["#5480ff", "#ff6a4d"], olive: ["#96ba54", "#d66034"], gold: ["#f0b848", "#962c3c"] };
 // What is written on the ground, by night and on paper.
-const over_night = { text: "#f3f4ef", mark: "#f4f4ee", bad: "#ff8a75", off: "#9aa3b8", high: "#ffd83d", offer: "#8fb0ff", star: "#46568c", bright: "#8fd4ff" };
-const over_paper = { text: "#12162a", mark: "#12162a", bad: "#a82c18", off: "#555c72", high: "#8a4b00", offer: "#1a3bc4", star: "#a9b4d2", bright: "#6f86c4" };
-let night = [7, 8, 12], [water, land] = tones.odyssey, inks = made, on = over_night, ground = grounds.black;
+const over_night = { text: "#f3f4ef", mark: "#f4f4ee", bad: "#ff8a75", off: "#9aa3b8", high: "#ffd83d", offer: "#8fb0ff", star: "#46568c", bright: "#8fd4ff", board: "#0b0d16" };
+const over_paper = { text: "#12162a", mark: "#12162a", bad: "#a82c18", off: "#555c72", high: "#8a4b00", offer: "#1a3bc4", star: "#a9b4d2", bright: "#6f86c4", board: "#ffffff" };
+let far = deeps.odyssey, night = [7, 8, 12], [water, land] = tones.odyssey, inks = made, on = over_night, ground = grounds.black;
 const rgb = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
 const ink = (c, k) => `rgb(${c.map((v, i) => Math.round(night[i] + (v - night[i]) * k))})`;
 
@@ -57,6 +59,7 @@ const pictures = [
   (x, y) => (y > 3 ? (x === 3 && y === 4 ? "#ffd83d" : "#1a3bc4") : Math.hypot(x - 3.5, y - 2.6) < 1.4 ? "#ffd83d" : y < 2 ? "#ff8a5c" : "#ff6a4d"),
   (x, y) => (y >= 4 - (x > 4 ? 1 : 0) ? "#1c6b45" : y >= 3 - (x > 1 && x < 5 ? 1 : 0) ? "#3aa06a" : x === 6 && y === 1 ? "#ffffff" : "#9ed0ff"),
   (x, y) => (y < 2 && x > 1 && x < 6 ? "#3b2430" : y < 4 && x > 1 && x < 6 ? ((x === 3 || x === 5) && y === 2 ? "#2a1820" : "#f0c9a0") : y > 3 && x > 0 && x < 7 ? "#ff6a4d" : "#f1ece0"),
+  (x, y) => (y > 2 - (x % 3) && x % 4 !== 3 ? ((x + y) % 3 === 0 ? "#ffd83d" : "#232a55") : "#5d3fa0"),
   (x, y) => (Math.hypot(x - 3.5, y - 2) < 1.2 ? "#ffd83d" : Math.hypot(x - 3.5, y - 2) < 2.6 ? "#ff8fb1" : x === 3 && y > 3 ? "#1c6b45" : "#dff0e4"),
   (x, y) => (y === 5 ? "#d9b98a" : (y > 2 && x > 2 && x < 6 && x - 2 <= y - 1) || (x === 5 && y === 2) ? "#c9793f" : "#8fd4ff"),
   (x, y) => (y > 3 ? "#e9edf2" : y > 4 - Math.abs(4 - x) ? "#6e84a3" : "#223058"),
@@ -75,6 +78,16 @@ function initial(name) {
   const { data } = k.getImageData(0, 0, side, side), at = (v) => Math.floor((v / 0.62 + 0.5) * side);
   return (x, y) => { const i = at(x), j = at(y); return i >= 0 && j >= 0 && i < side && j < side && data[(j * side + i) * 4 + 3] > 110; };
 }
+
+// How many times a place has been seen in this browser. Where it cannot be kept, it is the first.
+function visit(name) {
+  try {
+    const n = (+localStorage.getItem(`odiseus-seen-${name}`) || 0) + 1;
+    if (scenes_told.has(name) && n < 9) localStorage.setItem(`odiseus-seen-${name}`, n);
+    return n;
+  } catch { return 1; }
+}
+const scenes_told = new Set(["mine"]);
 
 export function sea(pick = () => {}) {
   const canvas = document.createElement("canvas");
@@ -280,7 +293,7 @@ export function sea(pick = () => {}) {
       for (let r = 0; r < tallest; r++) {
         const Y = (foot - (r + 1) * 7 + 1) * cell - (1 - smooth(fall)) * (r + 1) * cell * 5, draw = pictures[Math.floor(hash(c + 3, r) * pictures.length)];
         g.globalAlpha = fall;
-        for (let q = 0; q < 6; q++) for (let p = 0; p < 8; p++) if (Y + q * cell < line(X) + cell * 3) put(square(draw(p, q), 9), X + p * cell, snap(Y) + q * cell);
+        for (let q = 0; q < 6; q++) for (let p = 0; p < 8; p++) if (Y + q * cell < line(X) + cell * 3) put(scenes[place] ? wet(draw(p, q)) : square(draw(p, q), 9), X + p * cell, snap(Y) + q * cell);
       }
     }
     g.globalAlpha = 1;
@@ -300,7 +313,100 @@ export function sea(pick = () => {}) {
     }
   }
 
+  // The places where the whole window is the drawing, and what is written goes over it: how high the
+  // water is, how deep, and which one it is from left to right.
+  const scenes = { mine: { level: 0.76, deep: 0.3, turn: 4 } };
+  const swell = { x: -999, y: -999 };
+  // Where something is written, and nothing is drawn.
+  let rooms = [];
+  const free = (x, y, more) => rooms.every((r) => x + cell < r[0] - more || x > r[2] + more || y + cell < r[1] - more || y > r[3] + more);
+  // A square with less air than the others, some with a letter hardly seen on it.
+  const wet = (c, l = "") => tile(`wet ${c}${l}`, (k) => {
+    k.fillStyle = c;
+    k.fillRect(0.45, 0.45, cell - 0.9, cell - 0.9);
+    if (!l) return;
+    k.fillStyle = "rgb(7 8 12 / .42)";
+    k.fillText(l, cell / 2, cell * 0.54);
+  });
+  function scene() {
+    const { level, deep: part, turn } = scenes[place], cam = turn * wide * 1.12, box = canvas.getBoundingClientRect();
+    rooms = [...document.querySelectorAll(".scene:not([hidden]) > *")].filter((e) => e !== canvas && e.offsetWidth).map((e) => {
+      const q = document.createRange();
+      q.selectNodeContents(e);
+      const b = q.getBoundingClientRect();
+      return [b.left - box.left, b.top - box.top, b.right - box.left, b.bottom - box.top];
+    });
+    // In a low window the water goes down, so that it does not cover what is written.
+    const base = Math.min(high * 0.88, Math.max(high * level, ...rooms.map((r) => r[3] + cell * 4))), rises = high * 0.0135, deep = high * part;
+    const line = (x) => {
+      const q = (x + cam * 0.85) / wide, d = (x - swell.x) / 80;
+      const y = Math.sin(q * 9 - now * 0.8) * rises + Math.sin(q * 21 + now * 0.65) * rises * 0.36 + Math.sin(q * 4 + now * 0.32) * rises * 0.8;
+      return base + (d * d < 9 && !resting() ? y - Math.exp(-d * d) * Math.max(0, 1 - Math.abs(swell.y - base) / 180) * 18 : y);
+    };
+    g.setTransform(dense, 0, 0, dense, 0, 0);
+    g.clearRect(0, 0, wide, high);
+    shade.fill(0);
+    touch = [];
+    for (let i = 0; i < 54; i++) {
+      const x = ((hash(i, 1) * wide * 1.3 - cam * 0.05) % (wide * 1.3) + wide * 1.3) % (wide * 1.3), y = hash(i, 2) * base * 0.9;
+      if (y < base - 60 && free(x, y, 24)) put(point(hash(i, 4) > 0.8 && Math.sin(now * 1.5 + i) > -0.6 ? on.bright : on.star), snap(x), snap(y));
+    }
+    // The last light over the water.
+    for (let i = 0; i < cols; i++) {
+      const x = i * cell, y0 = line(x), w = i + Math.floor(cam * 0.12 / cell), up = high * 0.2;
+      for (let j = Math.max(0, Math.floor((y0 - up) / cell)); j * cell < y0; j++) {
+        const q = 1 - (y0 - j * cell) / up;
+        if (dither(w, j) < q * q * 0.36 && free(x, j * cell, cell * 2)) put(wet(far), x, j * cell);
+      }
+    }
+    if (place === "mine" && want.photos) {
+      mountain(wide * 0.5, wide * 0.47, base - 90, line);
+      touch.push([wide * 0.5, base - high * 0.45, wide * 0.97, base + 20, "photos"]);
+    }
+    const shown = [far, ...water], beat = Math.floor(now * 7);
+    for (let i = 0; i < cols; i++) {
+      const x = i * cell, y0 = line(x + cell / 2), w = i + Math.floor(cam * 0.85 / cell), X = x + cam * 0.85;
+      for (let j = Math.max(0, Math.floor(y0 / cell)); j < rows && j * cell < y0 + deep * 1.25; j++) {
+        const y = j * cell, d = (y - y0) / deep, n = dither(w, j);
+        if (d < 0) continue;
+        const flow = Math.sin(X * 0.019 - now * 1.5 + Math.sin(y * 0.03 + now * 0.4) * 1.5) * 0.5 + Math.sin(X * 0.008 + y * 0.045 - now * 0.7) * 0.5;
+        if (n > 1.14 - d * 0.98 + flow * 0.1 || !free(x, y, cell * 2.4)) continue;
+        const crest = y - y0 < cell, run = Math.max(0, Math.sin(X * 0.0062 * (1440 / wide) - now + d * 1.2)) ** 16;
+        const v = 0.72 - d * 0.78 + flow * 0.4 + run * 0.9 + (n - 0.5) * 0.42 + (crest ? 0.62 : 0);
+        // What stands above, trembling on the water.
+        const q = (y - y0) / Math.max(1, tall[i]);
+        if (shade[i] && !crest && q < 1 && Math.sin(y * 0.16 - now * 2.6 + Math.sin(x * 0.05 + now) * 1.4) > q * 1.7 - 0.55 && hash(i, j + (beat >> 2)) > 0.22 + q * 0.4) { put(wet("#7f8fd0"), x, y); continue; }
+        put(wet(shown[v < 0.12 ? 0 : v < 0.58 ? 1 : v < 1.05 ? 2 : v < 1.5 ? 3 : 4], hash(w, j) > 0.93 ? letters[1 + (j & 3)][((w % 3) + 3) % 3] : ""), x, y);
+      }
+    }
+    if (place === "mine" && want.photos && came > 1) told(want.guide, wide * 0.46, base - high * 0.07, wide * 0.515);
+  }
+  // What a thing in the drawing means, written beside it. After some visits it is not needed.
+  let visits = 0;
+  function told(text, x, y, to) {
+    if (!text || visits > 6 || look.labels !== "yes") return;
+    g.font = '500 16px "Host Grotesk", system-ui, sans-serif';
+    g.textAlign = "left";
+    g.textBaseline = "middle";
+    const lines = [""];
+    for (const w of text.split(" ")) {
+      const more = `${lines.at(-1)} ${w}`.trim();
+      if (g.measureText(more).width > 240 && lines.at(-1)) lines.push(w); else lines[lines.length - 1] = more;
+    }
+    const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 24, h = lines.length * 21 + 16, X = Math.max(10, x - w), Y = y - h / 2;
+    if (rooms.some((r) => r[0] < X + w + 10 && r[2] > X - 10 && r[1] < Y + h + 8 && r[3] > Y - 8)) return;
+    for (let a = X + w + cell; a < to; a += cell * 1.7) put(point(on.high), snap(a), snap(y));
+    g.fillStyle = on.board;
+    g.fillRect(X, Y, w, h);
+    g.strokeStyle = on.high;
+    g.lineWidth = 1.5;
+    g.strokeRect(X + 0.75, Y + 0.75, w - 1.5, h - 1.5);
+    g.fillStyle = on.text;
+    lines.forEach((l, i) => g.fillText(l, X + 12, Y + 8 + 21 * (i + 0.5)));
+  }
+
   function draw(dt) {
+    if (big.matches && high > 420 && scenes[place]) return scene();
     const full = high > 420, strip = !full && wide > 700, narrow = !full && !strip;
     const from = narrow ? 0 : full ? wide * 0.46 : wide * 0.5, room = wide - from, mid = from + room * (full ? 0.52 : 0.54);
     const under = place === "backups", base = high * (under ? (full ? 0.4 : 0.42) : place === "home" || narrow ? (full ? 0.66 : 0.84) : full ? 0.7 : 0.8);
@@ -329,7 +435,7 @@ export function sea(pick = () => {}) {
         touch.push([x - half * 0.8, base - h - cell * 12, x + half * 0.8, base + cell * 8, s.id]);
       });
       if (!all.length) vessel(mid, base - 10, Math.min(high * 0.3, room * 0.36), { line, hurt: is.hurt, alpha: is.known });
-    } else if (place === "files" && want.photos) {
+    } else if ((place === "files" || place === "mine") && want.photos) {
       mountain(from + room * 0.06, room * 0.9, (base - cell * 3) * (full ? 0.8 : 0.96), line);
       touch.push([from, 0, wide, base, "photos"]);
     } else if (place === "devices" && want.boats.length) {
@@ -396,7 +502,7 @@ export function sea(pick = () => {}) {
   new ResizeObserver(again).observe(canvas);
   document.fonts?.ready.then(() => { tiles = {}; if (look.sail === "letter") ship = null; again(); });
   const what = (e) => { const b = canvas.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top; return touch.find((z) => x > z[0] && y > z[1] && x < z[2] && y < z[3])?.[4] ?? null; };
-  canvas.addEventListener("pointermove", (e) => { over = what(e); canvas.classList.toggle("on", over != null); });
+  canvas.addEventListener("pointermove", (e) => { swell.x = e.clientX; swell.y = e.clientY; over = what(e); canvas.classList.toggle("on", over != null); });
   canvas.addEventListener("click", (e) => { const id = what(e); if (id != null) pick(place, id); });
   return {
     canvas,
@@ -410,13 +516,14 @@ export function sea(pick = () => {}) {
       // A thing on paper keeps its own shadow, or it would not be seen.
       night = rgb(paper ? "#12162a" : ground);
       [water, land] = tones[now.tone];
-      if (paper) water = [...water.slice(0, 3), water[1]];
+      far = deeps[now.tone];
+      if (paper) { const l = rgb(ground), w = rgb(water[1]); far = `rgb(${l.map((v, i) => Math.round(mixed(v, w[i], 0.34)))})`; water = [...water.slice(0, 3), water[1]]; }
       inks = made.map((c, i) => (i === 1 ? rgb(hulls[now.hull][0]) : i === 3 ? rgb(hulls[now.hull][1]) : c));
       tiles = {};
       colors = {};
       again();
     },
     tell(now) { want = { ...want, ...now }; again(); },
-    at(name) { if (name !== place) { place = name; came = 0; over = null; if (is) is.hurt = want.hurt; canvas.classList.remove("on"); } again(); },
+    at(name) { if (name !== place) { place = name; came = 0; visits = visit(name); over = null; if (is) is.hurt = want.hurt; canvas.classList.remove("on"); } again(); },
   };
 }
