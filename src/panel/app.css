@@ -371,3 +371,23 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
 .send .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dropping main { outline: 3px dashed var(--main); outline-offset: -6px; }
 @media (hover: none) { .send .drop { display: none; } }
+/* Choosing several. */
+.tools { margin-top: 1rem; }
+.tools.on { position: sticky; top: 0; z-index: 3; padding: .6rem 0; background: var(--ground); }
+@media (min-width: 56.3125em) {
+  /* Below the menu, which stays there too. */
+  [data-style="modern"] .tools.on { top: 66px; }
+}
+.some { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem 1rem; }
+.some p, .some .buttons, .note p { margin: 0; }
+.note { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; margin-top: .6rem; }
+.photo[aria-pressed]::after { content: ""; position: absolute; left: 8px; top: 8px; width: 26px; height: 26px; box-sizing: border-box; border: 2px solid #fff; border-radius: 50%; background: rgb(0 0 0 / .45); color: #14120a; font: 700 16px/22px sans-serif; text-align: center; }
+.photo[aria-pressed="true"]::after { content: "✓"; background: #ffd83d; border-color: #14120a; }
+.photo[aria-pressed="true"] img { opacity: .55; }
+.large button.word { width: auto; padding: 0 1rem; font-size: 1rem; }
+.told { position: absolute; z-index: 3; left: 50%; bottom: max(84px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 1rem; width: max-content; max-width: min(calc(100vw - 32px), 32rem); }
+.told:not(:empty) { padding: .5rem 1rem; background: #1b1d26; border: 1px solid #aeb6ca; border-radius: 10px; }
+.told p { margin: 0; }
+.told button { width: auto; height: 44px; padding: 0 1rem; font-size: 1rem; }
+.else { margin: 2rem 0 .6rem; }
+.else:has(+ [hidden]) { display: none; }

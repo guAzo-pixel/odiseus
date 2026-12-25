@@ -3,7 +3,7 @@ import { t } from "/words.js";
 
 // Every address there is. Anything else opens Home, and none holds a name, a code or a key.
 export const places = {
-  home: [], services: ["password"], add: ["back"], photos: ["one"], files: ["recover", "phone", "computer"],
+  home: [], services: ["password"], add: ["back"], photos: ["one", "bin", "bin-one"], files: ["recover", "phone", "computer"],
   devices: ["what", "add", "visits"], backups: ["where", "key"], settings: [],
 };
 export function route() {
