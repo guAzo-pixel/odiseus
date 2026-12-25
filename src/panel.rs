@@ -158,6 +158,8 @@ pub struct Panel {
     photos: Photos,
     /// The size of the photos that are on their way.
     held: Mutex<u64>,
+    /// What somebody chose to download together: a browser only downloads an address.
+    chosen: Mutex<Vec<(String, Instant, Vec<String>)>>,
     tunnel: Arc<Mutex<Watched>>,
     door: Arc<Door>,
 }
@@ -230,6 +232,8 @@ enum No {
     Kind,
     /// It does not fit in the disk.
     Full,
+    /// The photos app has no trash.
+    Binless,
     /// Something broke; the reason is in the log.
     Failed(String),
 }
@@ -258,6 +262,7 @@ impl IntoResponse for No {
             No::PhotosKey => (StatusCode::SERVICE_UNAVAILABLE, "photos_key"),
             No::Kind => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "kind"),
             No::Full => (StatusCode::INSUFFICIENT_STORAGE, "full"),
+            No::Binless => (StatusCode::CONFLICT, "no_bin"),
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
                 (StatusCode::INTERNAL_SERVER_ERROR, "failed")
@@ -354,6 +359,7 @@ impl Panel {
             seeing: Arc::new(Semaphore::new(PHOTOS_AT_ONCE)),
             photos: Photos::default(),
             held: Mutex::default(),
+            chosen: Mutex::default(),
             tunnel: Arc::default(),
         }
     }
@@ -1587,6 +1593,7 @@ impl Panel {
             Err(Trouble::Away) => Err(No::Photos),
             Err(Trouble::Key) => Err(No::PhotosKey),
             Err(Trouble::Kind) => Err(No::Kind),
+            Err(Trouble::NoBin) => Err(No::Binless),
             // Nobody is there to be told.
             Err(Trouble::Cut) => Ok(Err(StatusCode::BAD_REQUEST)),
             Err(Trouble::Broken(why)) => Err(No::Failed(why)),
@@ -1663,6 +1670,56 @@ impl Panel {
         if let Ok(name) = HeaderValue::from_str(&attachment(&name)) {
             headers.insert(header::CONTENT_DISPOSITION, name);
         }
+        Ok((headers, in_pieces(from.into_reader(), turn)).into_response())
+    }
+
+    fn together(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        ids: Vec<String>,
+        at: Instant,
+    ) -> Result<Response, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let id = Uuid::new_v4().to_string();
+        let mut all = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|(_, when, _)| at.duration_since(*when) < STILL);
+        // The last ones are enough.
+        let extra = all.len().saturating_sub(9);
+        all.drain(..extra);
+        all.push((id.clone(), at, ids));
+        Ok(Json(json!({ "id": id })).into_response())
+    }
+
+    fn zip(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        id: &str,
+        at: Instant,
+    ) -> Result<Response, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let ids = {
+            let all = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+            let one = all
+                .iter()
+                .find(|(i, when, _)| i == id && at.duration_since(*when) < STILL);
+            one.map(|(_, _, ids)| ids.clone())
+        };
+        let Some(ids) = ids else {
+            return Ok(StatusCode::NOT_FOUND.into_response());
+        };
+        let from = match self.of_photos(domain, token, at, |p, app| p.zip(app, &ids))? {
+            Ok(from) => from,
+            Err(status) => return Ok(status.into_response()),
+        };
+        let Ok(turn) = VIDEOS.try_acquire() else {
+            return Err(No::Photos);
+        };
+        let headers = [
+            (header::CONTENT_TYPE, "application/zip".to_owned()),
+            (header::CONTENT_DISPOSITION, attachment("odiseus.zip")),
+        ];
         Ok((headers, in_pieces(from.into_reader(), turn)).into_response())
     }
 
@@ -2115,6 +2172,46 @@ struct Leave {
     all: bool,
 }
 
+async fn of_months(panel: Arc<Panel>, visit: Visit, bin: bool) -> Response {
+    seeing(panel, visit, move |p, d, t| {
+        let ask = |all: &Photos, app: &photos::App| match bin {
+            true => Ok(json!({ "days": all.bin_days(app)?, "months": all.months(app, true)? })),
+            false => all.months(app, false),
+        };
+        let all = p.of_photos(d, t, Instant::now(), ask)?;
+        Ok(all.map(Json).into_response())
+    })
+    .await
+}
+
+async fn of_month(panel: Arc<Panel>, visit: Visit, month: String, bin: bool) -> Response {
+    seeing(panel, visit, move |p, d, t| {
+        let ask = |all: &Photos, app: &photos::App| all.month(app, &month, bin);
+        let all = p.of_photos(d, t, Instant::now(), ask)?;
+        Ok(all.map(Json).into_response())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Several {
+    ids: Vec<String>,
+}
+
+type Doing = fn(&Photos, &photos::App, &[String]) -> Result<(), Trouble>;
+
+fn photos_do(what: Doing) -> axum::routing::MethodRouter<Arc<Panel>> {
+    post(
+        move |State(p): Shared, Extension(v): Who, Json(some): Json<Several>| {
+            seeing(p, v, move |p, d, t| {
+                let ask = |all: &Photos, app: &photos::App| what(all, app, &some.ids);
+                let done = p.of_photos(d, t, Instant::now(), ask)?;
+                Ok(done.map(|()| Json(json!({}))).into_response())
+            })
+        },
+    )
+}
+
 fn photo_of(how: How) -> axum::routing::MethodRouter<Arc<Panel>> {
     get(
         move |State(p): Shared,
@@ -2430,22 +2527,45 @@ pub fn router(panel: Arc<Panel>) -> Router {
         )
         .route(
             "/api/photos/months",
-            get(|State(p): Shared, Extension(v): Who| {
-                seeing(p, v, |p, d, t| {
-                    let all = p.of_photos(d, t, Instant::now(), Photos::months)?;
-                    Ok(all.map(Json).into_response())
-                })
-            }),
+            get(|State(p): Shared, Extension(v): Who| of_months(p, v, false)),
+        )
+        .route(
+            "/api/photos/bin/months",
+            get(|State(p): Shared, Extension(v): Who| of_months(p, v, true)),
         )
         .route(
             "/api/photos/month/{month}",
             get(
-                |State(p): Shared, Extension(v): Who, UrlPath(month): UrlPath<String>| {
+                |State(p): Shared, Extension(v): Who, UrlPath(m): UrlPath<String>| {
+                    of_month(p, v, m, false)
+                },
+            ),
+        )
+        .route(
+            "/api/photos/bin/month/{month}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(m): UrlPath<String>| {
+                    of_month(p, v, m, true)
+                },
+            ),
+        )
+        .route("/api/photos/delete", photos_do(Photos::delete))
+        .route("/api/photos/restore", photos_do(Photos::restore))
+        .route(
+            "/api/photos/zip",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(what): Json<Several>| {
                     seeing(p, v, move |p, d, t| {
-                        let ask = |all: &Photos, app: &photos::App| all.month(app, &month);
-                        let all = p.of_photos(d, t, Instant::now(), ask)?;
-                        Ok(all.map(Json).into_response())
+                        p.together(d, t, what.ids, Instant::now())
                     })
+                },
+            ),
+        )
+        .route(
+            "/api/photos/zip/{id}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(id): UrlPath<String>| {
+                    seeing(p, v, move |p, d, t| p.zip(d, t, &id, Instant::now()))
                 },
             ),
         )
@@ -3047,6 +3167,8 @@ mod tests {
             format!("large/{id}"),
             format!("video/{id}"),
             format!("original/{id}"),
+            "bin/months".to_owned(),
+            "bin/month/2026-12".to_owned(),
         ];
         let mut b = Browser::new();
         for what in &all {
@@ -3058,7 +3180,20 @@ mod tests {
             let got = b.send(&p, &format!("/api/photos/{what}"), some).await;
             assert_eq!(got, (401, NO("enter")), "{what}");
         }
+        for what in ["delete", "restore", "zip"] {
+            let some = Some(json!({"ids": [id]}));
+            let got = b.send(&p, &format!("/api/photos/{what}"), some).await;
+            assert_eq!(got, (401, NO("enter")), "{what}");
+        }
+        let zip = format!("/api/photos/zip/{id}");
+        assert_eq!(b.send(&p, &zip, None).await, (401, NO("enter")));
         b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        assert_eq!(b.send(&p, &zip, None).await.0, 404, "nobody chose it");
+        for what in ["delete", "restore"] {
+            let some = Some(json!({"ids": [id]}));
+            let (status, _) = b.send(&p, &format!("/api/photos/{what}"), some).await;
+            assert!(status >= 500, "there is no such app here: {what}");
+        }
         for what in &all {
             let (status, _) = b.send(&p, &format!("/api/photos/{what}"), None).await;
             assert!(status >= 500, "there is no such app here: {what}");

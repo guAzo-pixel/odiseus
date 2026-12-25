@@ -180,6 +180,7 @@ export function sending({ ask, changed, enter, here }) {
     end.replaceChildren(el("h2", "", w.why ? t.send_cut : w.stop ? t.send_stopped : t.send_done));
     if (why) end.append(el("p", "", why));
     for (const x of some) end.append(el("p", "", x));
+    if (w.bin) { const a = el("a", "", t.bin_see); a.href = "#photos/bin"; end.lastChild.append(" ", a); }
     if (w.stop && left.length) end.append(el("p", "", t.send_left(num(left.length), left.length)));
     if (w.bad.length) {
       end.append(el("p", "", t.send_bad(num(w.bad.length), w.bad.length)), el("ul", "", ...w.bad.slice(0, 5).map(([f, e]) => el("li", "", `${f.name}: ${e === "kind" ? t.send_kind : e === "full" ? t.send_full : t.send_failed}`))));

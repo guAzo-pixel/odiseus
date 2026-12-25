@@ -1087,14 +1087,19 @@ function home(s) {
     return say(title, why, again ? make("div", { class: "buttons" }, button(t.look, again)) : null);
   };
   const seen_photos = apps.has("immich") ? gallery({ ask: call, trouble: no_photos, enter: start }) : null;
-  const send = seen_photos && sending({ ask: call, enter: start, changed: () => seen_photos.again(), here: () => route().at === "photos" && route().sub !== "one" });
+  const send = seen_photos && sending({ ask: call, enter: start, changed: () => seen_photos.again(), here: () => route().at === "photos" && route().sub === "" });
+  // One place to get back a photo: the trash, and below it what is only in the backups.
+  const bin_days = make("p", { class: "soft" }), lost_files = make("div", {}, how.lost), lost_photos = make("div", {}, make("p", { class: "else" }, t.bin_else));
+  const binned = seen_photos && gallery({ ask: call, trouble: no_photos, enter: start, bin: true, days: (n) => { bin_days.textContent = n ? t.bin_why(n) : ""; } });
+  const bin_page = binned && make("div", { hidden: true }, make("p", {}, make("a", { href: "#photos" }, `‹ ${t.at.photos}`)), make("h1", {}, t.bin_title), bin_days, binned.box, lost_photos);
+  const grid_page = seen_photos && make("div", {}, title("photos"), make("p", { class: "soft" }, t.photos_yours, " ", make("a", { href: "#photos/bin" }, t.photos_more)), send, seen_photos.box);
   const sections = {
-    photos: seen_photos ? [title("photos"), make("p", { class: "soft" }, t.photos_yours, " ", make("a", { href: "#files" }, t.photos_more)), send, seen_photos.box] : none("photos", t.photos_none_here),
+    photos: seen_photos ? [grid_page, bin_page] : none("photos", t.photos_none_here),
     home: [how.box, how.rest, how.cards],
     services: s.apps.length ? [title("services"), make("div", { class: "buttons" }, secret.show), secret.box,
       make("section", {}, make("table", { class: "services" }, make("thead", {}, make("tr", {}, make("th", {}, t.service), make("th", {}, t.state), make("th", {}))), how.turns)), how.newer, how.hands] : none("services", t.first_add),
     add: [how.news],
-    files: kept.length ? [title("files"), make("div", { class: "buttons" }, ...kept.map((a) => make("a", { class: "button", href: a.url }, t.open_mine[a.name]))), make("p", {}, t.files_ask), make("div", { class: "buttons" }, secret_files.show), secret_files.box, guides, how.lost, how.unlost] : none("files", t.files_none),
+    files: kept.length ? [title("files"), make("div", { class: "buttons" }, ...kept.map((a) => make("a", { class: "button", href: a.url }, t.open_mine[a.name]))), make("p", {}, t.files_ask), make("div", { class: "buttons" }, secret_files.show), secret_files.box, guides, lost_files, how.unlost] : none("files", t.files_none),
     devices: [how.tunnel],
     backups: [how.copies],
     settings: [title("settings"),
@@ -1126,8 +1131,10 @@ function home(s) {
   };
   let before = "";
   move = () => {
-    const { at, sub } = route(), one = at === "photos" && before.startsWith("photos/"), moved = before && !one && before !== `${at}/${sub}`;
-    before = `${at}/${sub}`;
+    const { at, sub } = route(), bin = at === "photos" && sub.startsWith("bin") && !!binned;
+    // Opening one photo is not going to another place.
+    const now = `${at}/${sub.replace(/-?one$/, "")}`, moved = before && before !== now;
+    before = now;
     shut();
     if (moved) hide();
     for (const [name, box] of boxes) box.hidden = name !== at;
@@ -1143,10 +1150,13 @@ function home(s) {
       else main.prepend(drawing.canvas);
     }
     if (at !== "photos") drawing.at(at);
-    document.title = at === "home" ? named_as() : `${t.at[at]} · Odiseus`;
+    if (binned) { grid_page.hidden = bin; bin_page.hidden = !bin; }
+    (bin ? lost_photos : lost_files).append(how.lost);
+    document.title = at === "home" ? named_as() : `${bin ? t.bin_title : t.at[at]} · Odiseus`;
     how.open();
-    seen_photos?.at(at === "photos", sub === "one" && at === "photos");
-    const here = boxes.find(([name]) => name === at)[1];
+    seen_photos?.at(at === "photos" && !bin, at === "photos" && sub === "one");
+    binned?.at(bin, bin && sub === "bin-one");
+    const here = bin ? bin_page : boxes.find(([name]) => name === at)[1];
     for (const d of guides?.querySelectorAll("[data-guide]") ?? []) if (d.dataset.guide === sub) guides.open = d.open = true;
     // The address says it opens, and a touch shows it: the password is not asked for by itself.
     if (moved) {
@@ -1159,7 +1169,7 @@ function home(s) {
   };
   move();
   look_again = how.refresh;
-  look_photos = () => seen_photos?.again();
+  look_photos = () => { seen_photos?.again(); binned?.again(); };
   how.refresh();
 }
 

@@ -11,11 +11,19 @@ use webauthn_rs::prelude::Uuid;
 use crate::media::IMMICH_USER;
 
 /// What the panel may do with the photos: only what it already offers (R12).
-const PERMISSIONS: [&str; 4] = ["asset.read", "asset.view", "asset.upload", "asset.download"];
+const PERMISSIONS: [&str; 5] = [
+    "asset.read",
+    "asset.view",
+    "asset.upload",
+    "asset.download",
+    "asset.delete",
+];
 const KEY_NAME: &str = "Odiseus panel";
 /// For anything but a video, which can be long.
 const ALL: Duration = Duration::from_secs(20);
 /// A page asks for many pictures at once: if there is no way in, the app is not asked for each.
+/// How many photos go in one order.
+const MOST: usize = 1000;
 const NOT_AGAIN: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +37,8 @@ pub enum Trouble {
     Key,
     /// What was sent is not a photo nor a video that the app knows.
     Kind,
+    /// The trash was turned off there: what is deleted would not come back.
+    NoBin,
     /// The browser stopped sending.
     Cut,
     Broken(String),
@@ -205,10 +215,11 @@ impl Photos {
         })
     }
 
-    /// Every month that has photos, the newest first, and how many.
-    pub fn months(&self, app: &App) -> Result<Value, Trouble> {
-        let path = "/timeline/buckets?visibility=timeline";
-        let all = json_of(Ok(self.get(app, path, None)?))?;
+    /// Every month that has photos, the newest first, and how many. Those that stay, or those
+    /// in the trash.
+    pub fn months(&self, app: &App, bin: bool) -> Result<Value, Trouble> {
+        let path = format!("/timeline/buckets?visibility=timeline&isTrashed={bin}");
+        let all = json_of(Ok(self.get(app, &path, None)?))?;
         let month = |m: &Value| {
             let name = m["timeBucket"].as_str()?.get(..7)?;
             let count = m["count"].as_u64()?;
@@ -219,11 +230,12 @@ impl Photos {
     }
 
     /// The photos of a month: id, when, hours from UTC, if it is a video, and how long it lasts.
-    pub fn month(&self, app: &App, month: &str) -> Result<Value, Trouble> {
+    pub fn month(&self, app: &App, month: &str, bin: bool) -> Result<Value, Trouble> {
         if !is_month(month) {
             return Err(Trouble::None);
         }
-        let path = format!("/timeline/bucket?visibility=timeline&timeBucket={month}-01");
+        let path =
+            format!("/timeline/bucket?visibility=timeline&isTrashed={bin}&timeBucket={month}-01");
         let all = json_of(Ok(self.get(app, &path, None)?))?;
         let ids = all["id"].as_array().ok_or_else(odd)?;
         let one = |(i, id): (usize, &Value)| {
@@ -316,6 +328,54 @@ impl Photos {
                 _ => Err(odd()),
             },
         }
+    }
+
+    /// How many days the trash keeps what is deleted. Without a trash there is no deleting here.
+    pub fn bin_days(&self, app: &App) -> Result<u64, Trouble> {
+        let ask = |path: &str| json_of(self.agent.get(&app.at(path)).timeout(ALL).call());
+        let days = ask("/server/config")?["trashDays"].as_u64();
+        match ask("/server/features")?["trash"].as_bool() {
+            Some(true) => days.filter(|d| *d > 0).ok_or(Trouble::NoBin),
+            Some(false) => Err(Trouble::NoBin),
+            None => Err(odd()),
+        }
+    }
+
+    /// To the trash. Nothing here deletes for ever.
+    pub fn delete(&self, app: &App, ids: &[String]) -> Result<(), Trouble> {
+        self.bin_days(app)?;
+        let what = json!({ "ids": ids, "force": false });
+        self.many(app, ids, "DELETE", "/assets", &what).map(|_| ())
+    }
+
+    /// Out of the trash.
+    pub fn restore(&self, app: &App, ids: &[String]) -> Result<(), Trouble> {
+        let what = json!({ "ids": ids });
+        self.many(app, ids, "POST", "/trash/restore/assets", &what)
+            .map(|_| ())
+    }
+
+    /// The originals of several, together in one file.
+    pub fn zip(&self, app: &App, ids: &[String]) -> Result<ureq::Response, Trouble> {
+        let what = json!({ "assetIds": ids });
+        self.many(app, ids, "POST", "/download/archive", &what)
+    }
+
+    fn many(
+        &self,
+        app: &App,
+        ids: &[String],
+        method: &str,
+        path: &str,
+        what: &Value,
+    ) -> Result<ureq::Response, Trouble> {
+        if ids.is_empty() || ids.len() > MOST || !ids.iter().all(|i| is_id(i)) {
+            return Err(Trouble::None);
+        }
+        self.with_key(app, |key| {
+            let ask = self.agent.request(method, &app.at(path));
+            unless_refused(ask.set("x-api-key", key).send_json(what))
+        })
     }
 
     /// The very file that was uploaded, and its name.
@@ -530,6 +590,36 @@ mod tests {
     }
 
     #[test]
+    fn deleting_is_only_to_a_trash_that_keeps() {
+        for (trash, days, good) in [(true, 30, true), (false, 30, false), (true, 0, false)] {
+            let (port, asked) = server(move |ask, _| {
+                login(ask, "k")
+                    .filter(|_| ask != "DELETE /api/assets")
+                    .unwrap_or_else(|| match ask {
+                        "GET /api/server/config" => {
+                            (200, JSON, json!({ "trashDays": days }).to_string())
+                        }
+                        "GET /api/server/features" => {
+                            (200, JSON, json!({ "trash": trash }).to_string())
+                        }
+                        _ => (204, JSON, String::new()),
+                    })
+            });
+            let (p, app) = (Photos::default(), app(port));
+            for bad in [vec![], vec![ID.to_owned(), "../x".into()]] {
+                assert!(p.delete(&app, &bad).is_err());
+                assert_eq!(p.restore(&app, &bad), Err(Trouble::None));
+            }
+            let got = p.delete(&app, &[ID.to_owned()]);
+            assert_eq!(got, if good { Ok(()) } else { Err(Trouble::NoBin) });
+            assert_eq!(p.restore(&app, &[ID.to_owned()]), Ok(()));
+            let asked = asked.lock().unwrap();
+            let deleted = asked.iter().filter(|a| a.starts_with("DELETE /api/assets"));
+            assert_eq!(deleted.count(), usize::from(good));
+        }
+    }
+
+    #[test]
     fn it_makes_one_small_key_and_removes_the_old_one() {
         let (port, asked) = server(|ask, _| {
             login(ask, "k1").unwrap_or_else(|| {
@@ -543,7 +633,7 @@ mod tests {
         let p = Photos::default();
         std::thread::scope(|s| {
             for _ in 0..4 {
-                s.spawn(|| assert_eq!(p.months(&app(port)), Ok(json!([["2026-12", 5]]))));
+                s.spawn(|| assert_eq!(p.months(&app(port), false), Ok(json!([["2026-12", 5]]))));
             }
         });
         let asked = asked.lock().unwrap();
@@ -554,7 +644,7 @@ mod tests {
         assert_eq!(of("DELETE"), 1, "only its own");
         assert_eq!(of(&format!("DELETE /api/api-keys/{ID} Bearer tok")), 1);
         assert_eq!(
-            of("GET /api/timeline/buckets?visibility=timeline k1"),
+            of("GET /api/timeline/buckets?visibility=timeline&isTrashed=false k1"),
             4,
             "{asked:?}"
         );
@@ -575,8 +665,8 @@ mod tests {
             })
         });
         let p = Photos::default();
-        assert_eq!(p.months(&app(port)), Ok(json!([])));
-        assert_eq!(p.months(&app(port)), Ok(json!([])));
+        assert_eq!(p.months(&app(port), false), Ok(json!([])));
+        assert_eq!(p.months(&app(port), false), Ok(json!([])));
         let logins = |a: &Asked| {
             let a = a.lock().unwrap();
             a.iter().filter(|a| a.contains("/auth/login")).count()
@@ -587,7 +677,7 @@ mod tests {
         let (port, asked) = server(|_, _| (401, JSON, "{}".into()));
         let p = Photos::default();
         for _ in 0..5 {
-            assert_eq!(p.months(&app(port)), Err(Trouble::Key));
+            assert_eq!(p.months(&app(port), false), Err(Trouble::Key));
         }
         assert_eq!(asked.lock().unwrap().len(), 1);
     }
@@ -613,7 +703,7 @@ mod tests {
             assert_eq!(got, Err(Trouble::None), "{bad}");
         }
         for bad in ["2026-13", "2026-1", "2026-01-01", "2026-01&", "é026-1"] {
-            assert_eq!(p.month(&app, bad), Err(Trouble::None), "{bad}");
+            assert_eq!(p.month(&app, bad, false), Err(Trouble::None), "{bad}");
         }
         assert!(asked.lock().unwrap().is_empty());
         let small = p.see(&app, ID, How::Small, Some("bytes=0-1")).unwrap();
@@ -622,7 +712,7 @@ mod tests {
         assert!(matches!(page, Err(Trouble::Broken(_))));
         p.see(&app, ID, How::Video, Some("bytes=5-")).unwrap();
         p.see(&app, ID, How::Video, Some("lines=5-")).unwrap();
-        assert_eq!(p.month(&app, "2026-12"), Err(Trouble::None));
+        assert_eq!(p.month(&app, "2026-12", false), Err(Trouble::None));
         let asked = asked.lock().unwrap();
         let ranges: Vec<_> = asked.iter().filter(|a| a.contains("bytes")).collect();
         assert_eq!(ranges.len(), 1, "{asked:?}");
@@ -633,12 +723,18 @@ mod tests {
     fn it_tells_an_app_that_is_off_from_one_with_no_photos() {
         // Caddy is there, and nobody behind.
         let (port, _) = server(|_, _| (502, JSON, String::new()));
-        assert_eq!(Photos::default().months(&app(port)), Err(Trouble::Away));
+        assert_eq!(
+            Photos::default().months(&app(port), false),
+            Err(Trouble::Away)
+        );
         // Not even Caddy.
         let free = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = free.local_addr().unwrap().port();
         drop(free);
-        assert_eq!(Photos::default().months(&app(port)), Err(Trouble::Away));
+        assert_eq!(
+            Photos::default().months(&app(port), false),
+            Err(Trouble::Away)
+        );
     }
 
     #[test]
@@ -655,7 +751,7 @@ mod tests {
             })
         });
         assert_eq!(
-            Photos::default().month(&app(port), "2026-12"),
+            Photos::default().month(&app(port), "2026-12", false),
             Ok(json!([
                 [ID, "2026-12-23T21:19:25", 1, false, null],
                 [ID, "2026-12-02T08:00:00", 0, true, 5000]

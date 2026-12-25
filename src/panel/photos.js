@@ -24,16 +24,25 @@ const lasts = (v) => { const s = Math.round(seconds(v)); return s > 0 ? `${Math.
 const pause = (e) => (e.message === "photos" ? 4000 : 30000);
 
 // `ask` is how the page calls the server, `trouble` what is shown when it cannot, and `enter` what to do without a session.
-export function photos({ ask, trouble, enter }) {
+// With `bin` they are those in the trash, and `days` is told how long they stay there.
+export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
+  const from = bin ? "/api/photos/bin" : "/api/photos", home = bin ? "photos/bin" : "photos";
   const box = el("div", "photos"), said = el("div", "", el("progress")), field = el("div", "field");
   field.setAttribute("role", "group");
-  field.setAttribute("aria-label", t.at.photos);
-  box.append(said, field);
+  field.setAttribute("aria-label", bin ? t.bin_title : t.at.photos);
+  const tools = el("div", "tools"), note = el("div", "note");
+  note.setAttribute("role", "status");
+  box.append(tools, note, said, field);
   // Each month: its name, how many, which number is its first, where it begins, and its photos when they are known.
   let months = [], total = 0, columns = 1, side = 1, at = 0, drawn = "", here = false, asking = false, clock = 0;
   // Which one is open, or has the focus: its number changes when others come or go.
   let seen = null;
   const tiles = new Map(), heads = new Map();
+
+  // Those that are chosen, each with its month, or nothing while one is not choosing.
+  let picked = null, last = null;
+  // How many go in one order.
+  const MOST = 1000;
 
   const month_of = (n) => months.findLast((m) => m.first <= n);
   const one = (n) => { const m = month_of(n); return m?.all?.[n - m.first]; };
@@ -51,9 +60,10 @@ export function photos({ ask, trouble, enter }) {
   }
 
   // A month is asked for when it is about to be seen. One that fails is tried again on moving.
-  const load = (m) => (m.asked ??= ask(`/api/photos/month/${m.name}`).then((all) => {
+  const load = (m) => (m.asked ??= ask(`${from}/month/${m.name}`).then((all) => {
     m.all = all;
     m.old = false;
+    prune(m.name, new Set(all.map((x) => x[0])));
     // Somebody added or removed one meanwhile: the list of the months is not good any more.
     if (all.length !== m.count) { m.count = all.length; number(); measure(); }
     place();
@@ -72,6 +82,88 @@ export function photos({ ask, trouble, enter }) {
     if (large.open && total) see();
   }
   const remember = () => { const what = one(at); seen = what ? { month: month_of(at).name, id: what[0] } : null; };
+
+  const press = (label, action, cls = "") => {
+    const b = el("button", cls, label);
+    b.type = "button";
+    b.addEventListener("click", async () => { if (b.disabled) return; b.disabled = true; try { await action(); } catch (e) { failed(e); } finally { b.disabled = false; bar(); } });
+    return b;
+  };
+  // What happened goes where one is looking.
+  const say = (...what) => { note.replaceChildren(); told.replaceChildren(); (large.open ? told : note).replaceChildren(...what); };
+  const failed = (e) => (e.message === "enter" ? enter() : say(el("p", "", e.message === "photos" ? t.gallery_wait : t[`e_${e.message}`] ?? t.e_failed)));
+  const num = (n) => n.toLocaleString(lang);
+
+  // Choosing several.
+  const many = el("p");
+  many.setAttribute("role", "status");
+  const pick = press(t.pick, () => { picked = new Map(); last = null; say(); bar(); paint(); stop.focus({ preventScroll: true }); });
+  const stop = press(t.cancel, () => unpick());
+  const chosen = () => [...picked.keys()];
+  const doing = bin
+    ? [press(t.bin_back, () => change(chosen()), "main")]
+    : [press(t.original, () => bring(chosen())), press(t.delete, () => change(chosen()))];
+  const some = el("div", "some", many, el("div", "buttons", ...doing, stop));
+  tools.append(pick, some);
+  function bar() {
+    pick.hidden = !!picked || !total;
+    some.hidden = !picked;
+    tools.classList.toggle("on", !!picked);
+    if (!picked) return;
+    const text = picked.size ? t.picked(num(picked.size), picked.size) : t.pick_now;
+    if (many.textContent !== text) many.textContent = text;
+    for (const b of doing) b.disabled = !picked.size;
+  }
+  function unpick() { const on = tools.contains(document.activeElement); picked = null; bar(); paint(); if (on) pick.focus({ preventScroll: true }); }
+  // One that is not here any more is not chosen.
+  function prune(month, ids) { if (!picked) return; for (const [id, m] of picked) if (m === month && !ids.has(id)) picked.delete(id); bar(); }
+  async function toggle(n, range) {
+    const id = one(n)?.[0];
+    if (!id) return;
+    const start = range && last ? tiles.get(last)?.dataset.n ?? null : null, on = !picked.has(id);
+    last = id;
+    let [a, b] = start === null ? [n, n] : [Math.min(n, Number(start)), Math.max(n, Number(start))];
+    for (; a <= b; a++) {
+      if (!one(a)) await load(month_of(a)).catch(() => {});
+      const x = one(a);
+      if (!picked || !x) break;
+      if (start === null && !on) picked.delete(x[0]);
+      else if (picked.size < MOST || picked.has(x[0])) picked.set(x[0], month_of(a).name);
+      else { say(el("p", "", t.pick_most(num(MOST)))); break; }
+    }
+    bar();
+    paint();
+  }
+
+  // The originals: one as it is, several in one file.
+  async function bring(ids) {
+    const a = el("a");
+    a.href = ids.length === 1 ? `/api/photos/original/${ids[0]}` : `/api/photos/zip/${(await ask("/api/photos/zip", { ids })).id}`;
+    a.download = "";
+    a.hidden = true;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    unpick();
+    say(el("p", "", t.bring_on));
+  }
+  // To the trash, or out of it. It asks once before deleting, and says for how long it can be got back.
+  async function change(ids, undo = false) {
+    const back = bin || undo, n = ids.length;
+    if (!back) {
+      const { days } = await ask("/api/photos/bin/months");
+      if (!confirm(t.bin_sure(num(n), n, num(days)))) return;
+    }
+    await ask(`/api/photos/${back ? "restore" : "delete"}`, { ids });
+    if (picked) unpick();
+    const open = large.open && seen;
+    while (asking) await new Promise((ok) => setTimeout(ok, 50));
+    await look();
+    const m = open && months.find((x) => x.name === open.month);
+    if (m) await load(m).catch(() => {});
+    if (large.open && !total) { history.back(); await new Promise((ok) => large.addEventListener("close", ok, { once: true })); }
+    say(el("p", "", (back ? t.bin_out : t.bin_in)(num(n), n)), back ? "" : press(t.undo, () => change(ids, true)));
+  }
 
   // One that is still being prepared, or an app that is starting, has no small picture yet: later, then.
   function picture(b, id, wait = 3000) {
@@ -115,6 +207,7 @@ export function photos({ ask, trouble, enter }) {
         if (!b) { b = tile(n, what); tiles.set(what[0], b); put(b); }
         b.dataset.n = n;
         b.tabIndex = n === at ? 0 : -1;
+        if (picked) b.setAttribute("aria-pressed", picked.has(what[0])); else b.removeAttribute("aria-pressed");
         Object.assign(b.style, { top: `${top_of(n)}px`, left: `${(i % columns) * (side + GAP)}px`, width: `${side}px`, height: `${side}px` });
       }
     }
@@ -151,10 +244,13 @@ export function photos({ ask, trouble, enter }) {
     const b = e.target.closest(".photo");
     if (!b) return;
     at = Number(b.dataset.n);
+    if (picked) return void toggle(at, e.shiftKey);
     remember();
     // An address of its own, so that Back closes it. Which one it is does not go in the address.
-    location.hash = "photos/one";
+    location.hash = bin ? "photos/bin-one" : "photos/one";
   });
+
+  box.addEventListener("keydown", (e) => { if (e.key === "Escape" && picked && !large.open) unpick(); });
 
   // One, whole.
   const large = el("dialog", "large"), stage = el("div", "stage"), date = el("p"), count = el("span", "soft");
@@ -168,7 +264,9 @@ export function photos({ ask, trouble, enter }) {
   get.setAttribute("aria-label", t.original);
   get.title = t.original;
   get.setAttribute("download", "");
-  large.append(el("div", "top", el("div", "", date, count), el("div", "acts", get, close)), stage, before, after);
+  const away = press(bin ? t.bin_back : t.delete, () => (one(at) ? change([one(at)[0]]) : null), "word"), told = el("div", "told");
+  told.setAttribute("role", "status");
+  large.append(el("div", "top", el("div", "", date, count), el("div", "acts", away, get, close)), stage, before, after, told);
   let turn = 0;
   function label() {
     // A button that goes away leaves the focus on the other one, or the keys would not be heard.
@@ -203,7 +301,7 @@ export function photos({ ask, trouble, enter }) {
     if (!one(at)) try { await load(month_of(at)); } catch (e) { return fail(e); }
     if (mine !== turn) return;
     remember();
-    get.hidden = !one(at);
+    get.hidden = away.hidden = !one(at);
     if (one(at)) get.href = `/api/photos/original/${one(at)[0]}`;
     const what = one(at), url = (how) => `/api/photos/${how}/${what[0]}`;
     if (!what) return nothing(t.photo_not);
@@ -236,6 +334,7 @@ export function photos({ ask, trouble, enter }) {
     }
     if (!large.open || at + step < 0 || at + step >= total) return;
     at += step;
+    told.replaceChildren();
     see();
   }
   large.addEventListener("cancel", (e) => { e.preventDefault(); history.back(); });
@@ -259,12 +358,13 @@ export function photos({ ask, trouble, enter }) {
     if (asking) return;
     asking = true;
     try {
-      const all = await ask("/api/photos/months"), now = JSON.stringify(all);
+      const all = await ask(`${from}/months`).then((got) => { if (bin) days(got.days); return bin ? got.months : got; }), now = JSON.stringify(all);
       said.replaceChildren();
       // With the same count there may be others: they are read again when they are near.
       for (const m of months) { m.old = true; m.asked = null; }
       if (now !== drawn) {
         const old = new Map(months.map((m) => [m.name, m]));
+        for (const m of new Set(picked?.values())) if (!all.some(([name]) => name === m)) prune(m, new Set());
         months = all.map(([name, count]) => (old.get(name)?.count === count ? old.get(name) : { name, count }));
         drawn = now;
         number();
@@ -273,13 +373,18 @@ export function photos({ ask, trouble, enter }) {
         if (large.open && total) label();
       }
       field.hidden = !total;
-      if (!total) said.replaceChildren(el("p", "", t.photos_empty));
+      if (!total) said.replaceChildren(el("p", "", bin ? t.bin_empty : t.photos_empty));
+      bar();
       paint();
       for (const [id, b] of tiles) if (!b.querySelector("img")) { clearTimeout(b.later); picture(b, id); }
     } catch (e) {
       // It never says that there are none if it could not look.
       if (e.message === "enter") return void enter();
+      days(0);
       field.hidden = true;
+      picked = null;
+      bar();
+      pick.hidden = true;
       // The same again does not take the focus away from its button.
       const why = trouble(e, look);
       if (why.textContent !== said.textContent) said.replaceChildren(why);
@@ -287,6 +392,7 @@ export function photos({ ask, trouble, enter }) {
       clock = setTimeout(() => { if (here && !document.hidden) look(); }, pause(e));
     } finally { asking = false; }
   }
+  bar();
   return {
     // Something changed in the app.
     box, again() { if (here) look(); },
@@ -294,9 +400,10 @@ export function photos({ ask, trouble, enter }) {
     at(on, open) {
       here = on;
       if (on) { paint(); look(); }
-      if (open && !total) return void history.replaceState(null, "", "#photos");
+      else { if (picked) unpick(); note.replaceChildren(); }
+      if (open && !total) return void history.replaceState(null, "", `#${home}`);
       if (open && !large.open) { large.showModal(); see(); }
-      else if (!open && large.open) { turn++; stage.replaceChildren(); large.close(); to(at); }
+      else if (!open && large.open) { turn++; stage.replaceChildren(); told.replaceChildren(); large.close(); to(at); }
     },
   };
 }
