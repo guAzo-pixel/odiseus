@@ -704,8 +704,8 @@ function status(apps, bar, codes) {
   // The server is still empty, because its backup did not come back.
   const back_failed = (s) => !apps.size && !s.busy && s.work?.order.do === "bring" && s.work.state !== "done" && (seen || s.work.recent);
   function doing(s) {
-    const step = s.looking || s.taking ? null : s.work?.step, saves = step && saving(s) && t.save_steps[step.about];
-    return [make("h1", {}, s.looking ? t.looking : s.taking ? t.back_taking : t.doing[s.work?.order.do] ?? t.doing.other),
+    const work = s.work?.state === "running" ? s.work : null, step = s.looking || s.taking ? null : work?.step, saves = step && saving(s) && t.save_steps[step.about];
+    return [make("h1", {}, s.looking ? t.looking : s.taking ? t.back_taking : t.doing[work?.order.do] ?? t.doing.other),
       saves ? make("p", {}, `${t.step({ ...step, about: saves[0] })}. ${saves[1]}`) : step ? make("p", {}, t.step({ ...step, about: nameOf(step.about) })) : saving(s) ? make("p", {}, t.save_wait) : null,
       // Only what is done: the step that is being done does not count yet.
       step ? make("progress", { max: step.of, value: step.at - 1 }) : make("progress"),
