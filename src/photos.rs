@@ -30,6 +30,8 @@ pub(crate) const NOT_AGAIN: Duration = Duration::from_secs(10);
 pub enum Trouble {
     /// It is off, starting or being updated.
     Away,
+    /// It is still keeping that file, which has just arrived.
+    Soon,
     /// There is no such photo, or not that part of it.
     None,
     Part,
@@ -57,6 +59,7 @@ pub(crate) fn trouble(e: ureq::Error) -> Trouble {
         // It says 400 to a photo that is not there, or is of somebody else.
         ureq::Error::Status(400 | 404, _) => Trouble::None,
         ureq::Error::Status(416, _) => Trouble::Part,
+        ureq::Error::Status(425, _) => Trouble::Soon,
         e => Trouble::Broken(crate::http_error(e)),
     }
 }

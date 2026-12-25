@@ -141,6 +141,10 @@ fn wanted(text: &str, wide: bool) -> String {
 impl Files {
     /// To the trash. Its id stays the same there.
     pub fn delete(&self, app: &App, id: &str) -> Result<(), Trouble> {
+        once_kept(KEEPING, || self.delete_now(app, id))
+    }
+
+    fn delete_now(&self, app: &App, id: &str) -> Result<(), Trouble> {
         let _turn = self.my_turn();
         let (item, pass) = self.item(app, id)?;
         // The first folder has none above it, by whatever name it is asked for.

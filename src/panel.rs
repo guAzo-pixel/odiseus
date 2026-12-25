@@ -2352,7 +2352,7 @@ fn told<T>(said: Result<T, Trouble>, away: No, key: No) -> Result<Result<T, Stat
         Ok(got) => Ok(Ok(got)),
         Err(Trouble::None) => Ok(Err(StatusCode::NOT_FOUND)),
         Err(Trouble::Part) => Ok(Err(StatusCode::RANGE_NOT_SATISFIABLE)),
-        Err(Trouble::Away) => Err(away),
+        Err(Trouble::Away | Trouble::Soon) => Err(away),
         Err(Trouble::Key) => Err(key),
         Err(Trouble::Kind) => Err(No::Kind),
         Err(Trouble::NoBin) => Err(No::Binless),

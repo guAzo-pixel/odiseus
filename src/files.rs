@@ -37,6 +37,10 @@ const DEEP: usize = 100;
 const LONG: usize = 255;
 /// How many can have the same name in a folder, each with its number.
 const SAME: usize = 999;
+/// How long the app may go on keeping a file: one that somebody wants to change, and one that has
+/// just arrived, which would have to be sent again.
+const KEEPING: Duration = Duration::from_secs(15);
+const KEEPING_NEW: Duration = Duration::from_secs(10 * 60);
 
 pub struct App<'a> {
     pub port: u16,
@@ -241,6 +245,19 @@ fn unless_taken(r: Result<ureq::Response, ureq::Error>) -> Result<Option<ureq::R
         // Where it had to go is not there, unless it is a folder that goes inside itself.
         Err(ureq::Error::Status(409, _)) => Err(Trouble::Inside),
         r => unless_refused(r),
+    }
+}
+
+/// The app takes a file and goes on keeping it for a moment, or for longer if it is large. Until
+/// then it lets nobody touch it. `act` takes its turn each time, so that others can work meanwhile.
+fn once_kept<T>(most: Duration, act: impl Fn() -> Result<T, Trouble>) -> Result<T, Trouble> {
+    let (since, mut wait) = (Instant::now(), Duration::from_millis(100));
+    loop {
+        match act() {
+            Err(Trouble::Soon) if since.elapsed() + wait < most => std::thread::sleep(wait),
+            said => return said,
+        }
+        wait = (wait * 2).min(Duration::from_secs(2));
     }
 }
 
@@ -841,6 +858,16 @@ impl Files {
         to: Option<&str>,
         name: Option<&str>,
     ) -> Result<String, Trouble> {
+        once_kept(KEEPING, || self.put_now(app, id, to, name))
+    }
+
+    fn put_now(
+        &self,
+        app: &App,
+        id: &str,
+        to: Option<&str>,
+        name: Option<&str>,
+    ) -> Result<String, Trouble> {
         if let Some(name) = name {
             good(name)?;
         }
@@ -932,12 +959,16 @@ impl Files {
         coming().insert(part.clone());
         let done = self.send(app, new, &part, from).and_then(|id| {
             let to = (new.folder.as_str(), new.name.as_str());
-            // Until it is away: a late answer must not find the name given to another.
-            let turn = self.my_turn();
-            let name = self.place(app, (&id, None), to, (false, None), &turn);
-            if name.is_err() {
-                self.away(app, &new.folder, &part);
-            }
+            let name = once_kept(KEEPING_NEW, || {
+                // Until it is away: a late answer must not find the name given to another.
+                let turn = self.my_turn();
+                let name = self.place(app, (&id, None), to, (false, None), &turn);
+                if name.as_ref().is_err_and(|why| *why != Trouble::Soon) {
+                    self.away(app, &new.folder, &part);
+                }
+                name
+            });
+            // It could not be taken away yet. It goes with the ones that were cut.
             Ok((id, name?))
         });
         coming().remove(&part);
@@ -1308,6 +1339,7 @@ mod tests {
         // The entrance is the one of the other.
         let (door, _) = app(|_| true);
         let mut late = None;
+        let mut early = 0;
         server(move |ask, who| {
             let (method, path) = ask.split_once(' ').unwrap();
             let top = format!("/dav/spaces/{SPACE}!{}/", own());
@@ -1330,6 +1362,11 @@ mod tests {
                     }
                     if taken.contains(&name) {
                         return said(412);
+                    }
+                    // Still keeping it.
+                    if name == "pronto.txt" && early < 2 {
+                        early += 1;
+                        return said(425);
                     }
                     // It is done, but nobody hears it.
                     if name == "tarde.txt" {
@@ -1562,6 +1599,25 @@ mod tests {
             gone.contains("/.odiseus-") && !gone.contains(PAGE),
             "{gone}"
         );
+    }
+
+    #[test]
+    fn what_the_app_still_keeps_is_waited_for() {
+        let (port, asked) = keeps(&[]);
+        let (files, app) = (Files::default(), at(port));
+        let (id, name) = files.add(&app, &sent("pronto.txt", 1), &b"x"[..]).unwrap();
+        assert_eq!((id.as_str(), name.as_str()), (PAGE, "pronto.txt"));
+        let asked = asked.lock().unwrap();
+        let begin = |what: &str| asked.iter().filter(|a| a.starts_with(what)).count();
+        // It is not sent again, nor thrown away.
+        let all = (begin("PUT "), begin("MOVE "), begin("DELETE /dav/"));
+        assert_eq!(all, (1, 3, 0));
+        // It does not wait for ever, and others have their turn meanwhile.
+        let never = once_kept(Duration::from_millis(250), || {
+            assert!(files.turn.try_lock().is_ok());
+            Err::<(), _>(Trouble::Soon)
+        });
+        assert_eq!(never, Err(Trouble::Soon));
     }
 
     #[test]
