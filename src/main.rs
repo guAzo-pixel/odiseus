@@ -2736,7 +2736,7 @@ fn outside_on() -> Result<ExitCode, String> {
             );
             print_code(link);
             println!(
-                "Then, at {}, in the menu of `odiseus`:\n  1. \"Edit route settings\": turn on {address}. Without this nothing opens.\n  2. \"Disable key expiry\": without this you have to sign in again after some months.\nLast, install Tailscale on your phone and sign in with the same account. On a computer with\nLinux, also run there: sudo tailscale set --accept-routes\nA device with Tailscale on reaches only the apps, by name, also at home. To use anything else of\nthis server from it, such as SSH, turn Tailscale off on it.\nTo see if all is done: sudo odiseus doctor",
+                "Then, at {}:\n  1. Choose `odiseus`, press \"Review\" in \"Subnets\", mark {address} and save. Without this\n     nothing opens.\n  2. In the menu of `odiseus` in the list, choose \"Disable key expiry\". Without this you have\n     to sign in again after some months.\nLast, install Tailscale on your phone and sign in with the same account. On a computer with\nLinux, also run there: sudo tailscale set --accept-routes\nA device with Tailscale on reaches only the apps, by name, also at home. To use anything else of\nthis server from it, such as SSH, turn Tailscale off on it.\nTo see if all is done: sudo odiseus doctor",
                 tunnel::SITE
             );
         }

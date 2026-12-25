@@ -360,7 +360,7 @@ pub fn trouble(seen: &Seen) -> Option<(String, String)> {
         Seen::Approve { .. } => (
             format!("{away} waits for you to approve the address of this server"),
             format!(
-                "find `odiseus` at {SITE}. If it asks to approve the server itself, do that first. Then, in its menu, choose \"Edit route settings\" and turn on the address"
+                "find `odiseus` at {SITE}. If it asks to approve the server itself, do that first. Then choose it in the list, press \"Review\" in \"Subnets\", mark the address and save"
             ),
         ),
     };
