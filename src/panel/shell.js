@@ -89,7 +89,7 @@ addEventListener("keydown", (e) => {
 });
 
 // Drawn once for each entry. `mark` says how everything is, wherever one is.
-export function menu(apps) {
+export function menu(apps, called) {
   has = (name) => apps.has(name);
   const side = document.getElementById("menu"), links = new Map();
   const item = (at) => {
@@ -101,7 +101,7 @@ export function menu(apps) {
   };
   const list = el("div", "places", ...Object.keys(places).filter((p) => p !== "settings").map(item));
   side.setAttribute("aria-label", t.sections);
-  side.replaceChildren(el("b", "brand", "Odiseus"), list, item("settings"));
+  side.replaceChildren(el("b", "brand", called), list, item("settings"));
   const ask = el("button", "ask", icon("find"), el("span", "", t.find), el("kbd", "", "Ctrl K")), state = el("span", "state");
   ask.type = "button";
   ask.setAttribute("aria-label", t.find);

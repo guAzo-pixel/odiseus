@@ -94,6 +94,8 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
   labels, and what is seen on Home. There are ready sets, and a short code to copy a look to another
   device. It is seen at once, and one button puts it all back. It is kept in that browser only and is
   not sent. Something kept or pasted that is damaged or unknown is ignored.
+  The name of the server is not in the code. What needs a look cannot be taken out of Home. The code has a
+  digit for each choice, in the order of `look.js`: a new choice goes at the end, so old codes still work.
 
 ### Weight and safety
 - R24: Everything comes from the server itself, and nothing from the prototype that is only for trying

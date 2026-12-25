@@ -1,19 +1,53 @@
 // How the panel looks in this browser. It is kept here and never sent.
-const key = "odiseus-look", first = { style: "modern", light: "auto" };
-const allowed = { style: ["modern", "classic"], light: ["auto", "light", "dark"] };
+const key = "odiseus-look";
+// Every choice, the first one being how it comes. The short code gives what is out of Home and then
+// the place of each one, in this order:
+// what is new goes at the end, and nothing changes its place.
+export const allowed = {
+  style: ["modern", "classic"], light: ["auto", "light", "dark"], ground: ["black", "blue", "wine", "paper"],
+  tone: ["odyssey", "olympus", "cyclops", "ithaca"], hull: ["red", "blue", "olive", "gold"],
+  sail: ["eye", "sun", "waves", "stripes", "letter", "plain"], shape: ["straight", "soft", "round"],
+  size: ["normal", "large"], contrast: ["normal", "high"], motion: ["lively", "calm", "still"], labels: ["yes", "no"],
+};
+// What can be taken out of Home. What needs a look is not here: it is always seen.
+export const parts = ["services", "copy", "away"];
+export const sets = {
+  odyssey: {}, paper: { ground: "paper", light: "light", sail: "waves" },
+  olympus: { ground: "wine", light: "dark", tone: "olympus", hull: "gold", sail: "sun", shape: "soft" },
+  easy: { size: "large", contrast: "high", motion: "calm", shape: "soft" },
+};
+export const longest = 18;
 
 // What is damaged or unknown is left out.
 export function read(text) {
   let kept;
   try { kept = JSON.parse(text); } catch { /* the first one */ }
-  const own = (name) => (kept && typeof kept === "object" && allowed[name].includes(kept[name]) ? kept[name] : first[name]);
-  return Object.fromEntries(Object.keys(first).map((name) => [name, own(name)]));
+  if (!kept || typeof kept !== "object") kept = {};
+  const own = Object.entries(allowed).map(([name, all]) => [name, all.includes(kept[name]) ? kept[name] : all[0]]);
+  const server = typeof kept.server === "string" ? [...kept.server.replace(/[\p{C}\p{Z}]+/gu, " ").trimStart()].slice(0, longest).join("") : "";
+  return { ...Object.fromEntries(own), server, hide: parts.filter((p) => Array.isArray(kept.hide) && kept.hide.includes(p)) };
 }
+// The name of the server stays out: it is not part of the look.
+export const code = () => `ODI-${parts.reduce((n, p, i) => n + (look.hide.includes(p) ? 1 << i : 0), 0)}${Object.entries(allowed).map(([name, all]) => all.indexOf(look[name])).join("")}`;
+export function decode(text) {
+  const digits = /^\s*ODI-(\d{12,40})\s*$/i.exec(text)?.[1];
+  if (!digits) return null;
+  const names = Object.keys(allowed), hide = +digits[0];
+  return { ...Object.fromEntries(names.map((name, i) => [name, allowed[name][+digits[i + 1]]])), hide: parts.filter((_, i) => hide >> i & 1) };
+}
+
 const stored = () => { try { return localStorage.getItem(key); } catch { return null; } };
 export let look = read(stored());
-let told = false;
+let told = false, tell = () => {};
 export const chosen = () => told || stored() != null;
-const wear = () => { document.documentElement.dataset.style = look.style; document.documentElement.dataset.light = look.light; };
+// Who draws is told of every change.
+export const follow = (f) => { tell = f; f(look); };
+function wear() {
+  const on = document.documentElement.dataset;
+  for (const name of Object.keys(allowed)) on[name] = look[name];
+  on.hide = look.hide.join(" ");
+  tell(look);
+}
 export function change(what) {
   look = read(JSON.stringify({ ...look, ...what }));
   told = true;

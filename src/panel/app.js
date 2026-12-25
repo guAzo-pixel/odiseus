@@ -1,8 +1,8 @@
 // The panel. All text goes in as text, never as HTML.
 import { lang, t } from "/words.js";
 import { menu, route, shut } from "/shell.js";
-import { sea } from "/sea.js";
-import { change, chosen, look } from "/look.js";
+import { grounds, hulls, sea, tones } from "/sea.js";
+import { allowed, change, chosen, code as lookCode, decode, follow, longest, look, parts as homeParts, read as readLook, sets } from "/look.js";
 
 document.documentElement.lang = lang;
 const main = document.getElementById("main");
@@ -22,7 +22,14 @@ function make(tag, props = {}, ...children) {
 let touched = () => {};
 // Without it, the page says the same.
 let drawing;
-try { drawing = sea((place, id) => touched(place, id)); } catch (e) { console.warn(e); drawing = { canvas: "", tell() {}, at() {} }; }
+try { drawing = sea((place, id) => touched(place, id)); } catch (e) { console.warn(e); drawing = { canvas: "", tell() {}, at() {}, wear() {} }; }
+const named_as = () => look.server.trim() || "Odiseus";
+follow(() => {
+  drawing.wear(look);
+  const brand = document.querySelector("#menu .brand");
+  if (brand) brand.textContent = named_as();
+  if (document.body.className === "in" && route().at === "home") document.title = named_as();
+});
 const modern = () => look.style === "modern";
 // The pages before entering, and the ones that need the whole screen, have no menu.
 const show = (...parts) => {
@@ -172,6 +179,40 @@ function styles(done) {
   const pick = (style) => make("button", { type: "button", class: "style", "aria-pressed": String(look.style === style), onclick: () => { change({ style }); done(style); } },
     make("span", { class: `sample ${style}`, "aria-hidden": "true" }), make("b", {}, t.style[style]), make("span", { class: "soft" }, t.style_why[style]));
   return make("div", { class: "styles" }, pick("modern"), pick("classic"));
+}
+// Every other choice about the look. It is seen at once, and nothing of it is sent.
+function lookPage(again) {
+  const dab = (...colors) => { const e = make("i", { class: "dab" }); e.style.background = `linear-gradient(90deg, ${colors.map((c, i) => `${c} ${i * 100 / colors.length}% ${(i + 1) * 100 / colors.length}%`).join(", ")})`; return e; };
+  const dabs = { ground: (v) => dab(grounds[v]), tone: (v) => dab(tones[v][0][1], tones[v][1][3]), hull: (v) => dab(...hulls[v]) };
+  const one = (name) => make("fieldset", {}, make("legend", {}, t.look_of[name][0]), make("div", { class: "chips" }, ...allowed[name].map((v, i) =>
+    make("label", {}, make("input", { type: "radio", name: `look-${name}`, value: v, checked: look[name] === v, onchange: () => { change({ [name]: v }); mark(); } }), dabs[name]?.(v), t.look_of[name][1][i]))));
+  const group = (title, ...inside) => make("details", { class: "in" }, make("summary", {}, title), ...inside.filter(Boolean));
+  const server = make("input", { maxlength: longest, autocomplete: "off", placeholder: t.look_server_as, oninput: (e) => change({ server: e.target.value }) });
+  server.value = look.server;
+  const shown = make("fieldset", {}, make("legend", {}, t.look_home), ...homeParts.map((p, i) => make("label", { class: "pick" }, make("input", { type: "checkbox", checked: !look.hide.includes(p), onchange: (e) => { change({ hide: e.target.checked ? look.hide.filter((h) => h !== p) : [...look.hide, p] }); mark(); } }), t.look_parts[i])), make("p", { class: "soft" }, t.look_home_why));
+  const own = make("code", {}), other = make("input", { autocomplete: "off", spellcheck: "false", placeholder: "ODI-", maxlength: 60 }), said = make("p", { role: "status" });
+  // The style and the name stay when everything else changes at once.
+  const all = (what) => { change({ ...readLook("{}"), style: look.style, server: look.server, ...what }); again(); };
+  const ready = Object.entries(sets).map(([name, set]) => { const b = button(t.look_sets[name], () => all(set)); return [b, readLook(JSON.stringify(set))]; });
+  const mark = () => {
+    own.textContent = lookCode();
+    for (const [b, set] of ready) b.setAttribute("aria-pressed", String(Object.keys(allowed).every((k) => k === "style" || look[k] === set[k]) && !look.hide.length));
+  };
+  mark();
+  return [
+    make("h3", {}, t.look_ready), make("div", { class: "buttons sets" }, ...ready.map(([b]) => b)),
+    group(t.look_colors, one(modern() ? "ground" : "light"), one("tone")),
+    group(t.look_ship, make("label", {}, t.look_server, server), one("sail"), one("hull"), modern() ? one("labels") : null),
+    group(t.look_read, one("size"), one("contrast"), one("motion"), one("shape")),
+    group(t.at.home, shown),
+    group(t.look_copy, make("p", {}, t.look_copy_why), make("p", {}, own),
+      make("label", {}, t.look_other, other), make("div", { class: "buttons" }, button(t.look_use, () => {
+        const found = decode(other.value);
+        if (found) { change(found); return again(); }
+        said.textContent = t.look_not_code;
+      })), said),
+    make("div", { class: "buttons looks-end" }, button(t.look_reset, () => { change(readLook("{}")); again(); })),
+  ];
 }
 function stylePage() {
   const again = (style) => { stylePage(); document.querySelector(`.sample.${style}`)?.parentElement.focus(); };
@@ -642,6 +683,8 @@ function status(apps, bar, codes) {
     if (!fine && o.stage !== "asking" && !all.some((m) => m.kind === "outside")) more("outside");
     // What the backups say of themselves is newer, and tells the apps from the photos.
     const kept = b?.key ? [b.every !== "never" && !saving(s) && b.problem && "save", b.every !== "never" && !saving(s) && b.late && !b.problem && "copies", (b.photos?.problem || b.photos?.damaged) && "kept"].filter(Boolean) : [];
+    // Without copies there is something to do, and it is said there.
+    if (b && (!b.key || b.every === "never")) all = all.filter((m) => m.kind !== "copies");
     if (kept.length) { all = all.filter((m) => m.kind !== "copies"); kept.forEach(more); }
     // The same thing may be wrong in two ways that are said and solved alike.
     const said = new Set(), once = (m) => { const k = [m.about, m.kind, m.action.id ?? m.action.app].join(); return !said.has(k) && said.add(k); };
@@ -711,13 +754,16 @@ function status(apps, bar, codes) {
     else if (s.busy) parts.push(...doing(s));
     else {
       const first = bad[0], title = first && (t.heads[first.kind] ?? t.heads.unknown)(nameOf(first.about));
-      if (!apps.size && r && !bad.length) parts.push(make("h1", {}, t.start_here), make("p", {}, t.start_here_why), make("div", { class: "buttons" }, make("a", { class: "button main", href: "#add" }, t.at.add)));
+      // The server is still empty because its backup did not come back: that comes first.
+      const back = !apps.size && s.work?.order.do === "bring" && s.work.state !== "done" && (seen || s.work.recent);
+      if (back) parts.push(make("h1", { class: "warn" }, t.back_not), make("p", {}, t.back_not_why), make("div", { class: "buttons" }, make("a", { class: "button main", href: "#add/back" }, t.back_retry)));
+      else if (!apps.size && r && !bad.length) parts.push(make("h1", {}, t.start_here), make("p", {}, t.start_here_why), make("div", { class: "buttons" }, make("a", { class: "button main", href: "#add" }, t.at.add)));
       else {
         parts.push(make("h1", { class: !r || bad.length ? "warn" : "good" }, first ? title : !r ? (s.looked ? t.unsure : t.never) : left ? t.almost : t.all_good));
         if (bad.length > 1) parts.push(make("p", {}, t.and_more(bad.length - 1)));
         else if (r && !first && !left) parts.push(make("p", {}, t.nothing_to_do));
       }
-      if (s.work && (seen || (s.work.recent && s.work.state !== "done"))) parts.push(make("p", { class: s.work.state === "done" ? "soft" : "bad" }, s.work.state === "done" ? t.work_done : bad.length || !r ? t.work_failed : t.work_failed_fine));
+      if (!back && s.work && (seen || (s.work.recent && s.work.state !== "done"))) parts.push(make("p", { class: s.work.state === "done" ? "soft" : "bad" }, s.work.state === "done" ? t.work_done : bad.length || !r ? t.work_failed : t.work_failed_fine));
       if (s.look_failed != null) parts.push(make("p", { class: "bad" }, t.look_failed));
       if (bad.some((m) => m.action.do === "repair")) {
         if (bad.some((m) => m.action.do === "decide")) parts.push(make("p", {}, t.decide_first));
@@ -772,7 +818,7 @@ function status(apps, bar, codes) {
         }))));
     }));
     // The rest of Home: each thing with the way to its section.
-    const card = (kind, title, ...inside) => make("section", { class: `card ${kind}` }, make("h2", {}, title), ...inside);
+    const card = (kind, title, ...inside) => make("section", { class: `card ${kind}`, "data-part": { [t.at.services]: "services", [t.last_backup]: "copy", [t.away]: "away" }[title] }, make("h2", {}, title), ...inside);
     const inside = (o?.who?.people ?? []).filter((p) => p.mine || p.apps.some((a) => apps.has(a))).flatMap((p) => p.devices).filter((d) => !d.blocked).length;
     const told = chosen() ? null : card("wide", t.new_look, make("p", { class: "soft" }, t.new_look_why), make("div", { class: "buttons" }, button(t.new_look_ok, () => { change({}); told.remove(); }), goto(["settings", t.at.settings])));
     // Not "nothing to do" while there is something above.
@@ -871,6 +917,8 @@ function status(apps, bar, codes) {
       choosing = bringing = thinking = false;
       adding = now === "devices/add";
       reading = now === "devices/visits";
+      // Who opens that link puts the server in their account: it does not stay in the page.
+      if (!now.startsWith("devices/")) shown = null;
       if (now === "files/recover" && !lost.hidden) lost.querySelector("details").open = true;
       if (!first || now === "devices/what") draw(last);
       if (!first) refresh();
@@ -953,7 +1001,7 @@ function connect(apps) {
 }
 
 function home(s) {
-  const apps = new Map(s.apps.map((a) => [a.name, a.url])), bar = menu(apps), how = status(apps, bar, s.codes);
+  const apps = new Map(s.apps.map((a) => [a.name, a.url])), bar = menu(apps, named_as()), how = status(apps, bar, s.codes);
   const device = (d) => make("li", { class: "row" },
     make("span", {}, d.name, make("br"), make("span", { class: "soft" }, `${t.added} ${day(d.added)}, ${t.used} ${day(d.used)}`)),
     button(t.remove, async () => {
@@ -976,6 +1024,18 @@ function home(s) {
   });
   const title = (at) => make("h1", {}, t.at[at]), kept = s.apps.filter((a) => ["immich", "opencloud"].includes(a.name)), guides = connect(s.apps);
   const none = (at, text) => [title(at), make("p", {}, text), make("div", { class: "buttons" }, goto(["add", t.at.add]))];
+  // Where the changes of the look are seen, and the choices. All at once, they are made again.
+  const show_look = make("div", { class: "try" }), looks = make("div", { class: "looks" });
+  const relook = () => {
+    const style = document.querySelector('.styles [aria-pressed="true"] .sample')?.classList[1], on = document.activeElement?.textContent, open = [...looks.querySelectorAll("details[open] > summary")].map((e) => e.textContent);
+    if (style && style !== look.style) home(s);
+    else {
+      looks.replaceChildren(...lookPage(relook));
+      for (const e of looks.querySelectorAll("summary")) e.parentElement.open = open.includes(e.textContent);
+    }
+    [...document.querySelectorAll(".looks button")].find((b) => b.textContent === on)?.focus({ preventScroll: true });
+  };
+  looks.append(...lookPage(relook));
   const sections = {
     home: [how.box, how.rest, how.cards],
     services: s.apps.length ? [title("services"), make("div", { class: "buttons" }, password), secret,
@@ -985,8 +1045,7 @@ function home(s) {
     devices: [how.tunnel],
     backups: [how.copies],
     settings: [title("settings"),
-      make("section", {}, make("h2", {}, t.looks), make("p", { class: "soft" }, t.looks_why), styles((style) => { home(s); document.querySelector(`.sample.${style}`)?.parentElement.focus(); }),
-        modern() ? null : make("label", {}, t.light, make("select", { onchange: (e) => change({ light: e.target.value }) }, ...Object.entries(t.lights).map(([value, name]) => make("option", { value, selected: value === look.light }, name))))),
+      make("section", {}, make("h2", {}, t.looks), make("p", { class: "soft" }, t.looks_why), styles((style) => { home(s); document.querySelector(`.sample.${style}`)?.parentElement.focus(); }), show_look, looks),
       s.apps.length ? how.notices : null,
       make("section", {}, make("h2", {}, t.settings_devices), make("ul", {}, ...s.devices.map(device)),
         make("div", { class: "buttons" },
@@ -1020,14 +1079,16 @@ function home(s) {
     if (at !== "services") hide();
     for (const [name, box] of boxes) box.hidden = name !== at;
     bar.here(at);
-    if (modern()) {
+    if (at === "settings") show_look.append(drawing.canvas);
+    else if (!modern()) how.box.prepend(drawing.canvas);
+    else {
       // Under the heading where it has a place of its own, and before the page where it has not.
       if (at === "home") how.box.after(drawing.canvas);
       else if (["services", "files"].includes(at) && boxes.find(([name]) => name === at)[1].firstElementChild) boxes.find(([name]) => name === at)[1].firstElementChild.after(drawing.canvas);
       else main.prepend(drawing.canvas);
     }
     drawing.at(at);
-    document.title = at === "home" ? "Odiseus" : `${t.at[at]} · Odiseus`;
+    document.title = at === "home" ? named_as() : `${t.at[at]} · Odiseus`;
     how.open();
     const here = boxes.find(([name]) => name === at)[1];
     for (const d of guides?.querySelectorAll("[data-guide]") ?? []) if (d.dataset.guide === sub) guides.open = d.open = true;

@@ -20,7 +20,16 @@ const top = (s) => 0.05 + (s < 0 ? 0.5 : 0.34) * Math.abs(s) ** 4.5;
 const keel = (s) => -0.27 + 0.3 * Math.abs(s) ** 3.4;
 const hull = (s, q) => [s, keel(s) + (top(s) - keel(s)) * Math.abs(q) ** 1.7, half(s) * Math.sin(q * Math.PI / 2)];
 
-export function points() {
+// What the sail has on it, from its middle. A letter is given by who draws.
+export const sails = {
+  eye: (x, y) => { const e = Math.hypot(x, y); return e < 0.125 || (e > 0.225 && e < 0.325); },
+  sun: (x, y) => { const e = Math.hypot(x, y), a = Math.atan2(y, x) / 2 / Math.PI * 8; return e < 0.15 || (e > 0.2 && e < 0.33 && Math.abs(a - Math.round(a)) < 0.2); },
+  waves: (x, y) => Math.abs(y) < 0.3 && ((y * 4.6 + Math.sin(x * 11) * 0.3) % 1 + 1) % 1 < 0.42,
+  stripes: (x) => Math.abs(Math.round(x / 0.3) * 0.3 - x) < 0.075,
+  plain: () => false,
+};
+
+export function points(on = sails.eye) {
   const all = [];
   const tube = (line, thick, n, ink) => skin(all, (u, v) => {
     const p = line(u), d = line(u + 0.01), a = v * 2 * Math.PI, x = d[0] - p[0], y = d[1] - p[1], l = Math.hypot(x, y) || 1, r = thick(u);
@@ -37,14 +46,13 @@ export function points() {
   tube((u) => [0.9 + 0.34 * u, -0.09 + 0.02 * u, 0], (u) => 0.055 * (1 - u * 0.7), 45, gold);
   tube((u) => [0.02, 1.32 * u, 0], () => 0.018, 80, rope);
   skin(all, (u, v) => { const a = v * 2 * Math.PI; return [0.05 + 0.02 * Math.cos(a), 1.2 + 0.02 * Math.sin(a), (u * 2 - 1) * 0.68]; }, 100, 8, gold);
-  // The sail, with an eye.
+  // The sail, with its drawing.
   skin(all, (u, v) => {
     const a = u * 2 - 1;
     return [0.06 + 0.27 * (1 - a * a * 0.8) * Math.sin(v * 2.75 + 0.15), 1.19 - 0.88 * v, a * (0.64 - 0.07 * Math.sin(v * 3.1))];
   }, 150, 130, (u, v) => {
     // Towards the side that is seen: the other one curves away.
-    const e = Math.hypot((1 - u * 2 + 0.3) * 0.75, v - 0.48);
-    return v > 0.93 || v < 0.05 || e < 0.125 || (e > 0.225 && e < 0.325) ? band : sail;
+    return v > 0.93 || v < 0.05 || on((1 - u * 2 + 0.3) * 0.75, v - 0.48) ? band : sail;
   });
   return new Float32Array(all);
 }
