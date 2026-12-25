@@ -1,5 +1,7 @@
 // The drawing: the sea, and on it what each section is about. It says how things are, and the words
 // say it too. It asks nothing of the server: `tell` brings it what the page already knows.
+// Two matters on one grid: what belongs to the person is written, with letters, and the sea is
+// counted, with squares that grow with the light. They only touch in the white foam.
 import { rests } from "/look.js";
 import { inks as made, moving, points, sails, whole } from "/ship.js";
 
@@ -19,25 +21,25 @@ const noise = (x, y) => {
 };
 const seed = (id) => [...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 9973, 7);
 
-// Letters, from little ink to much. What belongs to the person is written, and the sea is squares.
+// Letters, from little ink to much.
 const letters = [".'·", "-:~", "=+;", "oc*", "xsz", "XZ%", "#&8", "@MB"];
 // What a person can choose: the ground, the sea with its land, and the paint of the ship.
 export const grounds = { black: "#07080c", blue: "#0a1238", wine: "#210a1b", paper: "#f1efe6" };
-export const tones = {
-  odyssey: [["#1a3bc4", "#2f63ff", "#7db8ff", "#ffffff"], ["#4a150f", "#8f2a18", "#d8492c", "#ff7d4f", "#ffc94a", "#fff3c4"]],
-  olympus: [["#4c22a6", "#7f45f0", "#c4a2ff", "#ffffff"], ["#4a2a08", "#8c5410", "#cf8a1c", "#f5bb3e", "#ffe08a", "#fff8dc"]],
-  cyclops: [["#0b6a50", "#14a877", "#8cf0c2", "#ffffff"], ["#2b1650", "#50289a", "#7d4be0", "#a98bff", "#d9ccff", "#ffffff"]],
-  ithaca: [["#8a3d10", "#e0701e", "#ffbe73", "#ffffff"], ["#0c2f3d", "#14566b", "#1f8a9c", "#53c1c4", "#b4ecdf", "#ffffff"]],
+// The sea goes from the deep to the foam.
+const seas = {
+  odyssey: [["#0e1b52", "#1a3bc4", "#2f63ff", "#7db8ff", "#ffffff"], ["#4a150f", "#8f2a18", "#d8492c", "#ff7d4f", "#ffc94a", "#fff3c4"], "#ffd83d"],
+  olympus: [["#241052", "#4c22a6", "#7f45f0", "#c4a2ff", "#ffffff"], ["#4a2a08", "#8c5410", "#cf8a1c", "#f5bb3e", "#ffe08a", "#fff8dc"], "#ffc94a"],
+  cyclops: [["#06332a", "#0b6a50", "#14a877", "#8cf0c2", "#ffffff"], ["#2b1650", "#50289a", "#7d4be0", "#a98bff", "#d9ccff", "#ffffff"], "#c8ff5a"],
+  ithaca: [["#3a1a08", "#8a3d10", "#e0701e", "#ffbe73", "#ffffff"], ["#0c2f3d", "#14566b", "#1f8a9c", "#53c1c4", "#b4ecdf", "#ffffff"], "#ffe08a"],
 };
-// What is far, over the water and deep in it.
-const deeps = { odyssey: "#0e1b52", olympus: "#241052", cyclops: "#06332a", ithaca: "#3a1a08" };
+export const tones = Object.fromEntries(Object.entries(seas).map(([name, [sea, land]]) => [name, [sea.slice(1), land]]));
 export const hulls = { red: ["#ff6a4d", "#2f5cff"], blue: ["#5480ff", "#ff6a4d"], olive: ["#96ba54", "#d66034"], gold: ["#f0b848", "#962c3c"] };
-// What is written on the ground, by night and on paper.
-const over_night = { text: "#f3f4ef", mark: "#f4f4ee", bad: "#ff8a75", off: "#9aa3b8", high: "#ffd83d", offer: "#8fb0ff", star: "#46568c", bright: "#8fd4ff", board: "#0b0d16" };
-const over_paper = { text: "#12162a", mark: "#12162a", bad: "#a82c18", off: "#555c72", high: "#8a4b00", offer: "#1a3bc4", star: "#a9b4d2", bright: "#6f86c4", board: "#ffffff" };
-let far = deeps.odyssey, night = [7, 8, 12], [water, land] = tones.odyssey, inks = made, on = over_night, ground = grounds.black;
 const rgb = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
-const ink = (c, k) => `rgb(${c.map((v, i) => Math.round(night[i] + (v - night[i]) * k))})`;
+const between = (a, b, k) => `rgb(${a.map((v, i) => Math.round(mixed(v, b[i], k)))})`;
+const shine = (v) => (v[0] * 0.3 + v[1] * 0.59 + v[2] * 0.11) / 255;
+// Letters cover half of their cell, so dark inks are lifted.
+const vivid = (c) => { const v = rgb(c), m = Math.max(...v), k = m < 235 ? Math.min(1.5, 235 / m) : 1; return `rgb(${v.map((x) => Math.round(x * k))})`; };
+const sun = "#ffd83d", red = "#ff6a4d", white = "#ffffff", spray = "#8fd4ff", night = [22, 28, 58];
 
 // What each thing is for, nine cells wide. One without a drawing shows its first letter.
 const signs = {
@@ -45,6 +47,13 @@ const signs = {
   immich: "#########|#.....#.#|#....####|#.#...#.#|####.##.#|#######.#|#########",
   opencloud: ".###.....|#########|#.......#|#.......#|#.......#|#########",
   seerr: ".#######.|#########|#..#..###|#########|.#######.|..##.....|..#......",
+  radarr: "#########|#.#...#.#|###...###|#.#####.#|###...###|#.#...#.#|#########",
+  sonarr: "..#...#..|...#.#...|#########|#.....#.#|#.....###|#.....#.#|#########",
+  prowlarr: "..####...|.#....#..|.#....#..|.#....#..|..####...|.....##..|......##.|.......#.",
+  qbittorrent: "...###...|...###...|.#######.|..#####..|...###...|....#....|#########",
+  bazarr: "#########|#.......#|#.......#|#.##.##.#|#.####..#|#########",
+  music: "...######|...#....#|...#....#|...#....#|.###..###|####.####|.##...##.",
+  books: ".###.###.|#...#...#|#...#...#|#...#...#|#...#...#|.###.###.|....#....",
   phone: ".#######.|.#.....#.|.#.....#.|.#.....#.|.#.....#.|.#..#..#.|.#######.",
   computer: ".#######.|.#.....#.|.#.....#.|.#.....#.|.#######.|#########",
   unknown: "..#####..|.##...##.|......##.|....###..|....##...|.........|....##...",
@@ -53,17 +62,20 @@ signs.jellyfin = signs.multimedia = signs.cinema;
 signs.photos = signs.immich;
 signs.files = signs.opencloud;
 for (const k of Object.keys(signs)) signs[k] = signs[k].split("|");
+// How high the island of each one is.
+const heights = { cinema: 1, jellyfin: 0.88, qbittorrent: 0.66, immich: 0.6, radarr: 0.42, opencloud: 0.4, sonarr: 0.38, seerr: 0.25, prowlarr: 0.2, bazarr: 0.18 };
 
 // Eight by six cells of an invented picture.
 const pictures = [
-  (x, y) => (y > 3 ? (x === 3 && y === 4 ? "#ffd83d" : "#1a3bc4") : Math.hypot(x - 3.5, y - 2.6) < 1.4 ? "#ffd83d" : y < 2 ? "#ff8a5c" : "#ff6a4d"),
-  (x, y) => (y >= 4 - (x > 4 ? 1 : 0) ? "#1c6b45" : y >= 3 - (x > 1 && x < 5 ? 1 : 0) ? "#3aa06a" : x === 6 && y === 1 ? "#ffffff" : "#9ed0ff"),
-  (x, y) => (y < 2 && x > 1 && x < 6 ? "#3b2430" : y < 4 && x > 1 && x < 6 ? ((x === 3 || x === 5) && y === 2 ? "#2a1820" : "#f0c9a0") : y > 3 && x > 0 && x < 7 ? "#ff6a4d" : "#f1ece0"),
-  (x, y) => (y > 2 - (x % 3) && x % 4 !== 3 ? ((x + y) % 3 === 0 ? "#ffd83d" : "#232a55") : "#5d3fa0"),
-  (x, y) => (Math.hypot(x - 3.5, y - 2) < 1.2 ? "#ffd83d" : Math.hypot(x - 3.5, y - 2) < 2.6 ? "#ff8fb1" : x === 3 && y > 3 ? "#1c6b45" : "#dff0e4"),
-  (x, y) => (y === 5 ? "#d9b98a" : (y > 2 && x > 2 && x < 6 && x - 2 <= y - 1) || (x === 5 && y === 2) ? "#c9793f" : "#8fd4ff"),
+  (x, y) => (y > 3 ? (x === 3 && y === 4 ? sun : "#1a3bc4") : Math.hypot(x - 3.5, y - 2.6) < 1.4 ? sun : y < 2 ? "#ff8a5c" : red),
+  (x, y) => (y >= 4 - (x > 4 ? 1 : 0) ? "#1c6b45" : y >= 3 - (x > 1 && x < 5 ? 1 : 0) ? "#3aa06a" : x === 6 && y === 1 ? white : "#9ed0ff"),
+  (x, y) => (y < 2 && x > 1 && x < 6 ? "#3b2430" : y < 4 && x > 1 && x < 6 ? ((x === 3 || x === 5) && y === 2 ? "#2a1820" : "#f0c9a0") : y > 3 && x > 0 && x < 7 ? red : "#f1ece0"),
+  (x, y) => (y > 2 - (x % 3) && x % 4 !== 3 ? ((x + y) % 3 === 0 ? sun : "#232a55") : "#5d3fa0"),
+  (x, y) => (Math.hypot(x - 3.5, y - 2) < 1.2 ? sun : Math.hypot(x - 3.5, y - 2) < 2.6 ? "#ff8fb1" : x === 3 && y > 3 ? "#1c6b45" : "#dff0e4"),
+  (x, y) => (y === 5 ? "#d9b98a" : (y > 2 && x > 2 && x < 6 && x - 2 <= y - 1) || (x === 5 && y === 2) ? "#c9793f" : spray),
   (x, y) => (y > 3 ? "#e9edf2" : y > 4 - Math.abs(4 - x) ? "#6e84a3" : "#223058"),
 ];
+const tesserae = ["#f3e2b3", "#f5a52a", "#2f62b5", "#f7d27c", "#f0902a", "#6b3018", "#3d9488", "#f5f0e0", "#f7d27c", "#f3e2b3", "#f5a52a", "#a9c6e8", "#2f62b5", "#4a86d8"];
 
 // The first letter of a name, as the drawing of a sail.
 function initial(name) {
@@ -83,31 +95,41 @@ function initial(name) {
 function visit(name) {
   try {
     const n = (+localStorage.getItem(`odiseus-seen-${name}`) || 0) + 1;
-    if (scenes_told.has(name) && n < 9) localStorage.setItem(`odiseus-seen-${name}`, n);
+    if (n < 9) localStorage.setItem(`odiseus-seen-${name}`, n);
     return n;
   } catch { return 1; }
 }
-const scenes_told = new Set(["mine"]);
+
+// The places, from left to right, and in each one: where the ship is, the level of the water, the
+// size of the ship and how deep the sea is, as parts of the window. Past the edge there is no ship.
+const order = ["door", "home", "services", "add", "mine", "devices", "backups"];
+const spots = { door: [0.7, 0.66, 0.3, 0.42], home: [0.735, 0.6, 0.3, 0.18], services: [1.4, 0.7, 0.16, 0.17], add: [0.875, 0.62, 0.15, 0.17], mine: [1.4, 0.76, 0.16, 0.3], devices: [1.4, 0.6, 0.16, 0.12], backups: [0.71, 0.36, 0.2, 0.2] };
+const placed = (name) => (order.includes(name) ? name : "home");
+// What the pointer does by itself, so that the drawing does not take it.
+const busy = "a, button, input, select, textarea, summary, label, dialog, form, [data-id]";
 
 export function sea(pick = () => {}) {
   const canvas = document.createElement("canvas");
   canvas.className = "sea";
   canvas.setAttribute("aria-hidden", "true");
-  const g = canvas.getContext("2d"), big = matchMedia("(min-width: 68.75em)");
+  const g = canvas.getContext("2d");
   // Without a drawing the words are enough.
   if (!g) return { canvas, tell() {}, at() {}, wear() {} };
   let ship, wide = 0, high = 0, dense = 0, cell = 4, cols = 0, rows = 0, tiles = {}, depth, matter, light, shade, tall;
-  let now = 0, before = 0, asked = 0, place = "home", came = 0, touch = [], over = null;
-  let want = { hurt: 0, known: true, islands: [], offers: [], boats: [], copies: [], photos: false }, is = null;
-  const grown = new Map();
+  let now = 6, before = 0, asked = 0, place = "door", touch = [], over = null, was = null, slowness = 1, pace = 0.016, eased = 0;
+  let want = { hurt: 0, known: true, islands: [], offers: [], boats: [], nights: [], night: 0, tunnel: true, photos: false, guides: {} };
   let look = { sail: "eye", motion: "auto", labels: "yes" };
-  const resting = () => rests(look);
+  let paper = false, ground = rgb(grounds.black), [water, land, high_light] = seas.odyssey, inks = made;
+  const resting = () => rests(look), grown = new Map();
+  // How things are now, on their way to how they have to be.
+  const is = { cam: 0, on: 1, long: 1, way: 1, from: null, hurt: 0, sure: 1, under: 0, night: 0, turn: 0, open: 0, tunnel: null, level: null, x: 0.7, b: 0.66, r: 0.3, d: 0.42 };
+  const mouse = { x: -1e4, y: -1e4, to_x: 0, to_y: 0, a: 0, b: 0 };
 
+  // ---- Cells
   const tile = (name, paint) => tiles[name] ??= (() => {
     const t = document.createElement("canvas"), k = t.getContext("2d");
     t.width = t.height = Math.round(cell * dense);
     k.scale(t.width / cell, t.width / cell);
-    k.font = `700 ${cell * 1.1}px ui-monospace, Menlo, Consolas, monospace`;
     k.textAlign = "center";
     k.textBaseline = "middle";
     paint(k);
@@ -115,56 +137,131 @@ export function sea(pick = () => {}) {
   })();
   const snap = (v) => Math.round(v / cell) * cell;
   const put = (t, x, y) => g.drawImage(t, x, y, cell, cell);
-  const square = (c, size = 9) => tile(c + size, (k) => { const w = cell * 0.9 * size / 10; k.fillStyle = c; k.fillRect((cell - w) / 2, (cell - w) / 2, w, w); });
+  // Of the sea: a square of ten sizes.
+  const square = (c, size = 9) => tile(`q${c}${size}`, (k) => { const w = (cell - 0.9) * size / 10; k.fillStyle = c; k.fillRect((cell - w) / 2, (cell - w) / 2, w, w); });
   const point = (c) => tile(`.${c}`, (k) => { k.fillStyle = c; k.fillRect(cell * 0.32, cell * 0.32, cell * 0.36, cell * 0.36); });
-  const letter = (c, l, v) => tile(`${c} ${l} ${v}`, (k) => {
-    k.fillStyle = ink(c, 0.2 + 0.36 * l / 7);
+  const full = (c) => tile(`f${c}`, (k) => { k.fillStyle = paper && c === white ? "#1f45e0" : c; k.fillRect(0.45, 0.45, cell - 0.9, cell - 0.9); });
+  // Of the person: a letter, and under it its own colour without a gap. What is yours has a body.
+  const letter = (k, c, sign, body, under = c) => {
+    k.fillStyle = `rgb(${ground})`;
     k.fillRect(0, 0, cell, cell);
-    k.fillStyle = ink(c, 0.62 + 0.38 * l / 7);
-    k.fillText(letters[l][v], cell / 2, cell * 0.55);
+    k.globalAlpha = body;
+    k.fillStyle = under;
+    k.fillRect(0, 0, cell, cell);
+    k.globalAlpha = 1;
+    k.font = `700 ${cell * 1.1}px "JetBrains Mono", ui-monospace, monospace`;
+    k.fillStyle = c;
+    k.fillText(sign, cell / 2, cell * 0.55);
+  };
+  const any = (x, y) => Math.floor(hash(Math.round(x / cell), Math.round(y / cell) + 77) * 3);
+  const written = (c, x, y, body = 0.48) => {
+    const v = any(x, y);
+    put(tile(`e${body}${c}${v}`, (k) => {
+      const s = shine(rgb(c)), l = Math.round(clamp(s * 1.1 + 0.36) * 7);
+      if (paper) letter(k, s > 0.6 ? between(rgb(c), night, body > 0.6 ? 0.3 : 0.5) : c, letters[clamp(9 - l, 2, 7)][v], Math.max(0.8, body), c);
+      else letter(k, vivid(c), letters[clamp(l, 2, 7)][v], body);
+    }), x, y);
+  };
+  // On paper what was white turns to ink, and the rest keeps the shades of the night.
+  const pale = [0, 2, 4];
+  const plank = (m, l, v) => tile(`w${m} ${l}${v}`, (k) => {
+    const f = l / 7, c = inks[m];
+    if (paper) letter(k, between(c, night, pale.includes(m) || m === 6 ? 0.78 - 0.42 * f : 0.34 - 0.24 * f), letters[pale.includes(m) ? clamp(7 - l, 1, 6) : clamp(l, 3, 7)][v], (m === 2 ? 0.16 : 0.34) + 0.2 * f);
+    else letter(k, between(ground, m === 3 ? c.map((x) => Math.min(255, x + (255 - x) * 0.14)) : c, 0.62 + 0.38 * f), letters[l][v], 0.2 + 0.36 * f);
   });
-  let colors = {};
-  const written = (c, x, y) => {
-    const v = colors[c] ??= rgb(c), i = Math.round(x / cell), j = Math.round(y / cell);
-    put(letter(v, Math.round(clamp((v[0] * 0.3 + v[1] * 0.59 + v[2] * 0.11) / 255 * 1.1 + 0.36) * 7), Math.floor(hash(i, j + 77) * 3)), x, y);
+
+  // ---- Where something is written, and nothing is drawn
+  let rooms = [], top_end = 0, foot_top = 0, measured = 0, stage = false, centers = new Map();
+  const room = (x, y, d) => {
+    let f = 1;
+    for (const r of rooms) {
+      const a = Math.max(r[0] - x, 0, x - r[2]), b = Math.max(r[1] - y, 0, y - r[3]);
+      if (a < d && b < d) f = Math.min(f, Math.hypot(a, b) / d);
+    }
+    return f;
   };
-  const reflect = (x, half, kind, h) => {
-    for (let i = Math.max(0, Math.floor((x - half) / cell)); i < Math.min(cols, (x + half) / cell); i++) { shade[i] = kind; tall[i] = h; }
-  };
+  function measure() {
+    measured = 0;
+    const box = canvas.getBoundingClientRect(), rect = (r) => [r.left - box.left, r.top - box.top, r.right - box.left, r.bottom - box.top];
+    const of = (e) => {
+      if (e.matches("button, a, input, select, textarea, canvas, .solid, .tail") || !e.childNodes.length) return e.getBoundingClientRect();
+      const q = document.createRange();
+      q.selectNodeContents(e);
+      return q.getBoundingClientRect();
+    };
+    const all = [], leaves = (e) => { if (e === canvas || !e.offsetWidth) return; if (e.matches("section, .part")) [...e.children].forEach(leaves); else all.push(rect(of(e))); };
+    document.querySelectorAll("[data-room], .out header > *").forEach(leaves);
+    const inside = document.body.classList.contains("in"), here = inside ? document.querySelector(".at:not([hidden])") : document.getElementById("main"), top = inside ? here?.querySelector(":scope > .top") : here, foot = here?.querySelector(":scope > .foot");
+    // While one travels, only what stays has its place.
+    if (is.on > 0.5 && top) [...top.children].forEach(leaves);
+    top_end = top ? Math.max(90, ...[...top.children].filter((e) => e !== canvas && e.offsetWidth).map((e) => rect(e.getBoundingClientRect())[3])) : 0;
+    foot_top = foot?.offsetHeight ? rect(foot.getBoundingClientRect())[1] : 0;
+    centers = new Map();
+    if (foot) for (const e of foot.querySelectorAll("li, h2, p")) {
+      if (!e.offsetWidth) continue;
+      const r = rect(e.getBoundingClientRect());
+      if (is.on > 0.5) all.push(r);
+      if (e.dataset.id) centers.set(e.dataset.id, [(r[0] + r[2]) / 2, r[2] - r[0], r[1]]);
+    }
+    rooms = all.filter((r) => r[2] > r[0]);
+  }
+  // The lowest thing written above the water, between two sides.
+  const roof = (x0, x1, b) => rooms.reduce((t, r) => (r[0] < x1 && r[2] > x0 && r[1] < b - 6 ? Math.max(t, r[3]) : t), 72);
 
   function size() {
-    const box = canvas.getBoundingClientRect(), d = Math.min(2, Math.ceil(devicePixelRatio || 1));
-    // What is far bigger than the strip is seen as a whole, and small cells there are only work.
-    const c = box.height > 420 ? clamp(Math.round(box.width / 190), 6, 10) : box.width > 700 ? 4 : place === "home" ? 4 : 3.5;
-    if (box.width === wide && box.height === high && d === dense && c === cell) return;
-    [wide, high, dense, cell, tiles] = [box.width, box.height, d, c, {}];
+    const on = canvas.parentElement === document.body, box = canvas.getBoundingClientRect(), d = Math.min(2, Math.max(1, devicePixelRatio || 1));
+    if (!box.width || !box.height) return false;
+    const narrow = innerWidth < 760;
+    const c = on ? Math.round((narrow ? 5.5 * slowness : clamp(box.width / 176, 6.5, 10) * slowness) * d) / d : 4;
+    if (box.width === wide && box.height === high && d === dense && c === cell && on === stage) return true;
+    [wide, high, dense, cell, tiles, stage] = [box.width, box.height, d, c, {}, on];
     canvas.width = Math.round(wide * d);
     canvas.height = Math.round(high * d);
     cols = Math.ceil(wide / cell) + 1;
     rows = Math.ceil(high / cell) + 1;
     [depth, matter, light, shade, tall] = [new Float32Array(cols * rows), new Int8Array(cols * rows), new Float32Array(cols * rows), new Uint8Array(cols), new Float32Array(cols)];
+    is.level = null;
+    measured = 99;
+    return true;
   }
 
-  // A thing that appears or goes little by little.
-  const slow = (name, to, speed, dt, from = to) => {
-    const v = grown.get(name) ?? from, w = resting() ? to : v + clamp(to - v, -dt * speed, dt * speed);
+  // ---- What changes little by little
+  const slow = (name, to, speed, from = to) => {
+    const v = grown.get(name) ?? from, w = resting() ? to : v + clamp(to - v, -eased * speed, eased * speed);
     grown.set(name, w);
     return w;
   };
+  const near = (name, to, speed) => { is[name] = resting() ? to : is[name] + (to - is[name]) * (1 - Math.exp(-eased * speed)); };
+  const drops = [];
+  const splash = (x, y, n, colors, f = 1) => {
+    if (resting()) return;
+    for (let i = 0; i < n && drops.length < 500; i++) drops.push({ x: x + (Math.random() - 0.5) * 40 * f, y, vx: (Math.random() - 0.5) * 190 * f, vy: -(60 + Math.random() * 230) * f, t: 0.6 + Math.random() * 0.6, c: colors[Math.floor(Math.random() * colors.length)] });
+  };
+  // What breaks comes loose from its letters. Its place stays marked, and the piece falls with its own
+  // colour until the water takes it.
+  function loose(i, j, x, y, end, c) {
+    const v = Math.floor(hash(i, j + 5) * 3);
+    put(tile(`l${c}${v}`, (k) => { k.globalAlpha = paper ? 0.6 : 0.42; k.font = `700 ${cell * 1.1}px "JetBrains Mono", ui-monospace, monospace`; k.fillStyle = c; k.fillText(letters[3][v], cell / 2, cell * 0.55); }), x, y);
+    if (hash(i, j + 7) > 0.3) return;
+    const q = (now * (0.3 + 0.2 * hash(j, i)) + hash(i + 3, j)) % 1, Y = snap(mixed(y, end, q * q)), X = x + snap(q * cell * 7 * (hash(j, i + 4) - 0.2));
+    if (Y < end && Y > y + cell && room(X, Y, cell) >= 1) put(square(q > 0.9 ? water[4] : q > 0.72 ? water[3] : c, Math.round(9 - q * 2)), X, Y);
+  }
 
-  // The ship, turned a little: each cell is what is nearest. `line` is where the water covers it.
-  function vessel(cx, cy, r, { line, hurt = 0, alpha = 1, dim = 1, shift = 0, oars = true }) {
+  // ---- The ship, turned a little: each cell is what is nearest. `line` is where the water covers it
+  function vessel(cx, cy, r, { line = null, turn = -0.72, pitch = 0, hurt = 0, alpha = 1, there = 1, tint = null, dim = 1, shift = 0, oars = false, step = 1 }) {
     ship ??= points(look.sail === "letter" ? initial(look.server || "Odiseus") : sails[look.sail]);
-    depth.fill(-9);
-    const t = now + shift, turn = (a) => [Math.cos(a), Math.sin(a)];
-    const [ca, sa] = turn(-0.72 + Math.sin(t * 0.23) * 0.08), [cr, sr] = turn(Math.sin(t * 0.8) * 0.045), [cp, sp] = turn(-Math.sin(t * 0.62 + 1) * 0.04), [ct, st] = turn(0.07);
+    const i0 = Math.max(0, Math.floor((cx - r * 1.6) / cell)), i1 = Math.min(cols - 1, Math.ceil((cx + r * 1.7) / cell)), j0 = Math.max(0, Math.floor((cy - r * 1.6) / cell)), j1 = Math.min(rows - 1, Math.ceil((cy + r * 0.8) / cell));
+    if (i1 <= i0 || j1 <= j0) return;
+    for (let j = j0; j <= j1; j++) depth.fill(-9, j * cols + i0, j * cols + i1 + 1);
+    const t = now + shift, by = (a) => [Math.cos(a), Math.sin(a)];
+    const [ca, sa] = by(turn + Math.sin(t * 0.23) * 0.08), [cr, sr] = by(Math.sin(t * 0.8) * 0.045), [cp, sp] = by(-(Math.sin(t * 0.62 + 1) * 0.04 + pitch)), [ct, st] = by(0.07 + mouse.b * 0.12);
     const mark = (x, y, z, m, lit, nx, ny, nz) => {
       let a = x * cp - y * sp, b = x * sp + y * cp;
       x = a; y = b * cr - z * sr; z = b * sr + z * cr;
       a = x * ca + z * sa; z = -x * sa + z * ca; x = a;
       a = y * ct - z * st; z = y * st + z * ct; y = a;
       const k = r / (1 - z * 0.16), i = Math.floor((cx + x * k) / cell), j = Math.floor((cy - y * k) / cell), q = j * cols + i;
-      if (i < 0 || j < 0 || i >= cols || j >= rows || z <= depth[q]) return;
+      if (i < i0 || j < j0 || i > i1 || j > j1 || z <= depth[q]) return;
       depth[q] = z;
       matter[q] = m;
       if (lit) { light[q] = lit; return; }
@@ -174,356 +271,524 @@ export function sea(pick = () => {}) {
       if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
       light[q] = Math.max(0.16, 0.24 + 0.86 * (nx * 0.24 + ny * 0.42 + nz * 0.84));
     };
-    for (let i = 0; i < ship.length; i += 7) mark(ship[i], ship[i + 1], ship[i + 2], ship[i + 6], 0, ship[i + 3], ship[i + 4], ship[i + 5]);
+    for (let i = 0; i < ship.length; i += 7 * step) mark(ship[i], ship[i + 1], ship[i + 2], ship[i + 6], 0, ship[i + 3], ship[i + 4], ship[i + 5]);
     if (oars) moving(t, Math.ceil(r / cell * 1.2), mark);
     g.globalAlpha = alpha;
-    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
-      const q = j * cols + i, x = i * cell, y = j * cell, m = matter[q];
-      if (depth[q] <= -9 || (line && y > line(x) + cell)) continue;
-      // What is broken comes loose from the prow and falls. A quarter of the ship at most.
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const q = j * cols + i, x = i * cell, y = j * cell, m = tint ?? matter[q];
+      if (depth[q] <= -9 || (there < 1 && hash(i, j) > there) || (line && y > line(x) + cell) || room(x, y, cell * 2.2) < 1) continue;
+      // From the prow, and a quarter of the ship at most.
       const along = (x - cx + r * 1.15) / (r * 2.3) + (hash(0, j >> 1) - 0.5) * 0.1;
       if (hurt > 0.01 && !whole.includes(m) && along > 1.04 - hurt * 0.3) {
-        if (hash(i, j + 7) > 0.3) continue;
-        const f = (t * (0.3 + 0.2 * hash(j, i)) + hash(i + 3, j)) % 1, end = line ? line(x) : cy;
-        put(square(f > 0.9 ? water[3] : f > 0.72 ? water[2] : ink(inks[m], 1), Math.round(9 - f * 2)), x + Math.round(f * 7 * (hash(j, i + 4) - 0.2)) * cell, snap(y + (end - y) * f * f));
+        loose(i, j, x, y, line ? line(x) : cy, `#${inks[m].map((v) => v.toString(16).padStart(2, "0")).join("")}`);
         continue;
       }
       const l = Math.floor(clamp(light[q] * dim * 7.6 + (dither(i, j) - 0.5) * 0.7, 0, 7));
-      put(letter(inks[m], l, Math.floor(hash(i, j + (l << 4)) * 3)), x, y);
+      put(plank(m, l, Math.floor(hash(i, j + (l << 4)) * 3)), x, y);
     }
     g.globalAlpha = 1;
-    if (line) { reflect(cx + r * 0.05, r, 2, r * 0.35); reflect(cx + r * 0.05, r * 0.42, 1, r * 0.95); }
+    if (line) for (let i = Math.max(0, Math.floor((cx - r) / cell)); i < Math.min(cols, (cx + r) / cell); i++) {
+      const u = Math.abs(i * cell - cx) / r, v = Math.abs(i * cell - cx - r * 0.05) / r;
+      shade[i] = v < 0.42 ? 1 : 2;
+      tall[i] = r * (v < 0.42 ? 0.95 : 0.35 * (1.1 - u));
+    }
   }
 
-  // An island with a shape of its own. `up`: how much of it is out of the water. `lines`: only its edge.
-  const shape = (id) => {
+  // ---- An island with a shape of its own. `up`: how much of it is out of the water
+  const shapes = {};
+  const shape = (id) => shapes[id] ??= (() => {
     const n = seed(id), side = hash(n, 3) > 0.5 ? 1 : -1;
     const tops = [[0, 0.3 + hash(n, 2) * 0.1, 1], [side * (0.34 + hash(n, 4) * 0.2), 0.2 + hash(n, 5) * 0.12, 0.42 + hash(n, 6) * 0.3], [-side * (0.45 + hash(n, 7) * 0.15), 0.18, 0.22 + hash(n, 8) * 0.18]];
     return (u) => (Math.abs(u) >= 1 ? 0 : tops.reduce((h, [c, w, a]) => Math.max(h, a * Math.max(0, 1 - (Math.abs(u - c) / w / 1.7) ** 1.25)), 0.09 * (1 - u ** 4)));
-  };
-  function island(x, half, h, line, id, { up = 1, lines = false, alpha = 1, hurt = 0 }) {
-    const at = shape(id), n = seed(id), height = (X) => at((X - x) / half) * h * (0.9 + 0.2 * noise(X / cell * 0.45 + n, 2));
+  })();
+  // `edge`: how its outline is drawn, "lit" the one that is looked at, "dots" the one that is not here yet.
+  function island(x, half, h, line, id, { up = 1, hurt = 0, alpha = 1, lit = false, edge = "" }) {
+    const at = shape(id), n = seed(id), height = (X) => at((X - x) / half) * h * (0.9 + 0.2 * noise(X / cell * 0.45 + n, 2)), beat = Math.floor(now * 7);
     g.globalAlpha = alpha;
     for (let i = Math.max(0, Math.floor((x - half) / cell)); i <= Math.min(cols - 1, Math.ceil((x + half) / cell)); i++) {
       const X = i * cell, a = height(X), b = height(X + cell), c = height(X - cell), foot = line(X) + cell * 2;
       if (a < cell / 2) continue;
+      const crown = foot - a * up - cell * 1.4;
       if (up > 0.01) {
         shade[i] = 3;
         tall[i] = a * up * 0.9;
-        for (let j = Math.floor((foot - a * up - cell * 1.4) / cell); j * cell < foot; j++) {
-          const Y = j * cell, e = (foot - Y + a * (1 - up)) / h;
-          if (hurt && (X - x) / half > 0.12 && hash(i >> 1, j >> 1) < hurt * 0.6) {
-            if (hash(i, j + 7) > 0.3) continue;
-            const f = (now * (0.3 + 0.2 * hash(j, i)) + hash(i + 3, j)) % 1;
-            put(square(f > 0.8 ? water[2] : land[3], 8), X, snap(Y + (foot - Y) * f * f));
-            continue;
-          }
-          const slope = clamp((c - b) / (cell * 2.6), -1, 1), v = clamp(0.9 + e * 2.7 + slope * 1.15 + (noise(i * 0.33 + n, j * 0.55) - 0.5) * 1.1 + (dither(i, j) - 0.5) * 0.75, 0, 5.4);
+        for (let j = Math.floor(crown / cell); j * cell < foot; j++) {
+          const Y = j * cell;
+          if (room(X, Y, cell * 1.6) < 1) continue;
+          // Its crown sparkles while it rises.
+          if (up < 0.985 && Y - crown < cell * 1.4 && hash(i, j + beat) > 0.35) { written(["#2f5cff", spray, sun, red, white][Math.floor(hash(j, i) * 5)], X, Y); continue; }
+          if (hurt > 0.02 && (X - x) / half > 0.12 && hash(i >> 1, j >> 1) < hurt * 0.8) { loose(i, j, X, Y, foot, land[3]); continue; }
+          const e = (foot - Y + a * (1 - up)) / h, slope = clamp((c - b) / (cell * 2.6), -1, 1);
+          const v = clamp(0.9 + e * 2.7 + slope * 1.15 + (noise(i * 0.33 + n, j * 0.55) - 0.5) * 1.1 + (dither(i, j) - 0.5) * 0.75 + (lit ? 0.7 : 0), 0, 5.4);
           written(land[Math.floor(v)], X, Y);
         }
       }
-      if (lines && (i & 1) === 0) {
-        const Y = snap(line(X) - a) - cell * 2, steps = Math.max(1, Math.round(Math.abs(a - c) / cell));
-        for (let r = 0; r < steps; r += 2) { const y = Y + (a > c ? r : -r) * cell; if (y < line(X)) put(point(on.offer), X, y); }
+      if (!edge) continue;
+      const k = edge === "lit" ? up : 1, Y = snap(line(X) - a * k) - cell * 2, steps = Math.max(1, Math.round(Math.abs(a - c) / cell));
+      for (let r = 0; r < steps; r++) {
+        const y = snap(Y + (a > c ? r : -r) * cell * k);
+        if (y > line(X) || room(X, y, cell) < 1) continue;
+        if (edge === "lit") put(full(high_light), X, y);
+        else if ((i + r) % 2 === 0) put(point(edge === "later" ? "#3a4157" : paper ? "#1a3bc4" : "#8fb0ff"), X, y);
       }
     }
     g.globalAlpha = 1;
-    return height(x) * up;
+    return height(snap(x)) * up;
   }
-  function sign(id, name, x, y, c) {
+  function sign(id, name, x, y, k, c) {
+    if (k < 0.55) return;
     const grid = signs[id];
     if (!grid) {
-      g.font = `600 ${cell * 7}px "Host Grotesk", sans-serif`;
+      g.font = `600 ${cell * 8}px "Host Grotesk", sans-serif`;
       g.textAlign = "center";
       g.textBaseline = "alphabetic";
       g.fillStyle = c;
       return g.fillText([...name][0]?.toLocaleUpperCase() ?? "?", x, y);
     }
-    const x0 = snap(x) - 4 * cell, y0 = snap(y - grid.length * cell + Math.sin(now * 1.3 + x * 0.01) * cell * 0.6);
-    grid.forEach((l, j) => [...l].forEach((p, i) => { if (p === "#") put(square(c), x0 + i * cell, y0 + j * cell); }));
-  }
-  // A name under its thing, inside its room.
-  function name(text, x, y, room, c = on.text) {
-    g.font = `500 ${high > 420 ? 16 : 13}px "Host Grotesk", system-ui, sans-serif`;
-    g.textAlign = "center";
-    g.textBaseline = "top";
-    let s = text;
-    while (s.length > 2 && g.measureText(s).width > room) s = `${s.replace(/…$/, "").slice(0, -1).trimEnd()}…`;
-    const w = g.measureText(s).width;
-    g.globalAlpha = 0.94;
-    g.fillStyle = ground;
-    g.fillRect(x - w / 2 - 7, y - 4, w + 14, high > 420 ? 26 : 21);
-    g.globalAlpha = 1;
-    g.fillStyle = c;
-    g.fillText(s, x, y);
+    const x0 = snap(x) - 4 * cell, y0 = snap(y - (grid.length + 1) * cell + Math.sin(now * 1.3 + x * 0.01) * cell * 0.6);
+    grid.forEach((l, j) => [...l].forEach((p, i) => { if (p === "#" && hash(i + 9, j + seed(id)) < (k - 0.55) * 2.4 && room(x0 + i * cell, y0 + j * cell, cell) >= 1) put(full(c), x0 + i * cell, y0 + j * cell); }));
   }
 
-  // A boat with the drawing of its device on the sail. One that waits for a yes is made of the sea.
-  function boat(x, line, n, d, up) {
-    const lean = Math.sin(now * 1.1 + x) * 0.07, foot = line(x) - cell * 2.6 + (1 - up) * cell * 26, red = d.waiting, grid = signs[red ? "unknown" : d.kind];
-    const dim = d.blocked ? 0.4 : d.online || red ? 1 : 0.62;
-    g.globalAlpha = dim;
-    const c = (i, j, color, mark) => {
-      const X = snap(x + i * cell), Y = snap(foot) + Math.round(j + i * lean) * cell;
-      if (Y > line(X) + cell) return;
-      if (red || mark) put(square(color), X, Y); else written(color, X, Y);
+  // ---- A boat with the drawing of its device on the sail. One that waits for a yes is still of the sea
+  function boat(x, line, n, d, up, lit) {
+    const strange = d.waiting, grid = signs[strange ? "unknown" : d.kind], down = (1 - up) * cell * 26, foot = line(x) - cell * 2.6 + down;
+    const lean = Math.sin(now * 1.1 + x) * 0.07 + (strange ? 0 : (1 - up) * 0.5), act = d.online || strange;
+    const cloth = strange ? red : lit ? "#fffffe" : act ? "#e6e6de" : "#7e8494", hem = strange ? "#b83a22" : act ? "#b9bbb8" : "#5c6170", drawn = strange ? "#fffffe" : "#1a3bc4";
+    const dot = (i, j, c, still) => {
+      const X = snap(x + i * cell), Y = snap(foot) + (still ? j : Math.round(j + i * lean)) * cell;
+      if (Y > line(X) + cell || room(X, Y, cell * 1.2) < 1) return;
+      if (strange || c === drawn) put(square(c), X, Y); else written(c, X, Y);
     };
     for (let j = 0; j < 5; j++) {
       const a = n - Math.floor(j * j * 0.42 + j * 0.5);
-      for (let i = -a; i <= a; i++) c(i, j, j === 0 ? "#ff6a4d" : j === 1 && i % 3 === 0 ? "#ffd83d" : j > 2 ? "#767b89" : "#c9cbd0");
+      for (let i = -a; i <= a; i++) dot(i, j, j === 0 ? red : j === 1 && i % 3 === 0 ? sun : i > a - 3 ? "#8b8f9c" : j > 2 ? "#767b89" : "#c9cbd0");
     }
-    for (let q = 1; q < 5; q++) { c(-n - Math.floor(q / 3), -q, "#ff6a4d"); c(n + Math.floor(q / 2), -q, "#ff6a4d"); }
-    for (let j = -19; j < 0; j++) c(0, j, "#9a9ca3");
+    for (let q = 1; q < 5; q++) { dot(-n - Math.floor(q / 3), -q, red); dot(n + Math.floor(q / 2), -q, red); }
+    dot(-n + 1, -5, red);
+    for (let j = -20; j < 0; j++) dot(0, j, "#9a9ca3");
     const half = n < 7 ? 5 : 7;
-    for (let j = -18; j <= -4; j++) for (let i = -half; i <= half + (n < 7 ? 0 : Math.round(Math.sin((j + 18) / 14 * Math.PI) * 1.4)); i++) {
-      const on = grid[j + 14]?.[i + 4] === "#";
-      c(i, j, j === -18 ? "#ffd83d" : on ? (red ? "#ffffff" : "#1a3bc4") : j === -4 ? (red ? "#b83a22" : "#b9bbb8") : red ? "#ff6a4d" : "#e6e6de", on);
+    for (let j = -18; j <= -4; j++) {
+      const belly = n < 7 ? 0 : Math.round(Math.sin((j + 18) / 14 * Math.PI) * 1.4);
+      for (let i = -half; i <= half + belly; i++) dot(i, j, j === -18 ? sun : grid[j + 15]?.[i + 4] === "#" ? drawn : i === half + belly || j === -4 ? hem : cloth, true);
     }
-    g.globalAlpha = 1;
-    reflect(x, n * cell, 2, cell * 5);
-    reflect(x, Math.min(8, n) * cell, 1, cell * 11);
+    // Its flag: it is using something now.
+    if (d.online) for (let q = 1; q < 7; q++) dot(-q, -20 + Math.round(Math.sin(now * 6 + q * 0.9) * 0.8), sun);
+    for (let i = -n; i <= n; i++) {
+      const q = Math.round((x + i * cell) / cell);
+      if (q < 0 || q >= cols) continue;
+      shade[q] = Math.abs(i) < 8 ? (strange ? 3 : 1) : 2;
+      tall[q] = cell * (Math.abs(i) < 8 ? 11 : 5) * Math.min(1, up * 1.2);
+    }
   }
 
-  function mountain(x0, width, high, line) {
-    const n = Math.max(1, Math.floor(width / cell / 9)), most = Math.floor(high / cell / 7);
+  // ---- The mountain of photos
+  function mountain(x0, width, most, line) {
+    const n = Math.floor(width / cell / 9), rises = Math.floor(most / cell / 7);
     for (let c = 0; c < n; c++) {
-      const u = (c + 0.5) / n * 2 - 1, tallest = Math.max(1, Math.round(most * Math.max(0, 1 - Math.abs(u + 0.06)) ** 0.62 * (0.86 + 0.22 * hash(c, 5))));
-      const X = snap(x0) + c * 9 * cell, foot = Math.floor((line(X + 4 * cell) + cell * 3) / cell), fall = resting() ? 1 : clamp(came * 2.4 - hash(c, 1) * 0.6);
-      reflect(X + 4 * cell, 4 * cell, 4, tallest * 3.5 * cell);
+      const u = (c + 0.5) / n * 2 - 1, tallest = Math.max(1, Math.round(rises * Math.max(0, 1 - Math.abs(u + 0.06)) ** 0.62 * (0.86 + 0.22 * hash(c, 5)))), X = snap(x0) + c * 9 * cell;
+      for (let i = 0; i < 8; i++) { const q = Math.round(X / cell) + i; if (q >= 0 && q < cols) { shade[q] = 5; tall[q] = tallest * 3.5 * cell; } }
+      const foot = Math.floor((line(X + 4 * cell) + cell * 3) / cell);
       for (let r = 0; r < tallest; r++) {
-        const Y = (foot - (r + 1) * 7 + 1) * cell - (1 - smooth(fall)) * (r + 1) * cell * 5, draw = pictures[Math.floor(hash(c + 3, r) * pictures.length)];
-        g.globalAlpha = fall;
-        for (let q = 0; q < 6; q++) for (let p = 0; p < 8; p++) if (Y + q * cell < line(X) + cell * 3) put(scenes[place] ? wet(draw(p, q)) : square(draw(p, q), 9), X + p * cell, snap(Y) + q * cell);
+        const Y = (foot - (r + 1) * 7 + 1) * cell, paint = pictures[Math.floor(hash(c + 3, r) * pictures.length)];
+        for (let q = 0; q < 6; q++) for (let p = 0; p < 8; p++) if (room(X + p * cell, Y + q * cell, cell * 2) >= 1) written(paint(p, q), X + p * cell, Y + q * cell, 0.78);
       }
     }
-    g.globalAlpha = 1;
   }
 
-  // A round gate of tiles. It opens when somebody is in.
-  function gate(cx, cy, r) {
-    const l = Math.ceil(r / cell), tesserae = ["#ff6a4d", "#ffd83d", "#e6e6de", "#2f63ff", "#7db8ff"], open = clamp(0.12 + came * 0.25, 0.12, 0.42);
+  // ---- A round gate with its rim of tiles. `shut`: from 0, open, to 1
+  function gate(cx, cy, size, { open, there = 1 }) {
+    const inner = size / cell * 0.68, rim = inner * 1.24, out = inner * 1.5, n = tesserae.length, l = Math.ceil(out) + 1;
     for (let j = -l; j <= l; j++) for (let i = -l; i <= l; i++) {
-      const u = Math.hypot(i, j) / l, a = (Math.atan2(j, i) / 2 / Math.PI + 1 + now * 0.004) % 1;
-      if (u > 1) continue;
-      const X = snap(cx) + i * cell, Y = snap(cy) + j * cell, q = Math.floor(a * 40), f = a * 40 - q;
-      if (u > 0.84) put(square(q % 3 === 0 && f > 0.25 && f < 0.75 ? "#33508f" : i + j < 0 ? "#8fa6cf" : "#5b74a8"), X, Y);
-      else if (u > 0.68) put(square(f < 0.13 ? "#0b1228" : tesserae[q % 5]), X, Y);
-      else if (u > open) put(square(((Math.atan2(j, i) + u * 1.8) * 8 / 2 / Math.PI % 1 + 1) % 1 < 0.12 ? "#1b2745" : "#3f5688"), X, Y);
-      else put(square(hash(i, j) > 0.9 ? "#ffffff" : u < open * 0.6 ? "#a9d4ff" : "#4f8bff"), X, Y);
+      const r = Math.hypot(i, j), x = snap(cx) + i * cell, y = snap(cy) + j * cell;
+      if (r > out + 0.3 || (there < 1 && hash(i + 40, j + 40) > there + 0.02) || room(x, y, cell * 1.5) < 1) continue;
+      const a = (Math.atan2(j, i) / 6.2832 + 1 + now * 0.004) % 1 * n, q = Math.floor(a), f = a - q, gap = inner > 8 ? 0.09 : 0.13;
+      let c;
+      if (r > rim + 0.2) c = r > out - 0.6 ? "#3c5388" : (q + (r > (rim + out) / 2 ? 1 : 0)) % 3 === 0 && f > 0.25 && f < 0.75 ? "#33508f" : i + j < 0 ? "#8fa6cf" : "#5b74a8";
+      else if (r > inner) c = f < gap || f > 1 - gap * 0.6 ? "#0b1228" : tesserae[q];
+      else if (r > inner * open) c = ((Math.atan2(j, i) + r * 0.09) * 8 / 6.2832 % 1 + 1) % 1 < 0.12 ? "#1b2745" : q % 2 ? "#3f5688" : "#4b659c";
+      else {
+        const u = i / inner, v = j / inner, glow = Math.exp(-(u * u + v * v) * 9), lines = [Math.abs(Math.hypot(u + 0.5, v + 0.75) - 1.05), Math.abs(Math.hypot(u - 0.7, v - 0.35) - 0.95), Math.abs(u * 0.5 + v * 0.9 - 0.05 - 0.1 * Math.sin(now * 0.6))];
+        const w = (glow * 1.5 + Math.max(0, 1 - Math.min(...lines) * 16) * 0.75) * (1 - 0.75 * is.open) + (hash(i + 9, j + 3) > 0.955 ? 0.9 * (0.6 + 0.4 * Math.sin(now * 2 + i)) : 0) + (dither(i + 64, j + 64) - 0.5) * 0.42;
+        c = w < 0.2 ? "#0b1c63" : w < 0.5 ? "#1a3bc4" : w < 0.85 ? "#4f8bff" : w < 1.2 ? "#a9d4ff" : white;
+      }
+      put(full(c), x, y);
+    }
+  }
+  // Where there is no water, a river of stars.
+  function river(dry, cam) {
+    const middle = high * 0.62, half = high * 0.2;
+    for (let i = 0; i < cols; i++) {
+      if (!dry(i)) continue;
+      const x = i * cell, X = x + cam * 0.5, c = middle + Math.sin(X * 0.0021 + 1) * half * 0.45 - (x / wide - 0.5) * half * 0.7, w = half * (0.75 + 0.35 * Math.sin(X * 0.004)), at = i + Math.floor(cam * 0.5 / cell);
+      for (let j = Math.max(0, Math.floor((c - w * 1.7) / cell)); j < rows && j * cell < c + w * 1.7; j++) {
+        const y = j * cell, f = Math.exp(-(((y - c) / w) ** 2) * 1.5), v = f * (noise(X * 0.011 + now * 0.02, y * 0.02) * 0.75 + noise(X * 0.034 - now * 0.015, y * 0.06) * 0.55) - 0.12;
+        if (dither(at, j) > v * 1.05 || room(x, y, cell * 2.4) < 1) continue;
+        const h = hash(at, j), c1 = h > 0.985 ? white : h > 0.96 ? water[3] : v > 0.62 ? water[2] : v > 0.36 ? water[1] : water[0];
+        put(h > 0.985 || v < 0.3 ? point(c1) : full(c1), x, y);
+      }
     }
   }
 
-  // The places where the whole window is the drawing, and what is written goes over it: how high the
-  // water is, how deep, and which one it is from left to right.
-  const scenes = { mine: { level: 0.76, deep: 0.3, turn: 4 } };
-  const swell = { x: -999, y: -999 };
-  // Where something is written, and nothing is drawn.
-  let rooms = [];
-  const free = (x, y, more) => rooms.every((r) => x + cell < r[0] - more || x > r[2] + more || y + cell < r[1] - more || y > r[3] + more);
-  // A square with less air than the others, some with a letter hardly seen on it.
-  const wet = (c, l = "") => tile(`wet ${c}${l}`, (k) => {
-    k.fillStyle = c;
-    k.fillRect(0.45, 0.45, cell - 0.9, cell - 0.9);
-    if (!l) return;
-    k.fillStyle = "rgb(7 8 12 / .42)";
-    k.fillText(l, cell / 2, cell * 0.54);
-  });
-  function scene() {
-    const { level, deep: part, turn } = scenes[place], cam = turn * wide * 1.12, box = canvas.getBoundingClientRect();
-    rooms = [...document.querySelectorAll(".scene:not([hidden]) > *")].filter((e) => e !== canvas && e.offsetWidth).map((e) => {
-      const q = document.createRange();
-      q.selectNodeContents(e);
-      const b = q.getBoundingClientRect();
-      return [b.left - box.left, b.top - box.top, b.right - box.left, b.bottom - box.top];
-    });
-    // In a low window the water goes down, so that it does not cover what is written.
-    const base = Math.min(high * 0.88, Math.max(high * level, ...rooms.map((r) => r[3] + cell * 4))), rises = high * 0.0135, deep = high * part;
-    const line = (x) => {
-      const q = (x + cam * 0.85) / wide, d = (x - swell.x) / 80;
-      const y = Math.sin(q * 9 - now * 0.8) * rises + Math.sin(q * 21 + now * 0.65) * rises * 0.36 + Math.sin(q * 4 + now * 0.32) * rises * 0.8;
-      return base + (d * d < 9 && !resting() ? y - Math.exp(-d * d) * Math.max(0, 1 - Math.abs(swell.y - base) / 180) * 18 : y);
-    };
-    g.setTransform(dense, 0, 0, dense, 0, 0);
-    g.clearRect(0, 0, wide, high);
-    shade.fill(0);
-    touch = [];
-    for (let i = 0; i < 54; i++) {
-      const x = ((hash(i, 1) * wide * 1.3 - cam * 0.05) % (wide * 1.3) + wide * 1.3) % (wide * 1.3), y = hash(i, 2) * base * 0.9;
-      if (y < base - 60 && free(x, y, 24)) put(point(hash(i, 4) > 0.8 && Math.sin(now * 1.5 + i) > -0.6 ? on.bright : on.star), snap(x), snap(y));
-    }
-    // The last light over the water.
-    for (let i = 0; i < cols; i++) {
-      const x = i * cell, y0 = line(x), w = i + Math.floor(cam * 0.12 / cell), up = high * 0.2;
-      for (let j = Math.max(0, Math.floor((y0 - up) / cell)); j * cell < y0; j++) {
-        const q = 1 - (y0 - j * cell) / up;
-        if (dither(w, j) < q * q * 0.36 && free(x, j * cell, cell * 2)) put(wet(far), x, j * cell);
-      }
-    }
-    if (place === "mine" && want.photos) {
-      mountain(wide * 0.5, wide * 0.47, base - 90, line);
-      touch.push([wide * 0.5, base - high * 0.45, wide * 0.97, base + 20, "photos"]);
-    }
-    const shown = [far, ...water], beat = Math.floor(now * 7);
-    for (let i = 0; i < cols; i++) {
-      const x = i * cell, y0 = line(x + cell / 2), w = i + Math.floor(cam * 0.85 / cell), X = x + cam * 0.85;
-      for (let j = Math.max(0, Math.floor(y0 / cell)); j < rows && j * cell < y0 + deep * 1.25; j++) {
-        const y = j * cell, d = (y - y0) / deep, n = dither(w, j);
-        if (d < 0) continue;
-        const flow = Math.sin(X * 0.019 - now * 1.5 + Math.sin(y * 0.03 + now * 0.4) * 1.5) * 0.5 + Math.sin(X * 0.008 + y * 0.045 - now * 0.7) * 0.5;
-        if (n > 1.14 - d * 0.98 + flow * 0.1 || !free(x, y, cell * 2.4)) continue;
-        const crest = y - y0 < cell, run = Math.max(0, Math.sin(X * 0.0062 * (1440 / wide) - now + d * 1.2)) ** 16;
-        const v = 0.72 - d * 0.78 + flow * 0.4 + run * 0.9 + (n - 0.5) * 0.42 + (crest ? 0.62 : 0);
-        // What stands above, trembling on the water.
-        const q = (y - y0) / Math.max(1, tall[i]);
-        if (shade[i] && !crest && q < 1 && Math.sin(y * 0.16 - now * 2.6 + Math.sin(x * 0.05 + now) * 1.4) > q * 1.7 - 0.55 && hash(i, j + (beat >> 2)) > 0.22 + q * 0.4) { put(wet("#7f8fd0"), x, y); continue; }
-        put(wet(shown[v < 0.12 ? 0 : v < 0.58 ? 1 : v < 1.05 ? 2 : v < 1.5 ? 3 : 4], hash(w, j) > 0.93 ? letters[1 + (j & 3)][((w % 3) + 3) % 3] : ""), x, y);
-      }
-    }
-    if (place === "mine" && want.photos && came > 1) told(want.guide, wide * 0.46, base - high * 0.07, wide * 0.515);
-  }
-  // What a thing in the drawing means, written beside it. After some visits it is not needed.
-  let visits = 0;
-  function told(text, x, y, to) {
-    if (!text || visits > 6 || look.labels !== "yes") return;
-    g.font = '500 16px "Host Grotesk", system-ui, sans-serif';
-    g.textAlign = "left";
-    g.textBaseline = "middle";
-    const lines = [""];
+  // ---- What a thing in the drawing means, written beside it. After some visits it is not needed
+  let visits = 0, noted = "";
+  function guide(line) {
+    if (!stage || look.labels !== "yes" || is.on < 1) return;
+    const small = innerWidth < 900, say = want.guides ?? {}, boat_waits = want.boats.some((d) => d.waiting && !d.blocked), key = place === "home" && want.hurt ? "home-hurt" : place === "devices" && boat_waits ? "devices-new" : place;
+    const first = want.islands[0], offer = want.offers.find((o) => !o.have && !o.later && !o.tight && !o.step), at_first = first && centers.get(first.id), at_offer = offer && centers.get(offer.id);
+    // Where it is, what it says, on which side, and where its line goes.
+    const all = {
+      home: () => [is.sx, is.sy - is.size * 0.95, want.hurt ? say.hurt : !want.known ? say.unknown : want.empty ? say.empty : say.home, "left", is.sx - is.size * 0.5],
+      services: () => want.picked || want.group || !at_first || want.islands.length > 6 ? null : [at_first[0], line(at_first[0]) - (grown.get(`h ${first.id}`) ?? 0) * 0.5, say.services, "over", at_first[0] + cell * 6],
+      add: () => at_offer && [at_offer[0], line(at_offer[0]) - cell * 11, say.add, "above"],
+      mine: () => want.photos && [wide * 0.46, is.base - high * 0.07, say.mine, "left", wide * 0.515],
+      devices: () => want.tunnel && want.boats.length && (boat_waits ? [is.strange, line(is.strange) - cell * 25, say.waits, "right", is.strange + 60] : [wide * 0.5, is.base - high * 0.33, say.devices, ""]),
+    }[place]?.();
+    if (!all || !all[2] || want.quiet || !isFinite(all[0]) || !isFinite(all[1])) return;
+    if (noted !== key) { noted = key; visits = visit(key); }
+    if (visits > 6) return;
+    const [x, y, text, side, to] = all, f = (small ? 14 : 16) * (look.size === "large" ? 1.15 : 1), lines = [""];
+    g.font = `500 ${f}px "Host Grotesk", system-ui, sans-serif`;
     for (const w of text.split(" ")) {
       const more = `${lines.at(-1)} ${w}`.trim();
-      if (g.measureText(more).width > 240 && lines.at(-1)) lines.push(w); else lines[lines.length - 1] = more;
+      if (g.measureText(more).width > (small ? wide - 60 : 240) && lines.at(-1)) lines.push(w); else lines[lines.length - 1] = more;
     }
-    const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 24, h = lines.length * 21 + 16, X = Math.max(10, x - w), Y = y - h / 2;
+    const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 24, h = lines.length * (f + 5) + 16;
+    let X = { left: (place === "home" ? x - is.size * 1.25 : x) - w, right: x + Math.min(130, wide * 0.12), over: x + wide * 0.115, above: x - cell * 6 }[side] ?? x - w / 2;
+    let Y = side === "over" ? y - h - high * 0.07 : side === "above" ? y - h : y - h / 2;
+    if (small) { X = (wide - w) / 2; Y = is.base + 18; }
+    X = clamp(X, 10, wide - w - 10);
+    Y = Math.max(76, Y);
     if (rooms.some((r) => r[0] < X + w + 10 && r[2] > X - 10 && r[1] < Y + h + 8 && r[3] > Y - 8)) return;
-    for (let a = X + w + cell; a < to; a += cell * 1.7) put(point(on.high), snap(a), snap(y));
-    g.fillStyle = on.board;
+    if (to != null && !small) {
+      const ax = side === "left" ? X + w : X, ay = Y + h / 2, n = Math.ceil(Math.hypot(to - ax, y - ay) / cell / 1.7);
+      for (let i = 1; i <= n; i++) put(point(paper ? "#1335c4" : sun), snap(mixed(ax, to, i / n)), snap(mixed(ay, y, i / n)));
+    }
+    g.fillStyle = paper ? white : "#0b0d16";
     g.fillRect(X, Y, w, h);
-    g.strokeStyle = on.high;
+    g.strokeStyle = paper ? "#1335c4" : high_light;
     g.lineWidth = 1.5;
     g.strokeRect(X + 0.75, Y + 0.75, w - 1.5, h - 1.5);
-    g.fillStyle = on.text;
-    lines.forEach((l, i) => g.fillText(l, X + 12, Y + 8 + 21 * (i + 0.5)));
+    g.fillStyle = paper ? "#12162a" : "#f3f4ef";
+    g.textAlign = "left";
+    g.textBaseline = "middle";
+    lines.forEach((l, i) => g.fillText(l, X + 12, Y + 8 + (f + 5) * (i + 0.5)));
   }
 
+  // ---- One picture of the whole window. The camera travels from a place to another
+  const turn_of = () => -0.72 + mouse.a * 0.42;
+  function level(small) {
+    // A long page does not make a bigger sea.
+    const page = Math.min(high, innerHeight * 1.2), [, l, , d] = spots[place];
+    if (small) return (top_end + wide * (place === "backups" ? 0.42 : 0.52)) / high;
+    const usual = foot_top ? Math.min(high > page ? 1 : 0.8, (foot_top - Math.min(page * d * 0.86, page * 0.17)) / high) : l * page / high;
+    if (place === "backups" || place === "door") return usual;
+    return Math.max(usual, Math.min(top_end + page * 0.045, (foot_top || high * 0.9) - page * 0.05) / high);
+  }
   function draw(dt) {
-    if (big.matches && high > 420 && scenes[place]) return scene();
-    const full = high > 420, strip = !full && wide > 700, narrow = !full && !strip;
-    const from = narrow ? 0 : full ? wide * 0.46 : wide * 0.5, room = wide - from, mid = from + room * (full ? 0.52 : 0.54);
-    const under = place === "backups", base = high * (under ? (full ? 0.4 : 0.42) : place === "home" || narrow ? (full ? 0.66 : 0.84) : full ? 0.7 : 0.8);
-    const wave = full ? high * 0.008 : 3;
-    const line = (x) => base + Math.sin(x * 0.02 * 4 / cell - now * 0.8) * wave + Math.sin(x * 0.047 * 4 / cell + now * 0.6) * wave / 2;
-    g.setTransform(dense, 0, 0, dense, 0, 0);
-    g.clearRect(0, 0, wide, high);
+    const small = innerWidth < 900, [spot_x, , spot_r, spot_d] = spots[place], t = now, page = Math.min(high, innerHeight * 1.2), still = resting();
+    if (measured++ > 10) measure();
     shade.fill(0);
     touch = [];
-    for (let i = 0; i < (full ? 70 : 40); i++) {
-      const x = from + hash(i, 1) * room, y = hash(i, 2) * base * 0.92;
-      put(point(hash(i, 4) > 0.8 && Math.sin(now * 1.5 + i) > -0.6 ? on.bright : on.star), snap(x), snap(y));
-    }
+    is.on = still ? 1 : Math.min(1, is.on + dt / is.long);
+    const e = is.on < 0.5 ? 4 * is.on ** 3 : 1 - (-2 * is.on + 2) ** 3 / 2, from = is.from, speed = is.on < 1 ? Math.sin(is.on * Math.PI) : 0;
+    const to_level = level(small);
+    is.level = is.level === null || is.on < 0.3 || still ? to_level : is.level + (to_level - is.level) * Math.min(1, dt * 4);
+    let x_to = small && spot_x < 1 ? 0.5 : spot_x;
+    if (spot_x > 1 && from) x_to = is.way > 0 ? 1.4 : -0.4;
+    const aim = { cam: order.indexOf(place), x: x_to, b: is.level, r: spot_r, d: spot_d };
+    for (const k of Object.keys(aim)) is[k] = from && is.on < 1 ? mixed(from[k], aim[k], e) : aim[k];
+    is.hurt = still ? want.hurt : is.hurt + clamp(want.hurt - is.hurt, -dt * 0.45, dt * 0.9);
+    is.sure = still ? (want.known ? 1 : 0.45) : is.sure + clamp((want.known ? 1 : 0.45) - is.sure, -dt, dt);
+    is.tunnel ??= want.tunnel ? 1 : 0;
+    is.tunnel = still ? (want.tunnel ? 1 : 0) : is.tunnel + clamp((want.tunnel ? 1 : 0) - is.tunnel, -dt * 0.6, dt * 0.45);
+    near("night", place === "backups" ? want.night : 0, 3);
+    near("turn", speed > 0.12 && is.way < 0 ? 1 : 0, 3.4);
+    near("under", place === "backups" ? 1 : 0, place === "backups" ? 2.4 : 6);
+    near("open", place === "door" ? 0 : 1, 2.2);
+    mouse.a += (mouse.to_x - mouse.a) * (1 - Math.exp(-dt * 3));
+    mouse.b += (mouse.to_y - mouse.b) * (1 - Math.exp(-dt * 3));
+    g.setTransform(dense, 0, 0, dense, 0, 0);
+    g.clearRect(0, 0, wide, high);
 
-    const rise = smooth(came * 1.6), names = [];
-    if (place === "door") gate(narrow ? wide / 2 : mid, high * 0.46, Math.min(high * 0.4, room * 0.36));
-    else if (place === "services" || place === "add") {
-      const all = (place === "services" ? want.islands : want.offers).slice(0, narrow ? 5 : 8), each = room / Math.max(all.length, full ? 2 : 3);
-      const start = from + (room - each * all.length) / 2;
+    const step = wide * 1.12, cam = is.cam * step, under = is.under, small_ship = Math.min(small ? wide * 0.27 : page * 0.215, wide * 0.16, (is.b * high - 92) / 1.52), jump = small_ship * 1.95, down = is.night * jump;
+    const base = is.b * high - down, rises = (small ? 7 : page * 0.0135) * (1 - under * 0.5), deep = small ? wide * 0.24 : page * is.d, box = canvas.getBoundingClientRect(), mx = mouse.x - box.left, my = mouse.y - box.top;
+    is.base = base;
+    const line = (X) => {
+      const q = (X + cam * 0.85) / wide, d = (X - mx) / 80;
+      const y = Math.sin(q * 9 - t * 0.8) * rises + Math.sin(q * 21 + t * 0.65) * rises * 0.36 + Math.sin(q * 4 + t * 0.32) * rises * 0.8;
+      return base + (d * d < 9 && !still ? y - Math.exp(-d * d) * Math.max(0, 1 - Math.abs(my - base) / 180) * 18 : y);
+    };
+    const left = (name) => (order.indexOf(name) - is.cam) * step, close = (name) => Math.abs(left(name)) < wide * 1.1;
+    const dry = (i) => is.cam < 1 && is.cam + i * cell / step + (dither(i, 3) - 0.5) * 0.05 < 0.95;
+    // The sky: a few stars, and the river of them before the sea begins.
+    for (let i = 0; i < (is.cam < 0.9 ? 130 : 54); i++) {
+      const X = ((hash(i, 1) * wide * 1.3 - cam * 0.05) % (wide * 1.3) + wide * 1.3) % (wide * 1.3), Y = hash(i, 2) * (i > 53 ? high : base * 0.9);
+      if ((i > 53 ? dry(Math.floor(X / cell)) : Y < base - 60) && room(X, Y, 24) >= 1) put(point(hash(i, 4) > 0.8 ? (Math.sin(t * 1.5 + i) > -0.6 ? (paper ? "#6f86c4" : spray) : paper ? "#a9b4d2" : "#4a5478") : paper ? "#a9b4d2" : "#3a4468"), snap(X), snap(Y));
+    }
+    if (is.cam < 1) river(dry, cam);
+
+    const here = (id) => (small ? null : centers.get(id)), spread = (n, i, a = 0.03, b = 0.97) => wide * mixed(a, b, (i + 0.5) / n), foam = [spray, white, "#3f7bff"];
+    if (close("services")) {
+      const x0 = left("services"), all = want.islands.slice(0, small && !want.group ? 5 : 99), n = all.length, most = Math.max(small ? wide * 0.14 : 90, Math.min(base - (small ? 0 : want.picked ? page * 0.4 : page * 0.3), small ? wide * 0.42 : page * 0.36));
+      const tops = new Map();
       all.forEach((s, i) => {
-        const x = start + each * (i + 0.5), half = each * (full ? 0.56 : 0.5), h = Math.min(base - cell * 13, each * 0.9, high * (full ? 0.4 : 0.55)) * (0.72 + 0.28 * hash(seed(s.id), 9));
-        const up = place === "services" ? rise : slow(`offer ${s.id}`, s.step ?? 0, 0.3, dt, 0), dark = slow(`dark ${s.id}`, s.off ? 0.42 : 1, 1.2, dt);
-        const top = island(x, half, h, line, s.id, { up, lines: place === "add" && up < 0.97, alpha: want.known || place === "add" ? dark : 0.45, hurt: s.wrong ? 1 : 0 });
-        if (rise > 0.6) sign(s.id, s.name, x, line(x) - (place === "add" && up < 0.6 ? h * 0.35 : top) - cell * 4, over === s.id ? on.high : s.wrong ? on.bad : s.off ? on.off : place === "add" ? on.offer : on.mark);
-        names.push([s.name, x, line(x) + cell * 3, each - 18, s.wrong ? on.bad : on.text]);
-        touch.push([x - half * 0.8, base - h - cell * 12, x + half * 0.8, base + cell * 8, s.id]);
+        const c = place === "services" ? here(s.id) : null, k = slow(`up ${s.id}`, s.updating ? 0.3 : 1, 0.75), x = x0 + (c ? c[0] : spread(n, i)), w = (c ? c[1] : wide * 0.94 / n) * (small ? 0.62 : 0.56), side = Math.max(w * 0.8, cell * 6);
+        const space = line(x) - roof(x - side, x + side, base) - cell * (small ? 15 : 16), fits = small || space > cell * 6 ? 1 : 0, there = slow(`fits ${s.id}`, fits, 1.6), alpha = slow(`on ${s.id}`, (s.off ? 0.42 : 1) * (want.known ? 1 : 0.6), 1.2);
+        if (there < 0.03) return;
+        if (k < 1 && k > 0.3 && Math.random() < 0.5) splash(x + (Math.random() - 0.5) * w, line(x), 2, foam, 0.6);
+        const h0 = most * (0.38 + 0.62 * (heights[s.id] ?? 0.4)), lim = roof(x - cell * 11, x + cell * 11, base), h = slow(`h ${s.id}`, Math.min(h0, Math.max(cell * 5, base - lim - cell * (small ? 17 : 18))), small ? 200 : 320);
+        const lit = over === s.id || want.picked === s.id, up = island(x, w, h, line, s.id, { up: k * there, hurt: s.wrong ? is.hurt : 0, alpha, lit, edge: lit && k > 0.5 || s.changed ? "lit" : "" });
+        tops.set(s.id, [x, up]);
+        const blink = Math.sin(t * 7) > -0.3;
+        if (!small || !want.group) sign(s.id, s.name, x, line(x) - up - cell * (small ? 3 : 4), k * there, s.wrong ? (blink ? red : "#8a2f20") : s.off ? "#5a6172" : lit ? (paper ? "#c8500f" : sun) : paper ? "#12307a" : "#f4f4ee");
+        touch.push([x - w * 0.8, line(x) - Math.max(h, 60) - cell * 13, x + w * 0.8, line(x) + 60, s.id]);
       });
-      if (!all.length) vessel(mid, base - 10, Math.min(high * 0.3, room * 0.36), { line, hurt: is.hurt, alpha: is.known });
-    } else if ((place === "files" || place === "mine") && want.photos) {
-      mountain(from + room * 0.06, room * 0.9, (base - cell * 3) * (full ? 0.8 : 0.96), line);
-      touch.push([from, 0, wide, base, "photos"]);
-    } else if (place === "devices" && want.boats.length) {
-      const n = narrow ? 5 : cell < 6 ? 7 : 8, fit = Math.max(1, Math.min(narrow ? 5 : 6, Math.floor(room / cell / (n * 2 + 5)))), all = want.boats.slice(0, fit), each = room / all.length;
-      all.forEach((d, i) => {
-        const x = from + each * (i + 0.5) + (d.waiting ? Math.sin(now * 0.7) * cell * 2 : 0);
-        boat(x, line, n, d, slow(`boat ${d.id}`, 1, 0.9, dt, 0));
-        names.push([d.name, x, line(x) + cell * 4, each - 18, d.waiting ? on.bad : d.blocked ? on.off : on.text]);
-        touch.push([x - n * cell, base - cell * 24, x + n * cell, base + cell * 9, d.id]);
-      });
-    } else {
-      const r = Math.min(high * (under ? (full ? 0.2 : 0.24) : full ? 0.34 : narrow ? 0.56 : 0.5), room * 0.38, (base - 8) / 1.5);
-      vessel(mid, base - r * 0.08, r, { line, hurt: is.hurt, alpha: is.known });
-      // Below, how it was: a copy for each thing that is kept.
-      if (under) want.copies.forEach((c, i) => {
-        const y = base + r * (1.75 + i * 1.95);
-        if (y - r > high) return;
-        vessel(mid, y, r * 0.94, { alpha: rise * (i ? 0.45 : 0.75), dim: 0.62, shift: 2 + i * 2, oars: false });
-        names.push([c, mid, y + r * 0.36, room * 0.8, on.high]);
-      });
-    }
-
-    for (let i = Math.floor(from / cell); i < cols; i++) {
-      const x = i * cell, y0 = line(x), edge = narrow ? 1 : smooth((x - from) / (wide * 0.16)), deep = high - base;
-      for (let j = Math.floor(y0 / cell); j < rows; j++) {
-        const y = j * cell, d = (y - y0) / deep, n = Math.round(edge * 10);
-        if (y - y0 < cell) { if (n > 1) put(square(water[shade[i] ? 3 : 2], n), x, y); continue; }
-        // The copies are seen through the water.
-        if (under && y > base + cell * 3 && hash(i, j) > 0.14 + 0.86 * smooth((Math.abs(x - mid) / room - 0.24) / 0.22)) continue;
-        const q = (y - y0) / Math.max(cell * 4, tall[i]);
-        if (shade[i] && q < 1 && Math.sin(y * 0.3 * 4 / cell - now * 2.6) > 0.2 + q * 0.4 && hash(i, j) > 0.3) { put(square(["", "#8ea6e6", "#7a89b8", land[2], "#7f8fd0"][shade[i]], 9), x, y); continue; }
-        const swell = 0.5 + 0.5 * Math.sin((y - y0) / cell * 1.15 + Math.sin(x * 0.02 + now * 0.5) * 1.6), s = Math.round(clamp((1.1 - d * (full ? 1.05 : 0.7)) * (0.45 + 0.55 * swell) * edge) * 10);
-        if (s > 0) put(square(water[swell > 0.93 && d < 0.35 ? 1 : 0], s), x, y);
+      // Who needs whom, only around the one that is looked at.
+      if (want.group) for (const s of all) for (const [q, u] of (s.uses ?? []).entries()) {
+        const a = tops.get(s.id), b = tops.get(u), f = want.picked ?? over;
+        if (!a || !b || s.off || (f !== s.id && f !== u)) continue;
+        const y0 = line(a[0]) - a[1] - cell * 4, y1 = line(b[0]) - b[1] - cell * 4, m = Math.ceil(Math.abs(b[0] - a[0]) / cell / 2), bow = Math.min(most * 0.34, Math.abs(b[0] - a[0]) * 0.2) + cell * 3;
+        for (let i = 0; i <= m; i++) {
+          const v = i / m, X = mixed(a[0], b[0], v), Y = mixed(y0, y1, v) - Math.sin(v * Math.PI) * bow, beat = ((v - t * 0.38 + q * 0.5 + a[0] * 0.001) % 1 + 1) % 1;
+          if (room(X, Y, cell * 2) >= 1) put(beat > 0.86 ? full(paper ? "#1335c4" : white) : point(paper ? "#c8500f" : sun), snap(X), snap(Y));
+        }
       }
     }
-    if (rise > 0.6 && look.labels === "yes") for (const n of names) name(...n);
+    if (close("add")) {
+      const x0 = left("add"), n = want.offers.length, most = small ? wide * 0.3 : Math.max(page * 0.1, Math.min(page * 0.25, base - (want.quiet ? page * 0.34 : top_end) - cell * 12));
+      want.offers.forEach((s, i) => {
+        const c = place === "add" ? here(s.id) : null, k = slow(`offer ${s.id}`, s.have ? 1 : s.step ?? 0, s.have || s.step ? 0.8 : 0.31), x = x0 + (c ? c[0] : spread(n, i, 0.03, small ? 0.97 : 0.66)), w = (c ? c[1] : wide * (small ? 0.9 : 0.63) / n) * 0.5;
+        const space = small ? 1e3 : line(x) - roof(x - w * 0.9, x + w * 0.9, base) - cell * 13, there = slow(`fits+ ${s.id}`, space > cell * 7 ? 1 : 0, 1.6);
+        if (there < 0.03) return;
+        if (s.step != null && Math.random() < 0.6) splash(x + (Math.random() - 0.5) * w * 1.4, line(x), 2, [spray, white, sun], 0.8);
+        const lit = over === s.id, up = island(x, w, Math.min(most * (0.62 + 0.38 * hash(seed(s.id), 9)), space), line, s.id, { up: k * there, lit, edge: there > 0.9 && k < 0.97 ? (s.later ? "later" : "dots") : "" });
+        if (!small || k < 0.5) sign(s.id, s.name, x, line(x) - (k > 0.6 ? up + cell * 2 : cell * 1.5), there, lit ? (paper ? "#c8500f" : sun) : s.have || s.step != null ? (paper ? "#12307a" : "#f4f4ee") : paper ? "#1a3bc4" : "#8fb0ff");
+        touch.push([x - w, line(x) - most, x + w, line(x) + 40, s.later || s.step != null ? null : s.id]);
+      });
+    }
+    if (close("mine") && want.photos) {
+      mountain(left("mine") + (small ? wide * 0.07 : wide * 0.5), small ? wide * 0.86 : wide * 0.47, small ? wide * 0.62 : Math.min(base, page * 0.8) - 90, line);
+      if (!small && !want.quiet) touch.push([wide * 0.5, base - page * 0.45, wide * 0.97, base + 20, "photos"]);
+    }
+    if (close("devices") && is.tunnel < 0.99) {
+      const r = small ? wide * 0.24 : Math.min(page * 0.25, wide * 0.16), x = left("devices") + wide * (small ? 0.5 : 0.75), y = small ? line(wide * 0.5) - r * 1.02 : Math.max(r * 1.75, base - r * 0.75);
+      gate(x, y, r, { open: 0.1 + 0.95 * is.tunnel, there: 1 - is.tunnel });
+      if (!small && !want.tunnel) touch.push([x - r, y - r, x + r, y + r, want.quiet ? null : "gate"]);
+    }
+    if (close("devices") && is.tunnel > 0.4) {
+      const x0 = left("devices"), strange = want.boats.filter((d) => d.waiting && !d.blocked), n = small ? 5 : 9, listed = place === "devices" && !small && want.boats.some((d) => centers.has(d.id));
+      let all = want.boats, a = 0.03, b = small ? 0.97 : 0.73;
+      if (small) all = [...all.filter((d) => !strange.includes(d) && !d.blocked).slice(0, 3 - Math.min(1, strange.length)), ...strange.slice(0, 1)];
+      else if (listed) { const y0 = Math.min(...[...centers.values()].map((c) => c[2])); all = all.filter((d) => centers.has(d.id) && centers.get(d.id)[2] < y0 + 8); }
+      else if (place === "devices") { a = Math.max(0, ...rooms.filter((r) => r[1] > 76 && r[1] < base).map((r) => r[2])) / wide + 0.02; b = 0.98; all = all.filter((d) => !d.blocked).slice(0, Math.max(1, Math.floor((b - a) * wide / cell / 23))); }
+      all.forEach((d, i) => {
+        const waits = strange.includes(d), c = place === "devices" ? here(d.id) : null, k = slow(`boat ${d.id}`, d.blocked ? 0 : waits ? 0.9 : 1, 0.7), x = x0 + slow(`x ${d.id}`, c ? c[0] : spread(all.length, i, a, b), wide * 0.6) + (waits ? Math.sin(t * 0.7) * cell * 2 : 0);
+        const there = slow(`fits= ${d.id}`, small || roof(x - 10 * cell, x + 11 * cell, base) < line(x) - cell * 24.5 ? 1 : 0, 1.3), up = k - (1 - there);
+        if (waits) is.strange = x;
+        if (there < 0.03 || k < 0.03) return;
+        if (k > 0.05 && k < 0.9 && !waits && Math.random() < 0.5) splash(x, line(x), 2, [spray, white], 0.7);
+        boat(x, line, n, { ...d, waiting: waits }, Math.max(0, waits ? there : up), over === d.id);
+        touch.push([x - 10 * cell, line(x) - 20 * cell, x + 10 * cell, line(x) + 20, d.id]);
+        // The line that nobody crosses without your leave.
+        const other = i && !small && waits && !strange.includes(all[i - 1]) && c && centers.get(all[i - 1].id);
+        if (other) for (let q = 0; q < 26; q += 2) { const X = snap(x0 + (c[0] + other[0]) / 2), Y = snap(line(X) - q * cell); if (room(X, Y, cell * 2) >= 1) put(point(q % 4 ? "#7a2d20" : red), X, Y); }
+      });
+    }
+
+    // ---- The ship, after the gate
+    const sea_at = line(is.x * wide);
+    let r = small ? (place === "add" ? 0 : wide * (place === "home" || place === "door" ? 0.31 : 0.21)) : Math.min(wide * 0.2, page * is.r, (sea_at - 88) / 1.52);
+    if (place === "add" && wide < 1180) r = 0;
+    if (place === "backups") r = mixed(r, small_ship, under);
+    const gx = (small ? 0.5 : 0.7) * wide + left("door"), gr = small ? wide * 0.3 : Math.min(page * 0.33, wide * 0.2), gy = small ? sea_at - gr * 0.7 : page * 0.46;
+    if (gx > -gr * 1.2) gate(gx, gy, gr, { open: 0.12 + 0.95 * is.open });
+    const sx = is.x * wide + (1 - clamp(is.cam)) * wide * 1.1;
+    if (r > 44 && is.x > -0.3 && is.x < 1.3 && base > -high * 0.2 && is.cam > 0.05) {
+      const pitch = (line(sx + r * 0.5) - line(sx - r * 0.5)) / r * 0.3 + speed * 0.05 * (is.way > 0 ? 1 : -1);
+      vessel(sx, sea_at - r * 0.15, r, { turn: turn_of() - is.turn * 1.75, pitch, hurt: is.hurt, alpha: is.sure, oars: true, line: under > 0.3 ? null : line });
+      if (speed > 0.25) splash(sx + r * (is.way > 0 ? 0.95 : -0.95), sea_at, 2, [white, spray], 0.55);
+      [is.sx, is.sy, is.size] = [sx, sea_at, r];
+    }
+    // Under the water, how it was: one ship for each night that is kept.
+    const names = [], kept = want.nights.length;
+    if (kept && under > 0.03) {
+      const cx = (small ? 0.5 : 0.71) * wide;
+      for (let n = kept - 1; n >= 0; n--) {
+        const Y = is.b * high - down + (n + 1) * jump - small_ship * 0.08, q = Math.abs(n - is.night), focus = Math.max(0, 1 - q);
+        if (Y < -small_ship || Y > high + small_ship * 1.6) continue;
+        vessel(cx + Math.sin(t * 0.4 + n * 1.3) * small_ship * 0.05 + (n % 2 ? -1 : 1) * small_ship * 0.12 * Math.min(1, q), Y, small_ship * (1 - 0.1 * Math.min(1, q)), { turn: -0.72 + mouse.a * 0.3, shift: n * 2, there: under * mixed(0.8, 1, focus), step: focus > 0.4 ? (small ? 2 : 1) : small ? 6 : 3, tint: focus > 0.45 ? null : 8, dim: focus > 0.45 ? (n ? 1 : 0.8) : 0.42 });
+        if (place !== "backups" || under < 0.75) continue;
+        if (q < 1.4 && !small && Y - small_ship * 0.4 > Math.max(90, base + 20)) names.push([want.nights[n], cx + small_ship * 1.45, Y - small_ship * 0.4, focus > 0.5 ? sun : "#8b93ab"]);
+        touch.push([cx - small_ship, Y - small_ship * 1.4, cx + small_ship, Y + small_ship * 0.3, `night ${n}`]);
+      }
+      if (!small && under > 0.75 && place === "backups" && is.night < 0.4 && base > 120) names.push([want.guides.now, cx + small_ship * 1.45, base - small_ship * 0.55, "#f3f4ef"]);
+      if (want.copying) for (let q = 0; q < 40; q++) { const h = hash(q, 3); put(full(q % 3 ? spray : sun), snap(cx + (h - 0.5) * small_ship * 1.6), snap(is.b * high + jump * ((t * 1.2 + h) % 1))); }
+    }
+
+    // ---- The sea
+    const foams = (X, h) => {
+      if (!is.sx || under > 0.3 || is.x > 1.2) return 0;
+      const u = (X - is.sx) / is.size, p = (c, w, f) => Math.exp(-(((u - c - Math.sin(t * 1.1 + c * 3) * 0.03) / w) ** 2)) * f, f = p(1, 0.17, 1) + p(-1.02, 0.3, 0.9);
+      return f * Math.exp(-h / (cell * (1.2 + 1.6 * f)));
+    };
+    const bands = (x, y0, y, flow) => 0.5 + 0.5 * Math.sin((y - y0) / cell * 1.15 + Math.sin(x * 0.011 + t * 0.5) * 1.6 + flow * 1.2);
+    const mirror = [, "#c3cdea", "#c2563f", land[2], "#6a7284", "#7f8fd0"], middle = wide * (small ? 0.5 : 0.71);
+    for (let i = 0; i < cols; i++) {
+      if (dry(i)) continue;
+      const x = i * cell, y0 = line(x + cell / 2), X = x + cam * 0.85, side = under > 0.02 && !small ? mixed(1, smooth((x / wide - (kept ? 0.36 : 0.475)) / 0.16), under) : 1, end = under > 0.05 ? high : y0 + deep * 1.25;
+      for (let j = Math.max(0, Math.floor(y0 / cell)); j * cell < end && j < rows; j++) {
+        const y = j * cell, d = (y - y0) / deep;
+        if (d < 0) continue;
+        const flow = Math.sin(X * 0.019 - t * 1.5 + Math.sin(y * 0.03 + t * 0.4) * 1.5) * 0.5 + Math.sin(X * 0.008 + y * 0.045 - t * 0.7) * 0.5;
+        let thick = 1.14 - d * 0.98 + flow * 0.1;
+        if (under > 0.05) {
+          const p = d > 0.32 ? 0.13 + 0.09 * Math.sin(X * 0.012 + y * 0.004 - t * 0.25) * Math.max(0, 1 - d * 0.12) : thick;
+          thick = d > 0.32 ? mixed(d < 1.2 ? 1.14 - d : 0, p, under) : mixed(thick, Math.min(thick, p), under);
+        }
+        if (thick * side <= 0.03 || room(x, y, cell * 2.4) < 1) continue;
+        if (under > 0.05 && d > 0.3 && (y < 72 || (kept && depth[j * cols + i] > -9 && Math.abs(x - middle) < small_ship * 1.25))) continue;
+        const run = Math.max(0, Math.sin(X * 0.0062 * (1440 / wide) - t + d * 1.2)) ** 16, crest = y - y0 < cell, w = clamp(thick * side), band = bands(X, y0, y, flow), lit = run * (0.45 + 0.55 * band);
+        let k = w * (1 - 0.55 * (1 - band) * clamp(d * 5)) + run * 0.35 * w, c = water[1];
+        if (under > 0.05 && d > 0.32) k = mixed(k, 0.4 + 0.16 * Math.sin(X * 0.012 + y * 0.02 - t * 0.4) + 0.06 * flow - 0.05 * clamp(d * 0.3), under) * side;
+        const around = shade[i] === 1 || shade[i] === 2 ? foams(x, y - y0) : 0, touches = crest && shade[i] && under < 0.3;
+        if (around > 0.3 || touches) { c = water[4]; k = touches ? 1 : 0.55 + 0.45 * around; }
+        else if (crest) { c = run > 0.35 ? water[4] : water[3]; k = side; }
+        else if (lit > 0.45 && d < 0.6) { c = lit > 0.88 && d < 0.22 ? water[4] : lit > 0.7 ? water[3] : water[2]; k = Math.max(k, (0.35 + 0.5 * lit) * (1 - d * 0.7)) * Math.min(1, w + 0.15); }
+        else if (shade[i] && under < 0.3) {
+          // What stands above, trembling on the water.
+          const q = (y - y0) / Math.max(1, tall[i]);
+          if (q < 1 && Math.sin(y * 0.16 - t * 2.6 + Math.sin(x * 0.05 + t) * 1.4) > q * 1.7 - 0.45) { c = paper ? water[2] : mirror[shade[i]]; k = (0.88 - 0.5 * q) * Math.min(1, w + 0.25); }
+        }
+        const s = Math.round(clamp(k) * 10);
+        if (s > 0) put(square(paper && c === water[4] ? water[3] : c, s), x, y);
+      }
+    }
+    for (const [text, x, y, c] of names) {
+      g.font = '600 18px "Host Grotesk", system-ui, sans-serif';
+      g.textAlign = "left";
+      g.textBaseline = "alphabetic";
+      g.fillStyle = `rgb(${ground})`;
+      const w = g.measureText(text).width;
+      g.fillRect(x - 10, y - 20, w + 20, 29);
+      g.fillStyle = paper ? "#1335c4" : c;
+      g.fillText(text, x, y);
+    }
+    guide(line);
+    for (const p of drops) {
+      p.t -= dt; p.vy += 560 * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.t > 0 && p.y < line(p.x) + cell * 2 && room(p.x, p.y, cell * 2) >= 1) put(p.t < 0.25 ? point(p.c) : full(p.c), snap(p.x), snap(p.y));
+    }
+    for (let i = drops.length; i--;) if (drops[i].t <= 0) drops.splice(i, 1);
+    is.line = line;
   }
 
-  // Thirty times a second is enough, and leaves the phone cool. Where drawing is slow, fewer.
-  let cost = 0;
-  function frame(ms) {
-    asked = 0;
-    if (!canvas.isConnected) return;
-    const seen = canvas.offsetWidth && !document.hidden, still = resting();
-    if (seen && (ms - before > Math.max(30, Math.min(cost * 2.5, 120)) || still)) {
-      const dt = Math.min(0.2, (ms - before) / 1000), began = performance.now();
-      before = ms;
-      // Not known: it does not move.
-      if (want.known && !still) now += look.motion === "calm" ? dt / 2 : dt;
-      came = still ? 9 : came + dt;
-      if (!is || still) is = { known: want.known ? 1 : 0.45, hurt: want.hurt };
-      is.known += clamp((want.known ? 1 : 0.45) - is.known, -dt, dt);
-      is.hurt += clamp(want.hurt - is.hurt, -dt * 0.45, dt * 0.9);
-      // A drawing that fails leaves the page as it is.
-      try { size(); if (wide && high) draw(dt); } catch (e) { console.warn(e); return canvas.remove(); }
-      cost += (performance.now() - began - cost) / 8;
+  // ---- In Classic the same ship and the same water fit in a strip
+  function strip(dt) {
+    const narrow = wide < 700, base = high * (narrow ? 0.9 : 0.84), x0 = narrow ? 0 : wide * 0.34, r = narrow ? Math.min(high * 0.56, wide * 0.3) : Math.min(high * 0.5, wide * 0.2), x1 = wide * (narrow ? 0.5 : 0.74);
+    const line = (X) => base + Math.sin(X * 0.02 - now * 0.8) * 3 + Math.sin(X * 0.047 + now * 0.6) * 1.5;
+    rooms = [];
+    touch = [];
+    shade.fill(0);
+    is.hurt = resting() ? want.hurt : is.hurt + clamp(want.hurt - is.hurt, -dt * 0.45, dt * 0.9);
+    is.sure = want.known ? 1 : 0.45;
+    g.setTransform(dense, 0, 0, dense, 0, 0);
+    g.clearRect(0, 0, wide, high);
+    for (let i = 0; i < 40; i++) put(point(hash(i, 4) > 0.8 && Math.sin(now * 1.5 + i) > -0.6 ? spray : "#46568c"), snap(x0 + hash(i, 1) * (wide - x0)), snap(hash(i, 2) * base * 0.92));
+    vessel(x1, base - r * 0.08, r, { line, hurt: is.hurt, alpha: is.sure, oars: true });
+    for (let i = Math.floor(x0 / cell); i < cols; i++) {
+      const x = i * cell, y0 = line(x), edge = narrow ? 1 : smooth((x - x0) / (wide * 0.16));
+      for (let j = Math.floor(y0 / cell); j < rows; j++) {
+        const y = j * cell, d = (y - y0) / (high - base);
+        if (shade[i] && y - y0 > cell && Math.sin(y * 0.3 - now * 2.6) > 0.2 && hash(i, j) > 0.4) { put(square(shade[i] === 1 ? "#8ea6e6" : "#7a89b8"), x, y); continue; }
+        if (y - y0 < cell) { put(square(water[shade[i] ? 4 : 3], Math.max(2, Math.round(edge * 10))), x, y); continue; }
+        const band = 0.5 + 0.5 * Math.sin((y - y0) / cell * 1.15 + Math.sin(x * 0.02 + now * 0.5) * 1.6), q = Math.round(clamp((1.1 - d * 0.7) * (0.45 + 0.55 * band) * edge) * 10);
+        if (q > 0) put(square(water[band > 0.93 && d < 0.35 ? 2 : 1], q), x, y);
+      }
     }
+  }
+
+  function frame(at) {
+    asked = 0;
+    if (document.hidden || !canvas.isConnected) { before = 0; return; }
+    const still = resting(), dt = before ? Math.min(0.05, (at - before) / 1000) : 0.016;
+    before = at;
+    // A slow device gets bigger cells, never a jerky sea.
+    pace += (dt - pace) * 0.04;
+    if (!still && at > 4000 && pace > 0.032 && slowness < 1.5) { slowness += 0.25; pace = 0.016; }
+    if (!size()) { if (!still) again(); return; }
+    eased = dt;
+    // Nobody knows how it is: it does not move either.
+    if (!still && want.known) now += dt * (look.motion === "calm" ? 0.4 : 1);
+    if (stage) { if (still || measured > 10) measure(); draw(dt); } else strip(dt);
     // A still one is drawn again only when something changes.
-    if (seen && !still) again();
+    if (!still) again();
   }
   const again = () => { asked ||= requestAnimationFrame(frame); };
+  // What is written has moved.
+  const moved = () => { measured = 99; again(); };
   for (const what of ["visibilitychange", "resize"]) addEventListener(what, again);
-  big.addEventListener("change", again);
-  new ResizeObserver(again).observe(canvas);
-  document.fonts?.ready.then(() => { tiles = {}; if (look.sail === "letter") ship = null; again(); });
-  const what = (e) => { const b = canvas.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top; return touch.find((z) => x > z[0] && y > z[1] && x < z[2] && y < z[3])?.[4] ?? null; };
-  canvas.addEventListener("pointermove", (e) => { swell.x = e.clientX; swell.y = e.clientY; over = what(e); canvas.classList.toggle("on", over != null); });
-  canvas.addEventListener("click", (e) => { const id = what(e); if (id != null) pick(place, id); });
+  new ResizeObserver(moved).observe(canvas);
+  document.addEventListener("animationend", moved);
+  document.addEventListener("toggle", moved, true);
+  Promise.all([document.fonts?.load('700 16px "JetBrains Mono"'), document.fonts?.ready]).catch(() => {}).then(() => { tiles = {}; if (look.sail === "letter") ship = null; moved(); });
+  // The drawing can be touched too. What is touched has a button in the page that does the same.
+  const what = (e) => {
+    if (!stage || is.on < 1 || !canvas.isConnected || e.target.closest?.(busy)) return null;
+    const b = canvas.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+    return touch.find((z) => x > z[0] && y > z[1] && x < z[2] && y < z[3])?.[4] ?? null;
+  };
+  const point_at = (id, hand) => {
+    if (id === over && hand === was) return;
+    [over, was] = [id, hand];
+    document.body.classList.toggle("hand", hand);
+    for (const e of document.querySelectorAll(".foot [data-id]")) e.classList.toggle("lit", hand && e.dataset.id === id);
+    if (resting()) again();
+  };
+  document.addEventListener("pointermove", (e) => {
+    if (!canvas.isConnected) return;
+    [mouse.x, mouse.y, mouse.to_x, mouse.to_y] = [e.clientX, e.clientY, e.clientX / innerWidth - 0.5, e.clientY / innerHeight - 0.5];
+    const id = what(e);
+    point_at(id ?? e.target.closest?.(".foot [data-id]")?.dataset.id ?? null, id != null);
+  });
+  document.addEventListener("click", (e) => {
+    const id = what(e);
+    if (id != null) return pick(place, id);
+    if (!stage || !canvas.isConnected || is.on < 1 || !is.line || e.target.closest?.(busy)) return;
+    const b = canvas.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+    if (y > is.line(x) - cell * 3) splash(x, Math.max(y, is.line(x)), 14, [water[2], water[3], water[4]], 0.7);
+  });
   return {
     canvas,
     // The strip of Classic is always black.
-    wear(now) {
-      const paper = now.style === "modern" && now.ground === "paper";
-      if (now.sail !== look.sail || now.server !== look.server) ship = null;
-      look = now;
-      ground = grounds[now.style === "modern" ? now.ground : "black"];
-      on = paper ? over_paper : over_night;
-      // A thing on paper keeps its own shadow, or it would not be seen.
-      night = rgb(paper ? "#12162a" : ground);
-      [water, land] = tones[now.tone];
-      far = deeps[now.tone];
-      if (paper) { const l = rgb(ground), w = rgb(water[1]); far = `rgb(${l.map((v, i) => Math.round(mixed(v, w[i], 0.34)))})`; water = [...water.slice(0, 3), water[1]]; }
-      inks = made.map((c, i) => (i === 1 ? rgb(hulls[now.hull][0]) : i === 3 ? rgb(hulls[now.hull][1]) : c));
+    wear(now_look) {
+      const modern = now_look.style === "modern";
+      if (now_look.sail !== look.sail || now_look.server !== look.server) ship = null;
+      look = now_look;
+      paper = modern && now_look.ground === "paper";
+      ground = rgb(grounds[modern ? now_look.ground : "black"]);
+      [water, land, high_light] = seas[now_look.tone];
+      if (paper) water = [between(ground, rgb(water[1]), 0.34), ...water.slice(1, 4), "#d9e4ff"];
+      inks = [...made.map((c, i) => (i === 1 ? rgb(hulls[now_look.hull][0]) : i === 3 ? rgb(hulls[now_look.hull][1]) : c)), [90, 130, 255]];
       tiles = {};
-      colors = {};
-      again();
+      moved();
     },
-    tell(now) { want = { ...want, ...now }; again(); },
-    at(name) { if (name !== place) { place = name; came = 0; visits = visit(name); over = null; if (is) is.hurt = want.hurt; canvas.classList.remove("on"); } again(); },
+    tell(news) { want = { ...want, ...news }; moved(); },
+    // `travel`: the camera goes there. Without it, one is there already.
+    at(name, travel = false) {
+      const to = placed(name);
+      if (to !== place) {
+        const n = Math.abs(order.indexOf(to) - is.cam);
+        is.way = order.indexOf(to) >= is.cam ? 1 : -1;
+        is.from = travel ? { cam: is.cam, x: is.x > 1.2 || is.x < -0.2 ? (is.way > 0 ? -0.35 : 1.4) : is.x, b: is.b, r: is.r, d: is.d } : null;
+        is.on = travel ? 0 : 1;
+        is.long = 1.15 + 0.17 * Math.min(5, n);
+        if (!travel) is.open = to === "door" ? 0 : 1;
+        is.level = null;
+        place = to;
+        noted = "";
+        point_at(null, false);
+      }
+      moved();
+    },
   };
 }

@@ -3,30 +3,32 @@ import { t } from "/words.js";
 
 // Every address there is. Anything else opens Home, and none holds a name, a code or a key.
 export const places = {
-  home: [], services: ["password"], add: ["back"], mine: [], photos: ["one", "bin", "bin-one"], files: ["one", "recover", "phone", "computer", "family"],
+  home: [], services: ["films", "password"], add: ["back"], mine: ["phone", "computer", "family", "recover"], photos: ["one", "bin", "bin-one"], files: ["one"],
   devices: ["what", "add", "visits"], backups: ["where", "key"], settings: [],
 };
 export function route() {
   const [at, sub = ""] = location.hash.slice(1).split("/");
+  // Where these were before the two had one place.
+  if (at === "files" && places.mine.includes(sub)) return { at: "mine", sub };
   if (!Object.hasOwn(places, at)) return { at: "home", sub: "" };
   return { at, sub: places[at].includes(sub) ? sub : "" };
 }
 
 const grids = {
-  home: "....#....|...###...|..#####..|.#######.|#########|.#######.|.##...##.|.##.#.##.|.##.#.##.",
+  home: ".....#.....|....###....|...#####...|..#######..|.#########.|###########|.#########.|.###...###.|.###.#.###.|.###...###.|.###...###.",
   services: ".........|...#.....|..###....|..###..#.|.#####.##|.########|#########|.........|.........",
-  add: "...###...|...###...|...###...|#########|#########|#########|...###...|...###...|...###...",
-  mine: ".........|#########|#.....#.#|#....####|#.#...#.#|####.##.#|#######.#|#########|.........",
-  photos: ".........|#########|#.....#.#|#....####|#.#...#.#|####.##.#|#######.#|#########|.........",
+  add: "....###....|....###....|....###....|....###....|###########|###########|###########|....###....|....###....|....###....|....###....",
+  mine: "...........|###########|#.........#|#......##.#|#......##.#|#..#......#|#.###...#.#|######.####|###########|###########|...........",
+  photos: "...........|###########|#.........#|#......##.#|#......##.#|#..#......#|#.###...#.#|######.####|###########|###########|...........",
   files: ".........|####.....|#...#....|#########|#.......#|#.......#|#.......#|#########|.........",
   file: ".#####...|.#...##..|.#...###.|.#.....#.|.#.###.#.|.#.....#.|.#.###.#.|.#.....#.|.#######.",
   video: ".........|#########|#.......#|#..#....#|#..###..#|#..#....#|#.......#|#########|.........",
   sound: "....####.|....#..#.|....####.|....#..#.|....#..#.|.####..#.|.####.###|.####.###|.........",
-  devices: ".........|.#######.|.#.....#.|.#.....#.|.#.....#.|.#######.|#########|.........|.........",
-  backups: "..#######|..#.....#|#######.#|#.....#.#|#.....#.#|#.....###|#.....#..|#######..|.........",
+  devices: ".#########.|.#.......#.|.#.......#.|.#.......#.|.#.......#.|.#########.|###########|#.........#|###########|...........|...........",
+  backups: "...########|...#......#|...#......#|########..#|#......#..#|#......#..#|#......#..#|#......####|#......#...|#......#...|########...",
   settings: ".........|..#......|#####.###|..#......|......#..|###.#####|......#..|.........|.........",
-  all: "##.##.##.|##.##.##.|.........|##.##.##.|##.##.##.|.........|##.##.##.|##.##.##.|.........",
-  find: ".####....|#....#...|#....#...|#....#...|#....#...|.#####...|.....##..|......##.|.......#.",
+  boat: "....#....|...##.#..|..###.##.|.####.###|....#....|#########|.#######.|..#####..",
+  find: "..#####....|.#.....#...|#.......#..|#.......#..|#.......#..|#.......#..|.#.....#...|..#######..|........##.|.........##|..........#",
 };
 function draw(name, box, ...lines) {
   const say = "http://www.w3.org/2000/svg", svg = document.createElementNS(say, "svg");
@@ -36,7 +38,8 @@ function draw(name, box, ...lines) {
   return svg;
 }
 export function icon(name) {
-  const svg = draw("pix", "0 0 9 9", grids[name].split("|").flatMap((l, y) => [...l].map((c, x) => (c === "#" ? `M${x} ${y}h1v1h-1z` : ""))).join(""));
+  const rows = grids[name].split("|"), wide = rows[0].length;
+  const svg = draw("pix", `0 ${(rows.length - wide) / 2} ${wide} ${wide}`, rows.flatMap((l, y) => [...l].map((c, x) => (c === "#" ? `M${x} ${y}h1v1h-1z` : ""))).join(""));
   svg.setAttribute("aria-hidden", "true");
   return svg;
 }
@@ -69,8 +72,18 @@ const link = (to, ...children) => {
 const plain = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 export function find(text, has) {
   const words = plain(text).split(/\s+/).filter(Boolean);
-  return t.finds.filter(([, name, more, needs]) => (!needs || has(needs)) && words.every((w) => plain(`${name} ${more}`).includes(w)));
+  // What only matters to who looks for it is not in the chart.
+  return t.finds.filter(([, name, more, needs, , why, hidden]) => (!needs || has(needs)) && (words.length || !hidden) && words.every((w) => plain(`${name} ${more} ${why}`).includes(w)));
 }
+// What is done at once, without going anywhere, is given by who knows how.
+export const acts = {};
+const entry = (to, ...inside) => {
+  if (!to.startsWith("!")) return link(to, ...inside);
+  const b = el("button", "", ...inside);
+  b.type = "button";
+  b.addEventListener("click", () => acts[to.slice(1)]?.());
+  return b;
+};
 
 let has = () => true;
 const box = el("dialog", "find"), field = el("input"), found = el("ul");
@@ -82,14 +95,16 @@ function list() {
   const all = find(field.value, has);
   // By what they are for. Where the window is small the names are enough, one under another.
   const groups = t.find_groups.map(([name, sign], i) => [name, sign, all.filter((f) => f[4] === i)]).filter(([, , some]) => some.length);
-  found.replaceChildren(...(all.length ? groups.map(([name, sign, some]) => el("li", "group", el("h2", "", icon(sign), name), el("ul", "", ...some.map(([to, name, , , , why]) => el("li", "", link(to, el("b", "", name), el("span", "", why))))))) : [el("li", "soft", t.find_none)]));
+  const [soon, sign, some] = t.find_later;
+  found.replaceChildren(...(all.length ? groups.map(([name, sign, some]) => el("li", "group", el("h2", "", icon(sign), name), el("ul", "", ...some.map(([to, name, , , , why]) => el("li", "", entry(to, el("b", "", name), el("span", "", why), to.startsWith("!") ? el("i", "", t.find_now) : "")))))) : [el("li", "soft", t.find_none)]),
+    ...(field.value.trim() ? [] : [el("li", "group later", el("h2", "", icon(sign), soon), el("ul", "", ...some.map((x) => el("li", "", x))))]));
 }
 field.addEventListener("input", list);
 field.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") found.querySelector("a")?.click();
+  if (e.key === "Enter") found.querySelector("a, button")?.click();
 });
 // Also when it goes to where one is already.
-found.addEventListener("click", (e) => { if (e.target.closest("a")) box.close(); });
+found.addEventListener("click", (e) => { if (e.target.closest("a, button")) box.close(); });
 box.addEventListener("click", (e) => { if (e.target === box) box.close(); });
 box.setAttribute("aria-label", t.find);
 field.setAttribute("aria-label", t.find);
@@ -100,7 +115,7 @@ box.append(el("div", "ask", field, close), found);
 // The bar below, on a computer: what one writes is found over it.
 const low = el("form", "low"), word = el("input"), some = el("div", "some-found"), every = el("button", "every"), seek = el("button", "seek", t.find_do);
 every.type = "button";
-every.append(icon("all"), el("span", "", t.find_all));
+every.append(el("i"), t.find_all);
 word.type = "search";
 word.autocomplete = "off";
 word.spellcheck = false;
@@ -110,25 +125,35 @@ some.setAttribute("role", "status");
 low.setAttribute("role", "search");
 low.append(some, every, word, seek);
 function suggest() {
-  const all = word.value.trim() ? find(word.value, has).slice(0, 5) : [];
-  some.replaceChildren(...(!word.value.trim() ? [] : all.length ? all.map(([to, name, , , group, why]) => link(to, icon(t.find_groups[group][1]), el("b", "", name), el("span", "", why))) : [el("p", "", t.find_none)]));
+  const all = word.value.trim() ? find(word.value, has).slice(0, 4) : [];
+  some.replaceChildren(...(!word.value.trim() ? [] : all.length ? all.map(([to, name, , , group, why]) => entry(to, icon(t.find_groups[group][1]), el("b", "", name), el("span", "", why))) : [el("p", "", t.find_cannot)]));
 }
+// It writes by itself some of what can be asked, a letter at a time.
+let said = 0, letter = 0;
+setInterval(() => {
+  if (document.hidden || !low.offsetWidth || word.value) return;
+  const now = t.find_as[said % t.find_as.length], still = document.documentElement.dataset.rests === "yes";
+  if (still && letter) return;
+  letter++;
+  word.placeholder = `${t.find_what} ${still ? now : now.slice(0, letter)}`;
+  if (letter > now.length + 42) { letter = 0; said++; }
+}, 70);
 const clear = () => { word.value = ""; suggest(); };
 word.addEventListener("input", suggest);
 low.addEventListener("submit", (e) => {
   e.preventDefault();
   if (!word.value.trim()) return search();
-  some.querySelector("a")?.click();
+  some.querySelector("a, button")?.click();
 });
 low.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { clear(); word.focus(); }
   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-  const all = [...some.querySelectorAll("a")], next = all.indexOf(document.activeElement) + (e.key === "ArrowDown" ? 1 : -1);
+  const all = [...some.querySelectorAll("a, button")], next = all.indexOf(document.activeElement) + (e.key === "ArrowDown" ? 1 : -1);
   if (!all.length) return;
   e.preventDefault();
   (next < 0 ? word : all[next] ?? word).focus();
 });
-some.addEventListener("click", (e) => { if (e.target.closest("a")) clear(); });
+some.addEventListener("click", (e) => { if (e.target.closest("a, button")) clear(); });
 low.addEventListener("focusout", (e) => { if (e.relatedTarget && !low.contains(e.relatedTarget)) clear(); });
 every.addEventListener("click", () => search());
 function search() {
@@ -146,9 +171,10 @@ addEventListener("keydown", (e) => {
   }
 });
 
+let moved;
 // Drawn once for each entry. `mark` says how everything is, wherever one is.
 export function menu(apps, called) {
-  has = (name) => apps.has(name);
+  has = (name) => apps.has(name) || acts.can?.(name);
   const side = document.getElementById("menu"), links = new Map();
   // What is not in the menu of a style, or of a window that small, is hidden by its style.
   const item = (at) => {
@@ -159,16 +185,25 @@ export function menu(apps, called) {
     links.set(at, { a, count });
     return a;
   };
-  const list = el("div", "places", ...Object.keys(places).filter((p) => p !== "settings").map(item));
+  const boat = el("i", "boat", icon("boat")), list = el("div", "places", boat, ...Object.keys(places).filter((p) => !["photos", "files", "settings"].includes(p)).map(item)), lens = el("button", "lens", icon("find")), name = el("b", "brand", brand(called));
+  lens.type = "button";
+  lens.setAttribute("aria-label", t.find);
+  lens.addEventListener("click", search);
   side.setAttribute("aria-label", t.sections);
-  side.replaceChildren(el("b", "brand", brand(called)), list, item("settings"));
+  side.replaceChildren(name, list, lens, item("settings"));
+  // The drawing keeps away from what has no other ground than it.
+  for (const e of [name, lens, links.get("settings").a]) e.dataset.room = "";
+  // The ship goes to the place where one is.
+  const sail = () => { const a = list.querySelector("[aria-current]"); boat.hidden = !a; if (a) boat.style.transform = `translateX(${a.offsetLeft + a.offsetWidth / 2 - 16}px)`; };
+  moved?.disconnect();
+  moved = new ResizeObserver(sail);
+  moved.observe(list);
   const ask = el("button", "ask", icon("find"), el("span", "", t.find), el("kbd", "", "Ctrl K")), state = el("span", "state");
   ask.type = "button";
   ask.setAttribute("aria-label", t.find);
   ask.addEventListener("click", search);
   state.setAttribute("role", "status");
   document.getElementById("bar").replaceChildren(ask, state);
-  word.placeholder = `${t.find_what} ${t.find_as[Math.floor(Math.random() * t.find_as.length)]}`;
   field.placeholder = t.find_what;
   clear();
   document.body.append(box, low);
@@ -178,6 +213,7 @@ export function menu(apps, called) {
         if (name === at || (name === "mine" && (at === "photos" || at === "files"))) a.setAttribute("aria-current", "page");
         else a.removeAttribute("aria-current");
       }
+      sail();
     },
     mark(how, text, counts) {
       state.className = `state ${how}`;
@@ -185,7 +221,7 @@ export function menu(apps, called) {
       // Without counts, the ones it has stay.
       if (!counts) return;
       for (const [name, { a, count }] of links) {
-        const n = (name === "mine" ? (counts.photos ?? 0) + (counts.files ?? 0) : counts[name]) ?? 0;
+        const n = counts[name] ?? 0;
         count.hidden = !n;
         count.textContent = n || "";
         a.setAttribute("aria-label", n ? `${t.at[name]}. ${t.needs}: ${n}` : t.at[name]);

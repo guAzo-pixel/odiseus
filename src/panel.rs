@@ -2541,6 +2541,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/scenes.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/scenes.js"),
+            ),
+        )
+        .route(
             "/send.js",
             file(
                 "text/javascript; charset=utf-8",
@@ -2572,6 +2579,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             "/host-grotesk.woff2",
             get(|| async {
                 let font = include_bytes!("panel/host-grotesk.woff2");
+                ([(header::CONTENT_TYPE, "font/woff2")], &font[..])
+            }),
+        )
+        .route(
+            "/jetbrains-mono.woff2",
+            get(|| async {
+                let font = include_bytes!("panel/jetbrains-mono.woff2");
                 ([(header::CONTENT_TYPE, "font/woff2")], &font[..])
             }),
         )
@@ -3526,9 +3540,11 @@ mod tests {
             "/sea.js",
             "/files.js",
             "/photos.js",
+            "/scenes.js",
             "/send.js",
             "/words.js",
             "/host-grotesk.woff2",
+            "/jetbrains-mono.woff2",
             "/app.css",
             "/icon.svg",
             "/api/look",

@@ -302,7 +302,7 @@ export function files({ ask, trouble, enter }) {
   keep.setAttribute("aria-label", t.original);
   keep.title = t.original;
   keep.setAttribute("download", "");
-  large.append(el("div", "top", el("div", "", title, count), el("div", "acts", keep, close)), stage, before, after);
+  large.append(el("div", "cap-of", el("div", "", title, count), el("div", "acts", keep, close)), stage, before, after);
   let shown = null, showing = 0, waiting = false;
   const those = () => all?.filter((x) => x[5]) ?? [];
   function label() {

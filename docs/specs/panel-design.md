@@ -2,8 +2,9 @@
 
 - Status: implemented, except the test with people
 - Decision: [0023](../decisions/0023-scope-v06.md)
-- Prototype: every screen, with invented data, private to Marcos and linked in the project thread. The
-  design and an independent audit accepted it on 2026-12-24. Marcos has not yet.
+- Prototype: every screen, with invented data, private to Marcos and linked in the project thread. It is
+  the reference: the panel is drawn as it is there, and what cannot be the same is told to Marcos before
+  it changes (Marcos, 2026-12-25). Rounded corners are his own change to it.
 
 ## Goal
 Whoever opens the panel knows in five seconds whether everything is fine and, if it is not, what to press.
@@ -15,9 +16,10 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
 ### Places
 - R1: Six sections, always in the same order: **Home, Services, Add, Photos and files, Devices,
   Backups**, and **Settings** apart. In a wide window they are across the top (Modern) or in a column at
-  the left (Classic). Below 900 px they are a bar at the bottom, within reach of the thumb.
+  the left (Classic). Below 900 px they are a bar at the bottom, within reach of the thumb. In Modern a
+  small ship sails under the section one is in, and Settings opens at the left over the place one was in.
 - R2: Every screen has its own address (`#backups/key`), so back, forward, reload and a saved link work.
-  An unknown address opens Home. No address holds a name, a code or a key.
+  An unknown address opens Home, and the old ones still work. No address holds a name, a code or a key.
 - R3: Everything the panel does today has its place:
 
 | Section | What is there | What the drawing is |
@@ -32,8 +34,10 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
 | Settings | Devices that enter the panel, codes, notices, the look, version, leave, close all the sessions | None |
 
 - R4: The menu marks the sections with something that needs a look, with a number and not only a color.
-- R5: The bar is a search. It is on every screen, and Ctrl+K opens it. It finds what the panel can do,
-  by its name or by the usual words for it, ignoring accents, and takes there. It never does an action
+- R5: The bar is a search. It is on every screen, and Ctrl+K opens it. In Modern it is at the bottom, with
+  «Functions», which shows everything the panel can do, grouped, and what is still to come. It finds it
+  by its name or by the usual words for it, ignoring accents, and takes there, or does it at once where
+  the list says so. It never does an action
   that changes something without the same question as its button. When it finds nothing it says so. What
   is typed is not sent or kept.
 
@@ -84,7 +88,8 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
   movement. What the person chooses in this browser goes before what the device asks (Marcos,
   2026-12-25), and Settings says so. Where drawing is slow, it draws fewer pictures.
 - R20: The ship is one file, `ship.js`, that says how it is made and nothing else. Replacing the ship is
-  replacing that file.
+  replacing that file. `sea.js` draws one sea as wide as the window, behind the words, and `scenes.js`
+  writes what each place says over it and under it.
 
 ### Two styles
 - R21: Modern and Classic share the data, the actions and the texts of each screen. Modern has the scenes.
@@ -104,8 +109,8 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
 ### Weight and safety
 - R24: Everything comes from the server itself, and nothing from the prototype that is only for trying
   it (the list of situations, the invented data) reaches the panel.
-- R25: The font is a file of the panel, with its license in the repository; the letters drawn in cells
-  use the one of the system. The security policy
+- R25: The fonts are files of the panel, with their licenses in the repository: Host Grotesk for the words
+  and the few letters of JetBrains Mono that the ship is made of. The security policy
   of the page gains `font-src 'self'` and nothing else: no style or script written inside the page. What
   the prototype does with inline styles is done in another way.
 - R26: All the files of the panel together weigh less than 400 KB without compressing.
