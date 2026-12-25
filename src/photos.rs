@@ -39,6 +39,12 @@ pub enum Trouble {
     Kind,
     /// The trash was turned off there: what is deleted would not come back.
     NoBin,
+    /// That cannot be the name of a file.
+    Name,
+    /// Too many have that name already.
+    Taken,
+    /// A folder does not go inside itself.
+    Inside,
     /// The browser stopped sending.
     Cut,
     Broken(String),
@@ -78,9 +84,18 @@ impl Default for Photos {
 
 /// Without a limit for the whole answer: a video can be long.
 pub(crate) fn agent() -> ureq::Agent {
+    waits(Duration::from_secs(30))
+}
+
+/// For what the app has to keep before it answers.
+pub(crate) fn patient() -> ureq::Agent {
+    waits(Duration::from_secs(5 * 60))
+}
+
+fn waits(answer: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(3))
-        .timeout_read(Duration::from_secs(30))
+        .timeout_read(answer)
         .timeout_write(Duration::from_secs(30))
         .max_idle_connections_per_host(8)
         .redirects(0)
@@ -308,11 +323,7 @@ impl Photos {
         );
         let tail = format!("\r\n--{mark}--\r\n");
         let long = head.len() as u64 + new.size + tail.len() as u64;
-        let mut whole = Whole {
-            from,
-            left: new.size,
-            cut: false,
-        };
+        let mut whole = Whole::new(from, new.size);
         let sent = self
             .agent
             .post(&app.at("/assets"))
@@ -447,10 +458,17 @@ pub struct New {
 }
 
 /// Fails if it ends before what was said, so that half a photo is never kept as a whole one.
-struct Whole<R> {
+pub(crate) struct Whole<R> {
     from: R,
     left: u64,
-    cut: bool,
+    pub(crate) cut: bool,
+}
+
+impl<R> Whole<R> {
+    pub(crate) fn new(from: R, left: u64) -> Self {
+        let cut = false;
+        Whole { from, left, cut }
+    }
 }
 
 impl<R: Read> Read for Whole<R> {
@@ -491,7 +509,7 @@ pub fn is_moment(text: &str) -> bool {
         })
 }
 
-fn is_sum(text: &str) -> bool {
+pub(crate) fn is_sum(text: &str) -> bool {
     text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -534,7 +552,7 @@ pub(crate) mod tests {
     pub(crate) type Asked = Arc<Mutex<Vec<String>>>;
     static SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
     pub(crate) fn server(
-        answer: impl Fn(&str, &str) -> (u16, &'static str, String) + Send + 'static,
+        mut answer: impl FnMut(&str, &str) -> (u16, &'static str, String) + Send + 'static,
     ) -> (u16, Asked) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -563,11 +581,18 @@ pub(crate) mod tests {
                 if body.contains("form-data") {
                     SENT.lock().unwrap().push(body);
                 }
-                let ask = first.trim_end_matches(" HTTP/1.1").to_owned();
+                let mut ask = first.trim_end_matches(" HTTP/1.1").to_owned();
+                if ask.starts_with("MOVE ") {
+                    ask = format!("{ask} -> {} {}", of("destination"), of("overwrite"));
+                }
                 let who = format!("{}{}", of("x-api-key"), of("authorization"));
+                let sum = match of("oc-checksum") {
+                    sum if sum.is_empty() => sum,
+                    sum => format!("{sum} {}", of("x-oc-mtime")),
+                };
                 list.lock()
                     .unwrap()
-                    .push(format!("{ask} {who} {}", of("range")));
+                    .push(format!("{ask} {who} {}{sum}", of("range")));
                 let (status, kind, body) = answer(&ask, &who);
                 let n = body.len();
                 let _ = write!(

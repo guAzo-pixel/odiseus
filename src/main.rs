@@ -90,7 +90,9 @@ fn main() -> ExitCode {
             // First, because the others can take long or fail.
             let _ = or_fail(notices_care());
             let name = or_fail(name_care());
-            match or_fail(outside_care()) {
+            let outside = or_fail(outside_care());
+            files_care();
+            match outside {
                 ExitCode::SUCCESS => name,
                 failed => failed,
             }
@@ -320,8 +322,11 @@ impl InstallArgs {
 }
 
 fn caddy_runs() -> bool {
-    let name = compose::container(compose::CADDY);
-    let args = ["inspect", "-f", "{{.State.Running}}", &name];
+    runs(&compose::container(compose::CADDY))
+}
+
+fn runs(name: &str) -> bool {
+    let args = ["inspect", "-f", "{{.State.Running}}", name];
     odiseus::system::run("docker", &args, None, std::time::Duration::from_secs(15))
         .is_ok_and(|o| o.stdout.trim() == "true")
 }
@@ -2779,6 +2784,37 @@ fn outside_off() -> Result<ExitCode, String> {
         println!("The apps open only at home, as before.");
     }
     Ok(code)
+}
+
+/// An upload that was cut leaves its bytes in a folder of the app, which does not take them away
+/// by itself. After a day nobody goes on with it (spec: files-inside).
+fn files_care() {
+    let name = compose::container("opencloud");
+    if !runs(&name) {
+        return;
+    }
+    let ask = |more: &[&str]| {
+        let mut args = vec![
+            "exec",
+            &name,
+            "opencloud",
+            "storage-users",
+            "uploads",
+            "sessions",
+        ];
+        args.extend(more);
+        let limit = std::time::Duration::from_secs(60);
+        let said = odiseus::system::run("docker", &args, None, limit).ok()?;
+        said.ok().then_some(said.stdout)
+    };
+    let list = ask(&["--expired", "--json"]);
+    let done = list.map(|list| {
+        let cut = odiseus::files::cut(&list);
+        cut.iter().all(|id| ask(&["--id", id, "--clean"]).is_some())
+    });
+    if done != Some(true) {
+        eprintln!("what cut uploads left in the files was not cleaned");
+    }
 }
 
 /// Tells the phones of the administrator that the data is not safe (spec: notices).

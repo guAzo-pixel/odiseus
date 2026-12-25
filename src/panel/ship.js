@@ -51,8 +51,7 @@ export function points(on = sails.eye) {
     const a = u * 2 - 1;
     return [0.06 + 0.27 * (1 - a * a * 0.8) * Math.sin(v * 2.75 + 0.15), 1.19 - 0.88 * v, a * (0.64 - 0.07 * Math.sin(v * 3.1))];
   }, 150, 130, (u, v) => {
-    // Towards the side that is seen: the other one curves away.
-    return v > 0.93 || v < 0.05 || on((1 - u * 2 + 0.3) * 0.75, v - 0.48) ? band : sail;
+    return v > 0.93 || v < 0.05 || on((1 - u * 2) * 0.75, v - 0.48) ? band : sail;
   });
   return new Float32Array(all);
 }

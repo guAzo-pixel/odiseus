@@ -323,7 +323,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   get.setAttribute("download", "");
   const away = press(bin ? t.bin_back : t.delete, () => change(() => (shown ? [shown] : [])), "word"), told = el("div", "told");
   told.setAttribute("role", "status");
-  large.append(el("div", "top", el("div", "", date, count), el("div", "acts", away, get, close)), stage, before, after, told);
+  large.append(el("div", "cap-of", el("div", "", date, count), el("div", "acts", away, get, close)), stage, before, after, told);
   // The id of the one on the screen, and of no other.
   let turn = 0, shown = null;
   function label() {

@@ -4,7 +4,7 @@ const key = "odiseus-look";
 // the place of each one, in this order:
 // what is new goes at the end, and nothing changes its place once it is in a public version.
 export const allowed = {
-  style: ["modern", "classic"], light: ["auto", "light", "dark"], ground: ["black", "blue", "wine", "paper"],
+  style: ["modern", "classic"], light: ["dark", "light", "auto"], ground: ["black", "blue", "wine", "paper"],
   tone: ["odyssey", "olympus", "cyclops", "ithaca"], hull: ["red", "blue", "olive", "gold"],
   sail: ["eye", "sun", "waves", "stripes", "letter", "plain"], edges: ["soft", "round", "straight"],
   size: ["normal", "large"], contrast: ["normal", "high"], motion: ["auto", "calm", "still", "lively"], labels: ["yes", "no"],
