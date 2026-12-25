@@ -699,7 +699,7 @@ function status(apps, bar, codes) {
   const waiting = (s) => (s.outside?.who?.people ?? []).filter((p) => !p.mine && p.login && !p.devices.every((d) => d.blocked) && !p.apps.some((a) => apps.has(a)));
 
   // One is being made now: what was wrong with the last one is not said meanwhile.
-  const saving = (s) => s.busy && !s.looking && s.work?.order.do === "save";
+  const saving = (s) => s.busy && !s.looking && s.work?.order.do === "save" && s.work.state === "running";
   // What is being done, step by step.
   // The server is still empty, because its backup did not come back.
   const back_failed = (s) => !apps.size && !s.busy && s.work?.order.do === "bring" && s.work.state !== "done" && (seen || s.work.recent);
@@ -819,7 +819,10 @@ function status(apps, bar, codes) {
     const titled = (name) => { const [a, b] = modern() && t.roles[name] ? [t.roles[name], capital(name)] : [capital(name), t.roles[name]]; return [make("b", {}, a), b ? make("small", {}, b) : null]; };
     const row = (name, ...more) => make("tr", { "data-id": name }, make("td", {}, ...titled(name).filter(Boolean)), make("td", {}, shown(name)), ...more);
     // As the order left it: the look that comes after it takes a while.
-    if (turned?.state === "done" && s.looking) states.set(turned.order.app, turned.order.do === "stop" ? "off" : "right");
+    // Once it has looked again, only what it found counts.
+    const known = turned && !turning && r && s.looked > turned.ended ? states.get(turned.order.app) : null;
+    if (turned?.state === "done" && s.looking && !known) states.set(turned.order.app, turned.order.do === "stop" ? "off" : "right");
+    const agrees = !known || (turned.state === "done") === (known === (turned.order.do === "stop" ? "off" : "right"));
     const how_turned = () => {
       const { do: what, app } = turned.order, say = t.turned[what];
       return make("tr", { class: "how" }, make("td", { colspan: 3 },
@@ -831,7 +834,7 @@ function status(apps, bar, codes) {
       return [row(name, make("td", { class: "do" }, off ? null : make("a", { class: "button", href: url, "aria-label": `${t.app_open} ${capital(name)}` }, t.app_open),
         s.busy || gone ? null : named(`${off ? t.app_on : t.app_off} ${capital(name)}`, button(off ? t.app_on : t.app_off, async () => {
           if (off || confirm(t.off_sure(called(name), (s.users[name] ?? []).map(called).join(", ")))) await want({ do: off ? "start" : "stop", app: name })();
-        })))), turned?.order.app === name ? how_turned() : null].filter(Boolean);
+        })))), turned?.order.app === name && agrees ? how_turned() : null].filter(Boolean);
     }));
     // The rest of Home: each thing with the way to its section.
     const card = (kind, title, ...inside) => make("section", { class: `card ${kind}`, "data-part": { [t.at.services]: "services", [t.last_backup]: "copy", [t.away]: "away" }[title] }, make("h2", {}, title), ...inside);
@@ -1030,10 +1033,12 @@ function home(s) {
   // Gone from the page as soon as it is not needed.
   const shown_secret = (label, lines) => {
     const box = make("div", { class: "secret" });
-    let hiding;
-    const hide = () => { clearTimeout(hiding); box.replaceChildren(); };
+    let hiding, turn = 0;
+    const hide = () => { turn++; clearTimeout(hiding); box.replaceChildren(); };
     const show = button(label, async () => {
-      const all = await call("/api/password", {});
+      const mine = ++turn, all = await call("/api/password", {});
+      // Whoever asked for it has left, or has hidden the page.
+      if (mine !== turn || document.hidden) return;
       const copy = button(t.pass_copy, async () => { await navigator.clipboard.writeText(all.password); copy.textContent = t.copied; });
       box.replaceChildren(...lines(all).filter(Boolean).map(([what, value]) => make("p", {}, `${what}: `, make("code", {}, value))),
         make("p", {}, `${t.pass}: `, make("code", {}, all.password)), make("div", { class: "buttons" }, copy, button(t.hide, hide)));

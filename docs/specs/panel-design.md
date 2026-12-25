@@ -50,6 +50,8 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
 - R11: Work in progress shows the step and says that the page can be closed. The bar fills only what is
   done. If nobody knows how much is left there is no number. On coming back, or from another device, it
   is still there.
+  Turning an app off or on says what is happening and how it ended under that app, only while it agrees
+  with the last look. A backup says which of its four steps it is on.
 - R12: Everything that asked for a yes before still asks. This change touches no route of the server that
   acts, no permission and no check: only what is seen. The exception is the files of R25.
 
@@ -90,12 +92,13 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
   one already chosen. A device that already used the panel opens in Modern and is told once, on Home,
   where to change it.
 - R23: Settings changes the look: style, background (light included), colors of the drawing, paint and
-  sail of the ship, name of the server, shape of the buttons, size of the letters, contrast, movement,
+  sail of the ship, name of the server, corners (rounded unless one changes it), size of the letters, contrast, movement,
   labels, and what is seen on Home. There are ready sets, and a short code to copy a look to another
   device. It is seen at once, and one button puts it all back. It is kept in that browser only and is
   not sent. Something kept or pasted that is damaged or unknown is ignored.
   The name of the server is not in the code. What needs a look cannot be taken out of Home. The code has a
-  digit for each choice, in the order of `look.js`: a new choice goes at the end, so old codes still work.
+  digit for each choice, in the order of `look.js`: a new choice goes at the end, so old codes still work. This counts from the first
+  version that is published.
 
 ### Weight and safety
 - R24: Everything comes from the server itself, and nothing from the prototype that is only for trying

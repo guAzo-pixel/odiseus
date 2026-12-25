@@ -82,9 +82,9 @@ header { display: flex; gap: .8rem; align-items: center; font-size: 1.2rem; max-
 /* The frame */
 body.in { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100svh; }
 #menu { position: sticky; top: 0; height: 100svh; display: flex; flex-direction: column; background: var(--card); padding: 20px 12px 14px; }
-.name { display: block; height: 26px; width: auto; }
-.name path:first-child { fill: light-dark(#ff6a4d, #d8492c); }
-.name path { fill: light-dark(#1f45e0, #ffd83d); }
+svg.name { display: block; height: 26px; width: auto; }
+svg.name path:first-child { fill: light-dark(#ff6a4d, #d8492c); }
+svg.name path { fill: light-dark(#1f45e0, #ffd83d); }
 .brand { font-size: 1.35rem; letter-spacing: -.02em; padding: 0 12px 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #menu > a { flex: none; }
 .places { flex: 1; }
