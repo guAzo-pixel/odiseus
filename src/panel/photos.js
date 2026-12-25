@@ -91,6 +91,8 @@ export function photos({ ask, trouble, enter }) {
     b.setAttribute("aria-label", `${what[3] ? t.video : t.photo}, ${dated(what, { dateStyle: "long", timeStyle: "short" })}`);
     return b;
   }
+  // In the page they go in their order too, for who hears it: the months may come in another one.
+  const put = (e) => field.insertBefore(e, [...field.children].findLast((x) => Number(x.dataset.n) < Number(e.dataset.n))?.nextSibling ?? field.firstChild);
   function paint() {
     if (!here || !months.length || !measure()) return;
     const up = field.getBoundingClientRect().top, from = -up - innerHeight, to = -up + innerHeight * 2, keep = new Set(), titles = new Set();
@@ -99,7 +101,8 @@ export function photos({ ask, trouble, enter }) {
       if (m.top > to || m.top + high < from) continue;
       titles.add(m.name);
       let h = heads.get(m.name);
-      if (!h) { h = el("h2", "", new Date(`${m.name}-01T12:00:00Z`).toLocaleDateString(lang, { month: "long", year: "numeric", timeZone: "UTC" })); heads.set(m.name, h); field.append(h); }
+      if (!h) { h = el("h2", "", new Date(`${m.name}-01T12:00:00Z`).toLocaleDateString(lang, { month: "long", year: "numeric", timeZone: "UTC" })); heads.set(m.name, h); h.dataset.n = m.first - 0.5; put(h); }
+      h.dataset.n = m.first - 0.5;
       h.style.top = `${m.top}px`;
       if (!m.all || m.old) load(m).catch(() => {});
       if (!m.all) continue;
@@ -109,7 +112,7 @@ export function photos({ ask, trouble, enter }) {
         const what = m.all[i], n = m.first + i;
         keep.add(what[0]);
         let b = tiles.get(what[0]);
-        if (!b) { b = tile(n, what); tiles.set(what[0], b); field.append(b); }
+        if (!b) { b = tile(n, what); tiles.set(what[0], b); put(b); }
         b.dataset.n = n;
         b.tabIndex = n === at ? 0 : -1;
         Object.assign(b.style, { top: `${top_of(n)}px`, left: `${(i % columns) * (side + GAP)}px`, width: `${side}px`, height: `${side}px` });
