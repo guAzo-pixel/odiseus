@@ -1072,8 +1072,14 @@ function home(s) {
   };
   looks.append(...lookPage(relook));
   // Why the photos are not seen, and what to do.
+  let looked = 0;
   const no_photos = (e, again) => {
     const state = e.message === "photos" ? how.of("immich") : "", say = (title, why, ...rest) => make("div", {}, make("h2", {}, title), why ? make("p", {}, why) : null, ...rest);
+    // It may have been turned off elsewhere since the last look: another one tells.
+    if (e.message === "photos" && !["off", "waiting"].includes(state) && Date.now() - looked > 60000) {
+      looked = Date.now();
+      call("/api/do", { do: "look" }).then(how.refresh).catch(() => {});
+    }
     if (state === "waiting") return say(t.turned.start[0](t.at.photos), "", make("progress"));
     if (state === "off") return say(t.gallery_off, t.gallery_off_why, make("div", { class: "buttons" }, button(t.app_on, async () => { await how.turn_on("immich"); await again(); }, "main")));
     const [title, why] = e.message === "photos" ? [t.gallery_wait, t.gallery_wait_why] : [t[`e_${e.message}`] ?? t.e_failed, ""];

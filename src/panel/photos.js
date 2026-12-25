@@ -78,7 +78,7 @@ export function photos({ ask, trouble, enter }) {
     const img = el("img");
     img.alt = "";
     img.decoding = "async";
-    img.addEventListener("error", () => { img.remove(); setTimeout(() => { if (b.isConnected) picture(b, id, Math.min(wait * 2, 60000)); }, wait); });
+    img.addEventListener("error", () => { img.remove(); b.later = setTimeout(() => { if (here && b.isConnected) picture(b, id, Math.min(wait * 2, 60000)); }, wait); });
     img.src = `/api/photos/small/${id}`;
     b.prepend(img);
   }
@@ -126,6 +126,7 @@ export function photos({ ask, trouble, enter }) {
   addEventListener("resize", later);
 
   async function to(n) {
+    if (!total) return;
     at = Math.min(Math.max(n, 0), total - 1);
     seen = null;
     await load(month_of(at)).catch(() => {});
@@ -162,8 +163,9 @@ export function photos({ ask, trouble, enter }) {
   function label() {
     // A button that goes away leaves the focus on the other one, or the keys would not be heard.
     const first = at <= 0, last = at >= total - 1, on = document.activeElement;
-    if ((first && on === before) || (last && on === after)) (first && last ? close : first ? after : before).focus();
+    const lost = (first && on === before) || (last && on === after);
     before.hidden = first; after.hidden = last;
+    if (lost) (first && last ? close : first ? after : before).focus();
     count.textContent = `${(at + 1).toLocaleString(lang)} / ${total.toLocaleString(lang)}`;
   }
   async function see(again) {
@@ -178,6 +180,13 @@ export function photos({ ask, trouble, enter }) {
       if (why.textContent !== stage.textContent) stage.replaceChildren(why);
       setTimeout(() => { if (mine === turn && large.open) see(true); }, pause(e));
     };
+    // The page is not told if what fails is the server: it asks again.
+    const broken = async (url, text) => {
+      const r = await fetch(url, { headers: { Range: "bytes=0-0" } }).catch(() => null);
+      if (mine !== turn) return;
+      const why = !r ? "net" : r.status === 401 ? "enter" : r.status === 503 ? "photos" : "";
+      if (why) fail(new Error(why)); else nothing(text);
+    };
     // What was there stops, or a video would go on.
     if (!again) { stage.replaceChildren(); date.textContent = ""; }
     seen = null;
@@ -190,11 +199,7 @@ export function photos({ ask, trouble, enter }) {
     if (what[3]) {
       const video = el("video");
       Object.assign(video, { controls: true, autoplay: true, playsInline: true, poster: url("large"), src: url("video") });
-      // It does not say if it is the video or the server.
-      video.addEventListener("error", async () => {
-        const r = await fetch(url("video"), { headers: { Range: "bytes=0-0" } }).catch(() => null);
-        if (r?.ok || r?.status === 404) { if (mine === turn) nothing(t.video_not); } else fail(new Error(r ? "photos" : "net"));
-      });
+      video.addEventListener("error", () => { if (mine === turn) broken(url("video"), t.video_not); });
       stage.replaceChildren(video);
     } else {
       // The small one, that is here already, until the large one comes.
@@ -202,7 +207,7 @@ export function photos({ ask, trouble, enter }) {
       small.src = url("small"); small.alt = "";
       img.alt = `${t.photo}, ${date.textContent}`;
       img.addEventListener("load", () => small.remove());
-      img.addEventListener("error", () => { if (mine === turn) nothing(t.photo_not); });
+      img.addEventListener("error", () => { if (mine === turn) broken(url("large"), t.photo_not); });
       img.src = url("large");
       stage.replaceChildren(small, img);
     }
@@ -211,7 +216,12 @@ export function photos({ ask, trouble, enter }) {
   async function go(step) {
     // While its month is being read again its number is not sure.
     const m = seen && months.find((x) => x.name === seen.month);
-    if (m && (!m.all || m.old)) await load(m).catch(() => {});
+    if (m && (!m.all || m.old)) {
+      const { id } = seen;
+      await load(m).catch(() => {});
+      // It was deleted elsewhere, and the next one is already in its place.
+      if (step > 0 && !m.old && !m.all.some((x) => x[0] === id)) return;
+    }
     if (!large.open || at + step < 0 || at + step >= total) return;
     at += step;
     see();
@@ -253,6 +263,7 @@ export function photos({ ask, trouble, enter }) {
       field.hidden = !total;
       if (!total) said.replaceChildren(el("p", "", t.photos_empty));
       paint();
+      for (const [id, b] of tiles) if (!b.querySelector("img")) { clearTimeout(b.later); picture(b, id); }
     } catch (e) {
       // It never says that there are none if it could not look.
       if (e.message === "enter") return void enter();
