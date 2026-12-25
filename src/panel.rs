@@ -1639,7 +1639,7 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
     for (name, value) in [
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
@@ -1842,6 +1842,48 @@ pub fn router(panel: Arc<Panel>) -> Router {
                 "text/javascript; charset=utf-8",
                 include_str!("panel/app.js"),
             ),
+        )
+        .route(
+            "/shell.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/shell.js"),
+            ),
+        )
+        .route(
+            "/look.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/look.js"),
+            ),
+        )
+        .route(
+            "/ship.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/ship.js"),
+            ),
+        )
+        .route(
+            "/sea.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/sea.js"),
+            ),
+        )
+        .route(
+            "/words.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/words.js"),
+            ),
+        )
+        .route(
+            "/host-grotesk.woff2",
+            get(|| async {
+                let font = include_bytes!("panel/host-grotesk.woff2");
+                ([(header::CONTENT_TYPE, "font/woff2")], &font[..])
+            }),
         )
         .route(
             "/app.css",
@@ -2590,7 +2632,20 @@ mod tests {
                 .await
                 .unwrap()
         };
-        for path in ["/", "/app.js", "/app.css", "/icon.svg", "/api/look", "/no"] {
+        for path in [
+            "/",
+            "/app.js",
+            "/shell.js",
+            "/look.js",
+            "/ship.js",
+            "/sea.js",
+            "/words.js",
+            "/host-grotesk.woff2",
+            "/app.css",
+            "/icon.svg",
+            "/api/look",
+            "/no",
+        ] {
             let r = ask(NAME, path).await;
             let policy = r.headers()["content-security-policy"].to_str().unwrap();
             assert!(policy.contains("frame-ancestors 'none'"), "{path}");
@@ -2601,6 +2656,33 @@ mod tests {
         names::forget(d.path()).unwrap();
         assert_eq!(ask(NAME, "/").await.status(), 503);
         assert!(p.link().unwrap_err().contains("name set"));
+    }
+
+    #[test]
+    fn the_page_is_light_and_writes_nothing_as_page_code() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/panel");
+        let mut all = 0;
+        for file in fs::read_dir(folder).unwrap() {
+            let file = file.unwrap();
+            let name = file.file_name().into_string().unwrap();
+            if name.ends_with(".txt") {
+                continue; // The license, which is not served.
+            }
+            all += file.metadata().unwrap().len();
+            if name.ends_with(".js") {
+                let code = fs::read_to_string(file.path()).unwrap();
+                for bad in [
+                    "innerHTML",
+                    "outerHTML",
+                    "insertAdjacentHTML",
+                    "document.write",
+                    "eval(",
+                ] {
+                    assert!(!code.contains(bad), "{name}: {bad}");
+                }
+            }
+        }
+        assert!(all < 400 * 1024, "{all}");
     }
 
     #[tokio::test]

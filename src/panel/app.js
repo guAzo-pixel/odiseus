@@ -1,320 +1,12 @@
-// The page of the panel. All text goes in as text, never as HTML.
-const words = {
-  en: {
-    enter: "Enter", hello: "Your server",
-    enter_why: "Use your fingerprint, face or PIN on a device you have added.",
-    lost: "I don't have my device", code: "Recovery code", use_code: "Enter with the code",
-    code_why: "One of the ten codes you saved. Each works once.", back: "Back",
-    not_ready: "No device can enter yet",
-    not_ready_why: "On the server, run the command below. It gives a link that adds this device.",
-    lost_all: "If you have no codes either, run this on the server:",
-    add_first: "Add this device",
-    add_first_why: "From now on you enter with its fingerprint, face or PIN. There is no password.",
-    name: "Name of the device", my_phone: "My phone", my_computer: "My computer",
-    add: "Add", codes_title: "Save these codes now",
-    codes_why: "If you lose your devices, a code lets you in. Keep them away from this device, for example on paper. They are not shown again.",
-    copy: "Copy", copied: "Copied", saved: "I have saved them",
-    apps: "Your apps", no_apps: "No apps yet.",
-    devices: "Devices that can enter", added: "Added", used: "last used", remove: "Remove",
-    remove_sure: "Remove this device? Its open sessions are closed.",
-    add_here: "Add this device too", add_other: "Add another device",
-    other_why: "Point the camera of the other device here, or open the link on it. It works once, for 15 minutes. Do not send it to anyone.", new_codes: "New recovery codes",
-    codes_left: "Recovery codes left:", new_codes_sure: "The codes you have stop working. Go on?",
-    leave: "Leave", leave_all: "Close all sessions", security: "Entry",
-    again: "Confirm that it is you, then try again.",
-    e_link: "This link was used or is too old. Make another one on the server.",
-    e_code: "That code is not right, or it was used.",
-    e_device: "This device could not enter. Try again.",
-    e_last_device: "It is the only device that can enter. Add another one first.",
-    e_cancel: "It was cancelled, or this device has no passkey for this server.",
-    e_known: "This device was already added.",
-    e_no_passkey: "This browser cannot use passkeys.",
-    e_failed: "Odiseus failed. The reason is in the server's log.",
-    e_net: "The server does not answer.",
-    e_busy: "Odiseus is already doing something. Wait for it to end.",
-    all_good: "Everything is fine", some_bad: (n) => (n === 1 ? "One thing needs a look" : `${n} things need a look`),
-    looking: "Looking at your server…", never: "I have not been able to look at your server yet",
-    unsure: "I do not know how your server is now",
-    look_failed: "The last look could not finish", looked: "Last look:", look: "Look again", details: "Details",
-    server: "The server", caddy: "The entrance to the apps",
-    kinds: {
-      disk: ["the disk with your data is not connected", "Connect it and look again."],
-      space: ["there is very little space left on the disk", "Delete something you do not need and look again."],
-      update: ["an update was left halfway", "You can finish it, or go back."],
-      name: ["its name or its certificate needs attention", "Odiseus tries again by itself. If it stays so, see Details."],
-      copies: ["there is no recent backup", "Look below, under Backups."],
-      outside: ["the access away from home needs attention", "Look below, under Away from home."],
-      backup: ["a backup was cut and left the apps stopped", ""],
-      port: ["another program uses a port that Odiseus needs", "Under Details you can see which one."],
-      stopped: ["it is stopped", ""], silent: ["it is on, but it does not answer", ""],
-      missing: ["a part of its setup is missing", ""], unfinished: ["its setup was not finished", ""],
-      changed: ["somebody changed a setting outside Odiseus", ""],
-      gone: ["something that Odiseus had set up was removed", ""],
-      newer: ["this version of Odiseus has something to adjust", ""],
-      unknown: ["it could not be checked", "See Details."],
-    },
-    see: "See Details for what to do.",
-    repair: "Repair", repair_why: "It starts what is stopped and completes what is missing. It does not touch what you changed.",
-    decide_first: "First decide what to do with what was changed. Then you can repair the rest.",
-    restart: "Restart", keep: "Leave it as it is now", replace: "Put back what Odiseus had",
-    keep_why: "If you leave it, Odiseus stops looking after that part.",
-    replace_sure: "What was changed there is lost. Go on?", release: "Give it back to Odiseus",
-    release_why: "It needs a part that is left to you.",
-    yours: "Left to you", yours_why: "Odiseus does not check or repair these parts.",
-    doing: { repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", save: "Making a backup…", resume: "Starting the apps again…", usekey: "Saving…", outside: "Preparing the access away from home…", every: "Saving…", install: "Installing…", bring: "Getting your backup back…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
-    step: (s) => `Step ${s.at} of ${s.of}: ${s.about}`, close_ok: "You can close this page: it goes on.",
-    packages: {
-      multimedia: { title: "Your films and series at home", why: "Seven apps that work together: ask for something, it is searched, downloaded, given subtitles, and watched.", where: "Films and downloads are kept in", ask: "Where to keep films and downloads" },
-      photos: { title: "Your photos at home", why: "Immich saves by itself the photos of your phone, and of your family's, and lets you search them by faces and by what is in them.", where: "Photos are kept in", ask: "Where to keep the photos" },
-      files: { title: "Your files at home", why: "OpenCloud keeps your documents, the same on the phone, the computer and the web, and lets you share folders with your family.", where: "Files are kept in", ask: "Where to keep the files" },
-    },
-    had: "Did you have Odiseus before?", back_why: "If your server broke or you have changed it, connect the disk of the backups and get back your apps, settings, passwords, photos and files.", back_look: "Get a backup back",
-    back_none: "There is no backup on the disks that are connected. It is in a folder called odiseus-backups. The disk must be connected and mounted in this server.",
-    back_which: "Which backup", back_photos: "with photos and files", back_films: "Where the films and downloads are on this server", back_key: "The key of the backups",
-    back_key_why: "It begins with AGE-SECRET-KEY-. You kept it when you turned the backups on.",
-    back_what: "The apps come back as they were, with their settings and passwords, and your photos and files if they are beside the backup. The password of the apps is again the one of the old server. Films and downloads are not in a backup: connect their disk or copy them before you begin, because the apps can forget files that they do not find.",
-    back_alone: "The photos and files are not beside this backup. If you had one of those packages, use one that has them, or end the line below with --without-copies and write it in the terminal.",
-    back_time: "With many photos or files it can take hours. At the end this page stops answering while the apps are downloaded and started, some 15 minutes or more with a slow connection: it is normal. If it does not come back, write this in a terminal of the server:", back_go: "Get it back",
-    e_backup_key: "That is not the key of a backup. Copy all of it, from AGE-SECRET-KEY-.",
-    more: "You can add", will_stay: "The apps that you have keep their data. Some of them restart for a moment.",
-    parts: { "immich-db": "The database of Immich", "immich-cache": "The cache of Immich", "immich-ml": "The search of Immich" },
-    connect: "Connect your phone and your computer", copy: "Copy the address", copied: "Copied",
-    connect_where: "At home, use the Wi-Fi of your home. To use it anywhere, turn on the access away from home on this page, and also install Tailscale on your devices, with the same account. For somebody else, follow the steps for another person there.",
-    connect_mine: "The password of the apps opens everything, so it is only for you. On a device of somebody else, make them an account first and use that one.",
-    phone: "Photos on the phone", phone_steps: (url, mail) => ["Install the app called Immich.", `As the address of the server, write ${url}`, `Enter with the user ${mail} and the password of the apps.`, "Touch the icon of the cloud, choose the albums to save and turn the copy on.", "For the family: in Immich, under Administration, make an account for each one."],
-    files_phone: "Files on the phone", files_phone_steps: (url) => ["Install the app called OpenCloud.", `Open it and write this address: ${url}`, "A page opens to sign in. Enter with the user admin and the password of the apps, and touch Allow.", "Your folders are there. To open one without internet, choose in its menu to keep it available offline."],
-    files_phone_note: "Leave the photos to Immich. On the iPhone, OpenCloud only sends photos while it is open.",
-    files_computer: "Files on the computer", files_computer_steps: (url) => ["Install the program called OpenCloud.", `Open it and write this address: ${url}`, "The browser opens to sign in. Enter with the user admin and the password of the apps, and press Allow.", "Accept the folder that it offers, or choose a new and empty one, never one that already has files. Then copy your files into it, and keep the originals until you see them in OpenCloud. What you save in it goes by itself to the server and to your other devices."],
-    files_computer_note: "If you delete something in that folder, it is deleted everywhere. It stays in the trash of OpenCloud, and in your copies if there was one.",
-    files_family: "An account for each person", files_family_steps: (url) => [`Open ${url}/admin-settings/users and press the button to add one, with a + or New user.`, "Give that person their user and their password. Each one sees only their own files and what is shared with them.", "Each one chooses their language in OpenCloud: the circle with their letter, and Preferences."],
-    phone_warn: "Do not delete anything from Google Photos until Immich has nothing left to upload, a second copy has been made after that, and you have got a photo back from it.",
-    install_look: "See what it will do", will: "This is what will happen", will_apps: (n) => (n === 1 ? "This app is installed, ready to use:" : "These apps are installed, already connected:"),
-    will_docker: "Docker is installed too.", will_free: "free",
-    will_time: "It takes a few minutes, as the apps are downloaded.",
-    where_why: "It cannot be changed later from here.", own_disk: "This server's own disk",
-    tight: (m) => `It does not fit here: this server has ${m.has} GB of memory, and it takes ${m.needs} GB${m.with ? " with the apps that you have" : ""}.`,
-    no_space: (have, need) => `There is not enough space there: ${have} free, and ${need} are needed.`,
-    prevented: "Something prevents it:", confirm: "Yes, go ahead", cancel: "Cancel",
-    app_open: "Open", app_off: "Turn off", app_on: "Turn on", app_manage: "Turn apps off or on",
-    off_sure: (a, by) => `Turn off ${a}? It stays off until you turn it on.${by ? ` These apps use it, and go on without it: ${by}.` : ""}`,
-    update_title: (n) => (n === 1 ? "There is a new version of one app" : `There are new versions of ${n} apps`),
-    update_why: "One after another: each app stops for a moment, its data is copied first, and it goes back by itself if the new version does not work.",
-    update_all: "Update", update_sure: "Update now? The apps stop for a moment, one at a time.",
-    update_end: "Finish the update", update_back: "Go back to the version before",
-    back_sure: "Go back to the version before? What the app saved since the update is kept aside.",
-    password: "See the password of the apps", password_why: "The same user and password open all of them.", user: "User", pass: "Password", hide: "Hide",
-    copies: "Backups", copies_none: "You have no backups.",
-    copies_why: "A backup has the settings and passwords of your apps, not the films. It is encrypted with a key that only you keep: whoever takes this server or the disk cannot open it.",
-    copies_begin: "Prepare backups", key_title: "Save this key",
-    key_why: "It is shown only this time. Without it nobody can open your backups, not even Odiseus. Keep it outside this server, such as in your password manager.",
-    key_copy: "Copy", key_copied: "Copied", key_file: "Save as a file", key_end: "When you have it, write its last 6 characters", key_done: "I have it saved",
-    key_old: "The backups made until now still need the key before. Go on?", key_new: "Change the key",
-    copies_where: "Where to keep them", copies_every: "How often", every: { day: "Every night", week: "Every week", never: "Never" },
-    copies_save: "Save", copies_change: "Change", copies_now: "Make one now", copies_off: "The backups by themselves are off.",
-    copies_last: "Last one:", copies_first: "The first one will be made tonight.", copies_at: (e, f, n) => `${e}, in ${f}. The last ${n} are kept.`,
-    copies_own: "They are on the disk of the apps. If that disk fails you lose both: connect another one.",
-    copies_problem: "The last backup could not be made.", copies_odd: "The last backup is good, but some app did not work after it.", copies_late: "There is no recent backup.",
-    copies_night: "Around four in the morning. The apps stop for a moment. If the server is off, it is made when it starts.",
-    copies_back: "To use one on another server, install Odiseus there, enter its panel and press \"Get a backup back\".",
-    key_text: (d) => `Odiseus: key of the backups, ${d}\nTo use a backup in a new server: sudo odiseus restore <file> --key-file <this file>\nWhoever has this key can open them. Do not keep it next to the backups.`,
-    gone_title: "Get back a file or a photo", back_one_why: "If something was deleted or spoiled, it may still be in the second copy. Look first in the trash of Files or Photos, where it is quicker.",
-    back_look_gone: "Look for what is missing", back_looking: "Looking in your copies. It can take some minutes.", back_taking: "Taking it out of the copy…", back_words: "Name, folder, person or date, such as 2026-08", back_old: "Also earlier versions",
-    gone_none: "Nothing is missing: all that is in your copies is also here.", back_no_match: "Nothing with those words.", back_more: (n, all) => `${n} of ${all}, first what went missing last.`, back_rest: "Show more", back_see: "See the list", back_photo: "Photo or video", back_version: "earlier version",
-    back_take: "Get it back", back_all: (f) => `The whole folder «${f}»`, back_ready: "It is ready", back_save: "Download", back_then: "Download it to this device and put it again in Files or Photos. It can be downloaded for an hour.", back_failed: "It could not be done.", back_at: "List made", back_again: "Look again",
-    photos: "Your photos and files", photos_last: (when, n) => `Copied ${when} (${n}).`, photos_first: "They are copied after the next backup. The first time can take hours.",
-    photos_none: "Your photos and files have no second copy. If the disk fails, you lose them.", photos_off: "What is new in your photos and files is not being copied. If the disk fails, you lose them.", photos_own: "The copy of your photos and files is on the disk of the apps. If that disk fails you lose both: connect another one.",
-    photos_running: "Copying what is new.", photos_ending: "Everything is copied. Checking the copies.", photos_done: (a, b) => `${a} of ${b}`, photos_stop: "Stop it", photos_sure: "The next backup carries on from here. Stop it now?",
-    photos_problem: "The last copy of your photos and files did not end.", photos_damaged: "Part of the copies of your photos and files is damaged. Begin again on another disk.",
-    away: "Away from home", away_why: "Your apps open only at home. With a tunnel, your devices open the same addresses anywhere.",
-    away_look: "Use it away from home", away_will: ["It uses Tailscale, a company that offers this free for personal use. You sign in with an account of yours.",
-      "Nothing is opened to the internet. Only your devices with Tailscale get in, and only to your apps and this page: not to the rest of your home.",
-      "Tailscale knows which devices you have and when they connect. It cannot read what they send."],
-    away_wait: "Getting the link to sign in…", away_sign: "Sign in to Tailscale", away_sign_why: "Open the link, or point the camera of your phone at it, and sign in or make an account. Do not send it to anyone: whoever opens it gets this server in their network.",
-    away_link: "Show the link", away_doubt: "If something does not open",
-    away_doubts: ["A device with Tailscale on opens only your apps and this page, by their names, also at home. To use anything else of the server from it, such as SSH, turn Tailscale off on it.", "If the tunnel fails while you are at home, turn Tailscale off on the device and everything opens as before.", "On a computer with Linux, run also: sudo tailscale set --accept-routes"],
-    notices: "Notices on your phone", notices_why: "Your server tells you if a backup fails, if a disk is missing or if there is little space. The notice arrives with this page closed. A server that is off cannot tell you anything.",
-    notices_on: "Tell me on this device", notices_here: "This device", notices_try: "This device gets notices. One has been sent to try it: if it does not arrive in a minute, look at the notices of the browser in the settings of the device.",
-    notices_apple: "An iPhone or iPad only takes notices from pages on its home screen:", notices_apple_steps: ["In Safari, touch the share button (a square with an arrow).", "Choose \"Add to Home Screen\" and then \"Add\".", "Open Odiseus from its new icon, sign in, and come back here."],
-    notices_unable: "This browser has no notices. Try with Chrome, Edge, Firefox or Safari.", e_no_permission: "You have not let this page send notices. It is changed in the settings of the browser.", e_notices: "This browser does not take notices now. Try with another one.", e_notices_many: "There are too many devices with notices. Remove one first.",
-    who_you: "You", who_all: "Your devices open everything.", who_opens: "Opens:", who_none: "Opens nothing until you choose.", who_nobody: "Devices of nobody in particular",
-    who_pick: "Choose apps", who_pick_why: "They will open these from anywhere, with all their devices. Each app still asks for a user: make one for them inside it. When they come in is written down below, so tell them.", who_save: "Save",
-    visits: "Who has come in", visits_why: "The last visits from outside. Only which app and when, not what was done in it.", visits_none: "Nobody yet.", visits_to: "to", visits_no: "could not come in", visits_panel: "this page",
-    who_now: "connected now", who_seen: "last seen", who_block: "Block", who_allow: "Allow", who_blocked: "Blocked",
-    who_block_sure: "This device will open nothing of your server through the tunnel. If you have lost it, remove it on the website of Tailscale too. Go on?",
-    who_damaged: "What you had chosen about who comes in cannot be read, so nobody comes in from outside.", who_over: "Start over", who_over_sure: "Your devices come in again, also the ones that you had blocked, and other people open nothing until you choose. Go on?",
-    who_add: "Add a phone, a computer or a person", who_mine: "One of yours", who_mine_steps: ["Point its camera at this, or look for Tailscale in its store, and install it.", "Sign in with the same account as this server and turn it on.", "It appears here, and the addresses are the same as always."],
-    who_other: "Another person", who_other_steps: ["Open the website with the button below, choose \"Invite external users\" and write their email.", "They accept, install Tailscale and sign in with their own account.", "They appear here. Until you choose their apps they open nothing."], who_invite: "Invite on the website of Tailscale",
-    away_open: "Open Tailscale", away_as: "Signed in as",
-    away_approve: "One step is left on the website of Tailscale", away_approve_steps: (a) => ["Open it with the button below and sign in with the same account.", "Find odiseus, open its menu (the three dots) and choose \"Edit route settings\". If it asks to approve the server itself, do that first.", `Turn on ${a} and save. This page shows it by itself.`],
-    away_again: "If your server had this working before, its address at home has changed. To avoid it, keep the address fixed in your router.",
-    away_ready: "Your apps open away from home.",
-    away_key: (d) => `In ${d} days you will have to sign in again. To avoid it, in the menu of odiseus on that website choose "Disable key expiry".`,
-    away_offline: "The tunnel has no connection. It tries again by itself. Check that the server has internet.", away_stopped: "The tunnel is stopped.", away_on: "Turn it on again",
-    away_off: "Turn it off", away_off_sure: "Turn off the access away from home? If you are not at home now, you will lose this page until you are back.",
-    e_key: "Those are not the last 6 characters of the key.",
-    work_done: "Done.", work_failed: "It could not finish. Below is what is still wrong.", work_failed_fine: "The last thing asked for could not finish, but nothing is wrong now.",
-    states: { right: "Works", wrong: "Needs a look", waiting: "Waits for another part", manual: "Partly left to you", off: "Off" },
-  },
-  es: {
-    enter: "Entrar", hello: "Tu servidor",
-    enter_why: "Usa tu huella, tu cara o tu PIN en un dispositivo que hayas añadido.",
-    lost: "No tengo mi dispositivo", code: "Código de recuperación", use_code: "Entrar con el código",
-    code_why: "Uno de los diez códigos que guardaste. Cada uno sirve una vez.", back: "Volver",
-    not_ready: "Todavía no puede entrar ningún dispositivo",
-    not_ready_why: "Ejecuta esta orden en el servidor. Te dará un enlace para añadir este dispositivo.",
-    lost_all: "Si tampoco tienes códigos, ejecuta esto en el servidor:",
-    add_first: "Añade este dispositivo",
-    add_first_why: "Desde ahora entrarás con su huella, su cara o su PIN. No hay contraseña.",
-    name: "Nombre del dispositivo", my_phone: "Mi móvil", my_computer: "Mi ordenador",
-    add: "Añadir", codes_title: "Guarda ahora estos códigos",
-    codes_why: "Si pierdes tus dispositivos, un código te deja entrar. Guárdalos fuera de este dispositivo, por ejemplo en papel. No se vuelven a mostrar.",
-    copy: "Copiar", copied: "Copiados", saved: "Ya los he guardado",
-    apps: "Tus aplicaciones", no_apps: "Todavía no hay aplicaciones.",
-    devices: "Dispositivos que pueden entrar", added: "Añadido", used: "último uso", remove: "Quitar",
-    remove_sure: "¿Quitar este dispositivo? Se cierran sus sesiones abiertas.",
-    add_here: "Añadir este dispositivo", add_other: "Añadir otro dispositivo",
-    other_why: "Apunta aquí con la cámara del otro dispositivo, o abre en él el enlace. Sirve una vez, durante 15 minutos. No se lo envíes a nadie.", new_codes: "Códigos de recuperación nuevos",
-    codes_left: "Códigos de recuperación que quedan:", new_codes_sure: "Los códigos que tienes dejarán de servir. ¿Seguir?",
-    leave: "Salir", leave_all: "Cerrar todas las sesiones", security: "Entrada",
-    again: "Confirma que eres tú y vuelve a intentarlo.",
-    e_link: "Este enlace ya se usó o es demasiado antiguo. Crea otro en el servidor.",
-    e_code: "Ese código no es correcto o ya se usó.",
-    e_device: "Este dispositivo no ha podido entrar. Vuelve a intentarlo.",
-    e_last_device: "Es el único dispositivo que puede entrar. Añade antes otro.",
-    e_cancel: "Se canceló, o este dispositivo no tiene una llave para este servidor.",
-    e_known: "Este dispositivo ya estaba añadido.",
-    e_no_passkey: "Este navegador no puede usar llaves de acceso.",
-    e_failed: "Odiseus ha fallado. El motivo está en el registro del servidor.",
-    e_net: "El servidor no responde.",
-    e_busy: "Odiseus ya está haciendo algo. Espera a que termine.",
-    all_good: "Todo va bien", some_bad: (n) => (n === 1 ? "Hay una cosa que mirar" : `Hay ${n} cosas que mirar`),
-    looking: "Mirando tu servidor…", never: "Todavía no he podido mirar tu servidor",
-    unsure: "Ahora mismo no sé cómo está tu servidor",
-    look_failed: "La última revisión no pudo terminar", looked: "Última revisión:", look: "Volver a mirar", details: "Detalles",
-    server: "El servidor", caddy: "La entrada a las aplicaciones",
-    kinds: {
-      disk: ["el disco con tus datos no está conectado", "Conéctalo y vuelve a mirar."],
-      space: ["queda muy poco espacio en el disco", "Borra algo que no necesites y vuelve a mirar."],
-      update: ["una actualización se quedó a medias", "Puedes terminarla o volver atrás."],
-      name: ["su nombre o su certificado necesita atención", "Odiseus lo vuelve a intentar solo. Si sigue igual, mira Detalles."],
-      copies: ["no hay una copia de seguridad reciente", "Mira más abajo, en Copias de seguridad."],
-      outside: ["el acceso desde fuera de casa necesita atención", "Mira más abajo, en Fuera de casa."],
-      backup: ["una copia de seguridad se cortó y dejó las aplicaciones paradas", ""],
-      port: ["otro programa usa un puerto que Odiseus necesita", "En Detalles puedes ver cuál es."],
-      stopped: ["está parada", ""], silent: ["está encendida, pero no responde", ""],
-      missing: ["falta una parte de su configuración", ""], unfinished: ["su configuración no llegó a terminar", ""],
-      changed: ["alguien cambió un ajuste fuera de Odiseus", ""],
-      gone: ["alguien quitó algo que Odiseus había preparado", ""],
-      newer: ["esta versión de Odiseus tiene algo que ajustar", ""],
-      unknown: ["no se ha podido comprobar", "Mira Detalles."],
-    },
-    see: "En Detalles tienes qué hacer.",
-    repair: "Reparar", repair_why: "Enciende lo que está parado y completa lo que falta. No toca lo que tú hayas cambiado.",
-    decide_first: "Decide antes qué hacer con lo que se cambió. Después podrás reparar el resto.",
-    restart: "Reiniciar", keep: "Dejarlo como está ahora", replace: "Volver a lo que puso Odiseus",
-    keep_why: "Si lo dejas, Odiseus deja de cuidar esa parte.",
-    replace_sure: "Se perderá lo que se cambió ahí. ¿Seguir?", release: "Devolvérselo a Odiseus",
-    release_why: "Necesita una parte que está a tu cargo.",
-    yours: "A tu cargo", yours_why: "Odiseus no comprueba ni repara estas partes.",
-    doing: { repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", save: "Haciendo una copia de seguridad…", resume: "Encendiendo las aplicaciones…", usekey: "Guardando…", outside: "Preparando el acceso desde fuera de casa…", every: "Guardando…", install: "Instalando…", bring: "Recuperando tu copia…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
-    step: (s) => `Paso ${s.at} de ${s.of}: ${s.about}`, close_ok: "Puedes cerrar esta página: el trabajo sigue.",
-    packages: {
-      multimedia: { title: "Tus películas y series en casa", why: "Siete aplicaciones que trabajan juntas: pides algo, se busca, se descarga, se le ponen subtítulos y lo ves.", where: "Las películas y descargas se guardan en", ask: "Dónde guardar películas y descargas" },
-      photos: { title: "Tus fotos en casa", why: "Immich guarda solo las fotos de tu móvil y de los de tu familia, y te deja buscarlas por caras y por lo que sale en ellas.", where: "Las fotos se guardan en", ask: "Dónde guardar las fotos" },
-      files: { title: "Tus archivos en casa", why: "OpenCloud guarda tus documentos, los mismos en el móvil, el ordenador y la web, y te deja compartir carpetas con tu familia.", where: "Los archivos se guardan en", ask: "Dónde guardar los archivos" },
-    },
-    had: "¿Ya tenías Odiseus?", back_why: "Si se rompió tu servidor o lo has cambiado, conecta el disco de las copias y recupera tus aplicaciones, ajustes, contraseñas, fotos y archivos.", back_look: "Recuperar una copia",
-    back_none: "No hay ninguna copia en los discos conectados. Está en una carpeta que se llama odiseus-backups. El disco tiene que estar conectado y montado en este servidor.",
-    back_which: "Qué copia", back_photos: "con fotos y archivos", back_films: "Dónde están las películas y descargas en este servidor", back_key: "La clave de las copias",
-    back_key_why: "Empieza por AGE-SECRET-KEY-. La guardaste al activar las copias.",
-    back_what: "Las aplicaciones vuelven como estaban, con sus ajustes y contraseñas, y tus fotos y archivos si están junto a la copia. La contraseña de las aplicaciones vuelve a ser la del servidor anterior. Las películas y descargas no van en la copia: conecta su disco o cópialas antes de empezar, porque las aplicaciones pueden olvidar los archivos que no encuentran.",
-    back_alone: "Las fotos y archivos no están junto a esta copia. Si tenías alguno de esos paquetes, usa una que los tenga, o escribe la línea de abajo en la terminal con --without-copies al final.",
-    back_time: "Con muchas fotos o archivos puede tardar horas. Al final esta página deja de responder mientras se descargan y arrancan las aplicaciones, unos 15 minutos o más si tu conexión es lenta: es normal. Si no vuelve, escribe esto en una terminal del servidor:", back_go: "Recuperarla",
-    e_backup_key: "Esa no es la clave de una copia. Cópiala entera, desde AGE-SECRET-KEY-.",
-    more: "Puedes añadir", will_stay: "Las aplicaciones que ya tienes conservan sus datos. Algunas se reinician un momento.",
-    parts: { "immich-db": "La base de datos de Immich", "immich-cache": "La memoria rápida de Immich", "immich-ml": "El buscador de Immich" },
-    connect: "Conectar tu móvil y tu ordenador", copy: "Copiar la dirección", copied: "Copiada",
-    connect_where: "En casa, usa el wifi de tu casa. Para usarlo en cualquier sitio, activa en esta página el acceso fuera de casa e instala también Tailscale en tus dispositivos, con la misma cuenta. Para otra persona, sigue allí los pasos de otra persona.",
-    connect_mine: "La contraseña de las aplicaciones lo abre todo, así que es solo para ti. En un dispositivo de otra persona, créale antes su cuenta y usa esa.",
-    phone: "Las fotos en el móvil", phone_steps: (url, mail) => ["Instala la aplicación Immich.", `Como dirección del servidor, escribe ${url}`, `Entra con el usuario ${mail} y la contraseña de las aplicaciones.`, "Toca el icono de la nube, elige los álbumes que quieres guardar y enciende la copia.", "Para tu familia: en Immich, en Administración, crea una cuenta para cada persona."],
-    files_phone: "Los archivos en el móvil", files_phone_steps: (url) => ["Instala la aplicación OpenCloud.", `Ábrela y escribe esta dirección: ${url}`, "Se abre una página para entrar. Entra con el usuario admin y la contraseña de las aplicaciones, y toca «Allow» (permitir).", "Ahí están tus carpetas. Para abrir una sin internet, elige en su menú que esté disponible sin conexión."],
-    files_phone_note: "Deja las fotos para Immich. En el iPhone, OpenCloud solo sube fotos mientras está abierta.",
-    files_computer: "Los archivos en el ordenador", files_computer_steps: (url) => ["Instala el programa OpenCloud.", `Ábrelo y escribe esta dirección: ${url}`, "Se abre el navegador para entrar. Entra con el usuario admin y la contraseña de las aplicaciones, y pulsa «Allow» (permitir).", "Acepta la carpeta que te propone o elige una nueva y vacía, nunca una que ya tenga archivos. Después copia en ella tus archivos, y guarda los originales hasta que los veas en OpenCloud. Lo que guardes en ella va solo al servidor y a tus otros dispositivos."],
-    files_computer_note: "Si borras algo en esa carpeta, se borra en todas partes. Queda en la papelera de OpenCloud, y en tus copias si ya se había hecho una.",
-    files_family: "Una cuenta para cada persona", files_family_steps: (url) => [`Abre ${url}/admin-settings/users y pulsa el botón de añadir, con un + o «New user» (nuevo usuario).`, "Dale a esa persona su usuario y su contraseña. Cada una ve solo sus archivos y lo que se comparte con ella.", "Cada una elige su idioma en OpenCloud: el círculo con su letra, arriba a la derecha, y Preferences (preferencias)."],
-    phone_warn: "No borres nada de Google Fotos hasta que a Immich no le quede nada por subir, se haya hecho después una segunda copia y hayas recuperado una foto de ella.",
-    install_look: "Ver qué va a hacer", will: "Esto es lo que va a pasar", will_apps: (n) => (n === 1 ? "Se instala esta aplicación, lista para usar:" : "Se instalan estas aplicaciones, ya conectadas entre sí:"),
-    will_docker: "También se instala Docker.", will_free: "libres",
-    will_time: "Tarda unos minutos, porque se descargan las aplicaciones.",
-    where_why: "Después no se puede cambiar desde aquí.", own_disk: "El disco del propio servidor",
-    tight: (m) => `Aquí no cabe: este servidor tiene ${m.has} GB de memoria y hacen falta ${m.needs} GB${m.with ? " junto a las aplicaciones que ya tienes" : ""}.`,
-    no_space: (have, need) => `Ahí no hay espacio suficiente: quedan ${have} libres y hacen falta ${need}.`,
-    prevented: "Hay algo que lo impide:", confirm: "Sí, adelante", cancel: "Cancelar",
-    app_open: "Abrir", app_off: "Apagar", app_on: "Encender", app_manage: "Apagar o encender aplicaciones",
-    off_sure: (a, by) => `¿Apagar ${a}? Seguirá apagada hasta que la enciendas.${by ? ` Estas aplicaciones la usan y seguirán sin ella: ${by}.` : ""}`,
-    update_title: (n) => (n === 1 ? "Hay una versión nueva de una aplicación" : `Hay versiones nuevas de ${n} aplicaciones`),
-    update_why: "Una detrás de otra: cada aplicación se para un momento, antes se copian sus datos, y vuelve sola a la versión anterior si la nueva no funciona.",
-    update_all: "Actualizar", update_sure: "¿Actualizar ahora? Las aplicaciones se paran un momento, de una en una.",
-    update_end: "Terminar la actualización", update_back: "Volver a la versión anterior",
-    back_sure: "¿Volver a la versión anterior? Lo que la aplicación guardó después de actualizar se conserva aparte.",
-    password: "Ver la contraseña de las aplicaciones", password_why: "El mismo usuario y contraseña abren todas.", user: "Usuario", pass: "Contraseña", hide: "Ocultar",
-    copies: "Copias de seguridad", copies_none: "No tienes copias de seguridad.",
-    copies_why: "Una copia lleva los ajustes y contraseñas de tus aplicaciones, no las películas. Va cifrada con una clave que solo tienes tú: quien se lleve el servidor o el disco no puede abrirla.",
-    copies_begin: "Preparar las copias", key_title: "Guarda esta clave",
-    key_why: "Solo se enseña esta vez. Sin ella nadie puede abrir tus copias, ni siquiera Odiseus. Guárdala fuera de este servidor, por ejemplo en tu gestor de contraseñas.",
-    key_copy: "Copiar", key_copied: "Copiada", key_file: "Guardar en un archivo", key_end: "Cuando la tengas, escribe sus 6 últimos caracteres", key_done: "Ya la tengo guardada",
-    key_old: "Las copias hechas hasta ahora seguirán necesitando la clave anterior. ¿Seguir?", key_new: "Cambiar la clave",
-    copies_where: "Dónde guardarlas", copies_every: "Cada cuánto", every: { day: "Cada noche", week: "Cada semana", never: "Nunca" },
-    copies_save: "Guardar", copies_change: "Cambiar", copies_now: "Hacer una ahora", copies_off: "Las copias automáticas están apagadas.",
-    copies_last: "Última:", copies_first: "La primera se hará esta noche.", copies_at: (e, f, n) => `${e}, en ${f}. Se guardan las ${n} últimas.`,
-    copies_own: "Están en el mismo disco que las aplicaciones. Si ese disco falla lo pierdes todo: conecta otro.",
-    copies_problem: "La última copia no se pudo hacer.", copies_odd: "La última copia está bien, pero después alguna aplicación no funcionaba.", copies_late: "No hay ninguna copia reciente.",
-    copies_night: "Sobre las cuatro de la madrugada. Las aplicaciones se paran un momento. Si el servidor está apagado, se hace al encenderlo.",
-    copies_back: "Para usar una en otro servidor, instala allí Odiseus, entra en su panel y pulsa «Recuperar una copia».",
-    key_text: (d) => `Odiseus: clave de las copias de seguridad, ${d}\nPara usar una copia en otro servidor: sudo odiseus restore <archivo> --key-file <este archivo>\nQuien tenga esta clave puede abrirlas. No la guardes junto a las copias.`,
-    gone_title: "Recuperar un archivo o una foto", back_one_why: "Si algo se borró o se estropeó, puede seguir en la segunda copia. Mira antes en la papelera de Archivos o de Fotos, que es más rápido.",
-    back_look_gone: "Buscar lo que falta", back_looking: "Buscando en tus copias. Puede tardar unos minutos.", back_taking: "Sacándolo de la copia…", back_words: "Nombre, carpeta, persona o fecha, como 2026-08", back_old: "También versiones anteriores",
-    gone_none: "No falta nada: todo lo que hay en tus copias está también aquí.", back_no_match: "No hay nada con esas palabras.", back_more: (n, all) => `${n} de ${all}, primero lo último que falta.`, back_rest: "Ver más", back_see: "Ver la lista", back_photo: "Foto o vídeo", back_version: "versión anterior",
-    back_take: "Recuperar", back_all: (f) => `Toda la carpeta «${f}»`, back_ready: "Ya está listo", back_save: "Descargar", back_then: "Descárgalo en este dispositivo y vuelve a ponerlo en Archivos o en Fotos. Se puede descargar durante una hora.", back_failed: "No se ha podido hacer.", back_at: "Lista hecha el", back_again: "Buscar otra vez",
-    photos: "Tus fotos y archivos", photos_last: (when, n) => `Copiados el ${when} (${n}).`, photos_first: "Se copian después de la próxima copia de seguridad. La primera vez puede tardar horas.",
-    photos_none: "Tus fotos y archivos no tienen una segunda copia. Si el disco falla, los pierdes.", photos_off: "Lo nuevo de tus fotos y archivos no se está copiando. Si el disco falla, lo pierdes.", photos_own: "La copia de tus fotos y archivos está en el mismo disco que las aplicaciones. Si ese disco falla lo pierdes todo: conecta otro.",
-    photos_running: "Copiando lo nuevo.", photos_ending: "Ya está todo copiado. Comprobando las copias.", photos_done: (a, b) => `${a} de ${b}`, photos_stop: "Parar", photos_sure: "La próxima copia sigue desde aquí. ¿Parar ahora?",
-    photos_problem: "La última copia de tus fotos y archivos no terminó.", photos_damaged: "Una parte de las copias de tus fotos y archivos está dañada. Empieza de nuevo en otro disco.",
-    away: "Fuera de casa", away_why: "Tus aplicaciones solo se abren en casa. Con un túnel, tus dispositivos abren las mismas direcciones en cualquier sitio.",
-    away_look: "Usarlo fuera de casa", away_will: ["Usa Tailscale, una empresa que lo ofrece gratis para uso personal. Entras con una cuenta tuya.",
-      "No se abre nada a internet. Solo entran tus dispositivos con Tailscale, y solo a tus aplicaciones y a esta página: no al resto de tu casa.",
-      "Tailscale sabe qué dispositivos tienes y cuándo se conectan. No puede leer lo que envían."],
-    away_wait: "Pidiendo el enlace para entrar…", away_sign: "Entra en Tailscale", away_sign_why: "Abre el enlace, o apunta con la cámara del móvil, y entra o crea una cuenta. No se lo mandes a nadie: quien lo abra se queda este servidor en su red.",
-    away_link: "Ver el enlace", away_doubt: "Si algo no se abre",
-    away_doubts: ["Un dispositivo con Tailscale encendido abre solo tus aplicaciones y esta página, por su nombre, también en casa. Para usar otra cosa del servidor desde él, como SSH, apaga ahí Tailscale.", "Si el túnel falla estando en casa, apaga Tailscale en el dispositivo y todo se abre como antes.", "En un ordenador con Linux, ejecuta además: sudo tailscale set --accept-routes"],
-    notices: "Avisos en el móvil", notices_why: "Tu servidor te avisa si falla una copia, si falta un disco o si queda poco espacio. El aviso llega con esta página cerrada. Un servidor apagado no puede avisarte de nada.",
-    notices_on: "Avisarme en este dispositivo", notices_here: "Este dispositivo", notices_try: "Este dispositivo recibe avisos. Se ha enviado uno para probar: si no llega en un minuto, mira los avisos del navegador en los ajustes del dispositivo.",
-    notices_apple: "Un iPhone o iPad solo acepta avisos de páginas que están en su pantalla de inicio:", notices_apple_steps: ["En Safari, toca el botón de compartir (un cuadrado con una flecha).", "Elige «Añadir a pantalla de inicio» y luego «Añadir».", "Abre Odiseus desde su icono nuevo, entra, y vuelve aquí."],
-    notices_unable: "Este navegador no tiene avisos. Prueba con Chrome, Edge, Firefox o Safari.", e_no_permission: "No has dejado que esta página te avise. Se cambia en los ajustes del navegador.", e_notices: "Este navegador no acepta avisos ahora. Prueba con otro.", e_notices_many: "Hay demasiados dispositivos con avisos. Quita uno antes.",
-    who_you: "Tú", who_all: "Tus dispositivos lo abren todo.", who_opens: "Abre:", who_none: "No abre nada hasta que elijas.", who_nobody: "Dispositivos de nadie en concreto",
-    who_pick: "Elegir aplicaciones", who_pick_why: "Podrá abrirlas desde cualquier sitio, con todos sus dispositivos. Cada aplicación le seguirá pidiendo un usuario: créaselo dentro de ella. Abajo queda apuntado cuándo entra, así que díselo.", who_save: "Guardar",
-    visits: "Quién ha entrado", visits_why: "Las últimas visitas desde fuera. Solo qué aplicación y cuándo, no lo que se hizo en ella.", visits_none: "Todavía nadie.", visits_to: "a", visits_no: "no pudo entrar", visits_panel: "esta página",
-    who_now: "conectado ahora", who_seen: "visto por última vez:", who_block: "Bloquear", who_allow: "Permitir", who_blocked: "Bloqueado",
-    who_block_sure: "Este dispositivo no abrirá nada de tu servidor por el túnel. Si lo has perdido, quítalo también en la web de Tailscale. ¿Seguir?",
-    who_damaged: "No se puede leer lo que habías elegido sobre quién entra, así que nadie entra desde fuera.", who_over: "Empezar de nuevo", who_over_sure: "Volverán a entrar tus dispositivos, también los que tenías bloqueados, y las demás personas no abrirán nada hasta que elijas. ¿Seguir?",
-    who_add: "Añadir un móvil, un ordenador o a una persona", who_mine: "Uno tuyo", who_mine_steps: ["Apunta con su cámara a esto, o busca Tailscale en su tienda, e instálalo.", "Entra con la misma cuenta que este servidor y actívalo.", "Aparece aquí, y las direcciones son las de siempre."],
-    who_other: "Otra persona", who_other_steps: ["Abre la web con el botón de abajo, elige \"Invite external users\" y escribe su correo.", "Esa persona acepta, instala Tailscale y entra con su propia cuenta.", "Aparece aquí. Hasta que elijas sus aplicaciones no abre nada."], who_invite: "Invitar en la web de Tailscale",
-    away_open: "Abrir Tailscale", away_as: "Cuenta:",
-    away_approve: "Falta un paso en la web de Tailscale", away_approve_steps: (a) => ["Ábrela con el botón de abajo y entra con la misma cuenta.", "Busca odiseus, abre su menú (los tres puntos) y elige \"Edit route settings\". Si pide aprobar el propio servidor, hazlo antes.", `Activa ${a} y guarda. Esta página lo nota sola.`],
-    away_again: "Si esto ya te funcionaba, es que la dirección del servidor en casa ha cambiado. Para evitarlo, déjala fija en tu router.",
-    away_ready: "Tus aplicaciones se abren fuera de casa.",
-    away_key: (d) => `Dentro de ${d} días tendrás que volver a entrar. Para evitarlo, en el menú de odiseus en esa web elige "Disable key expiry".`,
-    away_offline: "El túnel no tiene conexión. Lo vuelve a intentar solo. Comprueba que el servidor tiene internet.", away_stopped: "El túnel está parado.", away_on: "Volver a encenderlo",
-    away_off: "Apagarlo", away_off_sure: "¿Apagar el acceso desde fuera de casa? Si ahora no estás en casa, perderás esta página hasta que vuelvas.",
-    e_key: "Esos no son los 6 últimos caracteres de la clave.",
-    work_done: "Hecho.", work_failed: "No ha podido terminar. Debajo está lo que sigue mal.", work_failed_fine: "Lo último que se pidió no pudo terminar, pero ahora no hay nada mal.",
-    states: { right: "Funciona", wrong: "Necesita atención", waiting: "Espera a otra parte", manual: "En parte a tu cargo", off: "Apagada" },
-  },
-};
-const lang = navigator.language.startsWith("es") ? "es" : "en";
-const t = words[lang];
+// The panel. All text goes in as text, never as HTML.
+import { lang, t } from "/words.js";
+import { brand, menu, route, shut } from "/shell.js";
+import { grounds, hulls, sea, tones } from "/sea.js";
+import { allowed, change, chosen, code as lookCode, decode, follow, longest, look, parts as homeParts, read as readLook, sets } from "/look.js";
+
 document.documentElement.lang = lang;
 const main = document.getElementById("main");
+document.querySelector("header").append(brand());
 
 // make("p", {class: "soft"}, "text", child…)
 function make(tag, props = {}, ...children) {
@@ -327,7 +19,36 @@ function make(tag, props = {}, ...children) {
   e.append(...children.filter((c) => c != null));
   return e;
 }
-const show = (...parts) => main.replaceChildren(...parts.filter(Boolean));
+// One drawing for the whole panel. What is touched on it has a button in the page that does the same.
+let touched = () => {};
+// Without it, the page says the same.
+let drawing;
+try { drawing = sea((place, id) => touched(place, id)); } catch (e) { console.warn(e); drawing = { canvas: "", tell() {}, at() {}, wear() {} }; }
+const named_as = () => look.server.trim() || "Odiseus";
+follow(() => {
+  drawing.wear(look);
+  document.querySelector("#menu .brand")?.replaceChildren(brand(named_as()));
+  if (document.body.className === "in" && route().at === "home") document.title = named_as();
+});
+const modern = () => look.style === "modern";
+// The pages before entering, and the ones that need the whole screen, have no menu.
+const show = (...parts) => {
+  shut();
+  document.body.className = "out";
+  main.replaceChildren(...[modern() && drawing.canvas, ...parts].filter(Boolean));
+  drawing.at("door");
+};
+// `data-own`: a part that opens itself, by what the page remembers of it.
+// Draws a part again without taking the focus away from the button that somebody is on.
+function redraw(box, parts) {
+  const on = box.contains(document.activeElement) ? document.activeElement : null, like = on && `${on.tagName} ${on.textContent}`;
+  const at = on ? [...box.querySelectorAll(on.tagName)].filter((e) => `${e.tagName} ${e.textContent}` === like).indexOf(on) : 0;
+  const opened = [...box.querySelectorAll("details[open] > summary")].map((e) => e.textContent);
+  box.replaceChildren(...parts.filter((p) => p != null));
+  for (const e of box.querySelectorAll("details > summary")) if (opened.includes(e.textContent) && !e.parentElement.hasAttribute("data-own")) e.parentElement.open = true;
+  if (on) [...box.querySelectorAll(on.tagName)].filter((e) => `${e.tagName} ${e.textContent}` === like)[at]?.focus({ preventScroll: true });
+}
+const goto = (to) => make("a", { class: "button", href: `#${to[0]}` }, to[1]);
 
 class Refused extends Error {}
 
@@ -400,11 +121,22 @@ function button(label, action, kind = "") {
   b.addEventListener("click", () => run(b, action));
   return b;
 }
+// To the heading of what has just been drawn, so that a keyboard or a screen reader goes on from there.
+function head(box) {
+  const h = [...box.querySelectorAll("h1")].find((x) => x.offsetWidth);
+  if (!h) return;
+  h.tabIndex = -1;
+  h.focus({ preventScroll: true });
+}
 async function run(b, action) {
+  // Not `disabled`: that takes the focus away.
+  if (b.getAttribute("aria-disabled") === "true") return;
+  const mine = document.activeElement === b;
   b.parentElement.querySelector(".bad")?.remove();
-  b.disabled = true;
+  b.setAttribute("aria-disabled", "true");
   try {
     await action(b);
+    if (mine && !b.isConnected && document.activeElement === document.body) head(main);
   } catch (e) {
     if (!(e instanceof Refused)) console.error(e);
     const why = e instanceof Refused ? e.message : "failed";
@@ -413,7 +145,7 @@ async function run(b, action) {
     b.after(says);
     if (why === "again") says.after(button(t.enter, async () => { await enter(); await start(); }));
   } finally {
-    b.disabled = false;
+    b.removeAttribute("aria-disabled");
   }
 }
 
@@ -440,7 +172,53 @@ function codesPage(codes) {
   show(make("section", {},
     make("h1", {}, t.codes_title), make("p", {}, t.codes_why),
     make("ul", { class: "codes" }, ...codes.map((c) => make("li", {}, c))),
-    make("p", {}, copy), button(t.saved, start, "main")));
+    make("p", {}, copy), button(t.saved, () => (chosen() ? start() : stylePage()), "main")));
+}
+
+// The two ways to see the panel. It is changed as soon as one is touched.
+function styles(done) {
+  const pick = (style) => make("button", { type: "button", class: "style", "aria-pressed": String(look.style === style), onclick: () => { change({ style }); done(style); } },
+    make("span", { class: `sample ${style}`, "aria-hidden": "true" }), make("b", {}, t.style[style]), make("span", { class: "soft" }, t.style_why[style]));
+  return make("div", { class: "styles" }, pick("modern"), pick("classic"));
+}
+// Every other choice about the look. It is seen at once, and nothing of it is sent.
+function lookPage(again) {
+  const dab = (...colors) => { const e = make("i", { class: "dab" }); e.style.background = `linear-gradient(90deg, ${colors.map((c, i) => `${c} ${i * 100 / colors.length}% ${(i + 1) * 100 / colors.length}%`).join(", ")})`; return e; };
+  const dabs = { ground: (v) => dab(grounds[v]), tone: (v) => dab(tones[v][0][1], tones[v][1][3]), hull: (v) => dab(...hulls[v]) };
+  const one = (name) => make("fieldset", {}, make("legend", {}, t.look_of[name][0]), make("div", { class: "chips" }, ...allowed[name].map((v, i) =>
+    make("label", {}, make("input", { type: "radio", name: `look-${name}`, value: v, checked: look[name] === v, onchange: () => { change({ [name]: v }); mark(); } }), dabs[name]?.(v), t.look_of[name][1][i]))));
+  const group = (title, ...inside) => make("details", { class: "in" }, make("summary", {}, title), ...inside.filter(Boolean));
+  const server = make("input", { maxlength: longest, autocomplete: "off", placeholder: t.look_server_as, oninput: (e) => change({ server: e.target.value }) });
+  server.value = look.server;
+  const shown = make("fieldset", {}, make("legend", {}, t.look_home), ...homeParts.map((p, i) => make("label", { class: "pick" }, make("input", { type: "checkbox", checked: !look.hide.includes(p), onchange: (e) => { change({ hide: e.target.checked ? look.hide.filter((h) => h !== p) : [...look.hide, p] }); mark(); } }), t.look_parts[i])), make("p", { class: "soft" }, t.look_home_why));
+  const own = make("code", {}), other = make("input", { autocomplete: "off", spellcheck: "false", placeholder: "ODI-", maxlength: 60 }), said = make("p", { role: "status" });
+  // The style and the name stay when everything else changes at once.
+  const all = (what) => { change({ ...readLook("{}"), style: look.style, server: look.server, ...what }); again(); };
+  const ready = Object.entries(sets).map(([name, set]) => { const b = button(t.look_sets[name], () => all(set)); return [b, readLook(JSON.stringify(set))]; });
+  const mark = () => {
+    own.textContent = lookCode();
+    for (const [b, set] of ready) b.setAttribute("aria-pressed", String(Object.keys(allowed).every((k) => k === "style" || look[k] === set[k]) && !look.hide.length));
+  };
+  mark();
+  return [
+    make("h3", {}, t.look_ready), make("div", { class: "buttons sets" }, ...ready.map(([b]) => b)),
+    group(t.look_colors, one(modern() ? "ground" : "light"), one("tone")),
+    group(t.look_ship, make("label", {}, t.look_server, server), one("sail"), one("hull"), modern() ? one("labels") : null),
+    group(t.look_read, one("size"), one("contrast"), one("motion"), one("edges")),
+    group(t.at.home, shown),
+    group(t.look_copy, make("p", {}, t.look_copy_why), make("p", {}, own),
+      make("label", {}, t.look_other, other), make("div", { class: "buttons" }, button(t.look_use, () => {
+        const found = decode(other.value);
+        if (found) { change(found); return again(); }
+        said.textContent = t.look_not_code;
+      })), said),
+    make("div", { class: "buttons looks-end" }, button(t.look_reset, () => { change(readLook("{}")); again(); })),
+  ];
+}
+function stylePage() {
+  const again = (style) => { stylePage(); document.querySelector(`.sample.${style}`)?.parentElement.focus(); };
+  show(make("section", {}, make("h1", {}, t.style_pick), make("p", {}, t.style_later), styles(again),
+    make("div", { class: "buttons" }, button(t.style_go, () => { change({}); return start(); }, "main"))));
 }
 
 function picture({ width, dark }) {
@@ -479,14 +257,31 @@ function lostPage() {
 }
 
 const capital = (s) => t.parts[s] ?? ({ qbittorrent: "qBittorrent", opencloud: "OpenCloud" }[s] ?? (s.charAt(0).toUpperCase() + s.slice(1)));
+// What it is for goes first: nobody has to know the name of an app.
+const called = (s) => (t.roles[s] ? `${t.roles[s]} (${capital(s)})` : capital(s));
 const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.caddy : capital(about));
 
 // How the server is. It draws itself again while something is being done.
-function status(apps) {
-  const box = make("section", { class: "status" }), news = make("section", { class: "news" }), copies = make("section", { class: "news" }), tunnel = make("section", { class: "news" });
-  const turns = make("ul"), warned = make("div");
-  let drawn = "", clock, seen = false, tired = false, asked = false;
-  const want = (order) => async () => { await call("/api/do", order); seen = !["look", "plan"].includes(order.do); tired = false; await refresh(); };
+function status(apps, bar, codes) {
+  const part = (name) => make("section", { class: name });
+  const box = part("status"), rest = part("rest"), strip = make("div", { class: "strip" }, box), cards = make("div", { class: "cards" }), news = part("news"), newer = part("news"), hands = part("news"), copies = part("news"), tunnel = part("news");
+  const turns = make("tbody"), warned = make("div");
+  let last = null;
+  let drawn = "", clock, seen = false, tired = false, asked = false, over = false, making = false;
+  // A look that nobody asked for does not take away what somebody is reading.
+  let unasked = false, heard = 0;
+  const want = (order) => async () => {
+    for (let left = 60; ; left--) {
+      try { await call("/api/do", order); break; } catch (e) {
+        if (e.message === "net") refresh();
+        // Only that look is in the way: the button waits for it.
+        if (e.message !== "busy" || !unasked || !left) throw e;
+        await new Promise((ok) => setTimeout(ok, 1000));
+      }
+    }
+    seen = !["look", "plan"].includes(order.do); tired = false;
+    await refresh();
+  };
 
   const matter = (m) => {
     const [what, hint] = t.kinds[m.kind] ?? t.kinds.unknown;
@@ -506,7 +301,9 @@ function status(apps) {
       buttons.push(button(t.update_end, want({ do: "finish", app: a.app })), button(t.update_back, async () => {
         if (confirm(t.back_sure)) await want({ do: "rollback", app: a.app })();
       }));
-    } else if (a.do === "words" && !hint) note = t.see;
+    } else if (["save", "kept", "copies"].includes(m.kind)) buttons.push(goto(["backups", t.go_backups]));
+    else if (m.kind === "outside") buttons.push(goto(["devices", t.go_devices]));
+    else if (a.do === "words" && !hint) note = t.see;
     return make("li", { class: "matter" }, make("p", {}, make("b", {}, nameOf(m.about)), `: ${what}.`),
       a.id ? make("p", { class: "soft" }, make("code", {}, a.id)) : null,
       note ? make("p", { class: "soft" }, note) : null,
@@ -518,13 +315,24 @@ function status(apps) {
 
   // While a person is choosing, or saving a key, what arrives does not redraw it.
   let choosing = false;
-  const again = async () => { choosing = false; drawn = ""; await refresh(); };
-  async function newKey(b) {
-    const { key } = await call("/api/backup/key", {});
+  const again = async () => { choosing = false; drawn = ""; await refresh(); if (here().startsWith("backups/")) location.hash = "backups"; };
+  // A key is made when somebody asks for it with a button, never because of an address.
+  let sure_key = false;
+  const makeKey = () => { if (making) return; sure_key = true; opened = ""; if (here() === "backups/key") open(); else location.hash = "backups/key"; };
+  async function newKey(b, still) {
+    if (!sure_key) {
+      choosing = true;
+      copies.replaceChildren(make("h1", {}, t.key_new), make("p", {}, t.key_old), make("div", { class: "buttons" }, button(t.key_new, makeKey), button(t.cancel, again)));
+      return head(copies);
+    }
+    sure_key = false;
+    making = true;
+    const { key } = await call("/api/backup/key", {}).finally(() => { making = false; });
+    if (!still()) return;
     choosing = true;
     const end = make("input", { maxlength: 12, autocomplete: "off", autocapitalize: "characters", spellcheck: false });
     const copy = button(t.key_copy, async () => { await navigator.clipboard.writeText(key); copy.textContent = t.key_copied; });
-    copies.replaceChildren(make("h2", {}, t.key_title), make("p", {}, t.key_why),
+    copies.replaceChildren(make("h1", {}, t.key_title), make("p", {}, t.key_why),
       make("p", { class: "link" }, make("code", {}, key)),
       make("div", { class: "buttons" }, copy, button(t.key_file, async () => {
         const text = `${t.key_text(new Date().toLocaleDateString(lang, { dateStyle: "long" })).replace(/^/gm, "# ")}\n${key}\n`;
@@ -533,11 +341,13 @@ function status(apps) {
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       })),
       make("label", {}, t.key_end, end),
-      button(t.key_done, async () => { await call("/api/backup/key/keep", { end: end.value }); await (b.key && b.every !== "never" ? again() : choose(b)); }, "main"),
+      button(t.key_done, async () => { await call("/api/backup/key/keep", { end: end.value }); if (b.key && b.every !== "never") return again(); choosing = false; await refresh(); location.hash = "backups/where"; }, "main"),
       make("div", { class: "buttons" }, button(t.cancel, again)));
+    head(copies);
   }
-  async function choose(b) {
+  async function choose(b, still) {
     const p = await call("/api/backup/places", {});
+    if (!still()) return;
     choosing = true;
     const before = (d) => b?.folder.startsWith(`${d}/`) ?? false;
     const where = make("select", {},
@@ -549,10 +359,11 @@ function status(apps) {
     const warn = () => { own.hidden = where.value !== "" || every.value === "never"; };
     where.onchange = every.onchange = warn;
     warn();
-    copies.replaceChildren(make("h2", {}, t.copies), make("label", {}, t.copies_where, where), own,
+    copies.replaceChildren(make("h1", {}, t.copies_where), make("label", {}, t.copies_where, where), own,
       make("label", {}, t.copies_every, every), make("p", { class: "soft" }, t.copies_night),
       button(t.copies_save, async () => { await call("/api/backup/every", { every: every.value, disk: where.value || null }); await again(); }, "main"),
       make("div", { class: "buttons" }, button(t.cancel, again)));
+    head(copies);
   }
   function photos(b, busy) {
     const p = b.photos, parts = [make("h3", {}, t.photos)];
@@ -565,19 +376,25 @@ function status(apps) {
       parts.push(make("p", { class: "soft" }, t.close_ok));
       if (!busy && !p.running.by_hand) parts.push(make("div", { class: "buttons" }, button(t.photos_stop, async () => { if (confirm(t.photos_sure)) { await call("/api/backup/photos/stop", {}); await refresh(); } })));
     } else if (p.last) parts.push(make("p", {}, t.photos_last(moment(p.last), size(p.size))));
+    const failed = p.problem && !busy;
     if (!b.key || b.every === "never") bad(p.last ? t.photos_off : t.photos_none);
-    else {
-      if (p.problem && !busy) { bad(t.photos_problem); parts.push(make("details", {}, make("summary", {}, t.details), make("pre", {}, p.problem))); }
-      else if (!p.last && !p.running) parts.push(make("p", {}, t.photos_first));
+    if (failed) { bad(t.photos_problem); parts.push(make("details", {}, make("summary", {}, t.details), make("pre", {}, p.problem))); }
+    if (b.key && b.every !== "never") {
+      if (!failed && !p.last && !p.running) parts.push(make("p", {}, t.photos_first));
       if (b.own_disk) bad(t.photos_own);
     }
     return parts;
   }
+  // What a section says while there is nothing in the server.
+  const empty = () => [make("p", {}, t.first_add), make("div", { class: "buttons" }, goto(["add", t.at.add]))];
   function saved(s) {
     const b = s.backup;
     if (choosing) return;
-    if (!b) return copies.replaceChildren();
-    const parts = [make("h2", {}, t.copies)], buttons = [];
+    if (!b) return redraw(copies, [make("h1", {}, t.copies), ...empty()]);
+    const parts = [make("h1", {}, t.copies)], buttons = [];
+    // The first thing, while one is made: how it goes.
+    if (saving(s)) { const [name, ...how] = doing(s); parts.push(make("h2", {}, name.textContent), ...how.filter(Boolean)); }
+    else if (s.busy && s.work?.order.do === "save" && s.work.state === "done" && seen) parts.push(make("p", {}, t.save_done));
     if (!b.key) parts.push(make("p", { class: "bad" }, t.copies_none), make("p", {}, t.copies_why));
     else if (b.every === "never") parts.push(make("p", { class: "bad" }, t.copies_off));
     else {
@@ -588,15 +405,16 @@ function status(apps) {
       if (b.own_disk) parts.push(make("p", { class: "bad" }, t.copies_own));
       buttons.push(button(t.copies_now, want({ do: "save" })));
     }
-    if (!b.key) buttons.push(button(t.copies_begin, () => newKey(b), "main"));
+    if (!b.key) buttons.push(button(t.copies_begin, makeKey, "main"));
     else {
-      buttons.push(button(t.copies_change, () => choose(b)), button(t.key_new, async () => { if (confirm(t.key_old)) await newKey(b); }));
+      buttons.push(button(t.copies_change, () => { location.hash = "backups/where"; }), button(t.key_new, () => { if (confirm(t.key_old)) makeKey(); }));
       parts.push(make("p", { class: "soft" }, t.copies_back));
     }
     if (!s.busy) parts.push(make("div", { class: "buttons" }, ...buttons));
     if (b.photos) parts.push(...photos(b, s.busy));
     lost.hidden = !b.photos?.last;
-    copies.replaceChildren(...parts);
+    unlost.hidden = !lost.hidden;
+    redraw(copies, parts);
   }
   // What is in the copies and not here. It has its own pace: what is typed is never redrawn.
   function rescue() {
@@ -680,7 +498,7 @@ function status(apps) {
       make("p", {}, t.back_one_why), said, first, tools));
     return zone;
   }
-  const lost = rescue();
+  const lost = rescue(), unlost = make("section", { hidden: true }, make("h2", {}, t.gone_title), make("p", {}, t.gone_later), make("div", { class: "buttons" }, goto(["backups", t.go_backups])));
   // The access away from home: what is missing for it, one step at a time.
   let thinking = false, shown = null, adding = false, reading = false;
   // Who may come in from outside, and what each one opens.
@@ -692,12 +510,13 @@ function status(apps) {
     const pick = (p) => {
       thinking = "who";
       const boxes = [...apps.keys()].map((a) => [a, make("input", { type: "checkbox", checked: p.apps.includes(a) })]);
-      tunnel.replaceChildren(make("h2", {}, t.who_pick), make("p", { class: "link" }, p.login ?? t.who_nobody), make("p", { class: "soft" }, t.who_pick_why),
+      tunnel.replaceChildren(make("h1", {}, t.who_pick), make("p", { class: "link" }, p.login ?? t.who_nobody), make("p", { class: "soft" }, t.who_pick_why),
         make("div", {}, ...boxes.map(([a, b]) => make("label", { class: "pick" }, b, capital(a)))),
         make("div", { class: "buttons" }, button(t.who_save, async () => {
           await tell({ what: "person", person: p.id, apps: boxes.filter(([, b]) => b.checked).map(([a]) => a) })();
           thinking = false; drawn = ""; await refresh();
-        }), button(t.cancel, async () => { thinking = false; away(s); })));
+        }), button(t.cancel, async () => { thinking = false; away(last); })));
+      head(tunnel);
     };
     for (const p of o.who.people) {
       const open = p.apps.filter((a) => apps.has(a)).map(capital).join(", ");
@@ -705,14 +524,14 @@ function status(apps) {
         make("p", {}, make("b", {}, p.mine ? t.who_you : p.login ?? t.who_nobody), make("br"),
           make("span", { class: "soft" }, p.mine ? t.who_all : open ? `${t.who_opens} ${open}` : t.who_none)),
         p.mine ? null : make("div", { class: "buttons" }, button(t.who_pick, async () => pick(p), open ? "" : "main")),
-        make("ul", {}, ...p.devices.map((d) => make("li", { class: "row" },
+        make("ul", {}, ...p.devices.map((d) => make("li", { class: "row", "data-id": d.id },
           make("span", {}, d.name, make("br"), make("span", { class: d.blocked ? "bad" : "soft" }, d.blocked ? t.who_blocked : [d.system, d.online ? t.who_now : d.seen ? `${t.who_seen} ${moment(d.seen)}` : ""].filter(Boolean).join(", "))),
           button(d.blocked ? t.who_allow : t.who_block, async () => { if (d.blocked || confirm(t.who_block_sure)) await tell({ what: "device", device: d.id, blocked: !d.blocked })(); }))))));
     }
     const list = (all) => make("ol", {}, ...all.map((x) => make("li", {}, x)));
     const link = (url, label) => make("a", { class: "button", href: url, target: "_blank", rel: "noreferrer" }, label);
     // Whoever is added appears by itself while this is open.
-    parts.push(make("details", { open: adding, ontoggle: (e) => { if (adding !== e.target.open) { adding = e.target.open; if (adding) refresh(); } } }, make("summary", {}, t.who_add),
+    parts.push(make("details", { "data-own": true, open: adding, ontoggle: (e) => { if (adding !== e.target.open) { adding = e.target.open; if (adding) refresh(); } } }, make("summary", {}, t.who_add),
       make("h3", {}, t.who_mine), list(t.who_mine_steps), picture(o.get),
       make("h3", {}, t.who_other), list(t.who_other_steps), link(o.invite, t.who_invite)));
     // Asked for when somebody looks.
@@ -726,26 +545,27 @@ function status(apps) {
           make("span", { class: "soft" }, v.person)))) : [make("li", { class: "soft" }, t.visits_none)]));
     };
     const failed = (e) => came.replaceChildren(make("li", { class: "bad" }, t[`e_${e.message}`] ?? t.e_failed));
-    parts.push(make("details", { open: reading, ontoggle: (e) => { reading = e.target.open; if (reading) look().catch(failed); } }, make("summary", {}, t.visits), make("p", { class: "soft" }, t.visits_why), came));
+    parts.push(make("details", { "data-own": true, open: reading, ontoggle: (e) => { reading = e.target.open; if (reading) look().catch(failed); } }, make("summary", {}, t.visits), make("p", { class: "soft" }, t.visits_why), came));
     return parts;
   }
   function away(s) {
     // While somebody reads what will be done, nothing closes it.
     if (thinking === "who" && ["ready", "asking"].includes(s.outside?.stage) || thinking && !s.busy && !s.outside) return;
     thinking = false;
-    const o = s.outside, parts = [make("h2", {}, t.away)], buttons = [];
+    const o = s.outside, parts = [make("h1", {}, t.away)], buttons = [];
     const say = (text, kind = "") => parts.push(make("p", { class: kind }, text));
     const steps = (all) => parts.push(make("ol", {}, ...all.map((x) => make("li", {}, x))));
     const site = (url, label, kind = "") => make("a", { class: `button ${kind}`, href: url, target: "_blank", rel: "noreferrer" }, label);
     const on = want({ do: "outside", on: true });
     if (!o) {
       say(t.away_why);
-      buttons.push(button(t.away_look, async () => {
+      if (route().sub === "what" && !s.busy) {
         thinking = true;
-        tunnel.replaceChildren(make("h2", {}, t.away), make("ul", { class: "said" }, ...t.away_will.map((x) => make("li", {}, x))),
+        return redraw(tunnel, [make("h1", {}, t.away), make("ul", { class: "said" }, ...t.away_will.map((x) => make("li", {}, x))),
           button(t.confirm, on, "main"),
-          make("div", { class: "buttons" }, button(t.cancel, async () => { thinking = false; away(s); })));
-      }));
+          make("div", { class: "buttons" }, button(t.cancel, () => { location.hash = "devices"; }))]);
+      }
+      buttons.push(button(t.away_look, () => { location.hash = "devices/what"; }, "main"));
     } else {
       if (o.account) say(`${t.away_as} ${o.account}`, "soft link");
       if (o.stage === "ready") {
@@ -779,13 +599,15 @@ function status(apps) {
     }
     if (s.busy && (!o || o.stage === "stopped")) parts.push(make("p", { class: "soft" }, t.e_busy));
     else if (!s.busy) parts.push(make("div", { class: "buttons" }, ...buttons));
-    tunnel.replaceChildren(...parts);
+    redraw(tunnel, parts);
   }
-  // A new server: everything comes back from a backup.
-  async function back() {
+  // A new server: everything comes back from a backup. What is written there is not redrawn.
+  let bringing = false;
+  async function back(still) {
     const b = await call("/api/backup/found", {});
-    const again = async () => { drawn = ""; await refresh(); };
-    if (!b.found.length) return news.replaceChildren(make("h1", {}, t.had), make("p", { class: "bad" }, t.back_none), make("div", { class: "buttons" }, button(t.look, back), button(t.cancel, again)));
+    if (!still()) return;
+    bringing = true;
+    if (!b.found.length) return news.replaceChildren(make("h1", {}, t.had), make("p", { class: "bad" }, t.back_none), make("div", { class: "buttons" }, button(t.look, () => back(still)), button(t.cancel, () => { location.hash = "add"; }))), head(news);
     const date = (m) => new Date(...[[0, 4], [4, 6], [6, 8], [9, 11], [11, 13]].map(([a, z], i) => Number(m.slice(a, z)) - (i === 1)));
     const which = make("select", {}, ...b.found.map((f) => make("option", { value: f.file }, `${moment(date(f.made) / 1000)} (${size(f.size)}${f.photos ? `, ${t.back_photos}` : ""})`)));
     const films = make("select", {}, make("option", { value: "" }, `${t.own_disk} (${size(b.own)} ${t.will_free})`),
@@ -807,20 +629,25 @@ function status(apps) {
         await sure(ask);
         key.value = "";
         seen = true;
-        await again();
+        bringing = false;
+        drawn = "";
+        location.hash = "home";
+        await refresh();
       }, "main")),
-      make("div", { class: "buttons" }, button(t.cancel, again)));
+      make("div", { class: "buttons" }, button(t.cancel, () => { location.hash = "add"; })));
+    head(news);
   }
   // The packages that are not here yet: what installing one would do, and a yes.
   function install(s) {
     const ask = (name, disk) => async () => { asked = name; await want({ do: "plan", package: name, disk })(); };
     const p = s.plan, first = !apps.size;
     if (!asked || p?.package !== asked) {
-      const parts = s.offers.flatMap((name) => [make(first ? "h1" : "h3", {}, t.packages[name].title), make("p", {}, t.packages[name].why),
+      const parts = s.offers.flatMap((name) => [make("h2", { "data-id": name }, t.packages[name].title), make("p", {}, t.packages[name].why),
         s.tight?.[name] ? make("p", { class: "bad" }, t.tight(s.tight[name]))
-          : make("div", { class: "buttons" }, button(t.install_look, ask(name, null), first ? "main" : undefined))]);
-      if (first) parts.push(make("h2", {}, t.had), make("p", {}, t.back_why), make("div", { class: "buttons" }, button(t.back_look, back)));
-      return first || !parts.length ? parts : [make("h2", {}, t.more), ...parts];
+          : make("div", { class: "buttons" }, button(t.install_look, ask(name, null)))]);
+      if (first) parts.push(make("h2", {}, t.had), make("p", {}, t.back_why), make("div", { class: "buttons" }, goto(["add/back", t.back_look])));
+      const said = first ? [t.start_here, t.start_here_why] : [t.add_new, s.offers.length ? t.add_new_why : t.add_all];
+      return [make("h1", {}, said[0]), make("p", {}, said[1]), ...parts];
     }
     const small = p.free < p.needed, about = t.packages[asked], mine = p.apps.filter((a) => !t.parts[a]);
     const pick = make("select", { onchange: () => run(pick, ask(asked, pick.value || null)) },
@@ -830,7 +657,7 @@ function status(apps) {
     const other = first && p.disks.some((d) => d.path === p.folder);
     const stop = p.problems.length > 0;
     return [
-      make(first ? "h1" : "h2", {}, t.will), make("p", {}, t.will_apps(mine.length), " ", make("b", {}, mine.map(capital).join(", ")), "."),
+      make("h1", {}, t.will), make("p", {}, t.will_apps(mine.length), " ", make("b", {}, mine.map(capital).join(", ")), "."),
       first ? null : make("p", {}, t.will_stay),
       p.docker ? null : make("p", {}, t.will_docker),
       first && p.disks.length ? make("label", {}, about.ask, pick) : null,
@@ -844,77 +671,195 @@ function status(apps) {
     ].filter(Boolean);
   }
 
+  // The server does not answer: nothing of what was known is said as if it were now.
+  let gone = false, missed = 0;
+  const problems = ["disk", "space", "port", "backup", "update", "stopped", "silent", "missing", "unfinished", "gone", "changed", "name", "save", "kept", "copies", "outside", "newer", "unknown"];
+  // The last look, unless it says nothing about now.
+  const seenNow = (s) => (!gone && s.look_failed == null && !(s.old && !s.busy) ? s.report : null);
+  // Everything that is wrong, the most serious first. The backups know more than the last look.
+  function wrong(s) {
+    const o = s.outside, b = s.backup;
+    // Solved since the last look, on the website of the tunnel. And what the person has to do there is not broken.
+    const fine = !o || ["signin", "approve"].includes(o.stage) || (o.stage === "ready" && !o.who?.damaged && !(o.expires != null && o.expires < 30));
+    let all = (seenNow(s)?.matters ?? []).filter((m) => !(fine && m.kind === "outside"));
+    if (gone) return [];
+    const more = (kind) => all.push({ about: "host", kind, action: { do: "words" } });
+    if (!fine && o.stage !== "asking" && !all.some((m) => m.kind === "outside")) more("outside");
+    // What the backups say of themselves is newer, and tells the apps from the photos.
+    const kept = b?.key ? [b.every !== "never" && !saving(s) && b.problem && "save", b.every !== "never" && !saving(s) && b.late && !b.problem && "copies", (b.photos?.problem || b.photos?.damaged) && "kept"].filter(Boolean) : [];
+    // Without copies there is something to do, and it is said there.
+    if (b && (!b.key || b.every === "never")) all = all.filter((m) => m.kind !== "copies");
+    if (kept.length) { all = all.filter((m) => m.kind !== "copies"); kept.forEach(more); }
+    // The same thing may be wrong in two ways that are said and solved alike.
+    const said = new Set(), once = (m) => { const k = [m.about, m.kind, m.action.id ?? m.action.app].join(); return !said.has(k) && said.add(k); };
+    const rank = (m) => (problems.indexOf(m.kind) + problems.length + 1) % (problems.length + 1);
+    return all.filter(once).sort((a, b) => rank(a) - rank(b));
+  }
+  // Who came in with an invitation and has nothing chosen.
+  const waiting = (s) => (s.outside?.who?.people ?? []).filter((p) => !p.mine && p.login && !p.devices.every((d) => d.blocked) && !p.apps.some((a) => apps.has(a)));
+
+  // One is being made now: what was wrong with the last one is not said meanwhile.
+  const saving = (s) => s.busy && !s.looking && s.work?.order.do === "save" && s.work.state === "running";
+  // What is being done, step by step.
+  // The server is still empty, because its backup did not come back.
+  const back_failed = (s) => !apps.size && !s.busy && s.work?.order.do === "bring" && s.work.state !== "done" && (seen || s.work.recent);
+  function doing(s) {
+    const step = s.looking || s.taking ? null : s.work?.step, saves = step && saving(s) && t.save_steps[step.about];
+    return [make("h1", {}, s.looking ? t.looking : s.taking ? t.back_taking : t.doing[s.work?.order.do] ?? t.doing.other),
+      saves ? make("p", {}, `${t.step({ ...step, about: saves[0] })}. ${saves[1]}`) : step ? make("p", {}, t.step({ ...step, about: nameOf(step.about) })) : saving(s) ? make("p", {}, t.save_wait) : null,
+      // Only what is done: the step that is being done does not count yet.
+      step ? make("progress", { max: step.of, value: step.at - 1 }) : make("progress"),
+      s.looking ? null : make("p", { class: "soft" }, t.close_ok)];
+  }
+
+  // What the page knows, as things of the drawing. The apps of the films are one island.
+  const films = ["jellyfin", "seerr", "sonarr", "radarr", "prowlarr", "bazarr", "qbittorrent"];
+  let offers = [];
+  function drawn_from(s, r) {
+    const states = new Map(r?.apps ?? []), mine = [...apps.keys()], group = mine.filter((a) => films.includes(a)), rest = mine.filter((a) => !films.includes(a));
+    const isle = (id, name, all) => ({ id, name, off: all.every((a) => states.get(a) === "off"), wrong: all.some((a) => states.get(a) === "wrong") });
+    const step = s.busy && s.work?.order.do === "install" ? s.work : null;
+    // While one is being installed it is still an island that rises.
+    offers = step ? [...new Set([...offers, ...s.offers, step.order.package])] : s.offers;
+    // Always in the same order, so that nothing jumps when one begins.
+    offers = Object.keys(t.packages).filter((id) => offers.includes(id));
+    const kind = (d) => (/ios|android/i.test(d.system) ? "phone" : "computer");
+    const boats = (s.outside?.who?.damaged ? [] : s.outside?.who?.people ?? []).flatMap((p) => p.devices.map((d) => ({ id: d.id, name: d.name, kind: kind(d), online: d.online, blocked: d.blocked, waiting: waiting(s).includes(p) && !d.blocked })));
+    const weight = (d) => (d.waiting ? 0 : d.online ? 1 : d.blocked ? 3 : 2), b = s.backup;
+    return {
+      islands: [...(group.length > 1 ? [isle("cinema", t.films, group)] : group.map((a) => isle(a, capital(a), [a]))), ...rest.map((a) => isle(a, t.roles[a] ?? capital(a), [a]))],
+      offers: offers.map((id) => ({ id, name: { multimedia: t.films, photos: t.roles.immich, files: t.roles.opencloud }[id], step: step?.order.package === id && step.step ? (step.step.at - 1) / step.step.of : 0 })),
+      boats: boats.sort((x, y) => weight(x) - weight(y)),
+      copies: b?.key ? [b.last && `${t.last_backup}: ${moment(b.last.at)}`, b.photos?.last && `${t.at.files}: ${moment(b.photos.last)}`].filter(Boolean) : [],
+      photos: apps.has("immich"),
+    };
+  }
+
   function draw(s) {
+    last = s;
     saved(s);
     if (apps.size) away(s);
+    else redraw(tunnel, [make("h1", {}, t.away), ...empty()]);
     // Once: after that it redraws itself.
     if (apps.size && !warned.firstChild) warned.append(notices(s.notices));
-    // After a look that failed, the one before says nothing about now.
-    const r = s.look_failed == null && !(s.old && !s.busy) ? s.report : null, parts = [];
-    if (s.busy) {
-      const step = s.looking || s.taking ? null : s.work?.step;
-      parts.push(make("h1", {}, s.looking ? t.looking : s.taking ? t.back_taking : t.doing[s.work?.order.do] ?? t.doing.other));
-      parts.push(step ? make("progress", { max: step.of, value: step.at }) : make("progress"));
-      if (step) parts.push(make("p", {}, t.step({ ...step, about: nameOf(step.about) })));
-      if (!s.looking) parts.push(make("p", { class: "soft" }, t.close_ok));
-    } else {
-      // Solved since the last look, on the website of the tunnel.
-      const away = !s.outside || s.outside.stage === "ready" && !(s.outside.expires < 30 && s.outside.expires != null);
-      const bad = (r?.matters ?? []).filter((m) => !(away && m.kind === "outside"));
-      parts.push(make(apps.size ? "h1" : "h2", { class: !r || bad.length ? "warn" : "good" }, !r ? (s.looked ? t.unsure : t.never) : bad.length ? t.some_bad(bad.length) : t.all_good));
-      if (s.work && (seen || (s.work.recent && s.work.state !== "done"))) parts.push(make("p", { class: s.work.state === "done" ? "soft" : "bad" }, s.work.state === "done" ? t.work_done : bad.length || !r ? t.work_failed : t.work_failed_fine));
+    const r = seenNow(s), parts = [], more = [], bad = wrong(s), waits = waiting(s);
+    const b = s.backup, o = s.outside;
+    const todo = gone ? [] : [
+      ...waits.map((p) => [t.waits(p.login), t.waits_why, ["devices", t.go_devices]]),
+      b && !b.key ? [t.copies_none, t.no_copies_why, ["backups", t.go_backups]] : null,
+      b?.key && b.every === "never" ? [t.copies_off, t.no_copies_why, ["backups/where", t.copies_change]] : null,
+      b?.key && b.own_disk && b.every !== "never" ? [t.at.backups, t.copies_own, ["backups/where", t.copies_change]] : null,
+      o && ["signin", "approve"].includes(o.stage) ? [t.away_todo, t.away_todo_why, ["devices", t.go_devices]] : null,
+      codes < 3 ? [`${t.codes_left} ${codes}`, t.few_codes, ["settings", t.at.settings]] : null,
+    ].filter(Boolean);
+    const left = todo.length;
+    // New versions, but not while something is wrong or not known (R9).
+    const packs = !s.busy && r && !bad.length ? [...new Set(s.updates.map((u) => u.package))] : [];
+    if (packs.length) todo.push([t.update_title(s.updates.length), t.update_why, ["services", t.go_services]]);
+    if (gone) parts.push(make("h1", { class: "warn", role: "alert" }, t.e_net), make("div", { class: "buttons" }, button(t.look, refresh)));
+    else if (s.busy) parts.push(...doing(s));
+    else {
+      const first = bad[0], title = first && (t.heads[first.kind] ?? t.heads.unknown)(nameOf(first.about));
+      // The server is still empty because its backup did not come back: that comes first.
+      const back = back_failed(s);
+      if (back) parts.push(make("h1", { class: "warn" }, t.back_not), make("p", {}, t.back_not_why), make("div", { class: "buttons" }, make("a", { class: "button main", href: "#add/back" }, t.back_retry)));
+      else if (!apps.size && r && !bad.length) parts.push(make("h1", {}, t.start_here), make("p", {}, t.start_here_why), make("div", { class: "buttons" }, make("a", { class: "button main", href: "#add" }, t.at.add)));
+      else {
+        parts.push(make("h1", { class: !r || bad.length ? "warn" : "good" }, first ? title : !r ? (s.looked ? t.unsure : t.never) : left ? t.almost : t.all_good));
+        if (bad.length > 1) parts.push(make("p", {}, t.and_more(bad.length - 1)));
+        else if (r && !first && !left) parts.push(make("p", {}, t.nothing_to_do));
+      }
+      if (!back && s.work && (seen || (s.work.recent && s.work.state !== "done"))) parts.push(make("p", { class: s.work.state === "done" ? "soft" : "bad" }, s.work.state === "done" ? t.work_done : bad.length || !r ? t.work_failed : t.work_failed_fine));
       if (s.look_failed != null) parts.push(make("p", { class: "bad" }, t.look_failed));
-      parts.push(make("ul", {}, ...bad.map(matter)));
       if (bad.some((m) => m.action.do === "repair")) {
         if (bad.some((m) => m.action.do === "decide")) parts.push(make("p", {}, t.decide_first));
-        else parts.push(make("div", {}, button(t.repair, want({ do: "repair" }), "main"), make("p", { class: "soft" }, t.repair_why)));
+        else parts.push(make("div", { class: "buttons" }, button(t.repair, want({ do: "repair" }), back ? "" : "main")), make("p", { class: "soft" }, t.repair_why));
       }
-      if (r?.manual.length) parts.push(make("h2", {}, t.yours), make("p", { class: "soft" }, t.yours_why),
-        make("ul", {}, ...r.manual.map((id) => make("li", { class: "row" }, make("span", {}, id), button(t.release, want({ do: "release", id }))))));
+      // One that the heading and the button above already say is not said again.
+      if (bad.length > 1 || first && (back_failed(s) || first.action.do !== "repair")) more.push(make("ul", {}, ...bad.map(matter)));
       const when = s.looked && moment(s.looked);
-      parts.push(make("div", { class: "buttons" }, button(t.look, want({ do: "look" }))));
-      if (when) parts.push(make("p", { class: "soft" }, `${t.looked} ${when}`));
+      parts.push(make("div", { class: "buttons looked" }, when ? make("span", { class: "soft" }, `${t.looked} ${when}`) : null, button(t.look, want({ do: "look" }), "plain")));
       // As in the terminal, with its own titles.
       const list = (title, lines) => (lines?.length ? [title, ...lines.map((l) => `  ${l}`), ""] : []);
       const said = [
         ...(s.look_failed != null ? [s.look_failed] : []),
         ...(s.work && s.work.state !== "done" && (seen || s.work.recent) ? [s.work.said] : []),
-        ...(bad.length ? [...list("Checked:", r.checked), ...list("Probable cause (a guess, not checked):", r.guesses), ...list("What to do:", r.to_do)] : []),
+        ...(r && bad.length ? [...list("Checked:", r.checked), ...list("Probable cause (a guess, not checked):", r.guesses), ...list("What to do:", r.to_do)] : []),
       ].join("\n").trim();
-      if (said) parts.push(make("details", {}, make("summary", {}, t.details), make("pre", {}, said)));
+      if (said) more.push(make("details", {}, make("summary", {}, t.details), make("pre", {}, said)));
     }
-    box.replaceChildren(...parts);
+    redraw(box, parts);
+    redraw(rest, more);
+    // The ship says the same. While it is repaired it comes back step by step.
+    const mending = s.busy && s.work?.order.do === "repair" && s.work.step;
+    drawing.tell({ hurt: mending ? 1 - (mending.at - 1) / mending.of : bad.length ? 1 : 0, known: !gone && (!!mending || !!r), ...drawn_from(s, r) });
     const extra = [];
-    if (!s.busy && !(r?.matters ?? []).some((m) => m.kind === "update")) {
-      for (const name of new Set(s.updates.map((u) => u.package))) {
-        const mine = s.updates.filter((u) => u.package === name);
-        extra.push(make("h2", {}, t.update_title(mine.length)),
-          make("ul", {}, ...mine.map((u) => make("li", {}, make("b", {}, capital(u.app)), make("br"), make("span", { class: "soft" }, `${u.from} → ${u.to}`)))),
-          make("p", { class: "soft" }, t.update_why),
-          button(t.update_all, async () => { if (confirm(t.update_sure)) await want({ do: "update", package: name })(); }, "main"));
-      }
+    for (const name of packs) {
+      const mine = s.updates.filter((u) => u.package === name);
+      extra.push(make("h2", {}, t.update_title(mine.length)),
+        make("ul", {}, ...mine.map((u) => make("li", {}, make("b", {}, capital(u.app)), make("br"), make("span", { class: "soft" }, `${u.from} → ${u.to}`)))),
+        make("p", { class: "soft" }, t.update_why),
+        make("div", { class: "buttons" }, button(t.update_all, async () => { if (confirm(t.update_sure)) await want({ do: "update", package: name })(); }, name === packs[0] ? "main" : "")));
     }
-    if (!s.busy) extra.push(...install(s));
-    news.replaceChildren(...extra);
+    redraw(newer, extra);
+    redraw(hands, r?.manual.length && !s.busy ? [make("h2", {}, t.yours), make("p", { class: "soft" }, t.yours_why),
+      make("ul", {}, ...r.manual.map((id) => make("li", { class: "row" }, make("span", {}, id), button(t.release, want({ do: "release", id })))))] : []);
+    if (!bringing) redraw(news, s.busy ? (s.work?.order.do === "install" && !s.looking ? doing(s) : [make("h1", {}, t.at.add), make("p", { class: "soft" }, t.e_busy)]) : install(s));
     // New apps are here: the page is another one now.
-    if (!s.busy && ["install", "bring"].includes(s.work?.order.do) && s.work.state === "done" && seen) return void start();
-    turns.replaceChildren(...(s.busy ? [] : [...apps.keys()].map((name) => {
-      const off = new Map(r?.apps ?? []).get(name) === "off";
-      return make("li", { class: "row" }, make("span", {}, capital(name)), button(off ? t.app_on : t.app_off, async () => {
-        if (off || confirm(t.off_sure(capital(name), (s.users[name] ?? []).map(capital).join(", ")))) await want({ do: off ? "start" : "stop", app: name })();
-      }));
-    })));
-    const states = new Map(r?.apps ?? []);
-    for (const [name, app] of apps) {
-      const state = states.get(name);
-      if (!state) {
-        app.className = "app";
-        app.querySelector("small").textContent = "";
-        continue;
-      }
-      app.className = `app ${state}`;
-      app.querySelector("small").textContent = t.states[state];
+    if (!s.busy && ["install", "bring"].includes(s.work?.order.do) && (s.work.state === "done" || s.work.order.do === "bring") && seen) {
+      location.hash = "home";
+      over = true;
+      return void start();
     }
+    const states = new Map(r?.apps ?? []);
+    const shown = (name) => { if (turning && turned.order.app === name) return make("span", { class: "state waiting" }, t.working); const state = states.get(name); return make("span", { class: `state ${state ?? "unknown"}` }, state ? t.states[state] : t.not_known); };
+    // What a touch on "Turn off" did, under the app itself, until something else is done.
+    const turned = ["stop", "start"].includes(s.work?.order.do) && (seen || s.work.recent) && !gone ? s.work : null, turning = turned && s.busy && turned.state === "running";
+    const named = (label, e) => { e.setAttribute("aria-label", label); return e; };
+    const titled = (name) => { const [a, b] = modern() && t.roles[name] ? [t.roles[name], capital(name)] : [capital(name), t.roles[name]]; return [make("b", {}, a), b ? make("small", {}, b) : null]; };
+    const row = (name, ...more) => make("tr", { "data-id": name }, make("td", {}, ...titled(name).filter(Boolean)), make("td", {}, shown(name)), ...more);
+    // As the order left it: the look that comes after it takes a while.
+    // Once it has looked again, only what it found counts.
+    const known = turned && !turning && r && s.looked > turned.ended ? states.get(turned.order.app) : null;
+    if (turned?.state === "done" && s.looking && !known) states.set(turned.order.app, turned.order.do === "stop" ? "off" : "right");
+    const agrees = !known || (turned.state === "done") === (known === (turned.order.do === "stop" ? "off" : "right"));
+    const how_turned = () => {
+      const { do: what, app } = turned.order, say = t.turned[what];
+      return make("tr", { class: "how" }, make("td", { colspan: 3 },
+        turning ? make("p", {}, say[0](called(app))) : make("p", { class: turned.state === "done" ? "" : "bad" }, turned.state === "done" ? say[1](called(app)) : say[2](called(app))),
+        turning ? make("progress") : null, turned.state === "done" || turning ? null : make("details", {}, make("summary", {}, t.details), make("pre", {}, turned.said))));
+    };
+    redraw(turns, [...apps].flatMap(([name, url]) => {
+      const off = states.get(name) === "off";
+      return [row(name, make("td", { class: "do" }, off ? null : make("a", { class: "button", href: url, "aria-label": `${t.app_open} ${capital(name)}` }, t.app_open),
+        s.busy || gone ? null : named(`${off ? t.app_on : t.app_off} ${capital(name)}`, button(off ? t.app_on : t.app_off, async () => {
+          if (off || confirm(t.off_sure(called(name), (s.users[name] ?? []).map(called).join(", ")))) await want({ do: off ? "start" : "stop", app: name })();
+        })))), turned?.order.app === name && agrees ? how_turned() : null].filter(Boolean);
+    }));
+    // The rest of Home: each thing with the way to its section.
+    const card = (kind, title, ...inside) => make("section", { class: `card ${kind}`, "data-part": { [t.at.services]: "services", [t.last_backup]: "copy", [t.away]: "away" }[title] }, make("h2", {}, title), ...inside);
+    const inside = (o?.who?.people ?? []).filter((p) => p.mine || p.apps.some((a) => apps.has(a))).flatMap((p) => p.devices).filter((d) => !d.blocked).length;
+    const told = chosen() ? null : card("wide", t.new_look, make("p", { class: "soft" }, t.new_look_why), make("div", { class: "buttons" }, button(t.new_look_ok, () => { change({}); told.remove(); }), goto(["settings", t.at.settings])));
+    // Not "nothing to do" while there is something above.
+    const jobs = !todo.length && (bad.length || !r) ? null : card("", t.todo, todo.length ? make("ul", {}, ...todo.map(([title, why, to]) => make("li", { class: "matter" }, make("p", {}, make("b", {}, title)), make("p", { class: "soft" }, why), goto(to)))) : make("p", { class: "soft" }, t.todo_none));
+    redraw(cards, apps.size ? [
+      told, todo.length ? jobs : null,
+      card("tall", t.at.services, make("table", {}, make("tbody", {}, ...[...apps].map(([name, url]) => {
+        const line = row(name), label = line.querySelector("b");
+        if (states.get(name) !== "off") label.replaceWith(make("a", { class: "name", href: url, "aria-label": `${t.app_open} ${capital(name)}` }, label.textContent));
+        return line;
+      }))), make("div", { class: "buttons" }, goto(["services", t.see_all]))),
+      todo.length ? null : jobs,
+      card("half", t.last_backup, make("p", { class: "big" }, b?.last ? moment(b.last.at) : t.none_yet), make("div", { class: "buttons" }, goto(["backups", t.go_backups]))),
+      card("half", t.away, make("p", { class: "big" }, gone ? t.not_known : !o ? t.off : o.stage === "ready" ? t.on : o.stage === "asking" ? t.working : t.away_half), make("p", { class: "soft" }, gone ? "" : o?.stage === "ready" && !o.who?.damaged ? t.people_in(inside) : !o ? t.only_home : o.stage === "asking" ? "" : ["signin", "approve"].includes(o.stage) ? t.away_todo : t.heads.outside()), make("div", { class: "buttons" }, goto(["devices", t.manage]))),
+    ] : []);
+    const count = (...kinds) => bad.filter((m) => kinds.includes(m.kind)).length;
+    bar.mark(gone ? "unknown" : s.busy ? "waiting" : bad.length ? "wrong" : r ? "right" : "unknown", gone ? t.offline : turning ? t.turned[turned.order.do][0](called(turned.order.app)) : s.busy ? t.working : bad.length ? t.some_bad(bad.length) : r ? t.fine : t.not_known,
+      {
+        home: bad.length, services: bad.filter((m) => apps.has(m.about)).length, settings: codes < 3 ? 1 : 0,
+        backups: count("save", "kept", "copies", "backup") + (b && (!b.key || b.every === "never") ? 1 : 0),
+        devices: waits.length + count("outside") + (o && ["signin", "approve"].includes(o.stage) ? 1 : 0),
+      });
   }
 
   async function refresh() {
@@ -925,24 +870,91 @@ function status(apps) {
       if (s.old && !tired) {
         // Once: if it cannot even begin, a person has to ask again.
         tired = true;
-        await call("/api/do", { do: "look" }).then(() => { tired = false; }, (e) => { if (e.message === "enter") throw e; });
+        await call("/api/do", { do: "look" }).then(() => { tired = false; unasked = !!last && Date.now() - heard < 180000; }, (e) => { if (e.message === "enter") throw e; });
         s = await call("/api/state");
       }
     } catch (e) {
+      if (!box.isConnected && drawn) return;
       if (e.message === "enter") return start();
       s = null;
     }
     if (!box.isConnected && drawn) return;
+    if (s && !s.old) tired = false;
+    // What was said long ago is not kept on the page while it is looked at again.
+    if (s && !s.looking && !s.old) heard = Date.now();
+    if (!s?.looking) unasked = false;
+    if (unasked && last && !gone) { clearTimeout(clock); clock = setTimeout(refresh, 1000); drawn = ""; return bar.mark("waiting", t.working); }
     if (s?.busy && s.work?.state === "running") seen = true;
+    // One answer that does not come, as when the network of the apps changes, is asked for again at once.
+    missed = s ? 0 : missed + 1;
+    if (missed === 1 && last && !gone) { clearTimeout(clock); clock = setTimeout(refresh, 1000); return; }
     const now = JSON.stringify(s);
+    gone = !s;
     if (now !== drawn) {
       drawn = now;
-      if (s) draw(s);
-      else box.replaceChildren(make("p", { class: "bad", role: "alert" }, t.e_net), button(t.look, refresh));
+      if (s ?? last) {
+        draw(s ?? last);
+        if (over) return;
+      } else {
+        redraw(box, [make("h1", { class: "warn", role: "alert" }, t.e_net), make("div", { class: "buttons" }, button(t.look, refresh))]);
+        redraw(rest, []);
+        drawing.tell({ hurt: 0, known: false });
+        bar.mark("unknown", t.offline, {});
+      }
     }
-    if (!s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && (s.outside.stage !== "ready" || !s.outside.who || adding))) clock = setTimeout(refresh, s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
+    // Also when nothing changed: what the address opens may have been waiting for this.
+    if (s && box.isConnected) open();
+    const soon = !s || s.busy || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && (s.outside.stage !== "ready" || !s.outside.who || adding));
+    // A page left open does not go on saying what was true yesterday.
+    clearTimeout(clock);
+    if (soon || !document.hidden) clock = setTimeout(refresh, !soon ? 60000 : s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
   }
-  return { box, news, turns, copies, lost, tunnel, notices: warned, refresh };
+
+  const here = () => { const { at, sub } = route(); return `${at}/${sub}`; };
+  // What an address opens inside its section, when there is what it needs.
+  const forms = {
+    "backups/key": [copies, () => last.backup && (last.backup.key || sure_key), (still) => newKey(last.backup, still)],
+    "backups/where": [copies, () => last.backup?.key, (still) => choose(last.backup, still)],
+    "add/back": [news, () => !apps.size, back],
+  };
+  function fail(where, e, action) {
+    if (e.message === "enter") return start();
+    if (where === copies) choosing = true; else bringing = true;
+    const again = async () => { if (e.message === "again") await enter(); await action(); };
+    where.replaceChildren(make("h1", {}, where === copies ? t.copies : t.had), make("p", { class: "bad", role: "alert" }, e.message === "again" ? t.again : t[`e_${e.message}`] ?? t.e_failed),
+      make("div", { class: "buttons" }, button(e.message === "again" ? t.enter : t.look, again, "main"), button(t.cancel, () => { location.hash = where === copies ? "backups" : "add"; })));
+    head(where);
+  }
+  // Called when the address changes and after each answer: what cannot be opened yet waits.
+  let opened = "", been = null;
+  function open() {
+    if (!last) return;
+    const now = here();
+    if (now !== been) {
+      const first = been == null;
+      if (now !== "backups/key") sure_key = false;
+      been = now;
+      opened = "";
+      choosing = bringing = thinking = false;
+      adding = now === "devices/add";
+      reading = now === "devices/visits";
+      // Who opens that link puts the server in their account: it does not stay in the page.
+      if (!now.startsWith("devices/")) shown = null;
+      if (now === "files/recover" && !lost.hidden) lost.querySelector("details").open = true;
+      if (!first || now === "devices/what") draw(last);
+      if (!first) refresh();
+    }
+    const [where, can, action] = forms[now] ?? [];
+    if (!action || opened === now || last.busy || gone || !can()) return;
+    opened = now;
+    const still = () => here() === now && opened === now && where.isConnected;
+    const go = () => action(still);
+    // A key that was asked for is asked for again if the passkey is needed first.
+    const asked_key = sure_key;
+    go().catch((e) => { if (still()) fail(where, e, () => { sure_key = asked_key; return go(); }); });
+  }
+  if (!modern()) strip.prepend(drawing.canvas);
+  return { box: strip, rest, cards, news, newer, hands, turns, copies, lost, unlost, tunnel, notices: warned, refresh, open };
 }
 
 // Notices on this device when the data is not safe.
@@ -996,10 +1008,10 @@ const stores = {
 
 function connect(apps) {
   const immich = apps.find((a) => a.name === "immich"), files = apps.find((a) => a.name === "opencloud");
-  const guide = (title, steps, app, note, kind, from) => make("details", { class: "in" }, make("summary", {}, title),
+  const guide = (title, steps, app, note, kind, from) => make("details", { class: "in", "data-guide": from === "computer" ? "computer" : from ? "phone" : null }, make("summary", {}, title),
     make("ol", {}, ...steps.map((x) => make("li", {}, x))),
     make("div", { class: "buttons" }, ...(stores[from] ?? []).map(([name, url]) => make("a", { class: "button", href: url, target: "_blank", rel: "noreferrer" }, name)),
-      from ? button(t.copy, async (b) => { await navigator.clipboard.writeText(app.url); b.textContent = t.copied; }) : null),
+      from ? button(t.copy_url, async (b) => { await navigator.clipboard.writeText(app.url); b.textContent = t.copied_url; }) : null),
     note ? make("p", { class: kind }, note) : null);
   if (!immich && !files) return null;
   return make("details", {}, make("summary", {}, t.connect), make("p", {}, t.connect_where), make("p", {}, t.connect_mine),
@@ -1010,8 +1022,7 @@ function connect(apps) {
 }
 
 function home(s) {
-  const apps = new Map(s.apps.map((a) => [a.name, make("a", { class: "app", href: a.url }, make("span", {}, capital(a.name)), make("small"))]));
-  const how = status(apps);
+  const apps = new Map(s.apps.map((a) => [a.name, a.url])), bar = menu(apps, named_as()), how = status(apps, bar, s.codes);
   const device = (d) => make("li", { class: "row" },
     make("span", {}, d.name, make("br"), make("span", { class: "soft" }, `${t.added} ${day(d.added)}, ${t.used} ${day(d.used)}`)),
     button(t.remove, async () => {
@@ -1020,42 +1031,116 @@ function home(s) {
       await start();
     }));
   // Gone from the page as soon as it is not needed.
-  const secret = make("div");
-  let hiding;
-  const hide = () => { clearTimeout(hiding); secret.replaceChildren(); };
-  addEventListener("visibilitychange", () => { if (document.hidden) hide(); });
-  const password = button(t.password, async () => {
-    const { user, password, mail } = await call("/api/password", {});
-    secret.replaceChildren(make("p", { class: "soft" }, t.password_why),
-      make("p", {}, `${t.user}: `, make("code", {}, user), make("br"), ...(mail ? [`${t.user} (Immich): `, make("code", {}, mail), make("br")] : []), `${t.pass}: `, make("code", {}, password)),
-      button(t.hide, hide));
-    clearTimeout(hiding);
-    hiding = setTimeout(hide, 60000);
-  });
-  show(
-    s.apps.length ? how.box : how.news,
-    s.apps.length ? how.news : how.box,
-    make("section", {}, make("h2", {}, t.apps), s.apps.length
-      ? make("div", {}, make("div", { class: "apps" }, ...apps.values()),
-        make("details", {}, make("summary", {}, t.app_manage), how.turns), connect(s.apps), make("div", {}, password), secret)
-      : make("p", {}, t.no_apps)),
-    how.tunnel, how.copies, how.lost, s.apps.length ? how.notices : null,
-    make("section", {}, make("h2", {}, t.devices), make("ul", {}, ...s.devices.map(device)),
-      make("div", { class: "buttons" },
-        button(t.add_other, async () => otherPage(await call("/api/device/link", {}))),
-        button(t.add_here, async () => { await addDevice(guessName()); await start(); })),
-      make("p", { class: s.codes < 3 ? "bad" : "soft" }, `${t.codes_left} ${s.codes}`),
-      make("p", {}, button(t.new_codes, async () => {
-        if (confirm(t.new_codes_sure)) codesPage((await call("/api/codes", {})).codes);
-      })),
-      make("div", { class: "buttons" },
+  const shown_secret = (label, lines) => {
+    const box = make("div", { class: "secret" });
+    let hiding, turn = 0;
+    const hide = () => { turn++; clearTimeout(hiding); box.replaceChildren(); };
+    const show = button(label, async () => {
+      const mine = ++turn, all = await call("/api/password", {});
+      // Whoever asked for it has left, or has hidden the page.
+      if (mine !== turn || document.hidden) return;
+      const copy = button(t.pass_copy, async () => { await navigator.clipboard.writeText(all.password); copy.textContent = t.copied; });
+      box.replaceChildren(...lines(all).filter(Boolean).map(([what, value]) => make("p", {}, `${what}: `, make("code", {}, value))),
+        make("p", {}, `${t.pass}: `, make("code", {}, all.password)), make("div", { class: "buttons" }, copy, button(t.hide, hide)));
+      clearTimeout(hiding);
+      hiding = setTimeout(hide, 60000);
+    });
+    return { box, hide, show };
+  };
+  const secret = shown_secret(t.password, ({ user, mail }) => [[t.user, user], mail && [`${t.user} (${t.roles.immich})`, mail]]);
+  const secret_files = shown_secret(t.files_password, ({ user, mail }) => [apps.has("immich") && [`${t.user} (${t.roles.immich})`, mail ?? user], apps.has("opencloud") && [`${t.user} (${t.roles.opencloud})`, user]]);
+  const hide = () => { secret.hide(); secret_files.hide(); };
+  leave = hide;
+  const title = (at) => make("h1", {}, t.at[at]), kept = s.apps.filter((a) => ["immich", "opencloud"].includes(a.name)), guides = connect(s.apps);
+  const none = (at, text) => [title(at), make("p", {}, text), make("div", { class: "buttons" }, goto(["add", t.at.add]))];
+  // Where the changes of the look are seen, and the choices. All at once, they are made again.
+  const show_look = make("div", { class: "try" }), looks = make("div", { class: "looks" });
+  const relook = () => {
+    const style = document.querySelector('.styles [aria-pressed="true"] .sample')?.classList[1], on = document.activeElement?.textContent, open = [...looks.querySelectorAll("details[open] > summary")].map((e) => e.textContent);
+    if (style && style !== look.style) home(s);
+    else {
+      looks.replaceChildren(...lookPage(relook));
+      for (const e of looks.querySelectorAll("summary")) e.parentElement.open = open.includes(e.textContent);
+    }
+    [...document.querySelectorAll(".looks button")].find((b) => b.textContent === on)?.focus({ preventScroll: true });
+  };
+  looks.append(...lookPage(relook));
+  const sections = {
+    home: [how.box, how.rest, how.cards],
+    services: s.apps.length ? [title("services"), make("div", { class: "buttons" }, secret.show), secret.box,
+      make("section", {}, make("table", { class: "services" }, make("thead", {}, make("tr", {}, make("th", {}, t.service), make("th", {}, t.state), make("th", {}))), how.turns)), how.newer, how.hands] : none("services", t.first_add),
+    add: [how.news],
+    files: kept.length ? [title("files"), make("div", { class: "buttons" }, ...kept.map((a) => make("a", { class: "button", href: a.url }, t.open_mine[a.name]))), make("p", {}, t.files_ask), make("div", { class: "buttons" }, secret_files.show), secret_files.box, guides, how.lost, how.unlost] : none("files", t.files_none),
+    devices: [how.tunnel],
+    backups: [how.copies],
+    settings: [title("settings"),
+      make("section", {}, make("h2", {}, t.looks), make("p", { class: "soft" }, t.looks_why), styles((style) => { home(s); document.querySelector(`.sample.${style}`)?.parentElement.focus(); }), show_look, looks),
+      s.apps.length ? how.notices : null,
+      make("section", {}, make("h2", {}, t.settings_devices), make("ul", {}, ...s.devices.map(device)),
+        make("div", { class: "buttons" },
+          button(t.add_other, async () => otherPage(await call("/api/device/link", {}))),
+          button(t.add_here, async () => { await addDevice(guessName()); await start(); }))),
+      make("section", {}, make("h2", {}, t.codes_name), make("p", { class: s.codes < 3 ? "bad" : "" }, `${t.codes_left} ${s.codes}`),
+        make("div", { class: "buttons" }, button(t.new_codes, async () => {
+          if (confirm(t.new_codes_sure)) codesPage((await call("/api/codes", {})).codes);
+        }))),
+      make("section", {}, make("h2", {}, `Odiseus ${s.version}`), make("div", { class: "buttons" },
         button(t.leave, async () => { await call("/api/leave", { all: false }); await start(); }),
-        button(t.leave_all, async () => { await call("/api/leave", { all: true }); await start(); }))),
-    make("p", { class: "soft" }, `Odiseus ${s.version}`));
+        button(t.leave_all, async () => { await call("/api/leave", { all: true }); await start(); })))],
+  };
+  const boxes = Object.entries(sections).map(([name, parts]) => [name, make("div", { class: `at ${name}`, hidden: true }, ...parts)]);
+  show(...boxes.map(([, box]) => box));
+  document.body.className = "in";
+  touched = (place, id) => {
+    if (place === "files") return void (location.hash = "files/recover");
+    const here = boxes.find(([name]) => name === place)?.[1], cinema = ["qbittorrent", "sonarr", "radarr", "prowlarr", "bazarr", "seerr", "jellyfin"].filter((a) => apps.has(a));
+    const rows = (id === "cinema" ? cinema.reverse() : [id]).map((x) => here?.querySelector(`[data-id="${CSS.escape(x)}"]`)).filter(Boolean);
+    const row = rows.find((x) => x.querySelector(".state.wrong")) ?? rows[0];
+    if (!row) return;
+    row.scrollIntoView({ block: "center" });
+    (row.querySelector("a, button") ?? row.nextElementSibling?.nextElementSibling?.querySelector("button"))?.focus({ preventScroll: true });
+  };
+  let before = "";
+  move = () => {
+    const { at, sub } = route(), moved = before && before !== `${at}/${sub}`;
+    before = `${at}/${sub}`;
+    shut();
+    if (moved) hide();
+    for (const [name, box] of boxes) box.hidden = name !== at;
+    bar.here(at);
+    if (at === "settings") show_look.append(drawing.canvas);
+    else if (!modern()) how.box.prepend(drawing.canvas);
+    else {
+      // Under the heading where it has a place of its own, and before the page where it has not.
+      if (at === "home") how.box.after(drawing.canvas);
+      else if (["services", "files"].includes(at) && boxes.find(([name]) => name === at)[1].firstElementChild) boxes.find(([name]) => name === at)[1].firstElementChild.after(drawing.canvas);
+      else main.prepend(drawing.canvas);
+    }
+    drawing.at(at);
+    document.title = at === "home" ? named_as() : `${t.at[at]} · Odiseus`;
+    how.open();
+    const here = boxes.find(([name]) => name === at)[1];
+    for (const d of guides?.querySelectorAll("[data-guide]") ?? []) if (d.dataset.guide === sub) guides.open = d.open = true;
+    // The address says it opens, and a touch shows it: the password is not asked for by itself.
+    if (moved) {
+      scrollTo(0, 0);
+      let to = sub === "password" ? secret.show : here.querySelector(sub === "recover" ? "summary:has(h2)" : sub === "phone" || sub === "computer" ? `[data-guide="${sub}"] summary` : "h1") ?? here.querySelector("h1");
+      if (to && !to.offsetWidth) to = here.querySelector("h1");
+      if (to?.tagName === "H1") to.tabIndex = -1;
+      to?.focus({ preventScroll: to.tagName === "H1" });
+    }
+  };
+  move();
+  look_again = how.refresh;
   how.refresh();
 }
 
+// What to do when the address changes, and when the page is left.
+let move = () => {}, leave = () => {}, look_again = () => {};
+addEventListener("visibilitychange", () => (document.hidden ? leave() : look_again()));
+
 async function start() {
+  move = leave = look_again = () => {};
   const link = new URLSearchParams(location.hash.slice(1)).get("link");
   if (link) {
     // Out of the address bar and of the history.
@@ -1071,5 +1156,5 @@ async function start() {
     show(make("section", {}, make("p", { class: "bad", role: "alert" }, t[`e_${e.message}`] ?? t.e_failed)));
   }
 }
-addEventListener("hashchange", start);
+addEventListener("hashchange", () => (location.hash.startsWith("#link=") ? start() : move()));
 start();

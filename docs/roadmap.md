@@ -1,5 +1,16 @@
 # Roadmap
 
+## v0.6: the new design, in the real panel
+Defined in [decision 0023](decisions/0023-scope-v06.md).
+
+| # | Step | Spec | State |
+| --- | --- | --- | --- |
+| 1 | Draw every screen, in both styles | [panel-design](specs/panel-design.md) | Accepted by the design and the audit, waiting for Marcos |
+| 2 | The spec, approved before any code | [panel-design](specs/panel-design.md) | Draft, waiting for Marcos |
+| 3 | The pieces, and Classic in place of the old page | [panel-design](specs/panel-design.md) | |
+| 4 | Modern: the ship, the sea and the scenes | [panel-design](specs/panel-design.md) | |
+| 5 | The look in Settings, and the test with people | [panel-design](specs/panel-design.md) | |
+
 ## v0.5: your files at home
 Defined in [decision 0022](decisions/0022-scope-v05.md).
 
@@ -15,7 +26,6 @@ Defined in [decision 0022](decisions/0022-scope-v05.md).
 Marcos left the way to v1 to Claude's judgement on 2026-12-24. Each milestone still waits for his
 approval, and gets its own decision then.
 
-- **v0.6** A new design of the panel. Marcos approves its spec first.
 - **v0.7** Install without a terminal, from a USB stick.
 - **v0.8** A small catalog, removing apps, marking a service as not managed, and downloading a video.
 - **v1.0** Nothing new: real machines, beginners, a security review by an expert, and the rights to the
