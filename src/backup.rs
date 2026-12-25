@@ -575,8 +575,10 @@ pub fn backup(
         .map_err(|e| e.to_string())?;
     let to = staging.path();
 
-    say("Stopping the apps for a moment to copy their data.");
+    // `[2/4] copy: …`, as the steps of an install: the panel shows them.
+    say("[1/4] pause: stopping the apps for a moment to copy their data");
     let copied = apps.stop().and_then(|()| {
+        say("[2/4] copy: copying their data");
         for (from, name) in [
             (places.apps(), "apps"),
             (places.secrets(), "secrets"),
@@ -593,7 +595,7 @@ pub fn backup(
         }
         apps.none_ran()
     });
-    say("Starting the apps again.");
+    say("[3/4] wake: starting the apps again");
     let started = apps.start();
     if let Err(e) = &started {
         say(&format!(
@@ -602,7 +604,7 @@ pub fn backup(
     }
     copied?;
 
-    say("Writing the file and checking it.");
+    say("[4/4] write: writing the file and checking it");
     for part in PARTS {
         tidy(&to.join(part), true)?;
     }

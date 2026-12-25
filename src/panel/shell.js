@@ -22,13 +22,28 @@ const grids = {
   settings: ".........|..#......|#####.###|..#......|......#..|###.#####|......#..|.........|.........",
   find: ".####....|#....#...|#....#...|#....#...|#....#...|.#####...|.....##..|......##.|.......#.",
 };
+function draw(name, box, ...lines) {
+  const say = "http://www.w3.org/2000/svg", svg = document.createElementNS(say, "svg");
+  svg.setAttribute("viewBox", box);
+  svg.setAttribute("class", name);
+  svg.append(...lines.map((d) => { const path = document.createElementNS(say, "path"); path.setAttribute("d", d); return path; }));
+  return svg;
+}
 export function icon(name) {
-  const say = "http://www.w3.org/2000/svg", svg = document.createElementNS(say, "svg"), path = document.createElementNS(say, "path");
-  svg.setAttribute("viewBox", "0 0 9 9");
-  svg.setAttribute("class", "pix");
+  const svg = draw("pix", "0 0 9 9", grids[name].split("|").flatMap((l, y) => [...l].map((c, x) => (c === "#" ? `M${x} ${y}h1v1h-1z` : ""))).join(""));
   svg.setAttribute("aria-hidden", "true");
-  path.setAttribute("d", grids[name].split("|").flatMap((l, y) => [...l].map((c, x) => (c === "#" ? `M${x} ${y}h1v1h-1z` : ""))).join(""));
-  svg.append(path);
+  return svg;
+}
+// The name of the identity: its shade and its letters. A server with a name of its own shows that one.
+const letters = [
+  "M18 6h24v8.1h-24zM58 6h32v8.1h-32zM114 6h16v8.1h-16zM146 6h32v8.1h-32zM194 6h32v8.1h-32zM234 6h8v8.1h-8zM266 6h8v8.1h-8zM290 6h32v8.1h-32zM8.72 14h16v8.1h-16zM32.72 14h16v8.1h-16zM56.72 14h8v8.1h-8zM80.72 14h16v8.1h-16zM112.72 14h16v8.1h-16zM136.72 14h16v8.1h-16zM184.72 14h16v8.1h-16zM232.72 14h8v8.1h-8zM264.72 14h8v8.1h-8zM280.72 14h16v8.1h-16zM7.44 22h8v8.1h-8zM39.44 22h8v8.1h-8zM55.44 22h8v8.1h-8zM87.44 22h8v8.1h-8zM111.44 22h16v8.1h-16zM135.44 22h32v8.1h-32zM183.44 22h32v8.1h-32zM231.44 22h8v8.1h-8zM263.44 22h8v8.1h-8zM279.44 22h32v8.1h-32zM6.16 30h8v8.1h-8zM38.16 30h8v8.1h-8zM54.16 30h8v8.1h-8zM86.16 30h8v8.1h-8zM102.16 30h16v8.1h-16zM142.16 30h32v8.1h-32zM182.16 30h16v8.1h-16zM230.16 30h8v8.1h-8zM262.16 30h8v8.1h-8zM286.16 30h32v8.1h-32zM4.88 38h16v8.1h-16zM28.88 38h16v8.1h-16zM52.88 38h8v8.1h-8zM76.88 38h16v8.1h-16zM100.88 38h16v8.1h-16zM156.88 38h16v8.1h-16zM180.88 38h16v8.1h-16zM228.88 38h16v8.1h-16zM252.88 38h16v8.1h-16zM300.88 38h16v8.1h-16zM11.6 46h24v8.1h-24zM51.6 46h32v8.1h-32zM99.6 46h16v8.1h-16zM131.6 46h32v8.1h-32zM179.6 46h40v8.1h-40zM235.6 46h24v8.1h-24zM275.6 46h32v8.1h-32z",
+  "M14.4 0h24v8.1h-24zM54.4 0h32v8.1h-32zM110.4 0h16v8.1h-16zM142.4 0h32v8.1h-32zM190.4 0h32v8.1h-32zM230.4 0h8v8.1h-8zM262.4 0h8v8.1h-8zM286.4 0h32v8.1h-32zM5.12 8h16v8.1h-16zM29.12 8h16v8.1h-16zM53.12 8h8v8.1h-8zM77.12 8h16v8.1h-16zM109.12 8h16v8.1h-16zM133.12 8h16v8.1h-16zM181.12 8h16v8.1h-16zM229.12 8h8v8.1h-8zM261.12 8h8v8.1h-8zM277.12 8h16v8.1h-16zM3.84 16h8v8.1h-8zM35.84 16h8v8.1h-8zM51.84 16h8v8.1h-8zM83.84 16h8v8.1h-8zM107.84 16h16v8.1h-16zM131.84 16h32v8.1h-32zM179.84 16h32v8.1h-32zM227.84 16h8v8.1h-8zM259.84 16h8v8.1h-8zM275.84 16h32v8.1h-32zM2.56 24h8v8.1h-8zM34.56 24h8v8.1h-8zM50.56 24h8v8.1h-8zM82.56 24h8v8.1h-8zM98.56 24h16v8.1h-16zM138.56 24h32v8.1h-32zM178.56 24h16v8.1h-16zM226.56 24h8v8.1h-8zM258.56 24h8v8.1h-8zM282.56 24h32v8.1h-32zM1.28 32h16v8.1h-16zM25.28 32h16v8.1h-16zM49.28 32h8v8.1h-8zM73.28 32h16v8.1h-16zM97.28 32h16v8.1h-16zM153.28 32h16v8.1h-16zM177.28 32h16v8.1h-16zM225.28 32h16v8.1h-16zM249.28 32h16v8.1h-16zM297.28 32h16v8.1h-16zM8 40h24v8.1h-24zM48 40h32v8.1h-32zM96 40h16v8.1h-16zM128 40h32v8.1h-32zM176 40h40v8.1h-40zM232 40h24v8.1h-24zM272 40h32v8.1h-32z",
+];
+export function brand(called = "Odiseus") {
+  if (called !== "Odiseus") return called;
+  const svg = draw("name", "0 0 322 54", ...letters);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", called);
   return svg;
 }
 
@@ -101,7 +116,7 @@ export function menu(apps, called) {
   };
   const list = el("div", "places", ...Object.keys(places).filter((p) => p !== "settings").map(item));
   side.setAttribute("aria-label", t.sections);
-  side.replaceChildren(el("b", "brand", called), list, item("settings"));
+  side.replaceChildren(el("b", "brand", brand(called)), list, item("settings"));
   const ask = el("button", "ask", icon("find"), el("span", "", t.find), el("kbd", "", "Ctrl K")), state = el("span", "state");
   ask.type = "button";
   ask.setAttribute("aria-label", t.find);

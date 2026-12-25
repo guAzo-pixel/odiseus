@@ -1,11 +1,12 @@
 // The panel. All text goes in as text, never as HTML.
 import { lang, t } from "/words.js";
-import { menu, route, shut } from "/shell.js";
+import { brand, menu, route, shut } from "/shell.js";
 import { grounds, hulls, sea, tones } from "/sea.js";
 import { allowed, change, chosen, code as lookCode, decode, follow, longest, look, parts as homeParts, read as readLook, sets } from "/look.js";
 
 document.documentElement.lang = lang;
 const main = document.getElementById("main");
+document.querySelector("header").append(brand());
 
 // make("p", {class: "soft"}, "text", child…)
 function make(tag, props = {}, ...children) {
@@ -26,8 +27,7 @@ try { drawing = sea((place, id) => touched(place, id)); } catch (e) { console.wa
 const named_as = () => look.server.trim() || "Odiseus";
 follow(() => {
   drawing.wear(look);
-  const brand = document.querySelector("#menu .brand");
-  if (brand) brand.textContent = named_as();
+  document.querySelector("#menu .brand")?.replaceChildren(brand(named_as()));
   if (document.body.className === "in" && route().at === "home") document.title = named_as();
 });
 const modern = () => look.style === "modern";
@@ -204,7 +204,7 @@ function lookPage(again) {
     make("h3", {}, t.look_ready), make("div", { class: "buttons sets" }, ...ready.map(([b]) => b)),
     group(t.look_colors, one(modern() ? "ground" : "light"), one("tone")),
     group(t.look_ship, make("label", {}, t.look_server, server), one("sail"), one("hull"), modern() ? one("labels") : null),
-    group(t.look_read, one("size"), one("contrast"), one("motion"), one("shape")),
+    group(t.look_read, one("size"), one("contrast"), one("motion"), one("edges")),
     group(t.at.home, shown),
     group(t.look_copy, make("p", {}, t.look_copy_why), make("p", {}, own),
       make("label", {}, t.look_other, other), make("div", { class: "buttons" }, button(t.look_use, () => {
@@ -257,6 +257,8 @@ function lostPage() {
 }
 
 const capital = (s) => t.parts[s] ?? ({ qbittorrent: "qBittorrent", opencloud: "OpenCloud" }[s] ?? (s.charAt(0).toUpperCase() + s.slice(1)));
+// What it is for goes first: nobody has to know the name of an app.
+const called = (s) => (t.roles[s] ? `${t.roles[s]} (${capital(s)})` : capital(s));
 const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.caddy : capital(about));
 
 // How the server is. It draws itself again while something is being done.
@@ -390,6 +392,9 @@ function status(apps, bar, codes) {
     if (choosing) return;
     if (!b) return redraw(copies, [make("h1", {}, t.copies), ...empty()]);
     const parts = [make("h1", {}, t.copies)], buttons = [];
+    // The first thing, while one is made: how it goes.
+    if (saving(s)) { const [name, ...how] = doing(s); parts.push(make("h2", {}, name.textContent), ...how.filter(Boolean)); }
+    else if (s.busy && s.work?.order.do === "save" && s.work.state === "done" && seen) parts.push(make("p", {}, t.save_done));
     if (!b.key) parts.push(make("p", { class: "bad" }, t.copies_none), make("p", {}, t.copies_why));
     else if (b.every === "never") parts.push(make("p", { class: "bad" }, t.copies_off));
     else {
@@ -406,8 +411,6 @@ function status(apps, bar, codes) {
       parts.push(make("p", { class: "soft" }, t.copies_back));
     }
     if (!s.busy) parts.push(make("div", { class: "buttons" }, ...buttons));
-    // Where the button was, how it goes.
-    else if (saving(s)) { const [name, ...how] = doing(s); parts.push(make("h2", {}, name.textContent), ...how.filter(Boolean)); }
     if (b.photos) parts.push(...photos(b, s.busy));
     lost.hidden = !b.photos?.last;
     unlost.hidden = !lost.hidden;
@@ -701,9 +704,9 @@ function status(apps, bar, codes) {
   // The server is still empty, because its backup did not come back.
   const back_failed = (s) => !apps.size && !s.busy && s.work?.order.do === "bring" && s.work.state !== "done" && (seen || s.work.recent);
   function doing(s) {
-    const step = s.looking || s.taking ? null : s.work?.step;
+    const step = s.looking || s.taking ? null : s.work?.step, saves = step && saving(s) && t.save_steps[step.about];
     return [make("h1", {}, s.looking ? t.looking : s.taking ? t.back_taking : t.doing[s.work?.order.do] ?? t.doing.other),
-      step ? make("p", {}, t.step({ ...step, about: nameOf(step.about) })) : null,
+      saves ? make("p", {}, `${t.step({ ...step, about: saves[0] })}. ${saves[1]}`) : step ? make("p", {}, t.step({ ...step, about: nameOf(step.about) })) : null,
       // Only what is done: the step that is being done does not count yet.
       step ? make("progress", { max: step.of, value: step.at - 1 }) : make("progress"),
       s.looking ? null : make("p", { class: "soft" }, t.close_ok)];
@@ -809,16 +812,26 @@ function status(apps, bar, codes) {
       return void start();
     }
     const states = new Map(r?.apps ?? []);
-    const shown = (name) => { const state = states.get(name); return make("span", { class: `state ${state ?? "unknown"}` }, state ? t.states[state] : t.not_known); };
+    const shown = (name) => { if (turning && turned.order.app === name) return make("span", { class: "state waiting" }, t.working); const state = states.get(name); return make("span", { class: `state ${state ?? "unknown"}` }, state ? t.states[state] : t.not_known); };
+    // What a touch on "Turn off" did, under the app itself, until something else is done.
+    const turned = ["stop", "start"].includes(s.work?.order.do) && (seen || s.work.recent) && !gone ? s.work : null, turning = turned && s.busy && turned.state === "running";
     const named = (label, e) => { e.setAttribute("aria-label", label); return e; };
-    const called = (name) => { const [a, b] = modern() && t.roles[name] ? [t.roles[name], capital(name)] : [capital(name), t.roles[name]]; return [make("b", {}, a), b ? make("small", {}, b) : null]; };
-    const row = (name, ...more) => make("tr", { "data-id": name }, make("td", {}, ...called(name).filter(Boolean)), make("td", {}, shown(name)), ...more);
-    redraw(turns, [...apps].map(([name, url]) => {
+    const titled = (name) => { const [a, b] = modern() && t.roles[name] ? [t.roles[name], capital(name)] : [capital(name), t.roles[name]]; return [make("b", {}, a), b ? make("small", {}, b) : null]; };
+    const row = (name, ...more) => make("tr", { "data-id": name }, make("td", {}, ...titled(name).filter(Boolean)), make("td", {}, shown(name)), ...more);
+    // As the order left it: the look that comes after it takes a while.
+    if (turned?.state === "done" && s.looking) states.set(turned.order.app, turned.order.do === "stop" ? "off" : "right");
+    const how_turned = () => {
+      const { do: what, app } = turned.order, say = t.turned[what];
+      return make("tr", { class: "how" }, make("td", { colspan: 3 },
+        turning ? make("p", {}, say[0](called(app))) : make("p", { class: turned.state === "done" ? "" : "bad" }, turned.state === "done" ? say[1](called(app)) : say[2](called(app))),
+        turning ? make("progress") : null, turned.state === "done" || turning ? null : make("details", {}, make("summary", {}, t.details), make("pre", {}, turned.said))));
+    };
+    redraw(turns, [...apps].flatMap(([name, url]) => {
       const off = states.get(name) === "off";
-      return row(name, make("td", { class: "do" }, off ? null : make("a", { class: "button", href: url, "aria-label": `${t.app_open} ${capital(name)}` }, t.app_open),
+      return [row(name, make("td", { class: "do" }, off ? null : make("a", { class: "button", href: url, "aria-label": `${t.app_open} ${capital(name)}` }, t.app_open),
         s.busy || gone ? null : named(`${off ? t.app_on : t.app_off} ${capital(name)}`, button(off ? t.app_on : t.app_off, async () => {
-          if (off || confirm(t.off_sure(capital(name), (s.users[name] ?? []).map(capital).join(", ")))) await want({ do: off ? "start" : "stop", app: name })();
-        }))));
+          if (off || confirm(t.off_sure(called(name), (s.users[name] ?? []).map(called).join(", ")))) await want({ do: off ? "start" : "stop", app: name })();
+        })))), turned?.order.app === name ? how_turned() : null].filter(Boolean);
     }));
     // The rest of Home: each thing with the way to its section.
     const card = (kind, title, ...inside) => make("section", { class: `card ${kind}`, "data-part": { [t.at.services]: "services", [t.last_backup]: "copy", [t.away]: "away" }[title] }, make("h2", {}, title), ...inside);
@@ -838,7 +851,7 @@ function status(apps, bar, codes) {
       card("half", t.away, make("p", { class: "big" }, gone ? t.not_known : !o ? t.off : o.stage === "ready" ? t.on : o.stage === "asking" ? t.working : t.away_half), make("p", { class: "soft" }, gone ? "" : o?.stage === "ready" && !o.who?.damaged ? t.people_in(inside) : !o ? t.only_home : o.stage === "asking" ? "" : ["signin", "approve"].includes(o.stage) ? t.away_todo : t.heads.outside()), make("div", { class: "buttons" }, goto(["devices", t.manage]))),
     ] : []);
     const count = (...kinds) => bad.filter((m) => kinds.includes(m.kind)).length;
-    bar.mark(gone ? "unknown" : s.busy ? "waiting" : bad.length ? "wrong" : r ? "right" : "unknown", gone ? t.offline : s.busy ? t.working : bad.length ? t.some_bad(bad.length) : r ? t.fine : t.not_known,
+    bar.mark(gone ? "unknown" : s.busy ? "waiting" : bad.length ? "wrong" : r ? "right" : "unknown", gone ? t.offline : turning ? t.turned[turned.order.do][0](called(turned.order.app)) : s.busy ? t.working : bad.length ? t.some_bad(bad.length) : r ? t.fine : t.not_known,
       {
         home: bad.length, services: bad.filter((m) => apps.has(m.about)).length, settings: codes < 3 ? 1 : 0,
         backups: count("save", "kept", "copies", "backup") + (b && (!b.key || b.every === "never") ? 1 : 0),
@@ -1015,18 +1028,24 @@ function home(s) {
       await start();
     }));
   // Gone from the page as soon as it is not needed.
-  const secret = make("div", { class: "secret" });
-  let hiding;
-  const hide = () => { clearTimeout(hiding); secret.replaceChildren(); };
+  const shown_secret = (label, lines) => {
+    const box = make("div", { class: "secret" });
+    let hiding;
+    const hide = () => { clearTimeout(hiding); box.replaceChildren(); };
+    const show = button(label, async () => {
+      const all = await call("/api/password", {});
+      const copy = button(t.pass_copy, async () => { await navigator.clipboard.writeText(all.password); copy.textContent = t.copied; });
+      box.replaceChildren(...lines(all).filter(Boolean).map(([what, value]) => make("p", {}, `${what}: `, make("code", {}, value))),
+        make("p", {}, `${t.pass}: `, make("code", {}, all.password)), make("div", { class: "buttons" }, copy, button(t.hide, hide)));
+      clearTimeout(hiding);
+      hiding = setTimeout(hide, 60000);
+    });
+    return { box, hide, show };
+  };
+  const secret = shown_secret(t.password, ({ user, mail }) => [[t.user, user], mail && [`${t.user} (${t.roles.immich})`, mail]]);
+  const secret_files = shown_secret(t.files_password, ({ user, mail }) => [apps.has("immich") && [`${t.user} (${t.roles.immich})`, mail ?? user], apps.has("opencloud") && [`${t.user} (${t.roles.opencloud})`, user]]);
+  const hide = () => { secret.hide(); secret_files.hide(); };
   leave = hide;
-  const password = button(t.password, async () => {
-    const { user, password, mail } = await call("/api/password", {});
-    secret.replaceChildren(make("p", { class: "soft" }, t.password_why),
-      make("p", {}, `${t.user}: `, make("code", {}, user), make("br"), ...(mail ? [`${t.user} (Immich): `, make("code", {}, mail), make("br")] : []), `${t.pass}: `, make("code", {}, password)),
-      make("div", { class: "buttons" }, button(t.hide, hide)));
-    clearTimeout(hiding);
-    hiding = setTimeout(hide, 60000);
-  });
   const title = (at) => make("h1", {}, t.at[at]), kept = s.apps.filter((a) => ["immich", "opencloud"].includes(a.name)), guides = connect(s.apps);
   const none = (at, text) => [title(at), make("p", {}, text), make("div", { class: "buttons" }, goto(["add", t.at.add]))];
   // Where the changes of the look are seen, and the choices. All at once, they are made again.
@@ -1043,10 +1062,10 @@ function home(s) {
   looks.append(...lookPage(relook));
   const sections = {
     home: [how.box, how.rest, how.cards],
-    services: s.apps.length ? [title("services"), make("div", { class: "buttons" }, password), secret,
+    services: s.apps.length ? [title("services"), make("div", { class: "buttons" }, secret.show), secret.box,
       make("section", {}, make("table", { class: "services" }, make("thead", {}, make("tr", {}, make("th", {}, t.service), make("th", {}, t.state), make("th", {}))), how.turns)), how.newer, how.hands] : none("services", t.first_add),
     add: [how.news],
-    files: kept.length ? [title("files"), make("div", { class: "buttons" }, ...kept.map((a) => make("a", { class: "button", href: a.url }, `${t.app_open} ${capital(a.name)}`))), guides, how.lost, how.unlost] : none("files", t.files_none),
+    files: kept.length ? [title("files"), make("div", { class: "buttons" }, ...kept.map((a) => make("a", { class: "button", href: a.url }, t.open_mine[a.name]))), make("p", {}, t.files_ask), make("div", { class: "buttons" }, secret_files.show), secret_files.box, guides, how.lost, how.unlost] : none("files", t.files_none),
     devices: [how.tunnel],
     backups: [how.copies],
     settings: [title("settings"),
@@ -1081,7 +1100,7 @@ function home(s) {
     const { at, sub } = route(), moved = before && before !== `${at}/${sub}`;
     before = `${at}/${sub}`;
     shut();
-    if (at !== "services") hide();
+    if (moved) hide();
     for (const [name, box] of boxes) box.hidden = name !== at;
     bar.here(at);
     if (at === "settings") show_look.append(drawing.canvas);
@@ -1100,7 +1119,7 @@ function home(s) {
     // The address says it opens, and a touch shows it: the password is not asked for by itself.
     if (moved) {
       scrollTo(0, 0);
-      let to = sub === "password" ? password : here.querySelector(sub === "recover" ? "summary:has(h2)" : sub === "phone" || sub === "computer" ? `[data-guide="${sub}"] summary` : "h1") ?? here.querySelector("h1");
+      let to = sub === "password" ? secret.show : here.querySelector(sub === "recover" ? "summary:has(h2)" : sub === "phone" || sub === "computer" ? `[data-guide="${sub}"] summary` : "h1") ?? here.querySelector("h1");
       if (to && !to.offsetWidth) to = here.querySelector("h1");
       if (to?.tagName === "H1") to.tabIndex = -1;
       to?.focus({ preventScroll: to.tagName === "H1" });

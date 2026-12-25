@@ -6,15 +6,15 @@ const key = "odiseus-look";
 export const allowed = {
   style: ["modern", "classic"], light: ["auto", "light", "dark"], ground: ["black", "blue", "wine", "paper"],
   tone: ["odyssey", "olympus", "cyclops", "ithaca"], hull: ["red", "blue", "olive", "gold"],
-  sail: ["eye", "sun", "waves", "stripes", "letter", "plain"], shape: ["straight", "soft", "round"],
+  sail: ["eye", "sun", "waves", "stripes", "letter", "plain"], edges: ["soft", "round", "straight"],
   size: ["normal", "large"], contrast: ["normal", "high"], motion: ["lively", "calm", "still"], labels: ["yes", "no"],
 };
 // What can be taken out of Home. What needs a look is not here: it is always seen.
 export const parts = ["services", "copy", "away"];
 export const sets = {
   odyssey: {}, paper: { ground: "paper", light: "light", sail: "waves" },
-  olympus: { ground: "wine", light: "dark", tone: "olympus", hull: "gold", sail: "sun", shape: "soft" },
-  easy: { size: "large", contrast: "high", motion: "calm", shape: "soft" },
+  olympus: { ground: "wine", light: "dark", tone: "olympus", hull: "gold", sail: "sun" },
+  easy: { size: "large", contrast: "high", motion: "calm" },
 };
 export const longest = 18;
 
