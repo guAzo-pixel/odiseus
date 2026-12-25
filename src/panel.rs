@@ -2589,6 +2589,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/kinds.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/kinds.js"),
+            ),
+        )
+        .route(
             "/ship.js",
             file(
                 "text/javascript; charset=utf-8",
@@ -3689,6 +3696,7 @@ mod tests {
             "/app.js",
             "/shell.js",
             "/look.js",
+            "/kinds.js",
             "/ship.js",
             "/sea.js",
             "/files.js",
@@ -3915,7 +3923,7 @@ mod tests {
                 }
             }
         }
-        assert!(all < 400 * 1024, "{all}");
+        assert!(all < 480 * 1024, "{all}");
     }
 
     #[tokio::test]

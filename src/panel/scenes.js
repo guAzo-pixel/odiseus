@@ -213,7 +213,7 @@ export function scenes(k) {
       const { d, p } = person, block = button(d.blocked ? t.who_allow : waits.has(p) ? t.boat_refuse : t.boat_block, async () => { if (d.blocked || confirm(t.who_block_sure)) { await k.tell({ what: "device", device: d.id, blocked: !d.blocked }, d.blocked ? t.boat_in(d.name) : t.boat_out(d.name)); k.boat(null); } });
       const leave = button(t.back, () => k.boat(null));
       if (p.mine) return { quiet: true, top: [...title(`${d.name}.`, `${t.boat_mine} ${d.blocked ? t.boat_is_out : t.boat_lose}`), buttons(block, leave)], foot };
-      return { quiet: true, top: [...title(t.boat_what(!p.login ? d.name : p.named === false ? small_first(t.a_device(d.name)) : nick(p.login)), p.login && p.named === false ? t.whose_all : t.boat_what_why(p.login ?? t.who_nobody)),
+      return { quiet: true, top: [...title(t.boat_what(!p.login ? d.name : p.named === false ? small_first(t.a_device(d.name)) : nick(p.login)), p.login && p.named === false ? `${t.whose_all}${waits.has(p) ? ` ${t.whose_sure}` : ""}` : t.boat_what_why(p.login ?? t.who_nobody)),
         make("div", { class: "marks" }, ...[...k.apps.keys()].filter((a) => ["jellyfin", "seerr", "immich", "opencloud"].includes(a) || f.picks.has(a)).map((a) => make("label", {}, make("input", { type: "checkbox", checked: f.picks.has(a), onchange: (e) => (e.target.checked ? f.picks.add(a) : f.picks.delete(a)) }), role(a)))),
         buttons(button(waits.has(p) ? t.boat_let : t.who_save, async () => { const some = [...f.picks]; await k.tell({ what: "person", person: p.id, apps: some }, some.length ? t.boat_opens_now(p.login && p.named !== false ? nick(p.login) : d.name, all_of(some.map(role))) : ""); k.boat(null); }, "main"), block, leave)], foot };
     }

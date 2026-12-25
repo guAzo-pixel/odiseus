@@ -1,5 +1,6 @@
-// Uploading photos and videos (docs/specs/photos-inside.md). One goes after another. It goes on while
+// Uploading photos (docs/specs/photos-inside.md) and files (docs/specs/files-inside.md). One goes after another. It goes on while
 // one looks at other sections, and stops if the page is closed.
+import { el, presser } from "/shell.js";
 import { lang, t } from "/words.js";
 
 // The SHA-1 of a file, piece by piece: the browser's own needs it whole in memory, and a video can be
@@ -58,111 +59,146 @@ async function sum(file, stopped) {
 const ends = /\.(heic|heif|avif|jxl|dng|cr2|cr3|nef|arw|raf|orf|rw2|mov|mp4|m4v|mkv|avi|3gp|webm|mts|m2ts|jpe?g|png|gif|webp|tiff?)$/i;
 const good = (f) => /^(image|video)\//.test(f.type) || ends.test(f.name);
 
-const el = (tag, cls = "", ...children) => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  e.append(...children);
-  return e;
+const press = presser(console.error);
+
+// What the photos and the files do each in its way: what is taken, how the server is asked for one and what is said.
+const kinds = {
+  photos: {
+    app: "photos", good, address: () => "/api/photos/add", stamp: (file) => [["X-Taken", new Date(file.lastModified).toISOString()]],
+    // `yes`, `no` or `bin`. Without a size, only to know if the app answers.
+    have: async (ask, one, sum, size) => (await ask("/api/photos/have", { sums: [sum], size }))[0],
+  },
+  files: {
+    app: "files", good: () => true, address: (one) => `/api/files/add/${one.to}`, stamp: (file, sum) => [["X-Changed", Math.floor(file.lastModified / 1000)], ["X-Sum", sum]],
+    have: async (ask, one, sum, size) => ((await ask("/api/files/have", { folder: one.to, name: one.file.name, size, sum })).name == null ? "no" : "yes"),
+  },
 };
-const press = (label, action, cls = "") => { const b = el("button", cls, label); b.type = "button"; b.addEventListener("click", action); return b; };
-
+// The folders of what is sent are made on the way, each one once.
+async function place(one, ask, made) {
+  let to = one.into;
+  for (const [i, name] of one.dirs.entries()) {
+    const key = [one.into, ...one.dirs.slice(0, i + 1)].join("/");
+    if (!made.has(key)) made.set(key, (await ask("/api/files/make", { folder: to, name, join: true })).id);
+    to = made.get(key);
+  }
+  one.to = to;
+}
 // What is on its way lives here and not in the page, which is made again now and then.
-let work = null, draw = () => {}, came = () => {}, go_in = () => {};
+const lines = {};
+const line_of = (kind) => (lines[kind] ??= { kind: kinds[kind], work: null, draw: () => {}, came: () => {}, go_in: () => {}, hands: null });
 
-function send(file, w) {
+function send(one, w, l, sum) {
+  const { file } = one;
   return new Promise((ok, no) => {
     const r = new XMLHttpRequest();
     w.now = r;
-    r.open("POST", "/api/photos/add");
+    r.open("POST", l.kind.address(one));
     r.setRequestHeader("X-Name", encodeURIComponent(file.name));
-    r.setRequestHeader("X-Taken", new Date(file.lastModified).toISOString());
+    for (const [name, value] of l.kind.stamp(file, sum)) r.setRequestHeader(name, value);
     r.setRequestHeader("Content-Type", "application/octet-stream");
     r.responseType = "json";
-    r.upload.addEventListener("progress", (e) => { w.sent = e.loaded; draw(); });
-    r.addEventListener("load", () => (r.status === 200 ? ok(r.response?.new) : no(new Error(r.response?.error ?? (r.status === 502 || r.status === 400 ? "net" : "failed")))));
+    r.upload.addEventListener("progress", (e) => { w.sent = e.loaded; l.draw(); });
+    r.addEventListener("load", () => (r.status === 200 ? ok(r.response) : no(new Error(r.response?.error ?? (r.status === 502 || r.status === 400 ? "net" : "failed")))));
     for (const why of ["error", "abort", "timeout"]) r.addEventListener(why, () => no(new Error("net")));
     r.send(file);
   });
 }
 
 // What nobody solves by going on with the next one.
-const all_stop = ["net", "photos", "photos_key", "enter", "busy"];
+const all_stop = ["net", "photos", "photos_key", "files", "files_key", "enter", "busy"];
 
-async function run(files, ask) {
-  const w = (work = { files, at: 0, sent: 0, fresh: 0, same: 0, bin: 0, bad: [], why: "", over: false, stop: false, now: null });
+// `lost` are those that could not even be read.
+async function run(files, ask, l, lost = []) {
+  const { app, have } = l.kind, made = new Map();
+  const w = (l.work = { files, at: 0, sent: 0, fresh: 0, same: 0, bin: 0, other: [], bad: lost.map((name) => [{ file: { name } }, "read"]), why: "", over: false, stop: false, now: null });
   let told = Date.now();
-  draw();
+  l.draw();
   for (; w.at < files.length && !w.stop; w.at++) {
-    const file = files[w.at];
+    const one = files[w.at], { file } = one;
     w.sent = 0;
-    draw();
+    l.draw();
     let s = null, sent = false;
     for (let tries = 0; ; tries++) {
       try {
-        if (!good(file) || !file.size) throw new Error("kind");
-        s ??= await sum(file, () => w.stop).catch(() => { throw new Error("kind"); });
+        if (!l.kind.good(file) || (app === "photos" && !file.size)) throw new Error("kind");
+        s ??= await sum(file, () => w.stop).catch(() => { throw new Error(app === "files" ? "read" : "kind"); });
         if (w.stop) break;
-        const [there] = await ask("/api/photos/have", { sums: [s], size: file.size });
+        if (one.dirs) await place(one, ask, made);
+        const there = await have(ask, one, s, file.size);
         if (w.stop) break;
         if (there === "bin") w.bin++;
         else if (there === "yes") w.same++;
-        else { sent = true; if (await send(file, w)) w.fresh++; else w.same++; }
+        else {
+          sent = true;
+          const got = await send(one, w, l, s);
+          if (app === "files" && got?.name && got.name !== file.name) w.other.push(got.name);
+          if (app === "files" || got?.new) w.fresh++; else w.same++;
+        }
         break;
       } catch (e) {
         if (w.stop) break;
         // A cut of a moment is not told.
-        if ((["net", "busy"].includes(e.message) && tries < 3) || (e.message === "photos" && sent && !tries)) { w.sent = 0; await new Promise((ok) => setTimeout(ok, 2000 * (tries + 1))); if (w.stop) break; continue; }
+        if ((["net", "busy"].includes(e.message) && tries < 3) || (e.message === app && sent && !tries)) { w.sent = 0; await new Promise((ok) => setTimeout(ok, 2000 * (tries + 1))); if (w.stop) break; continue; }
         // Is it all, or only this file? The app hangs up on some that it does not want.
-        if (sent && ["net", "photos"].includes(e.message)) {
-          const lives = await ask("/api/photos/have", { sums: [s], size: 0 }).catch(() => null);
+        if (sent && ["net", app].includes(e.message)) {
+          const lives = await have(ask, one, s, app === "photos" ? 0 : file.size).catch(() => null);
           if (w.stop) break;
-          if (lives) { if (lives[0] === "yes") w.same++; else w.bad.push([file, "failed"]); break; }
+          if (lives) { if (lives === "yes") w.same++; else w.bad.push([one, "failed"]); break; }
         }
-        if (all_stop.includes(e.message)) { w.why = e.message; w.stop = true; } else w.bad.push([file, e.message]);
+        if (all_stop.includes(e.message)) { w.why = e.message; w.stop = true; } else w.bad.push([one, e.message]);
         break;
       }
     }
     if (w.stop) break;
-    if (Date.now() - told > 5000) { told = Date.now(); came(); }
+    if (Date.now() - told > 5000) { told = Date.now(); l.came(); }
   }
   w.over = true;
   w.now = null;
-  came();
-  draw();
-  if (w.why === "enter") go_in();
+  l.came();
+  l.draw();
+  if (w.why === "enter") l.go_in();
 }
 
-addEventListener("beforeunload", (e) => { if (work && !work.over) e.preventDefault(); });
+addEventListener("beforeunload", (e) => { if (Object.values(lines).some((l) => l.work && !l.work.over)) e.preventDefault(); });
 
 // `ask` is how the page calls the server, `changed` what to do when there are new ones, `enter` without a
-// session, and `here` says if the photos are what is seen.
-export function sending({ ask, changed, enter, here }) {
+// session, `here` says if they are what is seen, and `into` in which folder the files go.
+export function sending({ ask, changed, enter, here, into }) {
+  const what = into ? "files" : "photos", l = line_of(what), say = into ? { ...t, ...t.send_files, send_why: { ...t.send_why, ...t.send_files.send_why } } : t;
   const box = el("div", "send"), pick = el("input"), said = el("div"), end = el("div", "end");
   // Here from the beginning, or what is written in it would not be read aloud.
   end.setAttribute("role", "status");
   pick.type = "file";
   pick.multiple = true;
   // With these names an iPhone gives the original.
-  pick.accept = "image/*,video/*,.heic,.heif,.mov";
+  if (!into) pick.accept = "image/*,video/*,.heic,.heif,.mov";
   pick.hidden = true;
-  const start = (files) => { files = [...files]; if (files.length && (!work || work.over)) run(files, ask); };
-  pick.addEventListener("change", () => { start(pick.files); pick.value = ""; });
-  const choose = press(t.send, () => pick.click(), "main"), first = el("div", "buttons", choose, el("span", "soft drop", t.send_drop));
+  const free = () => !l.work || l.work.over;
+  const start = (files, lost = []) => { if (files.length + lost.length && free()) run(files, ask, l, lost); };
+  // Each file with the folder where it goes, and those that have to be made on the way.
+  const as_one = (file, dirs = file.webkitRelativePath?.split("/").slice(0, -1) ?? []) => (into ? { file, dirs, into: into() } : { file });
+  pick.addEventListener("change", () => { start([...pick.files].map((f) => as_one(f))); pick.value = ""; });
+  const choose = press(say.send, () => { pick.webkitdirectory = false; pick.click(); }, "main"), first = el("div", "buttons", choose);
+  box.buttons = [choose];
+  box.busy = () => !!l.work;
+  if (into && "webkitdirectory" in pick) { const whole = press(t.send_folder, () => { pick.webkitdirectory = true; pick.click(); }); box.buttons.push(whole); }
+  first.append(el("span", "soft drop", say.send_drop));
   box.append(first, pick, said, end);
 
   const num = (n) => n.toLocaleString(lang), bar = el("progress"), line = el("p"), name = el("p", "soft name"), stay = el("p", "soft", t.send_stay);
-  const stop = press(t.send_stop, () => { if (work) { work.stop = true; work.now?.abort(); draw(); } });
+  const stop = press(t.send_stop, () => { if (l.work) { l.work.stop = true; l.work.now?.abort(); l.draw(); } });
   const going = el("div", "going", line, bar, name, stay, el("div", "buttons", stop));
   let shown = null;
-  came = changed;
-  go_in = enter;
-  draw = () => {
-    const w = work, lost = document.activeElement === document.body || box.contains(document.activeElement);
+  l.came = changed;
+  l.go_in = enter;
+  l.draw = () => {
+    const w = l.work, lost = document.activeElement === document.body || box.contains(document.activeElement);
     // What just ended is closed first: one thing to press at a time.
-    first.hidden = !!w;
+    first.hidden = !!w || !!into;
+    if (into) for (const b of box.buttons) b.hidden = !!w;
     if (!w) { end.replaceChildren(); return said.replaceChildren(); }
     if (!w.over) {
-      const file = w.files[w.at];
+      const file = w.files[w.at]?.file;
       if (shown !== w) { end.replaceChildren(); said.replaceChildren(going); if (lost && here()) stop.focus({ preventScroll: true }); }
       shown = w;
       line.textContent = w.stop ? t.send_stopping : t.send_going(num(Math.min(w.at + 1, w.files.length)), num(w.files.length));
@@ -175,24 +211,39 @@ export function sending({ ask, changed, enter, here }) {
     }
     if (shown === "over") return;
     shown = "over";
-    const left = w.files.slice(w.at), some = [w.fresh && t.send_fresh(num(w.fresh), w.fresh), w.same && t.send_same(num(w.same), w.same), w.bin && t.send_bin(num(w.bin), w.bin)].filter(Boolean);
-    const why = w.why && w.why !== "enter" ? (t.send_why[w.why] ?? t[`e_${w.why}`] ?? t.e_failed) : "";
+    const left = w.files.slice(w.at), some = [w.fresh && say.send_fresh(num(w.fresh), w.fresh), w.same && say.send_same(num(w.same), w.same), w.bin && t.send_bin(num(w.bin), w.bin)].filter(Boolean);
+    const why = w.why && w.why !== "enter" ? (say.send_why[w.why] ?? t[`e_${w.why}`] ?? t.e_failed) : "";
     end.replaceChildren(el("h2", "", w.why ? t.send_cut : w.stop ? t.send_stopped : t.send_done));
     if (why) end.append(el("p", "", why));
     for (const x of some) end.append(el("p", "", x));
+    if (w.other.length) end.append(el("p", "", t.send_other(w.other.slice(0, 3), w.other.length)));
     if (w.bin) { const a = el("a", "", t.bin_see); a.href = "#photos/bin"; end.lastChild.append(" ", a); }
     if (w.stop && left.length) end.append(el("p", "", t.send_left(num(left.length), left.length)));
     if (w.bad.length) {
-      end.append(el("p", "", t.send_bad(num(w.bad.length), w.bad.length)), el("ul", "", ...w.bad.slice(0, 5).map(([f, e]) => el("li", "", `${f.name}: ${e === "kind" ? t.send_kind : e === "full" ? t.send_full : t.send_failed}`))));
+      end.append(el("p", "", t.send_bad(num(w.bad.length), w.bad.length)), el("ul", "", ...w.bad.slice(0, 5).map(([{ file: f }, e]) => el("li", "", `${f.name}: ${e === "kind" ? t.send_kind : e === "read" ? t.send_unread : e === "full" ? t.send_full : e === "name" ? t.files_name : t.send_failed}`))));
       if (w.bad.length > 5) end.append(el("p", "soft", t.send_more(num(w.bad.length - 5))));
     }
-    const again = [...w.bad.filter(([, e]) => e !== "kind").map(([f]) => f), ...(w.stop ? left : [])];
-    end.append(el("div", "buttons", again.length ? press(t.send_again, () => { shown = null; start(again); }, "main") : "", press(t.send_ok, () => { work = null; shown = null; draw(); choose.focus({ preventScroll: true }); })));
+    const again = [...w.bad.filter(([, e]) => !["kind", "read"].includes(e)).map(([f]) => f), ...(w.stop ? left : [])];
+    end.append(el("div", "buttons", again.length ? press(t.send_again, () => { shown = null; start(again); }, "main") : "", press(t.send_ok, () => { l.work = null; shown = null; l.draw(); choose.focus({ preventScroll: true }); })));
     said.replaceChildren();
     if (lost && here()) end.querySelector("button").focus({ preventScroll: true });
   };
-  draw();
+  l.draw();
 
+  // A folder that is dropped is read here, piece by piece. The browser forgets what was dropped as soon as this waits.
+  async function drop(data) {
+    const all = into ? [...data.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean) : [], found = [], lost = [];
+    if (!all.some((e) => e.isDirectory)) return start([...data.files].map((f) => as_one(f, [])));
+    // One that cannot be read is told at the end, and the others go on.
+    const read = (entry, dirs) => inside(entry, dirs).catch(() => { lost.push([...dirs, entry.name].join("/")); });
+    const inside = async (entry, dirs) => {
+      if (entry.isFile) return void found.push(as_one(await new Promise((ok, no) => entry.file(ok, no)), dirs));
+      const r = entry.createReader();
+      for (let some; (some = await new Promise((ok, no) => r.readEntries(ok, no))).length;) for (const e of some) await read(e, [...dirs, entry.name]);
+    };
+    for (const e of all) await read(e, []);
+    start(found, lost);
+  }
   // A file that is dropped a little out of place does not take the page away.
   const files = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
   // What was already in the page is not a file of anybody.
@@ -205,13 +256,12 @@ export function sending({ ask, changed, enter, here }) {
     dragend: () => { own = false; },
     pointerdown: () => { own = false; },
     dragenter: (e) => { if (files(e) && !own && here()) { over++; e.preventDefault(); document.documentElement.classList.add("dropping"); } },
-    dragover: (e) => { if (files(e)) { e.preventDefault(); e.dataTransfer.dropEffect = !own && here() && (!work || work.over) ? "copy" : "none"; } },
+    dragover: (e) => { if (files(e)) { e.preventDefault(); if (here()) e.taken = !own && free(); e.dataTransfer.dropEffect = e.taken ? "copy" : "none"; } },
     dragleave: () => { if (over && !--over) off(); },
-    drop: (e) => { if (!files(e)) return; e.preventDefault(); off(); if (!own && here()) start(e.dataTransfer.files); },
+    drop: (e) => { if (!files(e)) return; e.preventDefault(); off(); if (!own && here()) drop(e.dataTransfer); },
   };
-  hands?.abort();
-  hands = new AbortController();
-  for (const [name, f] of Object.entries(on)) addEventListener(name, f, { signal: hands.signal });
+  l.hands?.abort();
+  l.hands = new AbortController();
+  for (const [name, f] of Object.entries(on)) addEventListener(name, f, { signal: l.hands.signal });
   return box;
 }
-let hands = null;

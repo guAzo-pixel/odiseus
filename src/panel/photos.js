@@ -1,13 +1,8 @@
 // The photos, inside the panel (docs/specs/photos-inside.md). With thousands of them only the ones near
 // the screen are in the page: the height of each month is known from how many it has.
+import { el, presser, whole } from "/shell.js";
 import { lang, t } from "/words.js";
 
-const el = (tag, cls = "", ...children) => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  e.append(...children);
-  return e;
-};
 const GAP = 6, HEAD = 56;
 
 // Immich gives the hour of the place where it was taken as hours from UTC.
@@ -85,17 +80,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   }
   const remember = () => { const what = one(at); seen = what ? { month: month_of(at).name, id: what[0], i: at - month_of(at).first } : null; };
 
-  const press = (label, action, cls = "") => {
-    const b = el("button", cls, label);
-    b.type = "button";
-    b.addEventListener("click", async () => {
-      // Not `disabled`, which would take the focus away.
-      if (b.getAttribute("aria-disabled") === "true") return;
-      b.setAttribute("aria-disabled", "true");
-      try { await action(); } catch (e) { failed(e); } finally { b.removeAttribute("aria-disabled"); bar(); }
-    });
-    return b;
-  };
+  const press = presser((e) => failed(e), () => bar());
   // What happened goes where one is looking.
   const say = (...what) => { note.replaceChildren(); told.replaceChildren(); (large.open ? told : note).replaceChildren(...what); if (what.length && document.activeElement === document.body) (large.open ? close : pick).focus({ preventScroll: true }); };
   const failed = (e) => (e.message === "enter" ? enter() : say(el("p", "", e.message === "photos" ? t.gallery_wait : t[`e_${e.message}`] ?? t.e_failed)));
@@ -310,28 +295,16 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   box.addEventListener("keydown", (e) => { if (e.key === "Escape" && picked && !large.open) unpick(); });
 
   // One, whole.
-  const large = el("dialog", "large"), stage = el("div", "stage"), date = el("p"), count = el("span", "soft");
-  const act = (label, sign, action) => { const b = el("button", "", sign); b.type = "button"; b.setAttribute("aria-label", label); b.title = label; b.addEventListener("click", action); return b; };
-  const close = act(t.close, "✕", () => history.back()), before = act(t.photo_before, "‹", () => go(-1)), after = act(t.photo_after, "›", () => go(1));
-  before.classList.add("before"); after.classList.add("after");
-  date.setAttribute("role", "status");
+  const { large, stage, title: date, count, get, close, acts, ends } = whole((n) => go(n), t.photo_before, t.photo_after);
   large.setAttribute("aria-label", t.photo);
-  // The original, as it was uploaded.
-  const get = el("a", "button", "↓");
-  get.setAttribute("aria-label", t.original);
-  get.title = t.original;
-  get.setAttribute("download", "");
   const away = press(bin ? t.bin_back : t.delete, () => change(() => (shown ? [shown] : [])), "word"), told = el("div", "told");
   told.setAttribute("role", "status");
-  large.append(el("div", "cap-of", el("div", "", date, count), el("div", "acts", away, get, close)), stage, before, after, told);
+  acts.prepend(away);
+  large.append(told);
   // The id of the one on the screen, and of no other.
   let turn = 0, shown = null;
   function label() {
-    // A button that goes away leaves the focus on the other one, or the keys would not be heard.
-    const first = at <= 0, last = at >= total - 1, on = document.activeElement;
-    const lost = (first && on === before) || (last && on === after);
-    before.hidden = first; after.hidden = last;
-    if (lost) (first && last ? close : first ? after : before).focus();
+    ends(at <= 0, at >= total - 1);
     count.textContent = `${(at + 1).toLocaleString(lang)} / ${total.toLocaleString(lang)}`;
   }
   async function see(again) {
@@ -397,12 +370,6 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
     told.replaceChildren();
     see();
   }
-  large.addEventListener("cancel", (e) => { e.preventDefault(); history.back(); });
-  large.addEventListener("keydown", (e) => {
-    // The arrows move the video when one is on it.
-    if (e.target.tagName === "VIDEO" || e.ctrlKey || e.altKey || e.metaKey) return;
-    if (e.key === "ArrowLeft") go(-1); else if (e.key === "ArrowRight") go(1);
-  });
   let down = null;
   stage.addEventListener("pointerdown", (e) => { down = e.isPrimary && e.target.tagName !== "VIDEO" ? [e.clientX, e.clientY] : null; });
   stage.addEventListener("pointerup", (e) => {
