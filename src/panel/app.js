@@ -706,7 +706,7 @@ function status(apps, bar, codes) {
   function doing(s) {
     const step = s.looking || s.taking ? null : s.work?.step, saves = step && saving(s) && t.save_steps[step.about];
     return [make("h1", {}, s.looking ? t.looking : s.taking ? t.back_taking : t.doing[s.work?.order.do] ?? t.doing.other),
-      saves ? make("p", {}, `${t.step({ ...step, about: saves[0] })}. ${saves[1]}`) : step ? make("p", {}, t.step({ ...step, about: nameOf(step.about) })) : null,
+      saves ? make("p", {}, `${t.step({ ...step, about: saves[0] })}. ${saves[1]}`) : step ? make("p", {}, t.step({ ...step, about: nameOf(step.about) })) : saving(s) ? make("p", {}, t.save_wait) : null,
       // Only what is done: the step that is being done does not count yet.
       step ? make("progress", { max: step.of, value: step.at - 1 }) : make("progress"),
       s.looking ? null : make("p", { class: "soft" }, t.close_ok)];
