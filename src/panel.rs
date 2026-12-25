@@ -60,6 +60,8 @@ static OPENED: Semaphore = Semaphore::const_new(8);
 static COMING: Semaphore = Semaphore::const_new(8);
 /// The page sends them one by one. Two, for who has it open in two places.
 static UPLOADS: Semaphore = Semaphore::const_new(2);
+/// The end of the year 9999, in seconds.
+const LAST_DATE: u64 = 253_402_300_799;
 /// What a photo that comes must leave free: the apps need some to go on.
 const LEFT_FREE: u64 = crate::preflight::MIN_FREE_INSTALLED;
 /// More than any picture that the app prepares to be seen.
@@ -2067,16 +2069,14 @@ fn new_photo(headers: &HeaderMap) -> Option<photos::New> {
 
 fn new_file(headers: &HeaderMap, folder: String) -> Option<files::New> {
     let (name, size) = sent(headers)?;
-    // What is there has to be right.
-    let says = |name: &str| headers.get(name).map(|v| v.to_str().ok()).ok_or(());
+    let says = |name: &str| headers.get(name).map(|v| v.to_str().ok());
     let sum = match says("x-sum") {
-        Ok(sum) => Some(sum.filter(|s| photos::is_sum(s))?.to_owned()),
-        Err(()) => None,
+        Some(sum) => Some(sum.filter(|s| photos::is_sum(s))?.to_owned()),
+        None => None,
     };
-    let changed = match says("x-changed") {
-        Ok(when) => Some(when?.parse().ok().filter(|n| *n < 1 << 40)?),
-        Err(()) => None,
-    };
+    // One that the app would not know how to write is left out: the file matters more.
+    let changed = says("x-changed").flatten().and_then(|n| n.parse().ok());
+    let changed = changed.filter(|n| *n <= LAST_DATE);
     Some(files::New {
         folder,
         name,
@@ -2923,7 +2923,7 @@ pub fn router(panel: Arc<Panel>) -> Router {
                 |State(p): Shared, Extension(v): Who, Json(new): Json<There>| {
                     seeing(p, v, move |p, d, t| {
                         let ask = |f: &Files, app: &files::App| {
-                            f.have(app, (&new.folder, &new.name), &new.sum)
+                            f.have(app, (&new.folder, &new.name), (new.size, &new.sum))
                         };
                         let there = p.of_files(d, t, Instant::now(), ask)?;
                         // Said before it is sent: a browser may not hear it in the middle.
@@ -3665,8 +3665,10 @@ mod tests {
         let one = of(&[name, size, ("x-sum", &sum), ("x-changed", "1600000000")]).unwrap();
         assert_eq!((one.sum, one.changed), (Some(sum), Some(1_600_000_000)));
         assert!(of(&[name]).is_none() && of(&[size]).is_none());
-        for bad in [("x-sum", "abc"), ("x-changed", "-1"), ("x-changed", "now")] {
-            assert!(of(&[name, size, bad]).is_none(), "{bad:?}");
+        assert!(of(&[name, size, ("x-sum", "abc")]).is_none());
+        for when in ["-1", "now", "253402300800"] {
+            let one = of(&[name, size, ("x-changed", when)]).unwrap();
+            assert_eq!(one.changed, None, "{when}");
         }
     }
 

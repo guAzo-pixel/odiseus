@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::io::Read;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -180,7 +180,11 @@ fn is_part(name: &str) -> bool {
 fn good(name: &str) -> Result<(), Trouble> {
     let hidden = |c: char| {
         c.is_control()
-            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            || matches!(
+                c,
+                '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2060}' | '\u{feff}'
+            )
+            || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
     };
     let bad = name.trim().is_empty()
         || name.len() > LONG
@@ -197,7 +201,8 @@ fn numbered(name: &str, n: usize, folder: bool) -> String {
         return name.to_owned();
     }
     let (stem, end) = match name.rfind('.') {
-        Some(at) if at > 0 && !folder => name.split_at(at),
+        // "Sr. García" has no end.
+        Some(at) if at > 0 && !folder && !name[at..].contains(' ') => name.split_at(at),
         _ => (name, ""),
     };
     let number = format!(" ({n})");
@@ -217,6 +222,7 @@ fn numbered(name: &str, n: usize, folder: bool) -> String {
 fn unless_taken(r: Result<ureq::Response, ureq::Error>) -> Result<Option<ureq::Response>, Trouble> {
     match r {
         Err(ureq::Error::Status(405 | 412, _)) => Err(Trouble::Taken),
+        // Where it had to go is not there, unless it is a folder that goes inside itself.
         Err(ureq::Error::Status(409, _)) => Err(Trouble::Inside),
         r => unless_refused(r),
     }
@@ -620,34 +626,50 @@ impl Files {
         one[1].as_str().is_some_and(|name| all.contains(name))
     }
 
+    fn my_turn(&self) -> MutexGuard<'_, ()> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Takes away what was left half sent when the service or the server stopped.
     fn tidy(&self, app: &App, folder: &str) {
-        // Looked at again in our turn: meanwhile it can be whole, with its name and the same id.
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        // Whoever opens a folder does not wait for this: another day will do.
+        let _turn = match self.turn.try_lock() {
+            Ok(turn) => turn,
+            Err(TryLockError::Poisoned(turn)) => turn.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
         for one in self.all_inside(app, folder).unwrap_or_default() {
             if part_of(&one)
                 && !self.comes(&one)
-                && let Some(id) = one[0].as_str()
+                && let Some(name) = one[1].as_str()
+                && !self.away(app, folder, name)
             {
-                self.away(app, id);
+                return;
             }
         }
     }
 
-    /// To the trash. If it cannot be, it is tidied another day.
-    fn away(&self, app: &App, id: &str) {
+    /// Something half sent, to the trash. By the name that we gave it and never by its id: that is
+    /// still the same when it has its own name and is a file of somebody.
+    fn away(&self, app: &App, folder: &str, part: &str) -> bool {
         let gone = self.asked(app, |p| {
-            let path = format!("/dav/spaces/{}", p.whole(id)?);
+            let path = format!("/dav/spaces/{}/{part}", p.whole(folder)?);
             unless_refused(self.request("DELETE", p, &path).timeout(ALL).call())
         });
-        if let Err(why) = gone {
-            eprintln!("panel: something half sent stays in the files: {why:?}");
+        match gone {
+            Ok(_) | Err(Trouble::None) => true,
+            Err(why) => {
+                eprintln!("panel: something half sent stays in the files: {why:?}");
+                false
+            }
         }
     }
 
     fn is_folder(&self, app: &App, id: &str) -> Result<(), Trouble> {
         if id == TOP {
-            return Ok(());
+            // It always is, but the way in has to be good.
+            let path = |p: &Pass| Ok(format!("/graph/v1.0/drives/{}", p.space));
+            return self.with_pass(app, path, |r| r.timeout(ALL)).map(|_| ());
         }
         match self.item(app, id)?.0["folder"].is_object() {
             true => Ok(()),
@@ -688,37 +710,62 @@ impl Files {
         &self,
         app: &App,
         (folder, name): (&str, &str),
-        sum: &str,
+        (size, sum): (u64, &str),
     ) -> Result<Option<String>, Trouble> {
         good(name)?;
         if !is_sum(sum) {
             return Err(Trouble::None);
         }
         self.is_folder(app, folder)?;
-        for n in 1..=SAME {
+        let sum = Some(sum.to_ascii_lowercase());
+        match self.look(app, folder, name)? {
+            None => return Ok(None),
+            Some(there) if there.sum == sum => return Ok(Some(name.to_owned())),
+            Some(_) => {}
+        }
+        // Those that got a number. Only one of the same size can be the same.
+        let all = self.all_inside(app, folder)?;
+        let same = all.iter().filter(|one| one[2] == false && one[3] == size);
+        let names: HashSet<_> = same.filter_map(|one| one[1].as_str()).collect();
+        for n in 2..=SAME {
             let called = numbered(name, n, false);
-            match self.look(app, folder, &called)? {
-                None => return Ok(None),
-                Some(there) if there.sum == Some(sum.to_ascii_lowercase()) => {
-                    return Ok(Some(called));
-                }
-                Some(_) => {}
+            if names.contains(called.as_str())
+                && let Some(there) = self.look(app, folder, &called)?
+                && there.sum == sum
+            {
+                return Ok(Some(called));
             }
         }
         Ok(None)
     }
 
-    /// Gives it a name in a folder, and says which: with a number if that one is taken.
+    /// The names of a folder, to know at once which number is free.
+    fn names(&self, app: &App, folder: &str) -> Result<HashSet<String>, Trouble> {
+        let all = self.all_inside(app, folder)?;
+        Ok((all.iter().filter_map(|one| one[1].as_str()))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Gives it a name in a folder, and says which: with a number if that one is taken. `now` is
+    /// its name, if it is in that folder already.
     fn place(
         &self,
         app: &App,
         id: &str,
         (to, name): (&str, &str),
-        folder: bool,
+        (folder, now): (bool, Option<&str>),
+        _turn: &MutexGuard<()>,
     ) -> Result<String, Trouble> {
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut taken = HashSet::new();
         for n in 1..=SAME {
             let called = numbered(name, n, folder);
+            if now == Some(called.as_str()) {
+                return Ok(called);
+            }
+            if taken.contains(&called) {
+                continue;
+            }
             let moved = self.asked(app, |p| {
                 let there = p.whole(to)?;
                 let there = format!("{}/dav/spaces/{there}/{}", p.base, in_address(&called));
@@ -727,11 +774,37 @@ impl Files {
                 unless_taken(r.timeout(ALL).call())
             });
             match moved {
+                Ok(_) => return Ok(called),
+                Err(Trouble::Taken) if n == 1 => taken = self.names(app, to)?,
                 Err(Trouble::Taken) => {}
-                moved => return moved.map(|_| called),
+                Err(Trouble::Inside) if !folder => return Err(Trouble::None),
+                Err(why @ (Trouble::Away | Trouble::Broken(_))) => {
+                    return match self.got_there(app, id, (to, &called)) {
+                        true => Ok(called),
+                        false => Err(why),
+                    };
+                }
+                Err(why) => return Err(why),
             }
         }
         Err(Trouble::Taken)
+    }
+
+    /// The answer was lost or came late: it may be done, or about to be. Nobody else gives a name
+    /// meanwhile.
+    fn got_there(&self, app: &App, id: &str, (to, name): (&str, &str)) -> bool {
+        let since = Instant::now();
+        (0..3).any(|n| {
+            // An app that hangs must not keep everybody waiting.
+            if since.elapsed() > Duration::from_secs(10) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_secs(n));
+            self.item(app, id).is_ok_and(|(item, pass)| {
+                let above = item["parentReference"]["id"].as_str();
+                item["name"] == name && above.and_then(|a| pass.short(a)) == Some(to)
+            })
+        })
     }
 
     /// Another folder, another name, or both. Says how it is called in the end.
@@ -748,6 +821,8 @@ impl Files {
         if id == TOP {
             return Err(Trouble::None);
         }
+        // Before it is looked at, or two at once would both begin from the same name.
+        let turn = self.my_turn();
         let (item, pass) = self.item(app, id)?;
         let now = name_of(&item)?;
         let above = item["parentReference"]["id"].as_str();
@@ -759,7 +834,9 @@ impl Files {
         if to != above {
             self.is_folder(app, to)?;
         }
-        self.place(app, id, (to, name), item["folder"].is_object())
+        let folder = item["folder"].is_object();
+        let now = (to == above).then_some(now);
+        self.place(app, id, (to, name), (folder, now), &turn)
     }
 
     /// A folder inside another: its id, its name, and if it is new. With `join`, one that is there
@@ -772,21 +849,30 @@ impl Files {
     ) -> Result<(String, String, bool), Trouble> {
         good(name)?;
         self.is_folder(app, above)?;
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = self.my_turn();
+        let mut taken = HashSet::new();
         for n in 1..=SAME {
             let called = numbered(name, n, true);
+            if taken.contains(&called) {
+                continue;
+            }
             let made = self.asked(app, |p| {
                 let path = format!("/dav/spaces/{}/{}", p.whole(above)?, in_address(&called));
                 unless_taken(self.request("MKCOL", p, &path).timeout(ALL).call())
             });
             match made {
-                Err(Trouble::Taken) if !join => {}
                 Err(Trouble::Taken) => {
-                    let there = self.look(app, above, &called)?;
-                    if let Some(there) = there.filter(|t| t.folder) {
+                    if join
+                        && let Some(there) = self.look(app, above, &called)?.filter(|t| t.folder)
+                    {
                         return Ok((there.id, called, false));
                     }
+                    // To join one, all have to be looked at.
+                    if n == 1 && !join {
+                        taken = self.names(app, above)?;
+                    }
                 }
+                Err(Trouble::Inside) => return Err(Trouble::None),
                 Err(why) => return Err(why),
                 Ok(_) => {
                     let there = self.look(app, above, &called)?.ok_or_else(odd)?;
@@ -810,9 +896,12 @@ impl Files {
         let coming = || self.coming.lock().unwrap_or_else(PoisonError::into_inner);
         coming().insert(part.clone());
         let done = self.send(app, new, &part, from).and_then(|id| {
-            let name = self.place(app, &id, (&new.folder, &new.name), false);
+            let to = (new.folder.as_str(), new.name.as_str());
+            // Until it is away: a late answer must not find the name given to another.
+            let turn = self.my_turn();
+            let name = self.place(app, &id, to, (false, None), &turn);
             if name.is_err() {
-                self.away(app, &id);
+                self.away(app, &new.folder, &part);
             }
             Ok((id, name?))
         });
@@ -841,6 +930,14 @@ impl Files {
             _ if whole.cut => Err(Trouble::Cut),
             // It is not what the browser said it was going to be.
             Err(ureq::Error::Status(400, _)) => Err(Trouble::Cut),
+            // It ended since we looked. The next try gets another.
+            Err(ureq::Error::Status(401, _)) => {
+                let mut way = self.way.lock().unwrap_or_else(PoisonError::into_inner);
+                if way.pass.as_ref().is_some_and(|p| p.token == pass.token) {
+                    way.pass = None;
+                }
+                Err(Trouble::Away)
+            }
             sent => {
                 let sent = sent.map_err(trouble)?;
                 let id = sent.header("oc-fileid").and_then(|id| pass.short(id));
@@ -916,6 +1013,7 @@ mod tests {
                 _ if path == "/graph/v1.0/me/drives" => json(json!({"value": [
                     {"driveType": "virtual", "id": "a$b"}, {"driveType": "personal", "id": SPACE}
                 ]})),
+                _ if path == format!("/graph/v1.0/drives/{SPACE}") => json(json!({})),
                 Some(x) if x == HOUSE => json(one(HOUSE, "Casa", true, own())),
                 Some(x) if x == LETTER => json(one(LETTER, "Carta.PDF", false, HOUSE)),
                 Some(x) if x == PAGE => json(one(PAGE, "a.svg", false, HOUSE)),
@@ -1144,6 +1242,7 @@ mod tests {
             ("Carta", 12, false, "Carta (12)"),
             (".env", 2, false, ".env (2)"),
             ("v1.2", 2, true, "v1.2 (2)"),
+            ("Sr. García", 2, false, "Sr. García (2)"),
         ] {
             assert_eq!(numbered(name, n, folder), called);
         }
@@ -1160,6 +1259,7 @@ mod tests {
         let mut taken: Vec<_> = taken.iter().map(|n| in_address(n)).collect();
         // The entrance is the one of the other.
         let (door, _) = app(|_| true);
+        let mut late = None;
         server(move |ask, who| {
             let (method, path) = ask.split_once(' ').unwrap();
             let top = format!("/dav/spaces/{SPACE}!{}/", own());
@@ -1172,6 +1272,8 @@ mod tests {
                 }
                 "MOVE" => {
                     let (_, to) = path.split_once(" -> ").unwrap();
+                    // Without this the app takes away what is there.
+                    let to = to.strip_suffix(" F").expect("it is forced");
                     let name = to.rsplit_once('/').unwrap().1.to_owned();
                     if to.contains(HOUSE)
                         && path.starts_with(&format!("/dav/spaces/{SPACE}!{HOUSE} "))
@@ -1181,8 +1283,31 @@ mod tests {
                     if taken.contains(&name) {
                         return said(412);
                     }
+                    // It is done, but nobody hears it.
+                    if name == "tarde.txt" {
+                        late = Some(name);
+                        return said(504);
+                    }
+                    if name == "roto.txt" {
+                        return said(500);
+                    }
                     taken.push(name);
                     said(201)
+                }
+                "GET" if path.ends_with(&format!("!{PAGE}")) && late.is_some() => {
+                    let one = one(PAGE, late.as_deref().unwrap(), false, own());
+                    (200, "application/json", one.to_string())
+                }
+                "GET" if path.ends_with("/children") => {
+                    let all: Vec<_> = (taken.iter())
+                        .map(|n| {
+                            n.replace("%20", " ")
+                                .replace("%28", "(")
+                                .replace("%29", ")")
+                        })
+                        .map(|n| one(LETTER, &n, false, own()))
+                        .collect();
+                    (200, "application/json", json!({ "value": all }).to_string())
                 }
                 "MKCOL" => {
                     let name = path.strip_prefix(&top).unwrap().to_owned();
@@ -1278,10 +1403,12 @@ mod tests {
     fn the_same_file_is_known_by_what_it_has_inside() {
         let (port, _) = keeps(&["Carta.pdf", "Carta (2).pdf"]);
         let (files, app) = (Files::default(), at(port));
-        let have = |sum: &str| files.have(&app, (TOP, "Carta.pdf"), &sum.repeat(40));
+        let have = |sum: &str| files.have(&app, (TOP, "Carta.pdf"), (7, &sum.repeat(40)));
         assert_eq!(have("A").unwrap().as_deref(), Some("Carta.pdf"));
         assert_eq!(have("b").unwrap().as_deref(), Some("Carta (2).pdf"));
         assert_eq!(have("c"), Ok(None));
+        let other = files.have(&app, (TOP, "Carta.pdf"), (8, &"b".repeat(40)));
+        assert_eq!(other, Ok(None), "one of another size is not looked at");
         assert_eq!(have("x"), Err(Trouble::None));
     }
 
@@ -1347,6 +1474,93 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(gone.len(), 1, "{gone:?}");
-        assert!(gone[0].contains(LETTER), "what is coming now stays");
+        // Not by its id, which it would keep if it had got its name just now.
+        assert!(gone[0].contains(&old), "what is coming now stays: {gone:?}");
+    }
+
+    #[test]
+    fn its_own_number_is_not_taken_by_another() {
+        let (port, _) = keeps(&["Carta.pdf", "Carta (2).pdf"]);
+        let (files, app) = (Files::default(), at(port));
+        let to = |now| {
+            let to = (TOP, "Carta.pdf");
+            files.place(&app, LETTER, to, (false, now), &files.my_turn())
+        };
+        assert_eq!(to(Some("Carta (2).pdf")).unwrap(), "Carta (2).pdf");
+        assert_eq!(to(None).unwrap(), "Carta (3).pdf");
+    }
+
+    #[test]
+    fn what_is_done_without_an_answer_is_not_undone() {
+        let (port, asked) = keeps(&[]);
+        let (files, app) = (Files::default(), at(port));
+        let (_, name) = files.add(&app, &sent("tarde.txt", 1), &b"x"[..]).unwrap();
+        assert_eq!(name, "tarde.txt");
+        let gone = |a: &String| a.starts_with("DELETE /dav/");
+        assert!(!asked.lock().unwrap().iter().any(gone));
+        // And one that did not get there goes away, by the name that we gave it.
+        let (port, asked) = keeps(&[]);
+        let app = at(port);
+        let files = Files::default();
+        assert!(files.add(&app, &sent("roto.txt", 1), &b"x"[..]).is_err());
+        let asked = asked.lock().unwrap();
+        let gone = asked.iter().find(|a| gone(a)).unwrap();
+        assert!(
+            gone.contains("/.odiseus-") && !gone.contains(PAGE),
+            "{gone}"
+        );
+    }
+
+    #[test]
+    fn names_are_given_one_at_a_time() {
+        let (port, asked) = keeps(&[]);
+        let (files, app) = (Files::default(), at(port));
+        let has = |what: &str| asked.lock().unwrap().iter().any(|a| a.starts_with(what));
+        std::thread::scope(|s| {
+            let turn = files.my_turn();
+            let one = s.spawn(|| files.add(&at(port), &sent("a.txt", 1), &b"x"[..]));
+            while !has("PUT ") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!has("MOVE "), "it did not wait");
+            // Nor does whoever opens a folder wait for it.
+            files.tidy(&app, TOP);
+            drop(turn);
+            assert_eq!(one.join().unwrap().unwrap().1, "a.txt");
+        });
+        assert!(has("MOVE "));
+    }
+
+    #[test]
+    fn the_app_is_told_what_has_to_arrive() {
+        let (port, asked) = keeps(&[]);
+        let (files, app) = (Files::default(), at(port));
+        let mut new = sent("a.txt", 1);
+        new.sum = Some("AB".repeat(20));
+        new.changed = Some(1_600_000_000);
+        files.add(&app, &new, &b"x"[..]).unwrap();
+        let asked = asked.lock().unwrap();
+        let put = asked.iter().find(|a| a.starts_with("PUT ")).unwrap();
+        let sum = format!(" SHA1:{} 1600000000", "ab".repeat(20));
+        assert!(put.ends_with(&sum), "{put}");
+    }
+
+    #[test]
+    fn a_way_in_that_ends_in_the_middle_is_forgotten() {
+        for (status, why) in [(401, Trouble::Away), (400, Trouble::Cut)] {
+            let (door, _) = app(|_| true);
+            let (port, _) = server(move |ask, who| {
+                let (method, path) = ask.split_once(' ').unwrap();
+                match method {
+                    "PUT" => (status, "text/plain", String::new()),
+                    _ => pass_on(door, method, path, who),
+                }
+            });
+            let files = Files::default();
+            let said = files.add(&at(port), &sent("a.txt", 1), &b"x"[..]);
+            assert_eq!(said, Err(why));
+            assert_eq!(files.way.lock().unwrap().pass.is_none(), status == 401);
+        }
     }
 }
