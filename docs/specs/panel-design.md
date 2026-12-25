@@ -1,6 +1,6 @@
 # The new design of the panel
 
-- Status: draft
+- Status: implemented, except the test with people
 - Decision: [0023](../decisions/0023-scope-v06.md)
 - Prototype: every screen, with invented data, private to Marcos and linked in the project thread. The
   design and an independent audit accepted it on 2026-12-24. Marcos has not yet.
