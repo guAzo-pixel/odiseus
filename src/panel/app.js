@@ -52,7 +52,10 @@ function redraw(box, parts) {
   const opened = [...box.querySelectorAll("details[open] > summary")].map((e) => e.textContent);
   box.replaceChildren(...parts.filter((p) => p != null));
   for (const e of box.querySelectorAll("details > summary")) if (opened.includes(e.textContent) && !e.parentElement.hasAttribute("data-own")) e.parentElement.open = true;
-  if (on) [...box.querySelectorAll(on.tagName)].filter((e) => `${e.tagName} ${e.textContent}` === like)[at]?.focus({ preventScroll: true });
+  if (!on) return;
+  // On a heading, the one that is there now, also when it says something else.
+  if (/^H\d$/.test(on.tagName)) return head(box);
+  [...box.querySelectorAll(on.tagName)].filter((e) => `${e.tagName} ${e.textContent}` === like)[at]?.focus({ preventScroll: true });
 }
 // What has just been done, said once over the page.
 const told = make("p", { class: "just", role: "status" });
@@ -139,7 +142,7 @@ function button(label, action, kind = "") {
 }
 // To the heading of what has just been drawn, so that a keyboard or a screen reader goes on from there.
 function head(box) {
-  const h = [...box.querySelectorAll("h1")].find((x) => x.offsetWidth);
+  const h = [...box.querySelectorAll("h1, h2.name")].find((x) => x.offsetWidth);
   if (!h) return;
   h.tabIndex = -1;
   h.focus({ preventScroll: true });
