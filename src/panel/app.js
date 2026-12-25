@@ -773,7 +773,7 @@ function status(apps, bar, codes) {
       if (s.look_failed != null) parts.push(make("p", { class: "bad" }, t.look_failed));
       if (bad.some((m) => m.action.do === "repair")) {
         if (bad.some((m) => m.action.do === "decide")) parts.push(make("p", {}, t.decide_first));
-        else parts.push(make("div", { class: "buttons" }, button(t.repair, want({ do: "repair" }), "main")), make("p", { class: "soft" }, t.repair_why));
+        else parts.push(make("div", { class: "buttons" }, button(t.repair, want({ do: "repair" }), back ? "" : "main")), make("p", { class: "soft" }, t.repair_why));
       }
       // One that the heading and the button above already say is not said again.
       if (bad.length > 1 || first && (back_failed(s) || first.action.do !== "repair")) more.push(make("ul", {}, ...bad.map(matter)));

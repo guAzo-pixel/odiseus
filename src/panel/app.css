@@ -259,7 +259,7 @@ dialog li a:hover, dialog li a:focus-visible { background: var(--over); }
 }
 @media (min-width: 56.3125em) and (max-width: 68.6875em) {
   [data-style="modern"] #menu { padding: 0 16px; }
-  [data-style="modern"] #menu .brand { max-width: 9rem; }
+  [data-style="modern"] #menu .brand { max-width: 9rem; }  [data-style="modern"] #menu svg.name { height: 21px; }
   [data-style="modern"] #menu a { padding: 0 7px; font-size: .95rem; }
 }
 @media (min-width: 68.75em) {
