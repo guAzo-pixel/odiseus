@@ -248,6 +248,10 @@ enum No {
     Full,
     /// The photos app has no trash.
     Binless,
+    /// A file cannot be called that, or too many are, or a folder does not go there.
+    Name,
+    Taken,
+    Inside,
     /// Something broke; the reason is in the log.
     Failed(String),
 }
@@ -280,6 +284,9 @@ impl IntoResponse for No {
             No::Kind => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "kind"),
             No::Full => (StatusCode::INSUFFICIENT_STORAGE, "full"),
             No::Binless => (StatusCode::CONFLICT, "no_bin"),
+            No::Name => (StatusCode::UNPROCESSABLE_ENTITY, "name"),
+            No::Taken => (StatusCode::CONFLICT, "taken"),
+            No::Inside => (StatusCode::CONFLICT, "inside"),
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
                 (StatusCode::INTERNAL_SERVER_ERROR, "failed")
@@ -1275,6 +1282,7 @@ impl Panel {
             "every": plan.every,
             "folder": plan.folder,
             "own_disk": plan.on_own_disk(self.root()),
+            "nights": nights(&plan),
             "last": plan.made.last().map(|m| json!({ "at": m.at, "size": m.size, "clean": m.clean })),
             "kept": saving::KEPT,
             "problem": plan.problem,
@@ -1817,6 +1825,22 @@ impl Panel {
         Ok(added.into_response())
     }
 
+    fn add_file(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        new: &files::New,
+        from: impl std::io::Read,
+        at: Instant,
+    ) -> Result<Response, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let _held = self.hold(new.size)?;
+        let added = self.of_files(domain, token, at, |f, app| f.add(app, new, from))?;
+        Ok(or_gone(
+            added.map(|(id, name)| json!({ "id": id, "name": name })),
+        ))
+    }
+
     /// Room for one that begins now, kept until it ends.
     fn hold(&self, size: u64) -> Result<Held<'_>, No> {
         let mut all = self.held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2026,8 +2050,50 @@ impl Drop for Held<'_> {
     }
 }
 
-/// A photo or a video comes: it goes to the app piece by piece, and is never whole here.
-async fn add_photo(panel: Arc<Panel>, visit: Visit, request: Request) -> Response {
+/// What a browser says of a file that it sends: its name and its size.
+fn sent(headers: &HeaderMap) -> Option<(String, u64)> {
+    let line = format!("n={}", headers.get("x-name")?.to_str().ok()?);
+    let name = url::form_urlencoded::parse(line.as_bytes()).next()?;
+    let name = Some(name.1.into_owned()).filter(|n| !n.is_empty() && n.len() <= 1000)?;
+    let size = headers.get(header::CONTENT_LENGTH)?.to_str().ok()?;
+    Some((name, size.parse().ok()?))
+}
+
+fn new_photo(headers: &HeaderMap) -> Option<photos::New> {
+    let (name, size) = sent(headers)?;
+    let taken = headers.get("x-taken")?.to_str().ok()?.to_owned();
+    (size > 0 && photos::is_moment(&taken)).then_some(photos::New { name, taken, size })
+}
+
+fn new_file(headers: &HeaderMap, folder: String) -> Option<files::New> {
+    let (name, size) = sent(headers)?;
+    // What is there has to be right.
+    let says = |name: &str| headers.get(name).map(|v| v.to_str().ok()).ok_or(());
+    let sum = match says("x-sum") {
+        Ok(sum) => Some(sum.filter(|s| photos::is_sum(s))?.to_owned()),
+        Err(()) => None,
+    };
+    let changed = match says("x-changed") {
+        Ok(when) => Some(when?.parse().ok().filter(|n| *n < 1 << 40)?),
+        Err(()) => None,
+    };
+    Some(files::New {
+        folder,
+        name,
+        size,
+        sum,
+        changed,
+    })
+}
+
+/// A file comes: it goes to the app piece by piece, and is never whole here.
+async fn coming<T: Send + 'static>(
+    panel: Arc<Panel>,
+    visit: Visit,
+    request: Request,
+    what: impl FnOnce(&HeaderMap) -> Option<T>,
+    add: impl FnOnce(&Panel, (&str, Option<&str>), &T, Coming) -> Result<Response, No> + Send + 'static,
+) -> Response {
     let known = {
         let live = panel.live_of(&visit.domain);
         Panel::session(&live, visit.token.as_deref(), Instant::now()).map(|_| ())
@@ -2036,20 +2102,7 @@ async fn add_photo(panel: Arc<Panel>, visit: Visit, request: Request) -> Respons
         return no.into_response();
     }
     let (head, body) = request.into_parts();
-    let says = |name: &str| head.headers.get(name).and_then(|v| v.to_str().ok());
-    let name = says("x-name").and_then(|n| {
-        let line = format!("n={n}");
-        let whole = url::form_urlencoded::parse(line.as_bytes()).next()?;
-        Some(whole.1.into_owned()).filter(|n| !n.is_empty() && n.len() <= 1000)
-    });
-    let new = (|| {
-        Some(photos::New {
-            name: name?,
-            taken: says("x-taken").filter(|t| photos::is_moment(t))?.to_owned(),
-            size: says("content-length")?.parse().ok().filter(|n| *n > 0)?,
-        })
-    })();
-    let Some(new) = new else {
+    let Some(new) = what(&head.headers) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let Ok(Ok(turn)) = tokio::time::timeout(PHOTOS_PATIENCE, UPLOADS.acquire()).await else {
@@ -2062,9 +2115,7 @@ async fn add_photo(panel: Arc<Panel>, visit: Visit, request: Request) -> Respons
             from: rx,
             piece: axum::body::Bytes::new(),
         };
-        let (domain, token) = (&visit.domain, visit.token.as_deref());
-        panel
-            .add_photo(domain, token, &new, from, Instant::now())
+        add(&panel, (&visit.domain, visit.token.as_deref()), &new, from)
             .unwrap_or_else(IntoResponse::into_response)
     });
     use futures_util::StreamExt;
@@ -2205,6 +2256,14 @@ fn picture_kind(name: &str) -> &'static str {
     }
 }
 
+/// The last backups that are in the folder now, the newest first. None if its disk is away.
+fn nights(plan: &saving::Plan) -> Vec<Value> {
+    let here = |m: &&saving::Made| fs::symlink_metadata(&m.file).is_ok();
+    (plan.made.iter().rev().filter(here).take(saving::KEPT))
+        .map(|m| json!({ "at": m.at, "size": m.size, "clean": m.clean }))
+        .collect()
+}
+
 /// The header with its name, whatever letters it has.
 fn attachment(name: &str) -> String {
     let mut safe = String::new();
@@ -2221,6 +2280,15 @@ fn gone() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({ "error": "gone" }))).into_response()
 }
 
+/// What a folder or a file of somebody answers. One that is not there says so.
+fn or_gone(said: Result<Value, StatusCode>) -> Response {
+    match said {
+        Ok(all) => Json(all).into_response(),
+        Err(StatusCode::NOT_FOUND) => gone(),
+        Err(status) => status.into_response(),
+    }
+}
+
 /// How the page is told what an app said.
 fn told<T>(said: Result<T, Trouble>, away: No, key: No) -> Result<Result<T, StatusCode>, No> {
     match said {
@@ -2231,6 +2299,9 @@ fn told<T>(said: Result<T, Trouble>, away: No, key: No) -> Result<Result<T, Stat
         Err(Trouble::Key) => Err(key),
         Err(Trouble::Kind) => Err(No::Kind),
         Err(Trouble::NoBin) => Err(No::Binless),
+        Err(Trouble::Name) => Err(No::Name),
+        Err(Trouble::Taken) => Err(No::Taken),
+        Err(Trouble::Inside) => Err(No::Inside),
         // Nobody is there to be told.
         Err(Trouble::Cut) => Ok(Err(StatusCode::BAD_REQUEST)),
         Err(Trouble::Broken(why)) => Err(No::Failed(why)),
@@ -2360,6 +2431,31 @@ struct Several {
 struct Inside {
     folder: String,
     ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Make {
+    folder: String,
+    name: String,
+    /// The one that is there with that name does.
+    #[serde(default)]
+    join: bool,
+}
+
+/// Another folder, another name, or both.
+#[derive(Deserialize)]
+struct Put {
+    id: String,
+    to: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct There {
+    folder: String,
+    name: String,
+    size: u64,
+    sum: String,
 }
 
 type Doing = fn(&Photos, &photos::App, &[String]) -> Result<(), Trouble>;
@@ -2731,11 +2827,7 @@ pub fn router(panel: Arc<Panel>) -> Router {
                 |State(p): Shared, Extension(v): Who, UrlPath(id): UrlPath<String>| {
                     seeing(p, v, move |p, d, t| {
                         let all = p.of_files(d, t, Instant::now(), |f, app| f.folder(app, &id))?;
-                        Ok(match all {
-                            Ok(all) => Json(all).into_response(),
-                            Err(StatusCode::NOT_FOUND) => gone(),
-                            Err(status) => status.into_response(),
-                        })
+                        Ok(or_gone(all))
                     })
                 },
             ),
@@ -2778,6 +2870,68 @@ pub fn router(panel: Arc<Panel>) -> Router {
             get(
                 |State(p): Shared, Extension(v): Who, UrlPath(id): UrlPath<String>| {
                     seeing(p, v, move |p, d, t| p.packed(d, t, &id, Instant::now()))
+                },
+            ),
+        )
+        .route(
+            "/api/files/make",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(new): Json<Make>| {
+                    seeing(p, v, move |p, d, t| {
+                        let ask = |f: &Files, app: &files::App| {
+                            f.make(app, (&new.folder, &new.name), new.join)
+                        };
+                        let made = p.of_files(d, t, Instant::now(), ask)?;
+                        Ok(or_gone(made.map(
+                            |(id, name, new)| json!({ "id": id, "name": name, "new": new }),
+                        )))
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/files/put",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(new): Json<Put>| {
+                    seeing(p, v, move |p, d, t| {
+                        let ask = |f: &Files, app: &files::App| {
+                            f.put(app, &new.id, new.to.as_deref(), new.name.as_deref())
+                        };
+                        let put = p.of_files(d, t, Instant::now(), ask)?;
+                        Ok(or_gone(put.map(|name| json!({ "name": name }))))
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/files/have",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(new): Json<There>| {
+                    seeing(p, v, move |p, d, t| {
+                        let ask = |f: &Files, app: &files::App| {
+                            f.have(app, (&new.folder, &new.name), &new.sum)
+                        };
+                        let there = p.of_files(d, t, Instant::now(), ask)?;
+                        // Said before it is sent: a browser may not hear it in the middle.
+                        if there == Ok(None) {
+                            p.fits(new.size)?;
+                        }
+                        Ok(or_gone(there.map(|name| json!({ "name": name }))))
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/files/add/{folder}",
+            post(
+                |State(p): Shared,
+                 Extension(v): Who,
+                 UrlPath(folder): UrlPath<String>,
+                 r: Request| {
+                    let what = |h: &HeaderMap| new_file(h, folder);
+                    coming(p, v, r, what, |p, (d, t), new, from| {
+                        p.add_file(d, t, new, from, Instant::now())
+                    })
                 },
             ),
         )
@@ -2832,7 +2986,11 @@ pub fn router(panel: Arc<Panel>) -> Router {
         )
         .route(
             "/api/photos/add",
-            post(|State(p): Shared, Extension(v): Who, r: Request| add_photo(p, v, r)),
+            post(|State(p): Shared, Extension(v): Who, r: Request| {
+                coming(p, v, r, new_photo, |p, (d, t), new, from| {
+                    p.add_photo(d, t, new, from, Instant::now())
+                })
+            }),
         )
         .route(
             "/api/enter/start",
@@ -3409,6 +3567,20 @@ mod tests {
         assert_eq!(b.send(&p, &zip, None).await, (401, NO("enter")));
         let got = b.send(&p, "/api/files/zip", some()).await;
         assert_eq!(got, (401, NO("enter")));
+        let doing = [
+            ("make", json!({"folder": "top", "name": "a"})),
+            ("put", json!({"id": id, "name": "a"})),
+            (
+                "have",
+                json!({"folder": "top", "name": "a", "size": 1, "sum": "0".repeat(40)}),
+            ),
+            ("add/top", json!({})),
+        ];
+        for (what, body) in &doing {
+            let path = format!("/api/files/{what}");
+            let got = b.send(&p, &path, Some(body.clone()));
+            assert_eq!(got.await, (401, NO("enter")), "{what}");
+        }
         b.add(&p, Some(&secret(&p.link().unwrap()))).await;
         assert_eq!(b.send(&p, &zip, None).await.0, 404, "nobody chose it");
         for what in &all {
@@ -3416,8 +3588,69 @@ mod tests {
             assert!(status >= 500, "there is no such app here: {what}");
         }
         assert!(b.send(&p, "/api/files/zip", some()).await.0 >= 500);
+        for (what, body) in &doing {
+            let path = format!("/api/files/{what}");
+            let got = b.send(&p, &path, Some(body.clone()));
+            let status = got.await.0;
+            // One that is sent without saying its name is not taken.
+            assert!(
+                status >= 500 || *what == "add/top" && status == 400,
+                "{what}"
+            );
+        }
         for other in ["/api/files/users", "/api/files/get/a/b"] {
             assert_eq!(b.send(&p, other, None).await.0, 404, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_nights_are_the_backups_that_are_there() {
+        let d = tempfile::tempdir().unwrap();
+        let mut plan = saving::Plan::default();
+        assert!(nights(&plan).is_empty());
+        for at in 1..=9 {
+            let file = d.path().join(format!("{at}.age"));
+            fs::write(&file, "x").unwrap();
+            let (size, clean) = (at * 10, at != 9);
+            plan.made.push(saving::Made {
+                file,
+                at,
+                size,
+                clean,
+            });
+        }
+        fs::remove_file(d.path().join("8.age")).unwrap();
+        let all = nights(&plan);
+        assert_eq!(all[0], json!({"at": 9, "size": 90, "clean": false}));
+        let when: Vec<_> = all.iter().filter_map(|n| n["at"].as_u64()).collect();
+        assert_eq!(when, [9, 7, 6, 5, 4, 3, 2]);
+        // Its disk is away.
+        fs::remove_dir_all(d.path()).unwrap();
+        assert!(nights(&plan).is_empty());
+    }
+
+    #[test]
+    fn a_file_that_comes_says_what_it_is() {
+        let of = |all: &[(&'static str, &str)]| {
+            let mut h = HeaderMap::new();
+            for (name, value) in all {
+                h.insert(*name, HeaderValue::from_str(value).unwrap());
+            }
+            new_file(&h, "top".into())
+        };
+        let (name, size) = (
+            ("x-name", "a%20%22%C3%B1%22%2B.txt"),
+            ("content-length", "0"),
+        );
+        let one = of(&[name, size]).unwrap();
+        assert_eq!((one.name.as_str(), one.size), ("a \"ñ\"+.txt", 0));
+        assert!(one.sum.is_none() && one.changed.is_none());
+        let sum = "ab".repeat(20);
+        let one = of(&[name, size, ("x-sum", &sum), ("x-changed", "1600000000")]).unwrap();
+        assert_eq!((one.sum, one.changed), (Some(sum), Some(1_600_000_000)));
+        assert!(of(&[name]).is_none() && of(&[size]).is_none());
+        for bad in [("x-sum", "abc"), ("x-changed", "-1"), ("x-changed", "now")] {
+            assert!(of(&[name, size, bad]).is_none(), "{bad:?}");
         }
     }
 

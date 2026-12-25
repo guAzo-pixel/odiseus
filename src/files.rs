@@ -5,6 +5,8 @@
 //! So the panel is the limit: the browser only sends the last part of an id, never a path, and here it
 //! is always looked for inside the space of whoever manages the server.
 
+use std::collections::HashSet;
+use std::io::Read;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -15,7 +17,10 @@ use sha2::{Digest, Sha256};
 use url::form_urlencoded;
 use webauthn_rs::prelude::Uuid;
 
-use crate::photos::{ALL, NOT_AGAIN, Trouble, agent, is_id, json_of, odd, trouble, unless_refused};
+use crate::photos::{
+    ALL, NOT_AGAIN, Trouble, Whole, agent, is_id, is_sum, json_of, odd, patient, trouble,
+    unless_refused,
+};
 
 const LABEL: &str = "Odiseus panel";
 /// It lasts one hour, and is changed a little before.
@@ -26,6 +31,10 @@ pub const TOP: &str = "top";
 pub const TOGETHER: usize = 100;
 /// Deeper than any folder that somebody makes.
 const DEEP: usize = 100;
+/// The longest name that the app and most disks take.
+const LONG: usize = 255;
+/// How many can have the same name in a folder, each with its number.
+const SAME: usize = 999;
 
 pub struct App<'a> {
     pub port: u16,
@@ -72,6 +81,24 @@ impl Pass {
     }
 }
 
+/// A file that somebody sends.
+pub struct New {
+    pub folder: String,
+    pub name: String,
+    pub size: u64,
+    /// Its SHA-1, if the browser knows it: the app refuses what does not arrive as it was.
+    pub sum: Option<String>,
+    /// When it changed in the computer, in seconds.
+    pub changed: Option<u64>,
+}
+
+/// What has a name in a folder.
+struct Seen {
+    id: String,
+    folder: bool,
+    sum: Option<String>,
+}
+
 #[derive(Default)]
 struct Way {
     pass: Option<Pass>,
@@ -82,6 +109,12 @@ pub struct Files {
     agent: ureq::Agent,
     /// Only in memory: another one is made when the service starts.
     way: Mutex<Way>,
+    /// For what is sent: the app takes its time to keep a large one.
+    sender: ureq::Agent,
+    /// One name is given at a time: with two at once the app says yes to both and loses one.
+    turn: Mutex<()>,
+    /// The names of what is coming now.
+    coming: Mutex<HashSet<String>>,
 }
 
 impl Default for Files {
@@ -89,6 +122,9 @@ impl Default for Files {
         Files {
             agent: agent(),
             way: Mutex::default(),
+            sender: patient(),
+            turn: Mutex::default(),
+            coming: Mutex::default(),
         }
     }
 }
@@ -119,6 +155,76 @@ pub fn opens(name: &str) -> Option<(&'static str, &'static str)> {
 fn query(pairs: &[(&str, &str)]) -> String {
     let mut all = form_urlencoded::Serializer::new(String::new());
     all.extend_pairs(pairs).finish()
+}
+
+/// For an address, whatever letters it has.
+fn in_address(name: &str) -> String {
+    let mut safe = String::new();
+    for b in name.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => safe.push(b.into()),
+            _ => safe.push_str(&format!("%{b:02X}")),
+        }
+    }
+    safe
+}
+
+/// What a file is called until all of it is here.
+fn is_part(name: &str) -> bool {
+    let middle = name.strip_prefix(".odiseus-");
+    let middle = middle.and_then(|n| n.strip_suffix(".part"));
+    middle.is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// One that nobody can use to go elsewhere, nor to look like another (R14).
+fn good(name: &str) -> Result<(), Trouble> {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    let bad = name.trim().is_empty()
+        || name.len() > LONG
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\'])
+        || name.contains(hidden)
+        || is_part(name);
+    if bad { Err(Trouble::Name) } else { Ok(()) }
+}
+
+/// "Letter (2).pdf": the one that comes when there is one already (R6).
+fn numbered(name: &str, n: usize, folder: bool) -> String {
+    if n < 2 {
+        return name.to_owned();
+    }
+    let (stem, end) = match name.rfind('.') {
+        Some(at) if at > 0 && !folder => name.split_at(at),
+        _ => (name, ""),
+    };
+    let number = format!(" ({n})");
+    // An end that takes the whole name is not one.
+    let (stem, end) = match end.len() + number.len() < LONG {
+        true => (stem, end),
+        false => (name, ""),
+    };
+    let mut most = stem.len().min(LONG - end.len() - number.len());
+    while !stem.is_char_boundary(most) {
+        most -= 1;
+    }
+    format!("{}{number}{end}", &stem[..most])
+}
+
+/// What it says of a name that is taken, or of a folder that would go inside itself.
+fn unless_taken(r: Result<ureq::Response, ureq::Error>) -> Result<Option<ureq::Response>, Trouble> {
+    match r {
+        Err(ureq::Error::Status(405 | 412, _)) => Err(Trouble::Taken),
+        Err(ureq::Error::Status(409, _)) => Err(Trouble::Inside),
+        r => unless_refused(r),
+    }
+}
+
+/// Of the list of a folder.
+fn part_of(one: &Value) -> bool {
+    one[2] == false && one[1].as_str().is_some_and(is_part)
 }
 
 fn name_of(item: &Value) -> Result<&str, Trouble> {
@@ -327,11 +433,23 @@ impl Files {
         path: impl Fn(&Pass) -> Result<String, Trouble>,
         change: impl Fn(ureq::Request) -> ureq::Request,
     ) -> Result<(ureq::Response, Pass), Trouble> {
-        let ask = |p: &Pass| {
-            let r = self.agent.get(&format!("{}{}", p.base, path(p)?));
-            let r = r.set("Host", &p.name).set("Authorization", &p.head);
+        self.asked(app, |p| {
+            let r = self.request("GET", p, &path(p)?);
             unless_refused(change(r).call())
-        };
+        })
+    }
+
+    fn request(&self, method: &str, p: &Pass, path: &str) -> ureq::Request {
+        let r = self.agent.request(method, &format!("{}{path}", p.base));
+        r.set("Host", &p.name).set("Authorization", &p.head)
+    }
+
+    /// With a way in that is good. `ask` says nothing if it is refused, and then it is asked again.
+    fn asked(
+        &self,
+        app: &App,
+        ask: impl Fn(&Pass) -> Result<Option<ureq::Response>, Trouble>,
+    ) -> Result<(ureq::Response, Pass), Trouble> {
         let pass = self.pass(app, None)?;
         if let Some(r) = ask(&pass)? {
             return Ok((r, pass));
@@ -363,7 +481,14 @@ impl Files {
     }
 
     /// What is in a folder: id, name, if it is a folder, bytes, when it changed, and how it opens.
+    /// What is not whole yet is not there.
     fn inside(&self, app: &App, id: &str) -> Result<Vec<Value>, Trouble> {
+        let mut all = self.all_inside(app, id)?;
+        all.retain(|one| !part_of(one));
+        Ok(all)
+    }
+
+    fn all_inside(&self, app: &App, id: &str) -> Result<Vec<Value>, Trouble> {
         let path = |p: &Pass| {
             let whole = p.whole(id)?;
             Ok(format!(
@@ -411,7 +536,12 @@ impl Files {
             at = above.to_owned();
         }
         path.reverse();
-        Ok(json!({ "path": path, "all": self.inside(app, id)? }))
+        let mut all = self.all_inside(app, id)?;
+        if all.iter().any(|one| part_of(one) && !self.comes(one)) {
+            self.tidy(app, id);
+        }
+        all.retain(|one| !part_of(one));
+        Ok(json!({ "path": path, "all": all }))
     }
 
     fn bytes(&self, app: &App, id: &str, range: Option<&str>) -> Result<ureq::Response, Trouble> {
@@ -483,6 +613,240 @@ impl Files {
             Ok(path)
         };
         Ok(self.with_pass(app, path, |r| r)?.0)
+    }
+
+    fn comes(&self, one: &Value) -> bool {
+        let all = self.coming.lock().unwrap_or_else(PoisonError::into_inner);
+        one[1].as_str().is_some_and(|name| all.contains(name))
+    }
+
+    /// Takes away what was left half sent when the service or the server stopped.
+    fn tidy(&self, app: &App, folder: &str) {
+        // Looked at again in our turn: meanwhile it can be whole, with its name and the same id.
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        for one in self.all_inside(app, folder).unwrap_or_default() {
+            if part_of(&one)
+                && !self.comes(&one)
+                && let Some(id) = one[0].as_str()
+            {
+                self.away(app, id);
+            }
+        }
+    }
+
+    /// To the trash. If it cannot be, it is tidied another day.
+    fn away(&self, app: &App, id: &str) {
+        let gone = self.asked(app, |p| {
+            let path = format!("/dav/spaces/{}", p.whole(id)?);
+            unless_refused(self.request("DELETE", p, &path).timeout(ALL).call())
+        });
+        if let Err(why) = gone {
+            eprintln!("panel: something half sent stays in the files: {why:?}");
+        }
+    }
+
+    fn is_folder(&self, app: &App, id: &str) -> Result<(), Trouble> {
+        if id == TOP {
+            return Ok(());
+        }
+        match self.item(app, id)?.0["folder"].is_object() {
+            true => Ok(()),
+            false => Err(Trouble::None),
+        }
+    }
+
+    /// What has this name in a folder, if anything.
+    fn look(&self, app: &App, folder: &str, name: &str) -> Result<Option<Seen>, Trouble> {
+        const WHAT: &str = "<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" \
+            xmlns:oc=\"http://owncloud.org/ns\"><d:prop><oc:fileid/><oc:checksums/>\
+            <d:resourcetype/></d:prop></d:propfind>";
+        let said = self.asked(app, |p| {
+            let path = format!("/dav/spaces/{}/{}", p.whole(folder)?, in_address(name));
+            let r = self.request("PROPFIND", p, &path).set("Depth", "0");
+            unless_refused(r.timeout(ALL).send_string(WHAT))
+        });
+        let (said, pass) = match said {
+            Err(Trouble::None) => return Ok(None),
+            said => said?,
+        };
+        let said = said.into_string().map_err(|_| odd())?;
+        // Neither an id nor a sum has anything that is written in another way.
+        let of = |from: &str, to: &str| {
+            let (_, rest) = said.split_once(from)?;
+            rest.split_once(to).map(|(found, _)| found.to_owned())
+        };
+        let id = of("<oc:fileid>", "</oc:fileid>").ok_or_else(odd)?;
+        Ok(Some(Seen {
+            id: pass.short(&id).ok_or_else(odd)?.to_owned(),
+            folder: said.contains("<d:collection"),
+            sum: of("SHA1:", " ").map(|s| s.to_ascii_lowercase()),
+        }))
+    }
+
+    /// The name with which this very file is already in the folder, if it is (R6).
+    pub fn have(
+        &self,
+        app: &App,
+        (folder, name): (&str, &str),
+        sum: &str,
+    ) -> Result<Option<String>, Trouble> {
+        good(name)?;
+        if !is_sum(sum) {
+            return Err(Trouble::None);
+        }
+        self.is_folder(app, folder)?;
+        for n in 1..=SAME {
+            let called = numbered(name, n, false);
+            match self.look(app, folder, &called)? {
+                None => return Ok(None),
+                Some(there) if there.sum == Some(sum.to_ascii_lowercase()) => {
+                    return Ok(Some(called));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// Gives it a name in a folder, and says which: with a number if that one is taken.
+    fn place(
+        &self,
+        app: &App,
+        id: &str,
+        (to, name): (&str, &str),
+        folder: bool,
+    ) -> Result<String, Trouble> {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        for n in 1..=SAME {
+            let called = numbered(name, n, folder);
+            let moved = self.asked(app, |p| {
+                let there = p.whole(to)?;
+                let there = format!("{}/dav/spaces/{there}/{}", p.base, in_address(&called));
+                let r = self.request("MOVE", p, &format!("/dav/spaces/{}", p.whole(id)?));
+                let r = r.set("Destination", &there).set("Overwrite", "F");
+                unless_taken(r.timeout(ALL).call())
+            });
+            match moved {
+                Err(Trouble::Taken) => {}
+                moved => return moved.map(|_| called),
+            }
+        }
+        Err(Trouble::Taken)
+    }
+
+    /// Another folder, another name, or both. Says how it is called in the end.
+    pub fn put(
+        &self,
+        app: &App,
+        id: &str,
+        to: Option<&str>,
+        name: Option<&str>,
+    ) -> Result<String, Trouble> {
+        if let Some(name) = name {
+            good(name)?;
+        }
+        if id == TOP {
+            return Err(Trouble::None);
+        }
+        let (item, pass) = self.item(app, id)?;
+        let now = name_of(&item)?;
+        let above = item["parentReference"]["id"].as_str();
+        let above = above.and_then(|a| pass.short(a)).ok_or_else(odd)?;
+        let (to, name) = (to.unwrap_or(above), name.unwrap_or(now));
+        if (to, name) == (above, now) {
+            return Ok(now.to_owned());
+        }
+        if to != above {
+            self.is_folder(app, to)?;
+        }
+        self.place(app, id, (to, name), item["folder"].is_object())
+    }
+
+    /// A folder inside another: its id, its name, and if it is new. With `join`, one that is there
+    /// with that name is taken as it is: the folder that somebody sends again after a cut.
+    pub fn make(
+        &self,
+        app: &App,
+        (above, name): (&str, &str),
+        join: bool,
+    ) -> Result<(String, String, bool), Trouble> {
+        good(name)?;
+        self.is_folder(app, above)?;
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        for n in 1..=SAME {
+            let called = numbered(name, n, true);
+            let made = self.asked(app, |p| {
+                let path = format!("/dav/spaces/{}/{}", p.whole(above)?, in_address(&called));
+                unless_taken(self.request("MKCOL", p, &path).timeout(ALL).call())
+            });
+            match made {
+                Err(Trouble::Taken) if !join => {}
+                Err(Trouble::Taken) => {
+                    let there = self.look(app, above, &called)?;
+                    if let Some(there) = there.filter(|t| t.folder) {
+                        return Ok((there.id, called, false));
+                    }
+                }
+                Err(why) => return Err(why),
+                Ok(_) => {
+                    let there = self.look(app, above, &called)?.ok_or_else(odd)?;
+                    return Ok((there.id, called, true));
+                }
+            }
+        }
+        Err(Trouble::Taken)
+    }
+
+    /// Takes a file to the app while it comes, with a name of ours. Only when all of it is there it
+    /// gets its own: one that is cut is never seen, and none is replaced. Says its id and its name.
+    pub fn add(&self, app: &App, new: &New, from: impl Read) -> Result<(String, String), Trouble> {
+        good(&new.name)?;
+        if new.sum.as_deref().is_some_and(|s| !is_sum(s)) {
+            return Err(Trouble::None);
+        }
+        // What comes can be read only once, so the way in has to be good before.
+        self.is_folder(app, &new.folder)?;
+        let part = format!(".odiseus-{}.part", Uuid::new_v4().simple());
+        let coming = || self.coming.lock().unwrap_or_else(PoisonError::into_inner);
+        coming().insert(part.clone());
+        let done = self.send(app, new, &part, from).and_then(|id| {
+            let name = self.place(app, &id, (&new.folder, &new.name), false);
+            if name.is_err() {
+                self.away(app, &id);
+            }
+            Ok((id, name?))
+        });
+        coming().remove(&part);
+        done
+    }
+
+    fn send(&self, app: &App, new: &New, part: &str, from: impl Read) -> Result<String, Trouble> {
+        let pass = self.pass(app, None)?;
+        let there = pass.whole(&new.folder)?;
+        let mut ask = (self.sender)
+            .put(&format!("{}/dav/spaces/{there}/{part}", pass.base))
+            .set("Host", &pass.name)
+            .set("Authorization", &pass.head)
+            .set("Content-Type", "application/octet-stream")
+            .set("Content-Length", &new.size.to_string());
+        if let Some(sum) = &new.sum {
+            ask = ask.set("OC-Checksum", &format!("SHA1:{}", sum.to_ascii_lowercase()));
+        }
+        if let Some(changed) = new.changed {
+            ask = ask.set("X-OC-Mtime", &changed.to_string());
+        }
+        let mut whole = Whole::new(from, new.size);
+        let sent = ask.send(&mut whole);
+        match sent {
+            _ if whole.cut => Err(Trouble::Cut),
+            // It is not what the browser said it was going to be.
+            Err(ureq::Error::Status(400, _)) => Err(Trouble::Cut),
+            sent => {
+                let sent = sent.map_err(trouble)?;
+                let id = sent.header("oc-fileid").and_then(|id| pass.short(id));
+                Ok(id.ok_or_else(odd)?.to_owned())
+            }
+        }
     }
 }
 
@@ -736,5 +1100,253 @@ mod tests {
         let (port, _) = server(|_, _| (502, "text/plain", String::new()));
         let files = Files::default();
         assert_eq!(files.folder(&at(port), TOP), Err(Trouble::Away));
+    }
+
+    #[test]
+    fn a_name_is_only_a_name() {
+        let long = "a".repeat(LONG);
+        for fine in [
+            "Carta.pdf",
+            ".env",
+            "Raro \"#1\" 100% <b>x 🎉 año.txt",
+            "a: b?",
+            "...",
+            " x",
+            &long,
+        ] {
+            assert_eq!(good(fine), Ok(()), "{fine}");
+        }
+        let part = format!(".odiseus-{}.part", Uuid::new_v4().simple());
+        let longer = format!("{long}a");
+        for bad in [
+            "",
+            " ",
+            ".",
+            "..",
+            "a/b",
+            "../x",
+            "a\\b",
+            "a\nb",
+            "a\0",
+            "fdp.\u{202e}exe",
+            &part,
+            &longer,
+        ] {
+            assert_eq!(good(bad), Err(Trouble::Name), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_second_one_gets_a_number() {
+        for (name, n, folder, called) in [
+            ("Carta.pdf", 1, false, "Carta.pdf"),
+            ("Carta.pdf", 2, false, "Carta (2).pdf"),
+            ("Carta", 12, false, "Carta (12)"),
+            (".env", 2, false, ".env (2)"),
+            ("v1.2", 2, true, "v1.2 (2)"),
+        ] {
+            assert_eq!(numbered(name, n, folder), called);
+        }
+        // It never gets too long, nor is a letter cut in two.
+        let long = numbered(&format!("{}.pdf", "ñ".repeat(125)), 2, false);
+        assert!(long.len() <= LONG && long.ends_with("ñ (2).pdf"), "{long}");
+        let long = numbered(&format!("a.{}", "b".repeat(253)), 2, false);
+        assert!(long.len() == LONG && long.ends_with("b (2)"), "{long}");
+        assert_eq!(numbered(&"c".repeat(LONG), 2, true).len(), LONG);
+    }
+
+    /// An app that keeps names: a letter and what comes. `taken` are those of the first folder.
+    fn keeps(taken: &[&str]) -> (u16, Asked) {
+        let mut taken: Vec<_> = taken.iter().map(|n| in_address(n)).collect();
+        // The entrance is the one of the other.
+        let (door, _) = app(|_| true);
+        server(move |ask, who| {
+            let (method, path) = ask.split_once(' ').unwrap();
+            let top = format!("/dav/spaces/{SPACE}!{}/", own());
+            let said = |status| (status, "text/plain", String::new());
+            match method {
+                "PUT" if path.starts_with(&top) => {
+                    let id = "text/plain\r\nOC-FileId: ";
+                    let id: &'static str = format!("{id}{SPACE}!{PAGE}").leak();
+                    (201, id, String::new())
+                }
+                "MOVE" => {
+                    let (_, to) = path.split_once(" -> ").unwrap();
+                    let name = to.rsplit_once('/').unwrap().1.to_owned();
+                    if to.contains(HOUSE)
+                        && path.starts_with(&format!("/dav/spaces/{SPACE}!{HOUSE} "))
+                    {
+                        return said(409);
+                    }
+                    if taken.contains(&name) {
+                        return said(412);
+                    }
+                    taken.push(name);
+                    said(201)
+                }
+                "MKCOL" => {
+                    let name = path.strip_prefix(&top).unwrap().to_owned();
+                    if taken.contains(&name) {
+                        return said(405);
+                    }
+                    taken.push(name);
+                    said(201)
+                }
+                "PROPFIND" => {
+                    let name = path.strip_prefix(&top).unwrap();
+                    if !taken.iter().any(|n| n == name) {
+                        return said(404);
+                    }
+                    let what = if name.contains('.') {
+                        ""
+                    } else {
+                        "<d:collection/>"
+                    };
+                    let sum = if name.contains("2") { "b" } else { "a" }.repeat(40);
+                    let sum = format!("<oc:checksum>SHA1:{sum} MD5:0</oc:checksum>");
+                    let all = format!("<oc:fileid>{SPACE}!{HOUSE}</oc:fileid>{what}{sum}");
+                    (207, "application/xml", all)
+                }
+                "DELETE" if path.starts_with("/dav/") => said(204),
+                _ => pass_on(door, method, path, who),
+            }
+        })
+    }
+
+    fn pass_on(port: u16, method: &str, path: &str, who: &str) -> (u16, &'static str, String) {
+        let ask = ureq::AgentBuilder::new().redirects(0).build();
+        let ask = ask.request(method, &format!("http://127.0.0.1:{port}{path}"));
+        let said = match ask.set("Authorization", who).call() {
+            Ok(said) | Err(ureq::Error::Status(_, said)) => said,
+            Err(e) => panic!("{e}"),
+        };
+        let mut kind = said.content_type().to_owned();
+        for name in ["location", "set-cookie"] {
+            if let Some(value) = said.header(name) {
+                kind += &format!("\r\n{name}: {value}");
+            }
+        }
+        (said.status(), kind.leak(), said.into_string().unwrap())
+    }
+
+    fn sent(name: &str, size: u64) -> New {
+        New {
+            folder: TOP.into(),
+            name: name.into(),
+            size,
+            sum: None,
+            changed: None,
+        }
+    }
+
+    #[test]
+    fn what_comes_never_takes_the_place_of_another() {
+        let (port, asked) = keeps(&["Carta.pdf", "Carta (2).pdf"]);
+        let (files, app) = (Files::default(), at(port));
+        let (id, name) = files.add(&app, &sent("Carta.pdf", 3), &b"uno"[..]).unwrap();
+        assert_eq!((id.as_str(), name.as_str()), (PAGE, "Carta (3).pdf"));
+        let (_, name) = files.add(&app, &sent("Año #1.txt", 0), &b""[..]).unwrap();
+        assert_eq!(name, "Año #1.txt");
+        let asked = asked.lock().unwrap().join("\n");
+        // It is sent with a name of ours, and its own is only asked for, never forced.
+        let puts: Vec<_> = asked.lines().filter(|l| l.starts_with("PUT ")).collect();
+        assert!(puts.iter().all(|l| l.contains("/.odiseus-")), "{puts:?}");
+        assert_eq!(asked.matches(".part ").count(), 2, "{asked}");
+        assert!(asked.contains("/A%C3%B1o%20%231.txt "), "{asked}");
+        assert!(files.coming.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_is_cut_gets_no_name() {
+        let (port, asked) = keeps(&[]);
+        let (files, app) = (Files::default(), at(port));
+        let cut = files.add(&app, &sent("a.txt", 9), &b"half"[..]);
+        assert_eq!(cut, Err(Trouble::Cut));
+        for bad in ["../a", "", "a/b"] {
+            let said = files.add(&app, &sent(bad, 1), &b"x"[..]);
+            assert_eq!(said, Err(Trouble::Name));
+        }
+        let mut nowhere = sent("a.txt", 1);
+        nowhere.folder = LETTER.into();
+        let said = files.add(&app, &nowhere, &b"x"[..]);
+        assert_eq!(said, Err(Trouble::None), "a file is not a folder");
+        assert!(!asked.lock().unwrap().join("\n").contains("MOVE"));
+        assert!(files.coming.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_same_file_is_known_by_what_it_has_inside() {
+        let (port, _) = keeps(&["Carta.pdf", "Carta (2).pdf"]);
+        let (files, app) = (Files::default(), at(port));
+        let have = |sum: &str| files.have(&app, (TOP, "Carta.pdf"), &sum.repeat(40));
+        assert_eq!(have("A").unwrap().as_deref(), Some("Carta.pdf"));
+        assert_eq!(have("b").unwrap().as_deref(), Some("Carta (2).pdf"));
+        assert_eq!(have("c"), Ok(None));
+        assert_eq!(have("x"), Err(Trouble::None));
+    }
+
+    #[test]
+    fn folders_are_made_and_things_change_place_and_name() {
+        let (port, asked) = keeps(&["Casa", "Nota.txt"]);
+        let (files, app) = (Files::default(), at(port));
+        let made = files.make(&app, (TOP, "Casa"), false).unwrap();
+        assert_eq!(made, (HOUSE.into(), "Casa (2)".into(), true));
+        let made = files.make(&app, (TOP, "Casa"), true).unwrap();
+        assert_eq!(made, (HOUSE.into(), "Casa".into(), false));
+        // A file has that name: it is not taken for the folder.
+        let made = files.make(&app, (TOP, "Nota.txt"), true).unwrap();
+        assert_eq!(made.1, "Nota.txt (2)");
+        assert_eq!(files.make(&app, (TOP, ".."), false), Err(Trouble::Name));
+
+        let put = |id, to, name| files.put(&app, id, to, name);
+        assert_eq!(put(LETTER, Some(TOP), None).unwrap(), "Carta.PDF");
+        assert_eq!(put(LETTER, None, Some("Nota.txt")).unwrap(), "Nota (2).txt");
+        let before = asked.lock().unwrap().len();
+        assert_eq!(
+            put(LETTER, Some(HOUSE), Some("Carta.PDF")).unwrap(),
+            "Carta.PDF"
+        );
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            before + 1,
+            "it was there already"
+        );
+        assert_eq!(put(HOUSE, Some(HOUSE), None), Err(Trouble::Inside));
+        assert_eq!(put(TOP, None, Some("x")), Err(Trouble::None));
+        assert_eq!(put(LETTER, Some(PAGE), None), Err(Trouble::None));
+        assert_eq!(put(LETTER, None, Some("a/b")), Err(Trouble::Name));
+        assert_eq!(put("../x", None, Some("x")), Err(Trouble::None));
+    }
+
+    #[test]
+    fn what_was_left_half_sent_is_not_seen_and_goes_away() {
+        let part = |n: char| format!(".odiseus-{}.part", n.to_string().repeat(32));
+        let (old, now) = (part('a'), part('b'));
+        let listed = [
+            one(LETTER, &old, false, own()),
+            one(PAGE, &now, false, own()),
+        ];
+        let (door, _) = app(|_| true);
+        let (port, asked) = server(move |ask, who| {
+            let (method, path) = ask.split_once(' ').unwrap();
+            match method {
+                "GET" if path.ends_with("/children") => (
+                    200,
+                    "application/json",
+                    json!({ "value": listed }).to_string(),
+                ),
+                "DELETE" if path.starts_with("/dav/") => (204, "text/plain", String::new()),
+                _ => pass_on(door, method, path, who),
+            }
+        });
+        let (files, app) = (Files::default(), at(port));
+        files.coming.lock().unwrap().insert(now);
+        assert_eq!(files.folder(&app, TOP).unwrap()["all"], json!([]));
+        let gone: Vec<_> = (asked.lock().unwrap().iter())
+            .filter(|a| a.starts_with("DELETE /dav/"))
+            .cloned()
+            .collect();
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert!(gone[0].contains(LETTER), "what is coming now stays");
     }
 }
