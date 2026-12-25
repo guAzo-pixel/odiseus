@@ -75,13 +75,15 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   function place() {
     if (!seen) return;
     const m = months.find((x) => x.name === seen.month), i = m?.all?.findIndex((x) => x[0] === seen.id) ?? -1;
-    if (i >= 0) { at = m.first + i; if (large.open) label(); return; }
+    if (i >= 0) { at = m.first + i; seen.i = i; if (large.open) label(); return; }
     if (m && (!m.all || m.old)) return;
+    // In its own month, if something is left there.
+    if (m) at = m.first + Math.min(seen.i, m.count - 1);
     seen = null;
     at = Math.min(at, Math.max(total - 1, 0));
     if (large.open && total) see();
   }
-  const remember = () => { const what = one(at); seen = what ? { month: month_of(at).name, id: what[0] } : null; };
+  const remember = () => { const what = one(at); seen = what ? { month: month_of(at).name, id: what[0], i: at - month_of(at).first } : null; };
 
   const press = (label, action, cls = "") => {
     const b = el("button", cls, label);
@@ -106,8 +108,8 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   const stop = press(t.cancel, () => unpick());
   const chosen = () => [...picked.keys()];
   const doing = bin
-    ? [press(t.bin_back, () => change(chosen()), "main")]
-    : [press(t.original, () => bring(chosen())), press(t.delete, () => change(chosen()))];
+    ? [press(t.bin_back, () => change(chosen), "main")]
+    : [press(t.original, () => bring(chosen())), press(t.delete, () => change(chosen))];
   const some = el("div", "some", many, el("div", "buttons", ...doing, stop));
   tools.append(pick, some);
   function bar() {
@@ -135,6 +137,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   async function toggle(id, month, range) {
     let ids = [[id, month]];
     const start = range && last?.id !== id ? last : null;
+    last = { id, month };
     for (;;) {
       const b = await where(id, month), a = start ? await where(start.id, start.month) : b;
       if (!picked) return;
@@ -150,7 +153,6 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
       break;
     }
     const off = !start && picked.has(id);
-    last = { id, month };
     for (const [x, m] of ids) {
       if (off) picked.delete(x);
       else if (picked.size < MOST || picked.has(x)) picked.set(x, m);
@@ -174,10 +176,17 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   }
   async function fresh() { while (asking) await new Promise((ok) => setTimeout(ok, 50)); await look(); }
   // To the trash, or out of it. It asks once before deleting, and says for how long it can be got back.
-  async function change(ids, undo = false) {
-    const back = bin || undo, n = ids.length;
+  async function change(which, undo = false) {
+    const back = bin || undo;
+    let ids = which(), n = ids.length;
+    if (!n) return;
     if (!back) {
-      const { days } = await ask("/api/photos/bin/months");
+      const looking = large.open, first = ids[0], { days } = await ask("/api/photos/bin/months");
+      // One can have gone on to another photo, or chosen others, while that came.
+      if (looking !== large.open || (!looking && !picked)) return;
+      ids = which();
+      n = ids.length;
+      if (!n || (looking && ids[0] !== first)) return;
       if (!confirm(t.bin_sure(num(n), n, num(days)))) return;
     }
     const open = large.open && seen, touched = new Set([...(picked?.values() ?? []), open?.month]);
@@ -192,7 +201,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
     const m = open && months.find((x) => x.name === open.month);
     if (m) await load(m).catch(() => {});
     if (large.open && !total) { history.back(); await new Promise((ok) => large.addEventListener("close", ok, { once: true })); }
-    say(el("p", "", (back ? t.bin_out : t.bin_in)(num(n), n)), back ? "" : press(t.undo, () => change(ids, true)));
+    say(el("p", "", (back ? t.bin_out : t.bin_in)(num(n), n)), back ? "" : press(t.undo, () => change(() => ids, true)));
   }
 
   // One that is still being prepared, or an app that is starting, has no small picture yet: later, then.
@@ -227,7 +236,8 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
       h.dataset.n = m.first - 0.5;
       h.style.top = `${m.top}px`;
       if (!m.all || m.old) load(m).catch(() => {});
-      if (!m.all) continue;
+      // While it is read again, those that were seen stay.
+      if (!m.all) { for (const [id, b] of tiles) if (b.dataset.month === m.name) keep.add(id); continue; }
       const row = (y) => Math.floor((y - m.top - HEAD) / (side + GAP));
       const first = Math.max(0, row(from)) * columns, last = Math.min(m.all.length, (row(to) + 1) * columns);
       for (let i = first; i < last; i++) {
@@ -311,7 +321,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   get.setAttribute("aria-label", t.original);
   get.title = t.original;
   get.setAttribute("download", "");
-  const away = press(bin ? t.bin_back : t.delete, () => (shown ? change([shown]) : null), "word"), told = el("div", "told");
+  const away = press(bin ? t.bin_back : t.delete, () => change(() => (shown ? [shown] : [])), "word"), told = el("div", "told");
   told.setAttribute("role", "status");
   large.append(el("div", "top", el("div", "", date, count), el("div", "acts", away, get, close)), stage, before, after, told);
   // The id of the one on the screen, and of no other.
