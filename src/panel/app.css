@@ -425,6 +425,11 @@ button.row-of:focus-visible { outline-offset: -3px; z-index: 1; }
   [data-style="classic"] {
     & .three, & .halves, & .pair.open { display: block; }
     & .sift { width: 100%; max-width: none; }
+    & .sheet thead { display: none; }
+    & .sheet tr:not([hidden]) { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 12px; padding: 9px 0; border-top: 1px solid var(--line); }
+    & .sheet tr:first-child { border-top: 0; }
+    & .sheet td { padding: 0 0 0 6px; border: 0; }
+    & .sheet td.do { grid-area: 1 / 2 / 4 / 3; }
     & .three section, & .pair section { margin-bottom: 14px; }
     & .strip .top { width: auto; padding: 1.3rem 1.3rem 0; }
     & .pair { display: flex !important; flex-direction: column-reverse; align-items: stretch; }
