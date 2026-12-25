@@ -1874,7 +1874,7 @@ impl std::io::Read for Coming {
     }
 }
 
-/// A photo or a video comes: it goes to the app piece by piece, and is never whole here.
+/// Gives back the room when the upload ends, however it ends.
 struct Held<'a>(&'a Mutex<u64>, u64);
 
 impl Drop for Held<'_> {
@@ -1884,6 +1884,7 @@ impl Drop for Held<'_> {
     }
 }
 
+/// A photo or a video comes: it goes to the app piece by piece, and is never whole here.
 async fn add_photo(panel: Arc<Panel>, visit: Visit, request: Request) -> Response {
     let known = {
         let live = panel.live_of(&visit.domain);

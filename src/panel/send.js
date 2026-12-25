@@ -199,8 +199,10 @@ export function sending({ ask, changed, enter, here }) {
   let over = 0;
   const off = () => { over = 0; document.documentElement.classList.remove("dropping"); };
   const on = {
-    dragstart: () => { own = true; },
+    // One that was stopped has no end.
+    dragstart: (e) => { own = !e.defaultPrevented; },
     dragend: () => { own = false; },
+    pointerdown: () => { own = false; },
     dragenter: (e) => { if (files(e) && !own && here()) { over++; e.preventDefault(); document.documentElement.classList.add("dropping"); } },
     dragover: (e) => { if (files(e)) { e.preventDefault(); e.dataTransfer.dropEffect = !own && here() && (!work || work.over) ? "copy" : "none"; } },
     dragleave: () => { if (over && !--over) off(); },
