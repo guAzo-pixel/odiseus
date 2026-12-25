@@ -184,6 +184,8 @@ export function sea(pick = () => {}) {
     measured = 0;
     const box = canvas.getBoundingClientRect(), rect = (r) => [r.left - box.left, r.top - box.top, r.right - box.left, r.bottom - box.top];
     const of = (e) => {
+      // Closed, only its name is there.
+      if (e.matches("details:not([open])")) e = e.firstElementChild;
       if (e.matches("button, a, input, select, textarea, canvas, .solid, .tail") || !e.childNodes.length) return e.getBoundingClientRect();
       const q = document.createRange();
       q.selectNodeContents(e);

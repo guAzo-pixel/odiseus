@@ -385,11 +385,13 @@ button.row-of:focus-visible { outline-offset: -3px; z-index: 1; }
 /* Classic: cards and tables. */
 [data-style="classic"] {
   & #menu .places a[aria-current] em { background: var(--on-main); color: var(--main); }
-  & .strip .top { position: relative; width: 50%; padding: 1.5rem 0 1.5rem 1.8rem; }
+  & .strip .top { position: relative; width: 60%; padding: 1.2rem 0 1.2rem 1.6rem; }
+  & .strip .top > * { margin-bottom: .6rem; }
+  & .strip .first { max-width: none; }
   & .strip h1 { font-size: 2.3rem; font-weight: 500; letter-spacing: -.04em; }
   & .foot > ul, & .out main > section { background: var(--card); padding: 1.3rem 1.6rem; margin-bottom: 14px; border-radius: calc(var(--round, 0px) * .8 + 4px); }
   & .at:not(.home) > .top { margin-bottom: 14px; }
-  & .top > .first { color: var(--soft); margin-bottom: 12px; }
+  & .top > .first { color: var(--soft); margin-bottom: 12px; max-width: none; }
   & .head { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: .6rem; }
   & .head h1 { margin: 0; }
   & .sheet { padding: 1rem 1.2rem; }
@@ -625,6 +627,7 @@ button.row-of:focus-visible { outline-offset: -3px; z-index: 1; }
   [data-style="modern"] .under.many button { min-height: 44px; padding: 3px 0 6px; }
   [data-style="modern"] .under.many li:not(.off, .wrong) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
+@media (min-width: 56.3125em) { [data-style="classic"] #menu .pix { display: none; } }
 @media (max-width: 75em) { [data-style="modern"] .boats button { white-space: normal; } }
 @media (max-width: 56.25em) { [data-style="classic"] button.name { min-height: 44px; } }
 /* On a phone the menu goes under the thumb, and nothing over the words. */
