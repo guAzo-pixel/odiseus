@@ -15,6 +15,7 @@ got into Odiseus by the same way that it will use away from home.
 - R2 It goes on by itself: 2 when the server is signed in, 3 when its address is approved, 4 when its key
   has no end, 5 when a device of the administrator is there, 6 when that device has got into the panel
   through the tunnel. To see the page before getting in is not enough.
+  Closing the door forgets it: the next tunnel is proved again.
 - R3 Steps 4, 5 and 6 can be skipped. Home says what is left, and goes on from there.
 - R4 In step 5 one chooses phone or laptop. The phone gets a code to point at; the laptop, a button.
   On Linux it also says the command that is needed.
@@ -36,6 +37,8 @@ got into Odiseus by the same way that it will use away from home.
   one signs in again every 180 days.
 - The proof does not know if the Wi-Fi is off: it knows that the device came through the tunnel.
 - Only on devices of one's own.
+- With the door already open, an update of Odiseus needs the repair that Home offers. Until then step 6
+  does not see anybody, and it says that.
 
 ## Out of scope
 - Another service than Tailscale, and doing steps 3 and 4 without the website.
