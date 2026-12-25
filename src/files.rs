@@ -140,7 +140,12 @@ impl Files {
             return Err(why.clone());
         }
         way.pass = None;
-        match self.new_pass(app) {
+        // Nothing was looked for yet: that something is not there is not about a file.
+        let made = self.new_pass(app).map_err(|why| match why {
+            Trouble::None => Trouble::Broken("the files app does not let us in as before".into()),
+            why => why,
+        });
+        match made {
             Ok(pass) => {
                 *way = Way {
                     pass: Some(pass.clone()),
@@ -161,9 +166,13 @@ impl Files {
         let base = format!("http://127.0.0.1:{}", app.port);
         let origin = format!("https://{}", app.name);
         let back = format!("{origin}/oidc-callback.html");
+        // For all of it: the others wait meanwhile, and so does the end of the service.
+        let end = Instant::now() + ALL;
         let ask = |method: &str, path: &str| {
             let r = self.agent.request(method, &format!("{base}{path}"));
-            r.set("Host", &app.name).timeout(ALL)
+            let left = end.saturating_duration_since(Instant::now());
+            r.set("Host", &app.name)
+                .timeout(left.max(Duration::from_millis(100)))
         };
         let login = ask("POST", "/signin/v1/identifier/_/logon")
             .set("Origin", &origin)
@@ -246,7 +255,12 @@ impl Files {
                 )
                 .set("Authorization", &given)
                 .call()
-                .map_err(trouble)?;
+                .map(|_| ())
+                // It may have ended by itself just now.
+                .or_else(|e| match e {
+                    ureq::Error::Status(404, _) => Ok(()),
+                    e => Err(trouble(e)),
+                })?;
             }
         }
         let wanted = query(&[("expiry", "1h"), ("label", LABEL)]);
@@ -705,6 +719,13 @@ mod tests {
         let last = asked.lock().unwrap().last().unwrap().clone();
         assert!(last.starts_with(&format!("DELETE /auth-app/tokens?token=t1 {}", head("t1"))));
         assert!(files.way.lock().unwrap().pass.is_none());
+    }
+
+    #[test]
+    fn something_missing_while_entering_is_not_a_lost_file() {
+        let (port, _) = server(|_, _| (404, "text/plain", String::new()));
+        let said = Files::default().folder(&at(port), TOP);
+        assert!(matches!(said, Err(Trouble::Broken(_))), "{said:?}");
     }
 
     #[test]

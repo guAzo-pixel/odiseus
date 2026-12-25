@@ -55,6 +55,9 @@ const PHOTOS_AT_ONCE: usize = 6;
 const PHOTOS_PATIENCE: Duration = Duration::from_secs(30);
 /// A video that is stopped keeps its place for a while.
 static VIDEOS: Semaphore = Semaphore::const_new(8);
+/// The files that are seen, and those that come down, which can take hours.
+static OPENED: Semaphore = Semaphore::const_new(8);
+static COMING: Semaphore = Semaphore::const_new(8);
 /// The page sends them one by one. Two, for who has it open in two places.
 static UPLOADS: Semaphore = Semaphore::const_new(2);
 /// What a photo that comes must leave free: the apps need some to go on.
@@ -237,6 +240,8 @@ enum No {
     /// The same two, of the app of the files.
     Files,
     FilesKey,
+    /// Too many come down at once.
+    Many,
     /// It is not a photo nor a video.
     Kind,
     /// It does not fit in the disk.
@@ -270,6 +275,7 @@ impl IntoResponse for No {
             No::Photos => (StatusCode::SERVICE_UNAVAILABLE, "photos"),
             No::PhotosKey => (StatusCode::SERVICE_UNAVAILABLE, "photos_key"),
             No::Files => (StatusCode::SERVICE_UNAVAILABLE, "files"),
+            No::Many => (StatusCode::TOO_MANY_REQUESTS, "many"),
             No::FilesKey => (StatusCode::SERVICE_UNAVAILABLE, "files_key"),
             No::Kind => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "kind"),
             No::Full => (StatusCode::INSUFFICIENT_STORAGE, "full"),
@@ -1643,8 +1649,8 @@ impl Panel {
             Ok(got) => got,
             Err(status) => return Ok(status.into_response()),
         };
-        let Ok(turn) = VIDEOS.try_acquire() else {
-            return Err(No::Files);
+        let Ok(turn) = OPENED.try_acquire() else {
+            return Err(No::Many);
         };
         let mut headers = pieces_of(&from);
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
@@ -1663,7 +1669,7 @@ impl Panel {
         at: Instant,
     ) -> Result<Response, No> {
         match self.of_files(domain, token, at, |f, app| f.get(app, id))? {
-            Ok((from, name)) => to_keep(from, &name).ok_or(No::Files),
+            Ok((from, name)) => to_keep(from, &name, &COMING).ok_or(No::Many),
             Err(status) => Ok(status.into_response()),
         }
     }
@@ -1681,8 +1687,8 @@ impl Panel {
             Err(StatusCode::NOT_FOUND) => return Ok(gone()),
             Err(status) => return Ok(status.into_response()),
         };
-        if VIDEOS.available_permits() == 0 {
-            return Err(No::Files);
+        if COMING.available_permits() == 0 {
+            return Err(No::Many);
         }
         let id = keep(&self.packed, some, at);
         Ok(Json(json!({ "id": id })).into_response())
@@ -1700,7 +1706,7 @@ impl Panel {
             return Ok(StatusCode::NOT_FOUND.into_response());
         };
         match self.of_files(domain, token, at, |f, app| f.zip(app, &ids))? {
-            Ok(from) => to_keep(from, &name).ok_or(No::Files),
+            Ok(from) => to_keep(from, &name, &COMING).ok_or(No::Many),
             Err(status) => Ok(status.into_response()),
         }
     }
@@ -1750,7 +1756,7 @@ impl Panel {
             Ok(got) => got,
             Err(status) => return Ok(status.into_response()),
         };
-        to_keep(from, &name).ok_or(No::Photos)
+        to_keep(from, &name, &VIDEOS).ok_or(No::Photos)
     }
 
     fn together(
@@ -2269,8 +2275,8 @@ fn pieces_of(from: &ureq::Response) -> HeaderMap {
 }
 
 /// Whatever it is, it is kept and not opened. Nothing if too many come down already.
-fn to_keep(from: ureq::Response, name: &str) -> Option<Response> {
-    let turn = VIDEOS.try_acquire().ok()?;
+fn to_keep(from: ureq::Response, name: &str, places: &'static Semaphore) -> Option<Response> {
+    let turn = places.try_acquire().ok()?;
     let mut headers = HeaderMap::new();
     let plain = HeaderValue::from_static("application/octet-stream");
     headers.insert(header::CONTENT_TYPE, plain);

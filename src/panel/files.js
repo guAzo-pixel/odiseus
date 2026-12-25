@@ -65,12 +65,20 @@ export function files({ ask, trouble, enter }) {
   const pick = press(t.files_pick, () => { picked = new Set(); last = null; say(); bar(); paint(); stop.focus({ preventScroll: true }); });
   const stop = press(t.cancel, () => unpick());
   const whole = press(t.files_all, () => { picked = new Set(all.map((x) => x[0])); bar(); paint(); });
+  // A browser does not say why a download fails, so it is asked before.
+  async function one(id) {
+    const url = `/api/files/get/${id}`, r = await fetch(url, { method: "HEAD" }).catch(() => null);
+    if (!r?.ok) throw new Error(!r || r.status === 502 ? "net" : { 401: "enter", 404: "gone", 429: "many", 503: "files" }[r.status] ?? "failed");
+    get(url);
+    say(el("p", "", t.bring_on));
+  }
   const bring = press(t.original, async () => {
-    const ids = [...picked], one = ids.length === 1 && all.find((x) => x[0] === ids[0]);
+    const ids = [...picked], only = ids.length === 1 && all.find((x) => x[0] === ids[0]);
     // More than that, only the whole folder, which is asked for without saying what it has.
     const entire = ids.length > TOGETHER && ids.length === all.length;
     if (ids.length > TOGETHER && !entire) return say(el("p", "", t.files_most(TOGETHER)));
-    get(one && !one[2] ? `/api/files/get/${one[0]}` : `/api/files/zip/${(await ask("/api/files/zip", { folder, ids: entire ? [] : ids })).id}`);
+    if (only && !only[2]) { await one(only[0]); return unpick(); }
+    get(`/api/files/zip/${(await ask("/api/files/zip", { folder, ids: entire ? [] : ids })).id}`);
     unpick();
     say(el("p", "", t.bring_on));
   });
@@ -103,8 +111,8 @@ export function files({ ask, trouble, enter }) {
     return b;
   });
   sorts.append(...heads);
-  function sort() {
-    const turned = down ? -1 : 1, focused = all?.[at]?.[0];
+  function sort(focused = all?.[at]?.[0]) {
+    const turned = down ? -1 : 1;
     all?.sort((a, b) => b[2] - a[2] || turned * (by === 1 ? letters.compare(a[1], b[1]) : by === 3 ? a[3] - b[3] : Date.parse(a[4]) - Date.parse(b[4]) || 0) || letters.compare(a[1], b[1]));
     at = Math.max(0, all?.findIndex((x) => x[0] === focused) ?? 0);
     for (const b of heads) {
@@ -135,9 +143,11 @@ export function files({ ask, trouble, enter }) {
     const near = Array.from({ length: Math.max(0, to - from) }, (_, i) => from + i);
     if (all[at] && field.contains(document.activeElement) && (at < from || at >= to)) at < from ? near.unshift(at) : near.push(at);
     if (at < from || at >= to) { if (!field.contains(document.activeElement)) at = Math.min(Math.max(at, Math.ceil(Math.max(0, -up) / HIGH)), Math.max(0, all.length - 1)); }
+    // First those that go: placing the others must not move the one that has the focus.
+    for (const n of near) keep.add(all[n][0]);
+    for (const [id, b] of rows) if (!keep.has(id)) { b.remove(); rows.delete(id); }
     for (const n of near) {
       const what = all[n];
-      keep.add(what[0]);
       let b = rows.get(what[0]);
       if (!b) { b = row(what); rows.set(what[0], b); }
       // In the page they go in their order too, for who hears it. One that is well placed is not touched, or it would lose the focus.
@@ -149,10 +159,17 @@ export function files({ ask, trouble, enter }) {
       b.style.top = `${n * HIGH}px`;
       if (picked) b.setAttribute("aria-pressed", picked.has(what[0])); else b.removeAttribute("aria-pressed");
     }
-    for (const [id, b] of rows) if (!keep.has(id)) { b.remove(); rows.delete(id); }
   }
   let soon = 0;
-  const later = () => { if (here) soon ||= requestAnimationFrame(() => { soon = 0; paint(); }); };
+  // Made again, as with another style, this one does nothing more.
+  const over = () => {
+    if (!here || box.isConnected) return false;
+    here = false;
+    clearTimeout(clock);
+    for (const [what, how] of [["scroll", later], ["resize", later], ["popstate", follow]]) removeEventListener(what, how);
+    return true;
+  };
+  const later = () => { if (!over() && here) soon ||= requestAnimationFrame(() => { soon = 0; paint(); }); };
   addEventListener("scroll", later, { passive: true });
   addEventListener("resize", later);
   function to(n) {
@@ -197,12 +214,13 @@ export function files({ ask, trouble, enter }) {
     try {
       const got = await ask(`/api/files/folder/${id}`);
       if (mine !== turn) return;
+      const was = all?.[at]?.[0];
       ({ path, all } = got);
       if (picked) { const ids = new Set(all.map((x) => x[0])); for (const x of picked) if (!ids.has(x)) picked.delete(x); }
       // What is known of each row may have changed.
       const focused = field.contains(document.activeElement) && document.activeElement.dataset.id;
       rows.clear(); field.replaceChildren();
-      sort();
+      sort(was);
       sorts.hidden = field.hidden = !all.length;
       said.replaceChildren(all.length ? "" : el("p", "", id === TOP ? t.files_none_yet : t.files_empty));
       drawWay();
@@ -210,29 +228,36 @@ export function files({ ask, trouble, enter }) {
       paint();
       const back = all.findIndex((x) => x[0] === (from ?? focused));
       if (back >= 0) to(back); else if (moved) { at = 0; paint(); if (here && came) (way.hidden ? pick : way.querySelector("[aria-current]")).focus({ preventScroll: true }); }
-      if (large.open) label();
+      if (large.open) { if (waiting) see(shown); else label(); }
     } catch (e) {
       if (mine !== turn) return;
       if (e.message === "enter") return void (here && enter());
       if (e.message === "gone") {
         all = null; rows.clear(); field.replaceChildren(); field.style.height = 0; sorts.hidden = true; bar();
+        if (large.open && waiting) stage.replaceChildren(el("p", "", t.files_gone));
         return said.replaceChildren(el("p", "", t.files_no_folder), el("div", "buttons", press(t.files_first, () => go(TOP))));
       }
       // What was read before stays: it is not said that a folder is empty if it could not be seen.
-      const why = trouble(e, () => look());
-      if (why.textContent !== said.textContent) said.replaceChildren(why);
-      clock = setTimeout(() => { if (here && !document.hidden) look(); }, e.message === "files" ? 4000 : 30000);
+      for (const place of large.open && waiting ? [said, stage] : [said]) {
+        const why = trouble(e, () => look());
+        if (why.textContent !== place.textContent) place.replaceChildren(why);
+      }
+      clock = setTimeout(() => { if (!over() && here && !document.hidden) look(); }, e.message === "files" ? 4000 : 30000);
     }
   }
   // Where the history says. Opening one does not change the folder.
   function follow() {
-    if (!here || !box.isConnected) return;
+    if (over() || !here) return;
     const { folder: id = TOP, one } = history.state ?? {}, was = folder;
     if (id !== was || !all) {
       const up = path.some(([x]) => x === id) || id === TOP;
       // The way below the one where it goes: the row that was entered.
       const list = [[TOP], ...path].map(([x]) => x), next = up && all ? list[list.indexOf(id) + 1] : null;
+      // The way is known before reading it, or almost.
+      const into = all?.find((x) => x[0] === id);
+      path = up ? path.slice(0, list.indexOf(id)) : into ? [...path, [id, into[1]]] : [[id, "…"]];
       folder = id;
+      drawWay();
       look(true, next ?? null, id !== was);
     }
     if (one) { if (!large.open) { large.showModal(); see(one); } else if (shown !== one) see(one); }
@@ -253,9 +278,11 @@ export function files({ ask, trouble, enter }) {
       bar();
       return paint();
     }
+    // The second of a double click lands on what the first one brought.
+    if (e.detail > 1) return;
     if (is_folder) return go(id);
     say();
-    if (!opens) { get(`/api/files/get/${id}`); return say(el("p", "", t.bring_on)); }
+    if (!opens) return void one(id).catch(failed);
     history.pushState({ folder, one: id }, "", "#files/one");
     follow();
   });
@@ -274,7 +301,7 @@ export function files({ ask, trouble, enter }) {
   keep.title = t.original;
   keep.setAttribute("download", "");
   large.append(el("div", "top", el("div", "", title, count), el("div", "acts", keep, close)), stage, before, after);
-  let shown = null, showing = 0;
+  let shown = null, showing = 0, waiting = false;
   const those = () => all?.filter((x) => x[5]) ?? [];
   function label() {
     const list = those(), i = list.findIndex((x) => x[0] === shown), on = document.activeElement;
@@ -289,10 +316,11 @@ export function files({ ask, trouble, enter }) {
     keep.href = `/api/files/get/${id}`;
     stage.replaceChildren(el("progress"));
     title.textContent = "";
-    // After reading the page again, its folder is being read.
-    for (let i = 0; !all && i < 200 && mine === showing; i++) await new Promise((ok) => setTimeout(ok, 100));
-    if (mine !== showing || !large.open) return;
+    // After opening the page again, its folder is still being read: `look` comes back here.
+    waiting = !all;
+    if (waiting) return;
     const what = all?.find((x) => x[0] === id), url = `/api/files/see/${id}`;
+    if (what) at = all.indexOf(what);
     label();
     if (!what?.[5]) return stage.replaceChildren(el("p", "", t.files_gone));
     title.textContent = what[1];
@@ -303,6 +331,7 @@ export function files({ ask, trouble, enter }) {
       const r = await fetch(url, { headers: { Range: "bytes=0-0" } }).catch(() => null);
       if (mine !== showing) return;
       if (r?.status === 401) return enter();
+      if (r?.status === 429) return stage.replaceChildren(el("p", "", t.e_many));
       if (r && r.status !== 503) return stage.replaceChildren(el("p", "", r.status === 404 ? t.files_gone : t.files_not));
       stage.replaceChildren(trouble(new Error(r ? "files" : "net"), () => see(id)));
     };
@@ -337,7 +366,7 @@ export function files({ ask, trouble, enter }) {
     see(next[0]);
   }
   large.addEventListener("cancel", (e) => { e.preventDefault(); history.back(); });
-  large.addEventListener("close", () => { showing++; shown = null; stage.replaceChildren(); if (here && all) to(at); });
+  large.addEventListener("close", () => { showing++; shown = null; waiting = false; stage.replaceChildren(); if (here && all) to(at); });
   large.addEventListener("keydown", (e) => {
     // The arrows move what is playing when one is on it.
     if (["VIDEO", "AUDIO"].includes(e.target.tagName) || e.ctrlKey || e.altKey || e.metaKey) return;
