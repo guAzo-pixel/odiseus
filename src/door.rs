@@ -24,6 +24,8 @@ pub const SOCKET: &str = "door.sock";
 /// What Caddy says of each request.
 pub const DEVICE: &str = "X-Odiseus-Device";
 pub const APP: &str = "X-Odiseus-App";
+/// Which devices got into the panel from outside.
+const ENTERED: &str = "entered.json";
 /// The panel, as an app. No app can have a name with `_`.
 pub const PANEL: &str = "_panel";
 
@@ -191,6 +193,15 @@ impl Visits {
     }
 }
 
+/// Another tunnel has to prove itself again, also with the same devices.
+pub fn forget_entered(folder: &std::path::Path) {
+    if let Err(e) = fs::remove_file(folder.join(ENTERED))
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("door: {e}");
+    }
+}
+
 #[derive(Default)]
 struct Book {
     /// Once read.
@@ -213,6 +224,8 @@ pub struct Door {
     file: PathBuf,
     known: Mutex<Known>,
     book: Mutex<Book>,
+    /// Only one at a time writes who got into the panel.
+    entering: Mutex<()>,
     /// Only one asks the tunnel at a time: it can take long.
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Whoever changes the rules holds it, and not `known`, while the disk writes.
@@ -226,6 +239,7 @@ impl Door {
             file,
             known: Mutex::default(),
             book: Mutex::default(),
+            entering: Mutex::default(),
             turn: Arc::default(),
             changing: Mutex::default(),
             ask,
@@ -311,6 +325,7 @@ impl Door {
         if rules.net != net.name {
             rules.people.clear();
         }
+        let entered = self.entered();
         let mut people: Vec<Value> = Vec::new();
         let mut ids: Vec<&String> = net.devices.iter().map(|d| &d.person).collect();
         // The administrator goes first.
@@ -328,7 +343,8 @@ impl Door {
                 .iter()
                 .map(|d| {
                     json!({ "id": d.id, "name": d.name, "system": d.system, "online": d.online,
-                        "seen": d.seen, "blocked": rules.blocked.contains(&d.id) })
+                        "seen": d.seen, "blocked": rules.blocked.contains(&d.id),
+                        "entered": entered.get(&d.id) })
                 })
                 .collect();
             people.push(json!({
@@ -337,6 +353,39 @@ impl Door {
             }));
         }
         json!({ "people": people, "damaged": damaged })
+    }
+
+    fn entered_file(&self) -> PathBuf {
+        self.file.with_file_name(ENTERED)
+    }
+
+    /// When each device of the administrator first got into the panel through the tunnel. Read
+    /// each time: closing the tunnel, which another process does, takes the file away. Without it
+    /// the page only asks to try again.
+    fn entered(&self) -> BTreeMap<String, u64> {
+        let text = fs::read(self.entered_file()).unwrap_or_default();
+        serde_json::from_slice(&text).unwrap_or_default()
+    }
+
+    /// Somebody with a session is in the panel, and the tunnel says that they come from here.
+    pub fn enters(&self, address: IpAddr) {
+        let Some((_, net)) = self.last() else {
+            return;
+        };
+        let mine = |d: &&Device| d.person == net.owner && d.addresses.contains(&address);
+        let Some(device) = net.devices.iter().find(mine) else {
+            return;
+        };
+        let _alone = self.entering.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = self.entered();
+        if all.contains_key(&device.id) {
+            return;
+        }
+        all.insert(device.id.clone(), now());
+        all.retain(|id, _| net.devices.iter().any(|d| d.id == *id));
+        if let Err(e) = write_json(&self.entered_file(), &all) {
+            eprintln!("door: {e}");
+        }
     }
 
     /// Changes what was chosen. `change` says if it can be done. `late`: what was known of the
@@ -793,6 +842,50 @@ mod tests {
         assert_eq!(people[2]["apps"], json!(["immich"]));
         assert_eq!(people[2]["devices"][0]["blocked"], true);
         assert_eq!(people[2]["devices"][0]["seen"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn the_devices_that_got_into_the_panel_are_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = door(&dir);
+        let times = |d: &Door| {
+            let list = d.list();
+            let people = list["people"].as_array().unwrap().iter();
+            let devices = people.flat_map(|p| p["devices"].as_array().unwrap().clone());
+            devices
+                .map(|d| (d["id"].as_str().unwrap().to_owned(), d["entered"].is_u64()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        d.enters("100.64.0.2".parse().unwrap());
+        d.learn(&status());
+        assert!(
+            times(&d).values().all(|e| !e),
+            "before it knew who is there"
+        );
+        // Another person, one with a tag, and nobody.
+        for address in ["100.64.0.3", "100.64.0.4", "100.64.0.9"] {
+            d.enters(address.parse().unwrap());
+        }
+        assert!(times(&d).values().all(|e| !e));
+        // To see its page is not to get in.
+        ask(&d, "100.64.0.2", PANEL).await;
+        assert!(!times(&d)["n2"]);
+        d.enters("fd7a:115c:a1e0::2".parse().unwrap());
+        assert_eq!(times(&d).values().filter(|e| **e).count(), 1);
+        // Also after starting again, and not if it is damaged.
+        for (text, kept) in [(None, true), (Some("{"), false)] {
+            if let Some(text) = text {
+                fs::write(d.entered_file(), text).unwrap();
+            }
+            let again = door(&dir);
+            again.learn(&status());
+            assert_eq!(times(&again)["n2"], kept);
+        }
+        // With another tunnel it is proved again.
+        d.enters("100.64.0.2".parse().unwrap());
+        assert!(times(&d)["n2"]);
+        forget_entered(dir.path());
+        assert!(!times(&d)["n2"]);
     }
 
     #[tokio::test]

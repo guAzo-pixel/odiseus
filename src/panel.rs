@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -22,7 +23,7 @@ use webauthn_rs::prelude::{
     RegisterPublicKeyCredential, Url, Uuid, Webauthn, WebauthnBuilder,
 };
 
-use crate::door::Door;
+use crate::door::{DEVICE, Door};
 use crate::files::{self, Files};
 use crate::photos::{self, How, Photos, Trouble};
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
@@ -1983,6 +1984,8 @@ fn new_codes(saved: &mut Saved) -> Result<Vec<String>, No> {
 struct Visit {
     domain: String,
     token: Option<String>,
+    /// The device in the tunnel that it comes from. Caddy takes it away from what comes otherwise.
+    device: Option<IpAddr>,
 }
 
 fn cookie(headers: &HeaderMap) -> Option<String> {
@@ -2013,7 +2016,13 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
                 StatusCode::FORBIDDEN.into_response()
             } else {
                 let token = cookie(headers);
-                request.extensions_mut().insert(Visit { domain, token });
+                let device = headers.get(DEVICE).and_then(|v| v.to_str().ok());
+                let device = device.and_then(|v| v.parse().ok());
+                request.extensions_mut().insert(Visit {
+                    domain,
+                    token,
+                    device,
+                });
                 next.run(request).await
             }
         }
@@ -2683,8 +2692,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
         .route(
             "/api/state",
             get(|State(p): Shared, Extension(v): Who| {
-                apart(p, v, |p, d, t| {
-                    Ok(Json(p.state(d, t, Instant::now())?).into_response())
+                let device = v.device;
+                apart(p, v, move |p, d, t| {
+                    let state = p.state(d, t, Instant::now())?;
+                    if let Some(address) = device {
+                        p.door.enters(address);
+                    }
+                    Ok(Json(state).into_response())
                 })
             }),
         )
@@ -3461,6 +3475,35 @@ mod tests {
         // One who entered with a code can add a device.
         assert_eq!(lost.add(&p, None).await.0, 200);
         assert_eq!(lost.look(&p).await["devices"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn who_gets_in_through_the_tunnel_is_known() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        p.door.learn(&json!({
+            "BackendState": "Running", "Self": { "UserID": 1 },
+            "Peer": { "k": { "ID": "n2", "UserID": 1, "TailscaleIPs": ["100.64.0.2"] } }
+        }));
+        let entered = || p.door.list()["people"][0]["devices"][0]["entered"].is_u64();
+        let mut b = Browser::new();
+        let from = async |cookie: Option<String>| {
+            let request = Request::builder().uri("/api/state").header("Host", NAME);
+            let request = request.header(DEVICE, "100.64.0.2");
+            let cookie = format!("{COOKIE}={}", cookie.unwrap_or_default());
+            let request = request.header("Cookie", cookie).body(Body::empty());
+            let answer = router(Arc::clone(&p)).oneshot(request.unwrap()).await;
+            answer.unwrap().status().as_u16()
+        };
+        assert_eq!(from(None).await, 401);
+        assert!(!entered());
+        let link = secret(&p.link().unwrap());
+        assert_eq!(b.add(&p, Some(&link)).await.0, 200);
+        // At home nobody says the device.
+        assert_eq!(b.send(&p, "/api/state", None).await.0, 200);
+        assert!(!entered());
+        assert_eq!(from(b.cookie.clone()).await, 200);
+        assert!(entered());
     }
 
     #[tokio::test]

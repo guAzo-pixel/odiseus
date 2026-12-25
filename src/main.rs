@@ -2768,6 +2768,7 @@ fn outside_off() -> Result<ExitCode, String> {
     let run_lock = for_name(&base)?;
     // First of all, whatever happens with the rest.
     let still_there = tunnel::end(&base.root)?;
+    odiseus::door::forget_entered(Path::new(notices::DIR));
     println!("The tunnel is closed.");
     if still_there {
         println!(
