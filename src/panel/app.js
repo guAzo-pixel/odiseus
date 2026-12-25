@@ -3,7 +3,7 @@ import { lang, t } from "/words.js";
 import { files as folders } from "/files.js";
 import { photos as gallery } from "/photos.js";
 import { sending } from "/send.js";
-import { films, nick, packages, purpose, scenes, when } from "/scenes.js";
+import { films, packages, purpose, scenes, when, who } from "/scenes.js";
 import { acts, brand, menu, route, shut } from "/shell.js";
 import { grounds, hulls, sea, tones } from "/sea.js";
 import { allowed, change, chosen, code as lookCode, decode, follow, less, longest, look, parts as homeParts, read as readLook, sets, suits } from "/look.js";
@@ -583,7 +583,7 @@ function status(apps, bar, codes, secret) {
   function ideas(f) {
     const { s, b, o } = f, go = (to, label) => goto([to, label]);
     const must = [
-      ...f.waits.slice(f.bad.length || !f.report ? 0 : 1).map((p) => [t.waits(nick(p.login)), t.waits_why, button(t.wants_in_go, () => k.person(p))]),
+      ...f.waits.slice(f.bad.length || !f.report ? 0 : 1).map((p) => [t.waits(who(p)), t.waits_why, button(t.wants_in_go, () => k.person(p))]),
       apps.size && b && !b.key ? [t.copy_none, t.no_copies_why, go("backups", t.copy_begin)] : null,
       b?.key && b.every === "never" ? [t.copies_off, t.no_copies_why, go("backups/where", t.copies_change)] : null,
       b?.key && b.own_disk && b.every !== "never" ? [t.at.backups, t.copies_own, go("backups/where", t.copies_change)] : null,
@@ -644,7 +644,7 @@ function status(apps, bar, codes, secret) {
       boats: f.boats.map(({ d, p }) => ({ id: d.id, name: d.name, kind: kind(d), online: d.online, blocked: d.blocked, waiting: f.waits.includes(p) && !d.blocked })),
       tunnel: ["ready", "offline"].includes(f.o?.stage), nights: f.nights.map((n, i) => (i && i < 6 && new Date(n.at * 1000).toDateString() !== new Date(f.nights[i - 1].at * 1000).toDateString() ? when(n.at).split(",")[0] : when(n.at))), night, copying: f.saving || !!b?.photos?.running, photos: apps.has("immich"), empty: !apps.size,
       quiet: at === "mine" ? !!sub : !!views[at]?.quiet,
-      guides: { ...t.guides, home: t.guides.home(own || t.guide_own), hurt: mending ? t.guides.mending : t.guides.hurt, waits: wait ? t.guides.waits(nick(wait.login)) : "" },
+      guides: { ...t.guides, home: t.guides.home(own || t.guide_own), hurt: mending ? t.guides.mending : t.guides.hurt, waits: wait ? t.guides.waits(wait.named === false ? null : who(wait)) : "" },
     });
   }
 
