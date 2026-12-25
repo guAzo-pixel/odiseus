@@ -583,12 +583,16 @@ pub(crate) mod tests {
                 }
                 let mut ask = first.trim_end_matches(" HTTP/1.1").to_owned();
                 if ask.starts_with("MOVE ") {
-                    ask = format!("{ask} -> {}", of("destination"));
+                    ask = format!("{ask} -> {} {}", of("destination"), of("overwrite"));
                 }
                 let who = format!("{}{}", of("x-api-key"), of("authorization"));
+                let sum = match of("oc-checksum") {
+                    sum if sum.is_empty() => sum,
+                    sum => format!("{sum} {}", of("x-oc-mtime")),
+                };
                 list.lock()
                     .unwrap()
-                    .push(format!("{ask} {who} {}", of("range")));
+                    .push(format!("{ask} {who} {}{sum}", of("range")));
                 let (status, kind, body) = answer(&ask, &who);
                 let n = body.len();
                 let _ = write!(
