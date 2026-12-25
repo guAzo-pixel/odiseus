@@ -2,7 +2,7 @@
 const key = "odiseus-look";
 // Every choice, the first one being how it comes. The short code gives what is out of Home and then
 // the place of each one, in this order:
-// what is new goes at the end, and nothing changes its place.
+// what is new goes at the end, and nothing changes its place once it is in a public version.
 export const allowed = {
   style: ["modern", "classic"], light: ["auto", "light", "dark"], ground: ["black", "blue", "wine", "paper"],
   tone: ["odyssey", "olympus", "cyclops", "ithaca"], hull: ["red", "blue", "olive", "gold"],

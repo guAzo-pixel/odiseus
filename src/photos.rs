@@ -11,6 +11,8 @@ use crate::media::IMMICH_USER;
 /// What the panel may do with the photos: only what it already offers (R12).
 const PERMISSIONS: [&str; 2] = ["asset.read", "asset.view"];
 const KEY_NAME: &str = "Odiseus panel";
+/// For anything but a video, which can be long.
+const ALL: Duration = Duration::from_secs(20);
 /// A page asks for many pictures at once: if there is no way in, the app is not asked for each.
 const NOT_AGAIN: Duration = Duration::from_secs(10);
 
@@ -21,6 +23,8 @@ pub enum Trouble {
     /// There is no such photo, or not that part of it.
     None,
     Part,
+    /// It does not take the password of Odiseus: somebody changed it there.
+    Key,
     Broken(String),
 }
 
@@ -126,12 +130,10 @@ impl Photos {
         let login = self
             .agent
             .post(&app.at("/auth/login"))
+            .timeout(ALL)
             .send_json(json!({"email": IMMICH_USER, "password": password}));
         let login = match login {
-            Err(ureq::Error::Status(401, _)) => {
-                let why = "the photos app does not take the password of Odiseus";
-                return Err(Trouble::Broken(why.into()));
-            }
+            Err(ureq::Error::Status(401, _)) => return Err(Trouble::Key),
             r => json_of(r)?,
         };
         let Some(token) = login["accessToken"].as_str() else {
@@ -140,7 +142,7 @@ impl Photos {
         let token = format!("Bearer {token}");
         let ask = |method: &str, path: &str| {
             let r = self.agent.request(method, &app.at(path));
-            r.set("Authorization", &token)
+            r.set("Authorization", &token).timeout(ALL)
         };
         let made = (|| {
             // The ones of before, which nobody knows any more.
@@ -170,6 +172,11 @@ impl Photos {
         // None: that key is not good.
         let ask = |key: &str| {
             let r = self.agent.get(&app.at(path)).set("x-api-key", key);
+            // An app that hangs does not keep the others waiting for long.
+            let r = match path.ends_with("/video/playback") {
+                true => r,
+                false => r.timeout(ALL),
+            };
             let r = match range {
                 Some(range) => r.set("Range", range),
                 None => r,
@@ -405,10 +412,7 @@ mod tests {
         let (port, asked) = server(|_, _| (401, JSON, "{}".into()));
         let p = Photos::default();
         for _ in 0..5 {
-            let Err(Trouble::Broken(why)) = p.months(&app(port)) else {
-                panic!("it went in");
-            };
-            assert!(!why.contains("secret"));
+            assert_eq!(p.months(&app(port)), Err(Trouble::Key));
         }
         assert_eq!(asked.lock().unwrap().len(), 1);
     }

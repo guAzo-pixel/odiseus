@@ -216,6 +216,8 @@ enum No {
     Busy,
     /// The app of the photos does not answer, or is not there.
     Photos,
+    /// Somebody changed its password.
+    PhotosKey,
     /// Something broke; the reason is in the log.
     Failed(String),
 }
@@ -241,6 +243,7 @@ impl IntoResponse for No {
             No::ManyNotices => (StatusCode::CONFLICT, "notices_many"),
             No::Busy => (StatusCode::CONFLICT, "busy"),
             No::Photos => (StatusCode::SERVICE_UNAVAILABLE, "photos"),
+            No::PhotosKey => (StatusCode::SERVICE_UNAVAILABLE, "photos_key"),
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
                 (StatusCode::INTERNAL_SERVER_ERROR, "failed")
@@ -1567,6 +1570,7 @@ impl Panel {
             Err(Trouble::None) => Ok(Err(StatusCode::NOT_FOUND)),
             Err(Trouble::Part) => Ok(Err(StatusCode::RANGE_NOT_SATISFIABLE)),
             Err(Trouble::Away) => Err(No::Photos),
+            Err(Trouble::Key) => Err(No::PhotosKey),
             Err(Trouble::Broken(why)) => Err(No::Failed(why)),
         }
     }
@@ -1595,7 +1599,7 @@ impl Panel {
         }
         // Long ones wait for nobody.
         let Ok(turn) = VIDEOS.try_acquire() else {
-            return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+            return Err(No::Photos);
         };
         let mut headers = HeaderMap::new();
         for name in [

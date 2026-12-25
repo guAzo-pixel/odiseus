@@ -682,7 +682,7 @@ fn bind(socket: &Path, mode: u32) -> Result<tokio::net::UnixListener, String> {
 fn listen(socket: &Path, door: &Path, jobs: Arc<Jobs>, panel: Panel) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .max_blocking_threads(8)
+        .max_blocking_threads(16)
         .build()
         .map_err(|e| e.to_string())?;
     let panel = Arc::new(panel);

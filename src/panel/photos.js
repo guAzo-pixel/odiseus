@@ -20,6 +20,9 @@ const dated = (one, how) => { const d = when(one); return isNaN(d) ? "" : d.toLo
 const seconds = (v) => (typeof v === "number" ? v / 1000 : typeof v === "string" ? v.split(":").reduce((all, n) => all * 60 + Number(n), 0) : 0);
 const lasts = (v) => { const s = Math.round(seconds(v)); return s > 0 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : ""; };
 
+// The app may be starting. Anything else is not solved by asking often.
+const pause = (e) => (e.message === "photos" ? 4000 : 30000);
+
 // `ask` is how the page calls the server, `trouble` what is shown when it cannot, and `enter` what to do without a session.
 export function photos({ ask, trouble, enter }) {
   const box = el("div", "photos"), said = el("div", "", el("progress")), field = el("div", "field");
@@ -28,6 +31,8 @@ export function photos({ ask, trouble, enter }) {
   box.append(said, field);
   // Each month: its name, how many, which number is its first, where it begins, and its photos when they are known.
   let months = [], total = 0, columns = 1, side = 1, at = 0, drawn = "", here = false, asking = false, clock = 0;
+  // Which one is open, or has the focus: its number changes when others come or go.
+  let seen = null;
   const tiles = new Map(), heads = new Map();
 
   const month_of = (n) => months.findLast((m) => m.first <= n);
@@ -48,23 +53,40 @@ export function photos({ ask, trouble, enter }) {
   // A month is asked for when it is about to be seen. One that fails is tried again on moving.
   const load = (m) => (m.asked ??= ask(`/api/photos/month/${m.name}`).then((all) => {
     m.all = all;
+    m.old = false;
     // Somebody added or removed one meanwhile: the list of the months is not good any more.
     if (all.length !== m.count) { m.count = all.length; number(); measure(); }
+    place();
     paint();
   }, (e) => { m.asked = null; throw e; }));
   function number() { total = 0; for (const m of months) { m.first = total; total += m.count; } }
 
+  // Gives the open one its number of now. If it is gone, the one that took its place is seen.
+  function place() {
+    if (!seen) return;
+    const m = months.find((x) => x.name === seen.month), i = m?.all?.findIndex((x) => x[0] === seen.id) ?? -1;
+    if (i >= 0) { at = m.first + i; if (large.open) label(); return; }
+    if (m && (!m.all || m.old)) return;
+    seen = null;
+    at = Math.min(at, Math.max(total - 1, 0));
+    if (large.open && total) see();
+  }
+  const remember = () => { const what = one(at); seen = what ? { month: month_of(at).name, id: what[0] } : null; };
+
+  // One that is still being prepared, or an app that is starting, has no small picture yet: later, then.
+  function picture(b, id, wait = 3000) {
+    const img = el("img");
+    img.alt = "";
+    img.decoding = "async";
+    img.addEventListener("error", () => { img.remove(); setTimeout(() => { if (b.isConnected) picture(b, id, Math.min(wait * 2, 60000)); }, wait); });
+    img.src = `/api/photos/small/${id}`;
+    b.prepend(img);
+  }
   function tile(n, what) {
     const b = el("button", "photo");
     b.type = "button";
     b.dataset.n = n;
-    const img = el("img");
-    img.alt = "";
-    img.decoding = "async";
-    // One that is still being prepared has no small picture yet.
-    img.addEventListener("error", () => img.remove());
-    img.src = `/api/photos/small/${what[0]}`;
-    b.append(img);
+    picture(b, what[0]);
     if (what[3]) b.append(el("span", "lasts", `▶ ${lasts(what[4])}`));
     b.setAttribute("aria-label", `${what[3] ? t.video : t.photo}, ${dated(what, { dateStyle: "long", timeStyle: "short" })}`);
     return b;
@@ -79,7 +101,8 @@ export function photos({ ask, trouble, enter }) {
       let h = heads.get(m.name);
       if (!h) { h = el("h2", "", new Date(`${m.name}-01T12:00:00Z`).toLocaleDateString(lang, { month: "long", year: "numeric", timeZone: "UTC" })); heads.set(m.name, h); field.append(h); }
       h.style.top = `${m.top}px`;
-      if (!m.all) { load(m).catch(() => {}); continue; }
+      if (!m.all || m.old) load(m).catch(() => {});
+      if (!m.all) continue;
       const row = (y) => Math.floor((y - m.top - HEAD) / (side + GAP));
       const first = Math.max(0, row(from)) * columns, last = Math.min(m.all.length, (row(to) + 1) * columns);
       for (let i = first; i < last; i++) {
@@ -104,7 +127,9 @@ export function photos({ ask, trouble, enter }) {
 
   async function to(n) {
     at = Math.min(Math.max(n, 0), total - 1);
+    seen = null;
     await load(month_of(at)).catch(() => {});
+    remember();
     const y = field.getBoundingClientRect().top + top_of(at);
     if (y < 90 || y + side > innerHeight - 80) scrollBy(0, y - innerHeight / 2 + side / 2);
     paint();
@@ -120,6 +145,7 @@ export function photos({ ask, trouble, enter }) {
     const b = e.target.closest(".photo");
     if (!b) return;
     at = Number(b.dataset.n);
+    remember();
     // An address of its own, so that Back closes it. Which one it is does not go in the address.
     location.hash = "photos/one";
   });
@@ -133,23 +159,42 @@ export function photos({ ask, trouble, enter }) {
   large.setAttribute("aria-label", t.photo);
   large.append(el("div", "top", el("div", "", date, count), close), stage, before, after);
   let turn = 0;
-  async function see() {
-    const mine = ++turn;
-    before.hidden = at <= 0; after.hidden = at >= total - 1;
+  function label() {
+    // A button that goes away leaves the focus on the other one, or the keys would not be heard.
+    const first = at <= 0, last = at >= total - 1, on = document.activeElement;
+    if ((first && on === before) || (last && on === after)) (first && last ? close : first ? after : before).focus();
+    before.hidden = first; after.hidden = last;
     count.textContent = `${(at + 1).toLocaleString(lang)} / ${total.toLocaleString(lang)}`;
+  }
+  async function see(again) {
+    const mine = ++turn;
+    label();
     const nothing = (text) => stage.replaceChildren(el("p", "", text));
+    // It cannot be seen now: why, and it is tried again. The same said twice keeps the focus.
+    const fail = (e) => {
+      if (mine !== turn) return;
+      if (e.message === "enter") return void enter();
+      const why = trouble(e, () => see(true));
+      if (why.textContent !== stage.textContent) stage.replaceChildren(why);
+      setTimeout(() => { if (mine === turn && large.open) see(true); }, pause(e));
+    };
     // What was there stops, or a video would go on.
-    stage.replaceChildren();
-    date.textContent = "";
-    if (!one(at)) try { await load(month_of(at)); } catch (e) { if (mine === turn) nothing(trouble(e)); return; }
+    if (!again) { stage.replaceChildren(); date.textContent = ""; }
+    seen = null;
+    if (!one(at)) try { await load(month_of(at)); } catch (e) { return fail(e); }
     if (mine !== turn) return;
+    remember();
     const what = one(at), url = (how) => `/api/photos/${how}/${what[0]}`;
     if (!what) return nothing(t.photo_not);
     date.textContent = dated(what, { dateStyle: "full", timeStyle: "short" });
     if (what[3]) {
       const video = el("video");
       Object.assign(video, { controls: true, autoplay: true, playsInline: true, poster: url("large"), src: url("video") });
-      video.addEventListener("error", () => { if (mine === turn) nothing(t.video_not); });
+      // It does not say if it is the video or the server.
+      video.addEventListener("error", async () => {
+        const r = await fetch(url("video"), { headers: { Range: "bytes=0-0" } }).catch(() => null);
+        if (r?.ok || r?.status === 404) { if (mine === turn) nothing(t.video_not); } else fail(new Error(r ? "photos" : "net"));
+      });
       stage.replaceChildren(video);
     } else {
       // The small one, that is here already, until the large one comes.
@@ -163,7 +208,14 @@ export function photos({ ask, trouble, enter }) {
     }
     for (const n of [at + 1, at - 1]) { const next = one(n); if (next && !next[3]) new Image().src = `/api/photos/large/${next[0]}`; }
   }
-  const go = (step) => { if (at + step < 0 || at + step >= total) return; at += step; see(); };
+  async function go(step) {
+    // While its month is being read again its number is not sure.
+    const m = seen && months.find((x) => x.name === seen.month);
+    if (m && (!m.all || m.old)) await load(m).catch(() => {});
+    if (!large.open || at + step < 0 || at + step >= total) return;
+    at += step;
+    see();
+  }
   large.addEventListener("cancel", (e) => { e.preventDefault(); history.back(); });
   large.addEventListener("keydown", (e) => {
     // The arrows move the video when one is on it.
@@ -187,13 +239,16 @@ export function photos({ ask, trouble, enter }) {
     try {
       const all = await ask("/api/photos/months"), now = JSON.stringify(all);
       said.replaceChildren();
+      // With the same count there may be others: they are read again when they are near.
+      for (const m of months) { m.old = true; m.asked = null; }
       if (now !== drawn) {
-        // The months that stay the same keep what is known of them.
         const old = new Map(months.map((m) => [m.name, m]));
         months = all.map(([name, count]) => (old.get(name)?.count === count ? old.get(name) : { name, count }));
         drawn = now;
         number();
+        place();
         at = Math.min(at, Math.max(total - 1, 0));
+        if (large.open && total) label();
       }
       field.hidden = !total;
       if (!total) said.replaceChildren(el("p", "", t.photos_empty));
@@ -206,7 +261,7 @@ export function photos({ ask, trouble, enter }) {
       const why = trouble(e, look);
       if (why.textContent !== said.textContent) said.replaceChildren(why);
       clearTimeout(clock);
-      clock = setTimeout(() => { if (here && !document.hidden) look(); }, 4000);
+      clock = setTimeout(() => { if (here && !document.hidden) look(); }, pause(e));
     } finally { asking = false; }
   }
   return {
