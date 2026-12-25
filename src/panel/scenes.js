@@ -51,6 +51,9 @@ export function scenes(k) {
   const islands = (f) => make("ul", { class: `under${f.group ? " many" : ""}` }, ...f.islands.map((i) => make("li", { "data-id": i.id, class: i.wrong ? "wrong" : i.off ? "off" : "" },
     make("button", { type: "button", "aria-expanded": String(f.picked === i.id), onclick: () => k.touch(i.id) }, make("b", {}, i.name), make("span", {}, i.wrong ? t.isle_wrong : i.updating ? t.isle_updating : i.off ? t.isle_off : i.parts_off ? t.isle_parts(i.parts_off) : t.fors[i.id])))));
 
+  // Somebody else with nothing chosen comes in to nothing.
+  const opens = (p) => p.mine || p.apps.some((a) => k.apps.has(a));
+
   function home(f) {
     const { s, bad, first, waits } = f, top = [], foot = [];
     if (f.gone) top.push(...title(t.net, t.net_why), buttons(button(t.net_again, k.refresh, "main")));
@@ -62,7 +65,7 @@ export function scenes(k) {
       const mends = bad.some((m) => m.action.do === "repair"), decides = bad.some((m) => m.action.do === "decide");
       top.push(...title(first.kind === "stopped" && !k.classic && t.stopped[first.about] ? t.stopped[first.about] : t.heads[first.kind] ? t.heads[first.kind](f.name_of(first.about)) : t.heads.unknown(), mends && !decides ? t.mend_why : t.head_whys[first.kind] ?? (t.kinds[first.kind] ?? t.kinds.unknown)[1], "warn"));
       if (mends && decides) top.push(make("p", {}, t.decide_first));
-      const app = k.apps.has(first.about) ? first.about : null;
+      const app = k.apps.has(f.owner(first.about)) ? f.owner(first.about) : null;
       top.push(buttons(mends && !decides && button(t.repair, k.want({ do: "repair" }), "main"), ["save", "kept", "copies"].includes(first.kind) && link("backups", t.go_backups, "main"), first.kind === "outside" && link("devices", t.go_devices, "main"), app && button(t.see_what, () => k.show(app)), ["disk", "space", "port"].includes(first.kind) && button(t.look, k.want({ do: "look" }), "main")));
       if (waits.length) top.push(make("p", { class: "also" }, t.also_waits(nick(waits[0].login)), " ", word("devices", t.waits_see)));
     } else if (!f.report) top.push(...title(s.looked ? t.unsure_now : t.never, s.looked ? t.unsure_why(ago(s.looked)) : "", "warn"), buttons(button(t.look, k.want({ do: "look" }), "main")));
@@ -78,7 +81,7 @@ export function scenes(k) {
     if (!k.apps.size || f.gone) return { top, foot };
 
     // All that is wrong, when it is more than what the heading says.
-    if (bad.length > 1 || (first && first.action.do !== "repair" && !["save", "kept", "copies", "outside"].includes(first.kind) && first.action.id)) foot.push(make("ul", { class: "matters" }, ...bad.map(k.matter)));
+    if (bad.length > 1 || (first && !["repair", "words"].includes(first.action.do))) foot.push(make("ul", { class: "matters" }, ...bad.map(k.matter)));
     const open = ["jellyfin", "seerr", "immich", "opencloud"].filter((a) => k.apps.has(a)).map((a) => {
       const state = f.state(a);
       return row(role(a), t.opens[a], state === "wrong" ? make("i", {}, t.not_answering) : state === "off" ? make("i", {}, t.isle_off) : link(own[a] ?? k.apps.get(a), t.app_open));
@@ -87,14 +90,14 @@ export function scenes(k) {
     for (const [name, why, end] of f.todo) ideas.push(make("li", {}, make("b", {}, name), make("span", {}, why), end));
     if (k.classic && waits.length && !bad.length) ideas.unshift(make("li", {}, make("b", { class: "bad" }, t.waits(nick(waits[0].login))), make("span", {}, t.waits_why), button(t.boat_choose, () => k.person(waits[0]))));
     const part = (name, head, ...inside) => make("section", { "data-part": name }, make("h2", {}, head), ...inside);
-    const outside = s.outside?.stage === "ready", inside = f.boats.filter(({ d }) => !d.blocked).length - waits.reduce((n, p) => n + p.devices.filter((d) => !d.blocked).length, 0);
+    const outside = s.outside?.stage === "ready", inside = f.boats.filter(({ d, p }) => !d.blocked && opens(p)).length;
     const parts = [
       k.classic ? part("services", t.at.services, word("services", t.see_all), lines(f, false)) : part("services", t.app_open, rows(...open)),
       part("copy", t.last_backup, ...(!b?.key || !b.last ? [make("p", {}, b?.key ? t.copies_first : t.copy_none), buttons(link("backups", b?.key ? t.go_backups : t.copy_begin))]
         : [make("p", { class: "grand" }, when(b.last.at)), make("p", { class: "soft" }, b.problem && !s.busy ? t.copies_problem : t.copy_has(b.photos?.last, b.own_disk)), buttons(link("backups", t.go_backups))])),
       part(f.must ? "must" : "away", k.classic ? t.notices_now : t.ideas, ideas.length ? make("ul", { class: "ideas" }, ...ideas) : make("p", { class: "soft" }, t.ideas_none)),
     ];
-    if (k.classic) parts.splice(1, 2, parts[2], parts[1], part("gate", t.gate_part, make("p", { class: "grand" }, outside ? t.gate_on : t.gate_off), make("p", { class: "soft" }, outside ? t.gate_count(inside) : t.gate_closed), buttons(outside ? link("devices", t.gate_run) : link("devices/what", t.away_look))));
+    if (k.classic) parts.splice(1, 2, parts[2], parts[1], part("gate", t.gate_part, make("p", { class: "grand" }, outside ? t.gate_on : !s.outside || s.outside.stage === "stopped" ? t.gate_off : s.outside.stage === "offline" ? t.no_tunnel : t.away_todo), make("p", { class: "soft" }, outside ? (s.outside.who ? t.gate_count(inside) : "") : t.gate_closed), buttons(outside ? link("devices", t.gate_run) : link("devices/what", t.away_look))));
     foot.push(make("div", { class: "three" }, ...parts));
     return { top, foot };
   }
@@ -108,13 +111,13 @@ export function scenes(k) {
   const plain = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   const sift = (box) => { for (const e of box.querySelectorAll("tr[data-find]")) e.hidden = !e.dataset.find.includes(plain(sought.trim())); return box; };
   const seek = () => make("input", { type: "search", class: "sift", placeholder: t.sift, "aria-label": t.sift, value: sought, oninput: (e) => { sought = e.target.value; sift(document.querySelector(".at.services")); } });
-  const table = (f) => make("div", { class: `pair${f.picked ? " open" : ""}` }, make("section", { class: "sheet" }, sift(lines(f, true))), f.picked ? card(f) : null);
+  const table = (f) => make("div", { class: `pair${f.picked ? " open" : ""}` }, make("section", { class: "sheet" }, (f.sub === "password" ? (box) => box : sift)(lines(f, true))), f.picked ? card(f) : null);
 
   // One service, without leaving the others.
   function card(f) {
-    const a = f.picked, state = f.state(a), off = state === "off", wrong = f.bad.filter((m) => m.about === a), needs = f.uses(a).filter((x) => k.apps.has(x)).map(role), needed = (f.s.users[a] ?? []).map(role), url = k.apps.get(a);
+    const a = f.picked, state = f.state(a), off = state === "off", wrong = f.bad.filter((m) => f.owner(m.about) === a), needs = f.uses(a).filter((x) => k.apps.has(x)).map(role), needed = (f.s.users[a] ?? []).map(role), url = k.apps.get(a);
     const turning = f.turned?.order.app === a ? f.turned : null, now = turning && f.s.busy && turning.state === "running", asks = f.asks_off === a;
-    const how = now ? "" : wrong.length ? t.now_wrong : f.gone || !state ? t.now_unknown : off ? t.now_off : t.now_fine;
+    const how = now ? "" : wrong.length ? t.now_wrong : f.gone || !state ? t.now_unknown : off ? t.now_off : state === "right" ? t.now_fine : `${t.states[state]}.`;
     const box = [make("h2", { class: "name" }, role(a)), make("p", {}, `${t.fors[a] ?? ""}. ${how}`)];
     if (now) box.push(...going(t.turned[turning.order.do][0](role(a))));
     else if (asks) box.push(make("p", {}, make("b", {}, t.off_ask), ` ${needed.length ? t.off_needed(all_of(needed), needed.length) : t.off_alone} ${t.off_keeps}`),
@@ -164,8 +167,8 @@ export function scenes(k) {
         ...plan.disks.map((d) => make("option", { value: d.path, selected: d.path === plan.folder }, `${d.path} (${k.size(d.free)} ${t.will_free})`)));
       if (first && plan.disks.some((d) => d.path === plan.folder)) pick.options[0].textContent = t.own_disk;
       return { quiet: true, top: [...title(`${about.short}.`, t.plan_why),
-        rows(row(t.plan_put(all_of(mine.map(role))), mine.length > 1 ? t.plan_many(mine.length) : here ? t.plan_one : ""), row(t.plan_time, plan.docker ? (here ? t.plan_keeps : "") : t.will_docker), first && plan.disks.length ? null : row(`${about.where} ${plan.folder}`, `${k.size(plan.free)} ${t.will_free}`)),
-        first && plan.disks.length ? make("label", { class: "field-of" }, about.ask, pick) : null,
+        rows(row(t.plan_put(all_of(mine.map(role))), mine.length > 1 ? t.plan_many(mine.length) : here ? t.plan_one : ""), row(t.plan_time, plan.docker ? (here ? t.plan_keeps : "") : t.will_docker), first && plan.disks.length ? null : row(`${about.where} ${plan.folder}`, `${k.size(plan.free)} ${t.will_free}. ${first ? t.where_fixed : ""}`)),
+        first && plan.disks.length ? make("label", { class: "field-of" }, about.ask, pick, make("small", { class: "soft" }, t.where_fixed)) : null,
         tight ? make("p", { class: "bad" }, t.no_space(k.size(plan.free), k.size(plan.needed))) : stop ? make("p", { class: "bad" }, t.prevented) : null,
         stop && !tight ? make("ul", { class: "said" }, ...plan.problems.map((x) => make("li", {}, x))) : null,
         buttons(!stop && button(t.confirm, k.want({ do: "install", package: plan.package, disk: first && plan.disks.some((d) => d.path === plan.folder) ? plan.folder : null }), "main"), button(t.cancel, k.unplan))], foot: [cat] };
@@ -176,23 +179,26 @@ export function scenes(k) {
   }
 
   // Who comes in from outside, each device in its boat.
+  const ends = (o) => [t.away_key(Math.max(o.expires, 0)), " ", make("a", { href: o.site, target: "_blank", rel: "noreferrer" }, t.away_open)];
   function devices(f) {
     const { s, o, sub } = f, on = k.want({ do: "outside", on: true }), off = button(t.gate_shut, async () => { if (confirm(t.away_off_sure)) await k.want({ do: "outside", on: false })(); });
     if (!k.apps.size) return { top: [...title(t.gate_closed, t.first_add), buttons(link("add", t.at.add, "main"))], foot: [] };
+    const doing = () => ({ quiet: true, top: [...title(t.gate_doing, t.close_ok), make("progress"), buttons(!s.busy && off)], foot: [] });
+    if (f.opening) return doing();
     const note = s.busy && (!o || o.stage === "stopped") ? make("p", { class: "soft" }, t.e_busy) : null;
     if (!o) return sub === "what" && !s.busy ? { quiet: true, top: [...title(t.gate_open, t.gate_open_why), rows(row(t.gate_uses, t.gate_uses_why), row(t.gate_sees, t.gate_sees_why)), buttons(button(t.confirm, on, "main"), link("devices", t.cancel))], foot: [] }
       : { top: [...title(t.gate_closed, t.gate_closed_why), note ?? buttons(link("devices/what", t.away_look, "main"))], foot: [] };
-    if (o.stage === "asking") return { quiet: true, top: [...title(t.gate_doing, t.close_ok), make("progress")], foot: [] };
+    if (o.stage === "asking") return doing();
     if (o.stage === "approve") return { quiet: true, top: [...title(t.step_left, t.step_left_why), steps(t.away_approve_steps(o.address)), buttons(site(o.site, t.away_open, "main"), !s.busy && off), small(t.away_again)], foot: [] };
     if (o.stage === "signin") {
       const shown = f.link && f.link.of === o.link ? f.link : null;
-      return { quiet: true, top: [...title(t.sign_in, o.link ? t.sign_in_why : t.away_wait), ...(!o.link ? [make("progress")] : shown ? [k.picture(shown), buttons(site(shown.link, t.away_open, "main"), !s.busy && off)] : [buttons(button(t.away_link, k.get_link, "main"), !s.busy && off)])], foot: [] };
+      return { quiet: true, top: [...title(t.sign_in, o.link ? t.sign_in_why : t.away_wait), ...(!o.link ? [make("progress"), buttons(!s.busy && off)] : shown ? [k.picture(shown), buttons(site(shown.link, t.away_open, "main"), !s.busy && off)] : [buttons(button(t.away_link, k.get_link, "main"), !s.busy && off)])], foot: [] };
     }
     if (o.stage !== "ready") return { quiet: true, top: [...title(o.stage === "offline" ? t.no_tunnel : t.away_stopped, o.stage === "offline" ? t.no_tunnel_why : t.gate_closed_why, "warn"), note ?? buttons(o.stage !== "offline" && button(t.away_on, on, "main"), off)], foot: [] };
-    if (!o.who) return { top: [...title(t.who, t.who_why), make("progress")], foot: [] };
+    if (!o.who) return { top: [...title(t.who, t.who_why), make("progress"), buttons(!s.busy && off)], foot: [] };
     if (o.who.damaged) return { quiet: true, top: [...title(t.who_nobody_in, t.who_damaged, "warn"), buttons(button(t.who_over, async () => { if (confirm(t.who_over_sure)) await k.tell({ what: "startover" }); }, "main"), off)], foot: [] };
     const waits = new Set(f.waits), people = o.who.people, list = k.classic ? sheet([t.col_device, t.col_state, ""], f.boats.map(({ d, p }) => { const asks = waits.has(p) && !d.blocked; return [d.name, asks ? t.boat_accepted : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", "),
-      mark(asks ? "wrong" : d.blocked ? "off" : "right", asks ? t.boat_asks : d.blocked ? t.who_blocked : t.boat_enters), button(p.mine ? t.boat_see : t.boat_opens, () => k.boat(d.id))]; })) : make("ul", { class: "boats" }, ...f.boats.map(({ d, p }) => make("li", { "data-id": d.id, class: d.blocked ? "off" : waits.has(p) ? "new" : "" }, make("b", {}, d.name),
+      mark(asks ? "wrong" : d.blocked || !opens(p) ? "off" : "right", asks ? t.boat_asks : d.blocked ? t.who_blocked : opens(p) ? t.boat_enters : t.boat_nothing), button(p.mine ? t.boat_see : t.boat_opens, () => k.boat(d.id))]; })) : make("ul", { class: "boats" }, ...f.boats.map(({ d, p }) => make("li", { "data-id": d.id, class: d.blocked ? "off" : waits.has(p) ? "new" : "" }, make("b", {}, d.name),
       make("span", {}, d.blocked ? t.who_blocked : waits.has(p) ? t.boat_waits : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", ")),
       button(waits.has(p) && !d.blocked ? t.boat_choose : p.mine ? t.boat_see : t.boat_opens, () => k.boat(d.id)))));
     const foot = f.boats.length ? [list] : [], person = f.boat && f.boats.find(({ d }) => d.id === f.boat);
@@ -204,35 +210,38 @@ export function scenes(k) {
         make("div", { class: "marks" }, ...[...k.apps.keys()].filter((a) => ["jellyfin", "seerr", "immich", "opencloud"].includes(a) || f.picks.has(a)).map((a) => make("label", {}, make("input", { type: "checkbox", checked: f.picks.has(a), onchange: (e) => (e.target.checked ? f.picks.add(a) : f.picks.delete(a)) }), role(a)))),
         buttons(button(waits.has(p) ? t.boat_let : t.who_save, async () => { const some = [...f.picks]; await k.tell({ what: "person", person: p.id, apps: some }, some.length ? t.boat_opens_now(p.login ? nick(p.login) : d.name, all_of(some.map(role))) : ""); k.boat(null); }, "main"), block, leave)], foot };
     }
-    if (sub === "add") return { quiet: true, top: [...title(t.boat_add, t.boat_add_why), make("div", { class: "two" }, make("div", {}, make("h2", {}, t.boat_own), steps(t.who_mine_steps.slice(0, 2)), k.picture(o.get)), make("div", {}, make("h2", {}, t.who_other), steps(t.who_other_steps), buttons(site(o.invite, t.boat_invite)))), buttons(link("devices", t.back)), details(t.away_doubt, make("ul", { class: "said" }, ...t.away_doubts.map((x) => make("li", {}, x))), o.account ? small(`${t.away_as} ${o.account}`) : null)], foot };
+    if (sub === "add") return { quiet: true, top: [...title(t.boat_add, t.boat_add_why), make("div", { class: "two" }, make("div", {}, make("h2", {}, t.boat_own), steps(t.who_mine_steps.slice(0, 2)), k.picture(o.get)), make("div", {}, make("h2", {}, t.who_other), steps(t.who_other_steps), buttons(site(o.invite, t.boat_invite)))), buttons(link("devices", t.back)), details(t.away_doubt, make("ul", { class: "said" }, ...t.away_doubts.map((x) => make("li", {}, x))), o.account ? small(`${t.away_as} ${o.account}`) : null, o.expires >= 30 ? small(...ends(o)) : null)], foot };
     if (sub === "visits") return { quiet: true, top: [...title(t.visits_title, t.visits_why), k.visits, buttons(link("devices", t.back))], foot };
     return { top: [...title(t.who, waits.size ? t.who_waits(nick(f.waits[0].login)) : t.who_why), buttons(link("devices/add", t.boat_add_to), link("devices/visits", t.visits), !s.busy && off),
-      o.expires != null ? make("p", { class: o.expires < 30 ? "bad" : "soft" }, t.away_key(Math.max(o.expires, 0)), " ", make("a", { href: o.site, target: "_blank", rel: "noreferrer" }, t.away_open)) : null,
+      o.expires != null && o.expires < 30 ? make("p", { class: "bad" }, ...ends(o)) : null,
       people.every((p) => !p.devices.length) ? make("p", {}, t.boat_none) : null], foot };
   }
 
   // Under the water, how everything was each night.
+  const same = (a, b) => new Date(a.at * 1000).toDateString() === new Date(b.at * 1000).toDateString();
   function backups(f) {
     const { s, b, night } = f;
     if (!b) return { top: [...title(t.copies_none, t.first_add), buttons(link("add", t.at.add, "main"))] };
     if (!b.key) return { top: [...title(t.copies_none, t.no_copies_why), rows(row(t.copies_what, t.copies_what_why), row(t.copies_who, t.copies_who_why)), s.busy ? make("p", { class: "soft" }, t.e_busy) : buttons(button(t.copies_begin, k.make_key, "main"))] };
     const p = b.photos, runs = p?.running, top = [], where = b.own_disk ? t.in_own : t.in_other, off = b.every === "never";
     const wrong = !s.busy && (b.problem ? (b.last?.clean === false ? t.copies_odd : "") : b.late ? t.copies_late : "");
-    if (f.saving) top.push(...title(t.copying, f.doing.why || t.save_wait));
+    const half = p && (!p.last || p.problem || p.damaged);
+    if (f.gone) top.push(...title(`${t.at.backups}.`, b.last ? t.copies_were(small_first(when(b.last.at))) : ""));
+    else if (f.saving) top.push(...title(t.copying, f.doing.why || t.save_wait));
     else if (runs) top.push(...title(t.copying, t.copying_why));
     else if (off) top.push(...title(t.copies_off, t.no_copies_why, "warn"));
     else if (b.problem && b.last?.clean !== false) top.push(...title(t.copy_failed, b.last ? t.copy_failed_why(small_first(when(b.last.at))) : "", "warn"));
-    else top.push(...title(!b.last ? t.copies_soon : b.late ? t.copies_old : t.copies_fine, !b.last ? t.copies_first : t.copies_how(t.every[b.every], where), b.late ? "warn" : ""));
+    else top.push(...title(!b.last ? t.copies_soon : b.late ? t.copies_old : half ? t.copies_half : t.copies_fine, !b.last ? t.copies_first : half && !p.last && !p.problem ? t.photos_first : t.copies_how(t.every[b.every], where), b.late || (half && p.last) ? "warn" : ""));
     if (k.classic && !f.saving && !runs && !s.busy && !off) top[0] = make("div", { class: "head" }, top[0], button(t.copies_now, k.want({ do: "save" }), "main"));
     // As many as the server says that it keeps.
-    if (f.nights.length > 1 && !k.classic) top.push(make("div", { class: "nights", role: "group", "aria-label": t.night_which }, ...f.nights.map((n, i) => { const at = when(n.at).split(",")[0]; return make("button", { type: "button", class: "night", "aria-pressed": String(i === night), "aria-label": when(n.at), onclick: () => k.night(i) }, make("i", {}), i || new Date(n.at * 1000).toDateString() !== new Date().toDateString() ? new Date(n.at * 1000).toLocaleDateString(lang, { weekday: "short" }) : at); })));
+    if (f.nights.length > 1 && !k.classic) top.push(make("div", { class: "nights", role: "group", "aria-label": t.night_which }, ...f.nights.map((n, i) => { const at = when(n.at).split(",")[0]; return make("button", { type: "button", class: "night", "aria-pressed": String(i === night), "aria-label": when(n.at), onclick: () => k.night(i) }, make("i", {}), i && same(n, f.nights[i - 1]) ? new Date(n.at * 1000).toLocaleTimeString(lang, { hour: "numeric", minute: "2-digit" }) : i || !same(n, { at: Date.now() / 1000 }) ? new Date(n.at * 1000).toLocaleDateString(lang, { weekday: "short" }) : at); })));
     if (f.saving) top.push(...going(f.doing.step ? at_step(f.doing.step) : t.copying, f.doing.step));
     else if (runs) {
       top.push(make("p", { class: "load" }, runs.copied ? t.photos_ending : runs.total ? t.photos_done(k.size(runs.done), k.size(runs.total)) : t.photos_running), runs.total ? make("progress", { max: runs.total, value: runs.done }) : make("progress"));
       if (!s.busy && !runs.by_hand) top.push(buttons(button(t.photos_stop, async () => { if (confirm(t.photos_sure)) { await k.call("/api/backup/photos/stop", {}); await k.refresh(); } })));
     } else if (k.classic) { /* each night has its line below */ }
     else if (night) top.push(make("p", {}, make("b", {}, t.night_was(small_first(when(f.nights[night].at)))), make("br"), make("span", { class: "soft" }, `${t.night_has} (${k.size(f.nights[night].size)})`)), buttons(link("mine/recover", t.night_take), button(t.night_back, () => k.night(0))));
-    else top.push(buttons(!s.busy && !off && button(t.copies_now, k.want({ do: "save" }), b.problem ? "main" : ""), p?.last && link("mine/recover", t.mine_back)));
+    else top.push(buttons(!s.busy && !f.gone && !off && button(t.copies_now, k.want({ do: "save" }), b.problem ? "main" : ""), p?.last && link("mine/recover", t.mine_back)));
     if (night && !k.classic) return { top, quiet: true };
     if (wrong) top.push(make("p", { class: "bad" }, wrong));
     for (const [is, text] of [[p?.damaged, t.photos_damaged], [p?.problem && !s.busy, t.photos_problem], [p && !p.last && off, t.photos_none], [b.own_disk && !off, t.copies_own]]) if (is) top.push(make("p", { class: "bad" }, text));

@@ -478,8 +478,10 @@ button.row-of:focus-visible { outline-offset: -3px; z-index: 1; }
   & .services .first { max-width: none; }
   & .small { font-size: .94rem; }
   & .buttons { gap: 10px; margin: 0; }
-  & .top > :is(.buttons, .list, .steps, .order, .secret, label, .qr) + * { margin-top: 14px; }
+  & .top > :is(.buttons, .list, .steps, .order, .secret, label, .qr, .lost) + * { margin-top: 14px; }
+  & .home .top { margin-bottom: 110px; }
   & label { margin-bottom: 0; }
+  & .top > * ~ label { margin-top: 14px; }
   & :where(button, a.button) { border-width: 1.5px; border-color: var(--edge); padding: 0 16px; white-space: nowrap; }
   & main button:active { transform: translateY(2px); }
   & :is(button, a.button).main { min-height: 50px; padding: 0 22px; border-color: var(--main); }
@@ -649,6 +651,7 @@ button.row-of:focus-visible { outline-offset: -3px; z-index: 1; }
     & #page { padding: 0 18px 96px; }
     & :is(.top, .services .top, .devices .top, .mine .top, .add .top), & .out main > section { width: auto; }
     & h1, & .services h1, & .flat h1 { font-size: 44px; }
+    & .home .top { margin-bottom: 0; }
     & .foot:not(:empty) { margin-top: 66vw; }
     & :is(.backups, .mine) .foot { margin-top: 80vw; }
     & .out main { padding-bottom: 80vw; }
@@ -675,3 +678,10 @@ button.row-of:focus-visible { outline-offset: -3px; z-index: 1; }
 }
 /* With less on Home, the rest takes its place. */
 [data-hide~="services"] .home .three, [data-hide~="copy"] .home .three, [data-hide~="away"] .home .three { grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+/* A finger needs more room than what is written. */
+@media (max-width: 56.25em), (pointer: coarse) {
+  :is(main, .settings) :is(button.plain, p a, .cap .close) { position: relative; }
+  :is(main, .settings) :is(button.plain, p a, .cap .close)::after { content: ""; position: absolute; inset: -11px -4px; }
+}
+/* What went wrong is never under the bar. */
+[role="alert"] { scroll-margin: 90px 0 120px; }

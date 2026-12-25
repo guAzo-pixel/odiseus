@@ -103,10 +103,10 @@ function visit(name) {
 // The places, from left to right, and in each one: where the ship is, the level of the water, the
 // size of the ship and how deep the sea is, as parts of the window. Past the edge there is no ship.
 const order = ["door", "home", "services", "add", "mine", "devices", "backups"];
-const spots = { door: [0.7, 0.66, 0.3, 0.42], home: [0.735, 0.6, 0.3, 0.18], services: [1.4, 0.7, 0.16, 0.17], add: [0.875, 0.62, 0.15, 0.17], mine: [1.4, 0.76, 0.16, 0.3], devices: [1.4, 0.6, 0.16, 0.12], backups: [0.71, 0.36, 0.2, 0.2] };
+const spots = { door: [0.7, 0.66, 0.3, 0.42], home: [0.735, 0.6, 0.3, 0.18], services: [1.4, 0.7, 0.16, 0.17], add: [0.875, 0.62, 0.15, 0.11], mine: [1.4, 0.76, 0.16, 0.3], devices: [1.4, 0.6, 0.16, 0.12], backups: [0.71, 0.36, 0.2, 0.2] };
 const placed = (name) => (order.includes(name) ? name : "home");
 // What the pointer does by itself, so that the drawing does not take it.
-const busy = "a, button, input, select, textarea, summary, label, dialog, form, [data-id]";
+const busy = "a, button, input, select, textarea, summary, label, dialog, form, [data-id], .settings, .solid, .top > *, .foot > *";
 
 export function sea(pick = () => {}) {
   const canvas = document.createElement("canvas");
@@ -116,7 +116,7 @@ export function sea(pick = () => {}) {
   // Without a drawing the words are enough.
   if (!g) return { canvas, tell() {}, at() {}, wear() {} };
   let ship, wide = 0, high = 0, dense = 0, cell = 4, cols = 0, rows = 0, tiles = {}, depth, matter, light, shade, tall;
-  let now = 6, before = 0, asked = 0, place = "door", touch = [], over = null, was = null, slowness = 1, pace = 0.016, eased = 0;
+  let now = 6, before = 0, asked = 0, place = "door", touch = [], over = null, was = null, slowness = 1, pace = 0.016, eased = 0, stirred = 0, ticked = 0;
   let want = { hurt: 0, known: true, islands: [], offers: [], boats: [], nights: [], night: 0, tunnel: true, photos: false, guides: {} };
   let look = { sail: "eye", motion: "auto", labels: "yes" };
   let paper = false, ground = rgb(grounds.black), [water, land, high_light] = seas.odyssey, inks = made;
@@ -711,11 +711,14 @@ export function sea(pick = () => {}) {
 
   function frame(at) {
     asked = 0;
-    if (document.hidden || !canvas.isConnected) { before = 0; return; }
+    if (document.hidden || !canvas.isConnected) { before = ticked = 0; return; }
+    // A slow device gets bigger cells, never a jerky sea.
+    pace += (Math.min(0.05, ticked ? (at - ticked) / 1000 : 0.016) - pace) * 0.04;
+    ticked = at;
+    // Waves need no more than 30 pictures a second. A journey and the pointer have them all.
+    if (before && at - before < 30 && !(is.on < 1 || at - stirred < 400) && !resting()) return again();
     const still = resting(), dt = before ? Math.min(0.05, (at - before) / 1000) : 0.016;
     before = at;
-    // A slow device gets bigger cells, never a jerky sea.
-    pace += (dt - pace) * 0.04;
     if (!still && at > 4000 && pace > 0.032 && slowness < 1.5) { slowness += 0.25; pace = 0.016; }
     if (!size()) { if (!still) again(); return; }
     eased = dt;
@@ -748,6 +751,7 @@ export function sea(pick = () => {}) {
   };
   document.addEventListener("pointermove", (e) => {
     if (!canvas.isConnected) return;
+    stirred = e.timeStamp;
     [mouse.x, mouse.y, mouse.to_x, mouse.to_y] = [e.clientX, e.clientY, e.clientX / innerWidth - 0.5, e.clientY / innerHeight - 0.5];
     const id = what(e);
     point_at(id ?? e.target.closest?.(".foot [data-id]")?.dataset.id ?? null, id != null);
