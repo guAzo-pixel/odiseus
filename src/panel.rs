@@ -187,6 +187,8 @@ struct Watched {
     internet: Option<bool>,
     /// When another link was asked for.
     again: Option<Instant>,
+    /// How many times: what was asked before one says the link that does not serve any more.
+    links: u64,
 }
 
 /// The tunnel is asked again after this, while somebody looks.
@@ -556,7 +558,8 @@ impl Panel {
     fn outside(&self, domain: &str, device: Option<IpAddr>) -> Result<Value, No> {
         let (seen, address) = match tunnel::read(self.root()) {
             Ok(None) => {
-                *self.watched() = Watched::default();
+                let mut w = self.watched();
+                (w.last, w.internet, w.again) = (None, None, None);
                 return Ok(Value::Null);
             }
             Ok(Some(on)) => (self.watch(&on.control), Some(on.address)),
@@ -602,7 +605,7 @@ impl Panel {
         {
             w.asking = true;
             let (shared, door) = (Arc::clone(&self.tunnel), Arc::clone(&self.door));
-            let control = control.to_owned();
+            let (control, links) = (control.to_owned(), w.links);
             std::thread::spawn(move || {
                 let status = tunnel::status();
                 if let Some(status) = &status {
@@ -611,9 +614,14 @@ impl Panel {
                 let seen = tunnel::look_at(status.as_ref());
                 let waits = matches!(seen, tunnel::Seen::SignIn { .. });
                 let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
-                lock().last = Some((Instant::now(), seen));
+                {
+                    let mut w = lock();
+                    if w.links == links {
+                        w.last = Some((Instant::now(), seen));
+                    }
+                }
                 // Apart: without internet it takes longer.
-                let internet = waits.then(|| tunnel::reaches(&control));
+                let internet = waits.then(|| tunnel::reaches(&control)).flatten();
                 let mut w = lock();
                 w.internet = internet;
                 w.asking = false;
@@ -632,14 +640,20 @@ impl Panel {
         }
     }
 
+    /// The access from outside is not being opened nor closed now.
+    fn still(&self) -> Result<(), No> {
+        let moving =
+            |j: &Job| j.state == JobState::Running && matches!(j.order, Order::Outside { .. });
+        match self.jobs.list().iter().any(moving) {
+            true => Err(No::Busy),
+            false => Ok(()),
+        }
+    }
+
     /// Another link to sign in, if the one there is got old. It comes some seconds later.
     fn another_link(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<(), No> {
         Self::session(&self.live_of(domain), token, at)?;
-        let moving =
-            |j: &Job| j.state == JobState::Running && matches!(j.order, Order::Outside { .. });
-        if self.jobs.list().iter().any(moving) {
-            return Err(No::Busy);
-        }
+        self.still()?;
         if !matches!(tunnel::read(self.root()), Ok(Some(_))) {
             return Ok(());
         }
@@ -651,18 +665,22 @@ impl Panel {
             w.again = Some(Instant::now());
         }
         let done = tunnel::another_link();
-        // The one it said before does not serve any more.
         let mut w = self.watched();
-        w.last = None;
-        if done.is_err() {
-            w.again = None;
+        match done {
+            // The one it said before does not serve any more.
+            Ok(true) => {
+                w.last = None;
+                w.links += 1;
+            }
+            _ => w.again = None,
         }
-        done.map_err(No::Failed)
+        done.map(|_| ()).map_err(No::Failed)
     }
 
     /// A step of the assistant is left for later, or not any more.
     fn skip(&self, domain: &str, token: Option<&str>, s: Skip, at: Instant) -> Result<(), No> {
         Self::session(&self.live_of(domain), token, at)?;
+        self.still()?;
         let on = !matches!(tunnel::read(self.root()), Ok(None));
         match on && self.door.skip(s.step, s.skip).map_err(No::Failed)? {
             true => Ok(()),

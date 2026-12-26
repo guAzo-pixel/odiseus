@@ -3,7 +3,7 @@
 //! door of Caddy that nothing else reaches.
 
 use std::fs;
-use std::net::{Ipv4Addr, TcpStream, ToSocketAddrs};
+use std::net::Ipv4Addr;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -300,29 +300,40 @@ pub fn look_at(said: Option<&Value>) -> Seen {
 }
 
 /// The link to sign in may have got old. Starting again gives another one, some seconds later.
-/// It only does something while nobody has signed in.
-pub fn another_link() -> Result<(), String> {
-    match look() {
-        Seen::SignIn { .. } => docker(&["restart", "-t", "2", CONTAINER], 60).map(|_| ()),
-        _ => Ok(()),
+/// It only does something while the tunnel itself says that nobody has signed in: one that does
+/// not answer may be in use. False: it did nothing.
+pub fn another_link() -> Result<bool, String> {
+    match status().map(|v| seen(&v, 0)) {
+        Some(Seen::SignIn { .. }) => docker(&["restart", "-t", "2", CONTAINER], 60).map(|_| true),
+        _ => Ok(false),
     }
 }
 
-/// Does this server get to who gives the link? With bad luck it takes some seconds.
-pub fn reaches(control: &str) -> bool {
-    let (host, port) = match control.split_once("://") {
-        Some(("http", host)) => (host, 80),
-        Some((_, host)) => (host, 443),
-        None => (control, 443),
+/// Does the tunnel get to who gives the link? Asked in its container: the service of the panel
+/// does not go out to the internet. None: it cannot be asked.
+pub fn reaches(control: &str) -> Option<bool> {
+    let (host, port) = place(control);
+    let try_it = format!("timeout 5 nc -z -w 3 {host} {port} 2>/dev/null && echo yes || echo no");
+    let said = docker(&["exec", CONTAINER, "sh", "-c", &try_it], 10).ok()?;
+    match said.trim() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// The name and the port of an address of the web. Only what a shell takes as it is.
+fn place(address: &str) -> (String, u16) {
+    let (usual, rest) = match address.split_once("://") {
+        Some(("http", rest)) => (80, rest),
+        Some((_, rest)) => (443, rest),
+        None => (443, address),
     };
-    let host = host.split('/').next().unwrap_or_default();
-    let all = match host.contains(':') {
-        true => host.to_socket_addrs(),
-        false => (host, port).to_socket_addrs(),
-    };
-    let wait = Duration::from_secs(2);
-    let mut all = all.into_iter().flatten().take(4);
-    all.any(|a| TcpStream::connect_timeout(&a, wait).is_ok())
+    let rest = rest.split('/').next().unwrap_or_default();
+    let (host, port) = rest.split_once(':').unwrap_or((rest, ""));
+    let plain = |c: &char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+    let host = host.chars().filter(plain).collect();
+    (host, port.parse().unwrap_or(usual))
 }
 
 fn seen(status: &Value, now: i64) -> Seen {
@@ -536,13 +547,15 @@ mod tests {
     }
 
     #[test]
-    fn says_if_it_gets_to_who_signs_in() {
-        let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = there.local_addr().unwrap();
-        assert!(reaches(&format!("http://{address}/path")));
-        drop(there);
-        assert!(!reaches(&format!("http://{address}")));
-        assert!(!reaches("https://nobody.invalid"));
+    fn knows_where_one_signs_in() {
+        for (address, host, port) in [
+            ("https://control.example", "control.example", 443),
+            ("http://172.17.0.1:18080/a", "172.17.0.1", 18080),
+            ("http://lab", "lab", 80),
+            ("https://a.example;reboot $(x)", "a.examplerebootx", 443),
+        ] {
+            assert_eq!(place(address), (host.to_owned(), port));
+        }
     }
 
     #[test]

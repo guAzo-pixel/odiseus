@@ -335,7 +335,9 @@ impl Door {
             rules.people.clear();
         }
         let entered = self.entered();
-        let closed: u64 = self.kept(CLOSED);
+        // One in the future: the clock was wrong.
+        let closed = Some(self.kept(CLOSED)).filter(|at: &u64| *at <= now());
+        let closed = closed.unwrap_or_default();
         // The last time of each one: with any app, and with the page of the panel, got in or not.
         let (mut last, mut reached) = (BTreeMap::new(), BTreeMap::new());
         for v in &self.book().visits.get_or_insert_default().0 {
