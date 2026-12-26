@@ -157,7 +157,7 @@ dialog li a:hover, dialog li a:focus-visible { background: var(--over); }
   body.in { display: block; }
   #menu { position: static; height: auto; flex-direction: row; justify-content: space-between; align-items: center; padding: 10px 16px; border-radius: 0; }
   .brand { padding: 0; }
-  .places { position: fixed; left: 8px; right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); z-index: 5; display: flex; background: var(--card); border: 1px solid var(--edge); border-radius: calc(var(--round, 0px) + 5px); padding: 4px; }
+  .places { position: fixed; left: 8px; right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); z-index: 5; display: flex; background: var(--card); border: 1px solid var(--edge); border-radius: calc(var(--round, 0px) + 5px); padding: 4px; box-shadow: 0 8px 0 8px var(--ground), 0 34px 0 8px var(--ground); }
   #menu .places a { flex: 1 1 0; flex-direction: column; justify-content: center; gap: 4px; min-height: 60px; padding: 3px 0; font-size: .78rem; position: relative; text-align: center; }
   #menu .places .long { display: none; }
   #menu .places .short { display: block; }
@@ -1005,7 +1005,7 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
     & .offers li { display: grid; grid-template-columns: 1fr auto; gap: 0 14px; align-items: center; padding: 9px 0; border-top: 1px solid color-mix(in srgb, var(--edge) 40%, transparent); }
     & .offers li > span { grid-row: 2; padding: 0; }
     & .offers li > :is(button, .button, i) { grid-area: 1 / 2 / 3 / 3; margin: 0; max-width: 10em; }
-    & .settings { top: auto; width: 100vw; height: 58dvh; border-right: 0; border-top: 3px solid var(--main); }
+    & .settings { top: auto; width: 100vw; height: 58dvh; border-right: 0; border-top: 3px solid var(--main); border-radius: var(--round, 0) var(--round, 0) 0 0; }
     &:not([data-rests="yes"]) .settings { animation-name: climb; }
     & .find > ul { grid-template-columns: 1fr; }
     & .find .group i { display: none; }
