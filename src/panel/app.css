@@ -572,6 +572,7 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
   & .route > i.two-of[data-device="phone"] { --h: min(15vw, 29vh, 210px); right: 10px; }
   & .trip:has(.beside[data-kind="laptop"] .code) [data-device="laptop"] { --h: min(14vw, 26vh, 200px); }
   & .near { position: absolute; right: 0; bottom: calc(min(23vw, 42vh, 330px) + 10px); width: min(23vw, 17rem); margin: 0; }
+  & [data-at="need"] .route { height: 146px; }
   & [data-at="done"] .route { height: 150px; }
   & [data-at="done"] [data-buoy] { left: calc(var(--i) * 62px); }
   & [data-at="done"] [data-boat] { left: 394px; width: 240px; }
