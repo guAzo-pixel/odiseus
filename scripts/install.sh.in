@@ -47,7 +47,8 @@ main() {
 
     echo "Done: Odiseus $version"
     if [ ! -e /srv/odiseus/state/odiseus.db ]; then
-        echo 'To install the multimedia apps: sudo odiseus install multimedia'
+        echo 'Next, its name: sudo odiseus name set <name>.duckdns.org'
+        echo 'And then, to enter the panel: sudo odiseus panel link'
     fi
 }
 
