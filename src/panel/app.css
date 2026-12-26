@@ -43,8 +43,9 @@ main section { background: var(--card); padding: 1.1rem 1.3rem; margin-bottom: 1
 [data-style="classic"]:is([data-edges="soft"], [data-edges="round"]) main section { clip-path: none; border-radius: calc(var(--round) * .8 + 4px); }
 main section:empty { display: none; }
 
-button, a.button, input, select, textarea, dialog, .chips label, pre, .secret, .seen, .qr, main .strip, .try { border-radius: var(--round, 0); }
-.sample, .dab, [data-style="classic"] #menu a, #menu em, dialog li a, input[type="checkbox"] { border-radius: calc(var(--round, 0px) / 2); }
+button, a.button, input, select, textarea, dialog, .chips label, pre, .secret, .seen, .qr, main .strip, .try, [data-style="classic"] #menu a, .folders button, .some-found > * { border-radius: var(--round, 0); }
+.sample, .dab, #menu em, dialog li a { border-radius: calc(var(--round, 0px) / 2); }
+input[type="checkbox"] { border-radius: min(var(--round, 0px), 7px); }
 button.plain { border-radius: 0; }
 button, a.button { font: inherit; min-height: 44px; padding: .4rem 1rem; cursor: pointer; border: 1px solid var(--edge); background: var(--card); color: var(--ink); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: .6rem; text-align: center; }
 button:hover, a.button:hover { background: var(--ink); color: var(--ground); }
@@ -82,7 +83,7 @@ header { display: flex; gap: .8rem; align-items: center; font-size: 1.2rem; max-
 
 /* The frame */
 body.in { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100svh; }
-#menu { position: sticky; top: 0; height: 100svh; display: flex; flex-direction: column; background: var(--card); padding: 20px 12px 14px; }
+#menu { position: sticky; top: 0; height: 100svh; display: flex; flex-direction: column; background: var(--card); padding: 20px 12px 14px; border-radius: 0 var(--round, 0) var(--round, 0) 0; }
 svg.name { display: block; height: 26px; width: auto; }
 svg.name path:first-child { fill: light-dark(#ff6a4d, #d8492c); }
 svg.name path { fill: light-dark(#1f45e0, #ffd83d); }
@@ -154,9 +155,9 @@ dialog li a:hover, dialog li a:focus-visible { background: var(--over); }
 @media (max-width: 56.25em) {
   html { scroll-padding-bottom: 110px; }
   body.in { display: block; }
-  #menu { position: static; height: auto; flex-direction: row; justify-content: space-between; align-items: center; padding: 10px 16px; }
+  #menu { position: static; height: auto; flex-direction: row; justify-content: space-between; align-items: center; padding: 10px 16px; border-radius: 0; }
   .brand { padding: 0; }
-  .places { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; background: var(--card); border-top: 1px solid var(--edge); padding-bottom: env(safe-area-inset-bottom); }
+  .places { position: fixed; left: 8px; right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); z-index: 5; display: flex; background: var(--card); border: 1px solid var(--edge); border-radius: calc(var(--round, 0px) + 5px); padding: 4px; }
   #menu .places a { flex: 1 1 0; flex-direction: column; justify-content: center; gap: 4px; min-height: 60px; padding: 3px 0; font-size: .78rem; position: relative; text-align: center; }
   #menu .places .long { display: none; }
   #menu .places .short { display: block; }
@@ -298,8 +299,8 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
 .large .acts button span:empty { display: none; }
 .large .acts [aria-pressed="true"] { color: #ff8a75; }
 .large button.word { width: auto; padding: 0 1rem; font-size: 1rem; }
-.told { position: absolute; z-index: 3; left: 50%; bottom: max(84px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 1rem; width: max-content; max-width: min(calc(100vw - 32px), 32rem); }
-.told:not(:empty) { padding: .5rem 1rem; background: #1b1d26; border: 1px solid #aeb6ca; border-radius: 10px; }
+.told { position: absolute; z-index: 3; left: 50%; bottom: max(94px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 1rem; width: max-content; max-width: min(calc(100vw - 32px), 32rem); }
+.told:not(:empty) { padding: .5rem 1rem; background: #1b1d26; border: 1px solid #aeb6ca; border-radius: var(--round, 0); }
 .told p { margin: 0; }
 .told button { width: auto; height: 44px; padding: 0 1rem; font-size: 1rem; }
 .else { margin: 2rem 0 .6rem; }
@@ -665,7 +666,7 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 .place h2 { margin: 0 0 .6rem; overflow-wrap: anywhere; }
 .place .folders { flex: 1; min-height: 12rem; overflow: auto; margin: .6rem 0; }
 .place .kind { width: 24px; }
-.place .folders button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 50px; padding: 0 12px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; color: var(--ink); text-align: left; font-weight: 400; overflow-wrap: anywhere; }
+.place .folders button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 50px; padding: 0 12px; justify-content: flex-start; border: 0; background: none; color: var(--ink); text-align: left; font-weight: 400; overflow-wrap: anywhere; }
 .place .folders button:enabled:hover { background: var(--over); }
 .place .folders button:disabled { opacity: .5; }
 .place .buttons, .place .bad { margin: 0; }
@@ -801,7 +802,7 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
   & #menu a:hover, & #menu a[aria-current] { background: none; color: var(--ink); }
   & #menu .boat { display: block; position: absolute; z-index: 1; left: 0; bottom: 3px; padding: 0 3px; background: var(--ground); color: var(--ring); line-height: 0; pointer-events: none; transition: transform .95s cubic-bezier(.6, 0, .2, 1); }
   & #menu .boat .pix { display: block; width: 24px; height: 24px; margin: 0 0 -3px; }
-  & #menu em { position: absolute; top: 4px; right: -2px; margin: 0; min-width: 17px; font-size: 12px; line-height: 17px; border-radius: 0; }
+  & #menu em { position: absolute; top: 4px; right: -2px; margin: 0; min-width: 17px; font-size: 12px; line-height: 17px; }
   & #menu > a { min-height: 48px; padding: 0 16px; border: 1.5px solid var(--edge); border-radius: var(--round, 0); background: var(--ground); color: var(--ink); font-weight: 400; position: relative; }
   & #menu > a:hover { background: var(--ink); color: var(--ground); }
   & #menu > a .pix { display: none; }
@@ -920,8 +921,8 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
   & .low .seek { padding: 0 22px; background: #0c0e14; color: #f3f4ef; }
   & .low .seek:hover { background: #1f45e0; }
   & .some-found:empty { display: none; }
-  & .some-found { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); overflow: hidden; background: inherit; box-shadow: inherit; border-radius: calc(var(--round, 0px) * 1.25); }
-  & .some-found > :is(a, button) { display: grid; grid-template-columns: 26px 1fr auto; gap: 0 14px; align-items: center; justify-content: initial; width: 100%; min-height: 48px; padding: 0 18px; border-radius: 0; color: #0c0e14; text-align: left; text-decoration: none; font-weight: 400; }
+  & .some-found { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); overflow: hidden; background: inherit; box-shadow: inherit; padding: 5px; border-radius: calc(var(--round, 0px) * 1.25); }
+  & .some-found > :is(a, button) { display: grid; grid-template-columns: 26px 1fr auto; gap: 0 14px; align-items: center; justify-content: initial; width: 100%; min-height: 48px; padding: 0 14px; color: #0c0e14; text-align: left; text-decoration: none; font-weight: 400; }
   & .some-found .pix { width: 22px; height: 22px; }
   & .some-found b { font-weight: 600; }
   & .some-found span { color: #5b6070; }
@@ -949,7 +950,7 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 @keyframes climb { from { transform: translateY(100%); } }
 .find .group > ul { margin: 0; }
 .find .group > :is(h2, span), [data-style="classic"] .find .group :is(h2, span, i) { display: none; }
-[data-style="classic"] .find li button { width: 100%; justify-content: flex-start; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; padding: 0 10px; color: var(--ink); min-height: 46px; }
+[data-style="classic"] .find li button { width: 100%; justify-content: flex-start; border: 0; background: none; padding: 0 10px; color: var(--ink); min-height: 46px; }
 [data-style="classic"] .find b { font-weight: inherit; }
 [data-style="classic"] .find .later { display: none; }
 
@@ -984,10 +985,10 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
     & .lens .pix { width: 22px; height: 22px; }
     & #menu > a { min-height: 44px; padding: 0 12px; }
     & #menu > a em { top: -6px; right: -6px; }
-    & #menu .places { position: fixed; background: var(--ground); border-top: 1.5px solid color-mix(in srgb, var(--edge) 55%, transparent); }
+    & #menu .places { position: fixed; background: var(--ground); border: 1.5px solid color-mix(in srgb, var(--edge) 55%, transparent); }
     & #menu .places::after, & #menu .boat, & .in .low { display: none; }
-    & #menu .places a { min-height: 62px; padding: 3px 0; border-top: 3px solid transparent; font-size: 12.5px; }
-    & #menu .places a[aria-current] { border-color: var(--main); font-weight: 600; }
+    & #menu .places a { min-height: 58px; padding: 3px 0; border-radius: var(--round, 0); font-size: 12.5px; }
+    & #menu .places a[aria-current] { background: var(--over); font-weight: 600; }
     & #menu .places .pix { display: block; width: 22px; height: 22px; }
     & #menu .places em { top: 3px; right: calc(50% - 21px); }
     & #page { padding: 0 18px 96px; }

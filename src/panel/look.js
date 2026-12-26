@@ -1,6 +1,6 @@
 // How the panel looks in this browser. It is kept here and never sent.
 const key = "odiseus-look";
-// Every choice, the first one being how it comes. The short code gives what is out of Home and then
+// Every choice, the first one being how it comes, unless `comes` says another. The short code gives what is out of Home and then
 // the place of each one, in this order:
 // what is new goes at the end, and nothing changes its place once it is in a public version.
 export const allowed = {
@@ -9,6 +9,7 @@ export const allowed = {
   sail: ["eye", "sun", "waves", "stripes", "letter", "plain"], edges: ["soft", "round", "straight"],
   size: ["normal", "large"], contrast: ["normal", "high"], motion: ["auto", "calm", "still", "lively"], labels: ["yes", "no"],
 };
+const comes = { edges: "round" };
 // What can be taken out of Home. What needs a look is not here: it is always seen.
 export const parts = ["services", "copy", "away"];
 export const sets = {
@@ -23,7 +24,7 @@ export function read(text) {
   let kept;
   try { kept = JSON.parse(text); } catch { /* the first one */ }
   if (!kept || typeof kept !== "object") kept = {};
-  const own = Object.entries(allowed).map(([name, all]) => [name, all.includes(kept[name]) ? kept[name] : all[0]]);
+  const own = Object.entries(allowed).map(([name, all]) => [name, all.includes(kept[name]) ? kept[name] : comes[name] ?? all[0]]);
   const server = typeof kept.server === "string" ? [...kept.server.replace(/[\p{C}\p{Z}]+/gu, " ").trimStart()].slice(0, longest).join("") : "";
   return { ...Object.fromEntries(own), server, hide: parts.filter((p) => Array.isArray(kept.hide) && kept.hide.includes(p)) };
 }
@@ -44,7 +45,9 @@ export const rests = (now) => now.motion === "still" || (now.motion === "auto" &
 export const suits = (set) => (set.motion === "calm" && less.matches ? { ...set, motion: "auto" } : set);
 
 const stored = () => { try { return localStorage.getItem(key); } catch { return null; } };
-export let look = read(stored());
+// It came with other corners before, and they were kept without being chosen.
+const since = (text) => (text?.includes('"rounder"') ? text : text?.replace('"edges":"soft",', ""));
+export let look = read(since(stored()));
 let told = false, tell = () => {};
 export const chosen = () => told || stored() != null;
 // Who draws is told of every change.
@@ -60,7 +63,7 @@ export function change(what) {
   look = read(JSON.stringify({ ...look, ...what }));
   told = true;
   // Without a place to keep it, it lasts until the page is closed.
-  try { localStorage.setItem(key, JSON.stringify(look)); } catch { /* private window */ }
+  try { localStorage.setItem(key, JSON.stringify({ ...look, rounder: 1 })); } catch { /* private window */ }
   wear();
 }
 less.addEventListener("change", wear);
