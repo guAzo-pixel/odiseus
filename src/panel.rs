@@ -183,10 +183,18 @@ type Packed = (Vec<String>, String);
 struct Watched {
     last: Option<(Instant, tunnel::Seen)>,
     asking: bool,
+    /// While nobody has signed in: does this server get to who gives the link?
+    internet: Option<bool>,
+    /// When another link was asked for.
+    again: Option<Instant>,
+    /// How many times: what was asked before one says the link that does not serve any more.
+    links: u64,
 }
 
 /// The tunnel is asked again after this, while somebody looks.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
+/// Another link takes some seconds: whoever insists does not begin it again.
+const ANOTHER: Duration = Duration::from_secs(15);
 /// What it said before this says nothing about now.
 const FORGET: Duration = Duration::from_secs(20);
 
@@ -200,6 +208,14 @@ struct NewNotices {
 #[derive(Deserialize)]
 struct OldNotices {
     id: String,
+}
+
+/// A step of the assistant for the access from outside.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Skip {
+    step: u8,
+    skip: bool,
 }
 
 /// Who enters from outside.
@@ -537,14 +553,16 @@ impl Panel {
         Ok(json!({ "key": key }))
     }
 
-    /// How the access from outside home is. Null: off.
-    fn outside(&self) -> Result<Value, No> {
+    /// How the access from outside home is. Null: off. `device`: where who asks comes from, if it
+    /// is through the tunnel.
+    fn outside(&self, domain: &str, device: Option<IpAddr>) -> Result<Value, No> {
         let (seen, address) = match tunnel::read(self.root()) {
             Ok(None) => {
-                self.watched().last = None;
+                let mut w = self.watched();
+                (w.last, w.internet, w.again) = (None, None, None);
                 return Ok(Value::Null);
             }
-            Ok(Some(on)) => (self.watch(), Some(on.address)),
+            Ok(Some(on)) => (self.watch(&on.control), Some(on.address)),
             // Turning it on writes it again. The rest of the page still works.
             Err(_) => (Some(tunnel::Seen::Stopped), None),
         };
@@ -556,6 +574,15 @@ impl Panel {
         said["who"] = self.door.list();
         said["get"] = Self::with_code(tunnel::GET)?;
         said["invite"] = json!(tunnel::INVITE);
+        said["panel"] = Self::with_code(&format!("https://{domain}/"))?;
+        said["skipped"] = json!(self.door.skipped());
+        said["here"] = json!(device.and_then(|a| self.door.whose(a)));
+        // If they cannot be read, to repair them is not what it needs.
+        let caddy = std::fs::read_to_string(self.root().join("apps/caddy/caddy.json"));
+        said["sees"] = json!(caddy.map_or(true, |c| compose::tells_the_device(&c)));
+        if let Some(tunnel::Seen::SignIn { .. }) = &seen {
+            said["internet"] = json!(self.watched().internet);
+        }
         if let Some(tunnel::Seen::SignIn { link: Some(link) }) = &seen {
             // Only which one it is. Whoever has it decides whose network this server is in.
             said["link"] = json!(compose::fingerprint(link));
@@ -568,7 +595,7 @@ impl Panel {
     }
 
     /// What the tunnel said last, and asks it again for the next time.
-    fn watch(&self) -> Option<tunnel::Seen> {
+    fn watch(&self, control: &str) -> Option<tunnel::Seen> {
         let mut w = self.watched();
         w.last.take_if(|(at, _)| at.elapsed() > FORGET);
         if !w.asking
@@ -578,14 +605,25 @@ impl Panel {
         {
             w.asking = true;
             let (shared, door) = (Arc::clone(&self.tunnel), Arc::clone(&self.door));
+            let (control, links) = (control.to_owned(), w.links);
             std::thread::spawn(move || {
                 let status = tunnel::status();
                 if let Some(status) = &status {
                     door.learn(status);
                 }
                 let seen = tunnel::look_at(status.as_ref());
-                let mut w = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                w.last = Some((Instant::now(), seen));
+                let waits = matches!(seen, tunnel::Seen::SignIn { .. });
+                let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
+                {
+                    let mut w = lock();
+                    if w.links == links {
+                        w.last = Some((Instant::now(), seen));
+                    }
+                }
+                // Apart: without internet it takes longer.
+                let internet = waits.then(|| tunnel::reaches(&control)).flatten();
+                let mut w = lock();
+                w.internet = internet;
                 w.asking = false;
             });
         }
@@ -595,9 +633,58 @@ impl Panel {
     /// The link to sign in to Tailscale. Only for who has just proved who they are.
     fn tunnel_link(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
         Self::recent(&self.live_of(domain), token, at)?;
-        match self.watch() {
+        let on = tunnel::read(self.root()).ok().flatten();
+        match on.and_then(|on| self.watch(&on.control)) {
             Some(tunnel::Seen::SignIn { link: Some(link) }) => Self::with_code(&link),
             _ => Err(No::Failed("there is no link to sign in now".into())),
+        }
+    }
+
+    /// The access from outside is not being opened nor closed now.
+    fn still(&self) -> Result<(), No> {
+        let moving =
+            |j: &Job| j.state == JobState::Running && matches!(j.order, Order::Outside { .. });
+        match self.jobs.list().iter().any(moving) {
+            true => Err(No::Busy),
+            false => Ok(()),
+        }
+    }
+
+    /// Another link to sign in, if the one there is got old. It comes some seconds later.
+    fn another_link(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<(), No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        self.still()?;
+        if !matches!(tunnel::read(self.root()), Ok(Some(_))) {
+            return Ok(());
+        }
+        {
+            let mut w = self.watched();
+            if w.again.is_some_and(|a| a.elapsed() < ANOTHER) {
+                return Ok(());
+            }
+            w.again = Some(Instant::now());
+        }
+        let done = tunnel::another_link();
+        let mut w = self.watched();
+        match done {
+            // The one it said before does not serve any more.
+            Ok(true) => {
+                w.last = None;
+                w.links += 1;
+            }
+            _ => w.again = None,
+        }
+        done.map(|_| ()).map_err(No::Failed)
+    }
+
+    /// A step of the assistant is left for later, or not any more.
+    fn skip(&self, domain: &str, token: Option<&str>, s: Skip, at: Instant) -> Result<(), No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        self.still()?;
+        let on = !matches!(tunnel::read(self.root()), Ok(None));
+        match on && self.door.skip(s.step, s.skip).map_err(No::Failed)? {
+            true => Ok(()),
+            false => Err(No::Failed("that step cannot be left for later".into())),
         }
     }
 
@@ -1133,7 +1220,13 @@ fn tail(output: &str) -> &str {
 
 impl Panel {
     /// How the server is, and what is being done.
-    fn state(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+    fn state(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        device: Option<IpAddr>,
+        at: Instant,
+    ) -> Result<Value, No> {
         Self::session(&self.live_of(domain), token, at)?;
         let jobs = self.jobs.list();
         let busy = jobs.iter().any(|j| j.state == JobState::Running);
@@ -1189,7 +1282,7 @@ impl Panel {
             "tight": self.tight(),
             "users": self.users(),
             "backup": self.backup()?,
-            "outside": self.outside()?,
+            "outside": self.outside(domain, device)?,
             "notices": notices::list(self.folder()).unwrap_or_default()
         }))
     }
@@ -2701,7 +2794,7 @@ pub fn router(panel: Arc<Panel>) -> Router {
             get(|State(p): Shared, Extension(v): Who| {
                 let device = v.device;
                 apart(p, v, move |p, d, t| {
-                    let state = p.state(d, t, Instant::now())?;
+                    let state = p.state(d, t, device, Instant::now())?;
                     if let Some(address) = device {
                         p.door.enters(address);
                     }
@@ -2722,6 +2815,22 @@ pub fn router(panel: Arc<Panel>) -> Router {
             post(|State(p): Shared, Extension(v): Who| {
                 apart(p, v, |p, d, t| {
                     Ok(Json(p.password(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/outside/again",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    p.another_link(d, t, Instant::now()).map(|()| done())
+                })
+            }),
+        )
+        .route(
+            "/api/outside/skip",
+            post(|State(p): Shared, Extension(v): Who, Json(s): Json<Skip>| {
+                apart(p, v, move |p, d, t| {
+                    p.skip(d, t, s, Instant::now()).map(|()| done())
                 })
             }),
         )
@@ -3514,6 +3623,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_assistant_knows_where_one_is() {
+        let d = tempfile::tempdir().unwrap();
+        // Where the tunnel is, the folder of the state is inside.
+        let state = d.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let p = panel(&state);
+        let mut b = Browser::new();
+        let link = secret(&p.link().unwrap());
+        assert_eq!(b.add(&p, Some(&link)).await.0, 200);
+        let skip = |step: u8| Some(json!({ "step": step, "skip": true }));
+        // Closed: there is nothing to say, to ask again nor to leave for later.
+        assert_eq!(
+            b.send(&p, "/api/state", None).await.1["outside"],
+            Value::Null
+        );
+        let again = b.send(&p, "/api/outside/again", Some(json!({}))).await;
+        assert_eq!(again.0, 200);
+        assert_eq!(b.send(&p, "/api/outside/skip", skip(4)).await.0, 500);
+
+        tunnel::save(d.path(), &tunnel::Tunnel::new([192, 168, 1, 10].into())).unwrap();
+        // So that nobody asks Docker here.
+        let sign_in = tunnel::Seen::SignIn {
+            link: Some("https://login.example/a/1".into()),
+        };
+        let says = |seen: tunnel::Seen| {
+            let mut w = p.watched();
+            (w.asking, w.internet) = (true, Some(false));
+            w.last = Some((Instant::now(), seen));
+        };
+        says(sign_in);
+        assert_eq!(b.send(&p, "/api/outside/skip", skip(4)).await.0, 200);
+        assert_eq!(b.send(&p, "/api/outside/skip", skip(2)).await.0, 500);
+        let said = b.send(&p, "/api/state", None).await.1["outside"].take();
+        assert_eq!(said["stage"], "signin");
+        assert_eq!(said["internet"], false);
+        assert_eq!(said["skipped"], json!([4]));
+        assert_eq!(said["panel"]["link"], format!("https://{NAME}/"));
+        assert_eq!(said["here"], Value::Null);
+        assert_eq!(said["sees"], true);
+        assert!(!said.to_string().contains("login.example"));
+        says(tunnel::Seen::Approve {
+            account: "ana".into(),
+            needs: tunnel::Needs::Address,
+        });
+        let caddy = d.path().join("apps/caddy");
+        std::fs::create_dir_all(&caddy).unwrap();
+        std::fs::write(caddy.join("caddy.json"), "{}").unwrap();
+        let said = b.send(&p, "/api/state", None).await.1["outside"].take();
+        assert_eq!(said["needs"], "address");
+        assert_eq!(said["sees"], false);
+        assert!(said.get("internet").is_none());
+    }
+
+    #[tokio::test]
     async fn sessions_end_and_what_matters_needs_a_recent_one() {
         let d = tempfile::tempdir().unwrap();
         let p = panel(d.path());
@@ -3650,6 +3813,8 @@ mod tests {
                 "/api/back/hand",
                 json!({ "copy": "a", "path": "files/a", "folder": false }),
             ),
+            ("/api/outside/again", json!({})),
+            ("/api/outside/skip", json!({ "step": 4, "skip": true })),
             ("/api/outside/who", json!({ "what": "startover" })),
             ("/api/backup/key", json!({})),
             ("/api/backup/photos/stop", json!({})),
