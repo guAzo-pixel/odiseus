@@ -1,7 +1,7 @@
 # Spec: the assistant for the access away from home
 
-- Status: approved by Marcos on 2026-12-25, with a laptop being worth the same as a phone. The screens
-  wait for the drawings of the designer and his yes to them.
+- Status: approved by Marcos on 2026-12-25, with a laptop being worth the same as a phone. He
+  approved the drawings of the screens on 2026-12-26.
 - Decision: [0024](../decisions/0024-scope-v07.md)
 
 ## Goal

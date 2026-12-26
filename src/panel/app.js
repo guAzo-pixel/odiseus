@@ -1,5 +1,6 @@
 // The panel. All text goes in as text, never as HTML.
 import { lang, t } from "/words.js";
+import { away, left } from "/away.js";
 import { files as folders, trash } from "/files.js";
 import { photos as gallery } from "/photos.js";
 import { sending } from "/send.js";
@@ -302,7 +303,7 @@ function status(apps, bar, codes, secret) {
   let last = null;
   let drawn = "", clock, seen = false, tired = false, over = false, making = false;
   // What a person has opened in a place, until they leave it: a service, its question, a boat with what is marked, a night, a plan.
-  let picked = null, asks_off = null, boat = null, picks = new Set(), night = 0, night_at, asked = null, shown = null, next = {};
+  let picked = null, asks_off = null, boat = null, picks = new Set(), night = 0, night_at, asked = null, next = {};
   // While a person writes there, or saves a key, what arrives does not draw it again.
   let held = "";
   // A look that nobody asked for does not take away what somebody is reading.
@@ -584,7 +585,7 @@ function status(apps, bar, codes, secret) {
     // The one that was chosen, also when a newer one comes before it.
     if (night) night = Math.max(0, nights.findIndex((n) => n.at === night_at));
     return {
-      s, bad, waits, gone, turned, turning, group, uses, sub, packs, offers, adding_now, o, b, boats, boat, picks, night, nights, picked, asks_off, states, cinema, back_failed: back_failed(s), first: bad[0], doing: doing(s), report: r, link: shown, saving: saving(s),
+      s, bad, waits, gone, turned, turning, group, uses, sub, packs, offers, adding_now, o, b, boats, boat, picks, night, nights, picked, asks_off, states, cinema, back_failed: back_failed(s), first: bad[0], doing: doing(s), report: r, saving: saving(s),
       owner, opening: opening(s), state: (a) => states.get(a), name_of: nameOf, plan: asked && s.plan?.package === asked ? s.plan : null,
       islands: group ? cinema.map((a) => isle(a, role(a), [a])) : [...(cinema.length > 1 ? [isle("cinema", t.films, cinema)] : cinema.map((a) => isle(a, role(a), [a]))), ...rest.map((a) => isle(a, role(a), [a]))],
       failed: s.look_failed != null ? t.look_failed : work && !back_failed(s) ? (bad.length || !r ? t.work_failed : t.work_failed_fine) : "",
@@ -600,13 +601,15 @@ function status(apps, bar, codes, secret) {
       apps.size && b && !b.key ? [t.copy_none, t.no_copies_why, go("backups", t.copy_begin)] : null,
       b?.key && b.every === "never" ? [t.copies_off, t.no_copies_why, go("backups/where", t.copies_change)] : null,
       b?.key && b.own_disk && b.every !== "never" ? [t.at.backups, t.copies_own, go("backups/where", t.copies_change)] : null,
-      o && ["signin", "approve"].includes(o.stage) ? [t.away_todo, t.away_todo_why, go("devices", t.go_devices)] : null,
+      o && ["signin", "approve"].includes(o.stage) ? [t.away_half, t.away_half_why, go("devices/away", t.trip_go_on)] : null,
       codes < 3 ? [`${t.codes_left} ${codes}`, t.few_codes, go("settings", t.at.settings)] : null,
     ].filter(Boolean);
     const could = [
+      // What was skipped, or not done yet, is not a fault.
+      o?.stage === "ready" && !(o.expires != null && o.expires < 30) ? left(o).slice(0, 1).map((n) => [...t.away_left[n], go("devices/away", t.trip_go_on)])[0] : null,
       ...f.packs.map((p) => [t.idea_update(p.apps.length), t.idea_update_why, button(t.update_all, k.update(p.name))]),
       !s.notices.length && [t.idea_notices, t.idea_notices_why, warned.firstChild?.turn_on ? button(t.idea_notices_go, warned.firstChild.turn_on) : go("settings", t.idea_notices_go)],
-      !o && apps.size && !s.busy ? [t.idea_away, t.idea_away_why, go("devices/what", t.idea_away_go)] : null,
+      !o && apps.size && !s.busy ? [t.idea_away, t.idea_away_why, go("devices/away", t.idea_away_go)] : null,
     ].filter(Boolean);
     return { must: must.length, todo: [...must, ...could.slice(0, Math.max(0, 2 - must.length))] };
   }
@@ -630,11 +633,15 @@ function status(apps, bar, codes, secret) {
       if (route().at !== "devices" || route().sub) { next = { boat: mark }; location.hash = "devices"; return; }
       mark(); again(); head(views.devices.top);
     },
-    get_link: async () => { shown = { of: last.outside.link, ...await call("/api/outside/link", {}) }; again(); },
+    // One of the list of devices, and the one that has to be proved.
+    look_at: (id) => { picked = id; again(); }, prove: (id) => trip.prove(id),
+    // It says before if the one who closes it is left outside.
+    close: async () => { if (!confirm(last.outside?.here ? t.away_off_here : t.away_off_sure)) return false; await want({ do: "outside", on: false })(); return true; },
+    sure, redraw, head, scene: (f) => say_all.devices(f),
     tell: async (body, said) => { await call("/api/outside/who", body); if (said) say(said); drawn = ""; await refresh(); },
     make_key: makeKey, night: (i) => { night = i; night_at = facts.nights[i]?.at; again(); },
   };
-  const say_all = scenes(k);
+  const say_all = scenes(k), trip = away(k);
   const visits = make("ul", { class: "list" });
   const look_visits = async () => {
     const all = await call("/api/outside/visits", {}), app = (a) => (a === "_panel" ? t.visits_panel : role(a));
@@ -648,16 +655,15 @@ function status(apps, bar, codes, secret) {
   function tell_drawing() {
     const f = facts;
     if (!f) return drawing.tell({ hurt: 0, known: false });
-    const { s, report: r, bad, b } = f, { at, sub } = route(), mending = s.busy && s.work?.order.do === "repair" && s.work.step, wait = f.waits[0], adding = f.adding_now;
-    const kind = (d) => (/ios|android/i.test(d.system) ? "phone" : "computer"), own = look.server.trim();
+    const { s, report: r, bad, b } = f, { at, sub } = route(), mending = s.busy && s.work?.order.do === "repair" && s.work.step, adding = f.adding_now;
+    const own = look.server.trim();
     drawing.tell({
       hurt: mending ? 1 - (mending.at - 1) / mending.of : !bad.length ? 0 : ["save", "copies", "kept", "update"].includes(bad[0].kind) ? 0.6 : 1, known: !gone && (!!mending || !!r),
       islands: f.islands, group: f.group, picked,
       offers: [...Object.keys(packages).map((id) => ({ id, name: t.packages[id].short, have: !f.offers.includes(id), tight: !!s.tight?.[id], step: adding?.order.package === id ? (adding.step ? (adding.step.at - 0.5) / adding.step.of : 0.02) : null })), ...Object.keys(t.later).map((id) => ({ id, name: t.later[id][0], later: true }))],
-      boats: f.boats.map(({ d, p }) => ({ id: d.id, name: d.name, kind: kind(d), online: d.online, blocked: d.blocked, waiting: f.waits.includes(p) && !d.blocked })),
       tunnel: ["ready", "offline"].includes(f.o?.stage), nights: f.nights.map((n, i) => (i && i < 6 && new Date(n.at * 1000).toDateString() !== new Date(f.nights[i - 1].at * 1000).toDateString() ? when(n.at).split(",")[0] : when(n.at))), night, copying: f.saving || !!b?.photos?.running, photos: apps.has("immich"), empty: !apps.size,
       quiet: at === "mine" ? !!sub : !!views[at]?.quiet,
-      guides: { ...t.guides, home: t.guides.home(own || t.guide_own), hurt: mending ? t.guides.mending : t.guides.hurt, waits: wait ? t.guides.waits(wait.named === false ? null : who(wait)) : "" },
+      guides: { ...t.guides, home: t.guides.home(own || t.guide_own), hurt: mending ? t.guides.mending : t.guides.hurt },
     });
   }
 
@@ -684,7 +690,9 @@ function status(apps, bar, codes, secret) {
       redraw(v.foot, (said.foot ?? []).filter(Boolean));
     }
     if (route().at === "mine") draw_mine();
+    trip.draw(f);
     tell_drawing();
+    settled();
     const count = (...kinds) => bad.filter((m) => kinds.includes(m.kind)).length;
     bar.mark(gone ? "unknown" : s.busy ? "waiting" : bad.length ? "wrong" : r ? "right" : "unknown", gone ? t.offline : f.turning ? t.turned[turned.order.do][0](role(turned.order.app)) : s.busy ? t.working : bad.length ? t.some_bad(bad.length) : r ? t.fine : t.not_known,
       {
@@ -760,10 +768,12 @@ function status(apps, bar, codes, secret) {
     }
     // Also when nothing changed: what the address opens may have been waiting for this.
     if (s && views.home.top.isConnected) open();
-    const soon = !s || s.busy || opening(s) || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && (s.outside.stage !== "ready" || !s.outside.who || here() === "devices/add"));
+    const soon = !s || s.busy || opening(s) || s.backup?.photos?.running || s.backup?.photos?.soon || (s.outside && (s.outside.stage !== "ready" || !s.outside.who ));
+    // Where one waits for something to be seen, it is asked more often.
+    const stepping = /^devices\/(away|add)$/.test(here()) && s?.outside;
     // A page left open does not go on saying what was true yesterday.
     clearTimeout(clock);
-    if (soon || !document.hidden) clock = setTimeout(refresh, !soon ? 60000 : s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
+    if (soon || !document.hidden) clock = setTimeout(refresh, stepping && !s.busy && s.outside.stage !== "asking" ? 3000 : !soon ? 60000 : s?.busy || s?.outside?.stage === "asking" ? 1000 : 5000);
   }
 
 
@@ -801,8 +811,6 @@ function status(apps, bar, codes, secret) {
       next.boat?.();
       const see = next.secret;
       next = {};
-      // Who opens that link puts the server in their account: it does not stay in the page.
-      if (!now.startsWith("devices/")) shown = null;
       if (!first) draw(last);
       else if (now.startsWith("mine")) draw_mine();
       tell_drawing();
@@ -827,8 +835,8 @@ function status(apps, bar, codes, secret) {
   function failed(e) { if (e.message === "enter") return void start(); say(t[`e_${e.message}`] ?? t.e_failed); }
   // How an app is, for the parts of the page that show what it has.
   const of = (name) => (last?.busy && last.work?.order.app === name && last.work.order.do === "start" ? "waiting" : new Map((last && seenNow(last)?.apps) ?? []).get(name));
-  let was;
-  return { of, turn_on: (name) => want({ do: "start", app: name })(), views, notices: warned, refresh, open, k };
+  let was, settled = () => {};
+  return { of, trip, on_settled: (f) => { settled = f; }, turn_on: (name) => want({ do: "start", app: name })(), views, notices: warned, refresh, open, k };
 }
 
 // Notices on this device when the data is not safe.
@@ -952,6 +960,8 @@ function home(s) {
   const none = (at) => [make("h1", {}, `${t.at[at]}.`), make("p", { class: "first" }, t.mine_none_why), make("div", { class: "buttons" }, goto(["add", t.at.add]))];
   const v = how.views, close = make("a", { class: "close", href: "#home" }, t.close);
   const sections = Object.fromEntries(Object.entries(v).map(([name, { top, foot }]) => [name, [top, foot]]));
+  // The assistant for the access away from home has the whole page of the devices.
+  sections.devices = [...sections.devices, how.trip.box];
   // In Classic the drawing is a strip, with how the server is on it.
   const strip = make("div", { class: "strip" }, v.home.top);
   if (!modern()) sections.home = [strip, v.home.foot];
@@ -982,9 +992,14 @@ function home(s) {
     else if (place === "add") { if (Object.hasOwn(packages, id)) box_of("add").querySelector(`.foot [data-id="${id}"] :is(a, button)`)?.click(); }
     else if (place === "mine") location.hash = "mine/recover";
     else if (place === "backups") how.k.night(+id.split(" ")[1]);
-    else if (place === "devices") { if (id === "gate") location.hash = "devices/what"; else how.k.boat(id); }
+    else if (place === "devices") location.hash = "devices/away";
   };
-  let before = "", under = "home";
+  let before = "", under = "home", deep = false;
+  // The files, and the devices once there is a list of them, are over a sea of their own that the page places.
+  const at_sea = (at) => modern() && (at === "files" ? !!seen_files : at === "devices" && !!box_of("devices").querySelector(":scope > :not([hidden]) [data-sea]"));
+  const drawn_at = (at) => (at === "files" ? (seen_files ? at : "mine") : at === "devices" && at_sea(at) ? "trip" : at);
+  const float = (at) => { const on = at_sea(at); document.body.classList.toggle("afloat", on); document.body.classList.toggle("sunken", on && (at === "devices" || deep)); };
+  how.on_settled(() => { const at = document.body.classList.contains("over") ? under : route().at; if (at === "devices" && modern()) { float(at); drawing.at(drawn_at(at)); } });
   move = () => {
     const { at, sub } = route(), bin = at === "photos" && sub.startsWith("bin") && !!binned, away = at === "files" && sub === "bin" && !!thrown, flat = (at === "photos" && !!seen_photos) || (at === "files" && !!seen_files && !modern());
     // Opening one photo is not going to another place.
@@ -1002,15 +1017,16 @@ function home(s) {
     document.body.classList.toggle("flat", flat);
     document.body.classList.toggle("over", over);
     // The files are over a sea of their own, which stays below however long they are.
-    const afloat = modern() && (over ? under : at) === "files" && !!seen_files;
-    document.body.classList.toggle("afloat", afloat);
-    if (over ? false : afloat) document.body.classList.toggle("sunken", away);
+    const trip = at === "devices" && ["away", "add", "invite"].includes(sub);
+    if (!over) { for (const part of [v.devices.top, v.devices.foot]) part.hidden = trip; how.trip.at(at === "devices" ? sub : ""); }
+    if (!over) deep = away;
+    float(over ? under : at);
     bar.here(over ? under : at);
     // The photos are seen with nothing behind.
     if (flat) drawing.canvas.remove?.();
     else if (modern()) document.body.prepend(drawing.canvas);
     else (at === "settings" ? show_look : strip).prepend(drawing.canvas);
-    if (!flat) drawing.at(over ? under : modern() ? (at === "files" && !seen_files ? "mine" : at) : "home", !!moved && modern());
+    if (!flat) drawing.at(modern() ? drawn_at(over ? under : at) : "home", !!moved && modern());
     if (binned) { grid_page.hidden = bin; bin_page.hidden = !bin; }
     if (thrown) { files_page.hidden = away; thrown_page.hidden = !away; }
     document.title = at === "home" ? named_as() : `${bin ? t.bin_title : away ? t.files_bin : t.at[at]} · Odiseus`;

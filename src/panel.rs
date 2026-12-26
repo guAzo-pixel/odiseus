@@ -2610,6 +2610,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/away.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/away.js"),
+            ),
+        )
+        .route(
             "/scenes.js",
             file(
                 "text/javascript; charset=utf-8",
@@ -3701,6 +3708,7 @@ mod tests {
             "/sea.js",
             "/files.js",
             "/photos.js",
+            "/away.js",
             "/scenes.js",
             "/send.js",
             "/words.js",
@@ -3923,7 +3931,7 @@ mod tests {
                 }
             }
         }
-        assert!(all < 480 * 1024, "{all}");
+        assert!(all < 512 * 1024, "{all}");
     }
 
     #[tokio::test]

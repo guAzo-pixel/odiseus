@@ -1,6 +1,7 @@
 // What each section says in the Modern look: a heading over the drawing, and a list below it, each
 // name under its island or its boat (docs/specs/panel-design.md). It draws and keeps nothing: what is
 // known comes in, and what a button does is given by who calls (`k`).
+import { kind_of } from "/away.js";
 import { lang, t } from "/words.js";
 
 export const films = ["seerr", "radarr", "sonarr", "prowlarr", "qbittorrent", "bazarr", "jellyfin"];
@@ -32,7 +33,8 @@ export function when(at) {
   return `${day.charAt(0).toLocaleUpperCase()}${day.slice(1)}, ${d.toLocaleTimeString(lang, { hour: "numeric", minute: "2-digit" })}`;
 }
 
-const small_first = (s) => s.charAt(0).toLocaleLowerCase() + s.slice(1);
+// A month keeps its capital in English: "Sep 12".
+const small_first = (s) => /^[A-Z][a-z]{2} \d/.test(s) ? s : s.charAt(0).toLocaleLowerCase() + s.slice(1);
 
 export function scenes(k) {
   const { make, button, role } = k;
@@ -104,7 +106,7 @@ export function scenes(k) {
         : [make("p", { class: "grand" }, when(b.last.at)), make("p", { class: "soft" }, b.problem && !s.busy ? t.copies_problem : t.copy_has(b.photos?.last && !b.photos.problem && !b.photos.damaged, b.own_disk)), buttons(link("backups", t.go_backups))])),
       part(f.must ? "must" : "away", k.classic ? t.notices_now : t.ideas, ideas.length ? make("ul", { class: "ideas" }, ...ideas) : make("p", { class: "soft" }, t.ideas_none)),
     ];
-    if (k.classic) parts.splice(1, 2, parts[2], parts[1], part("gate", t.gate_part, make("p", { class: "grand" }, outside ? t.gate_on : !s.outside || s.outside.stage === "stopped" ? t.gate_off : s.outside.stage === "offline" ? t.no_tunnel : t.away_todo), make("p", { class: "soft" }, outside ? (s.outside.who ? t.gate_count(inside) : "") : t.gate_closed), buttons(outside ? link("devices", t.gate_run) : link("devices/what", t.away_look))));
+    if (k.classic) parts.splice(1, 2, parts[2], parts[1], part("gate", t.gate_part, make("p", { class: "grand" }, outside ? t.gate_on : !s.outside || s.outside.stage === "stopped" ? t.gate_off : s.outside.stage === "offline" ? t.no_tunnel : t.away_half), make("p", { class: "soft" }, outside ? (s.outside.who ? t.gate_count(inside) : "") : t.gate_closed), buttons(outside ? link("devices", t.gate_run) : link("devices/away", t.away_look))));
     foot.push(make("div", { class: "three" }, ...parts));
     return { top, foot };
   }
@@ -185,43 +187,44 @@ export function scenes(k) {
       s.busy ? make("p", { class: "soft" }, t.e_busy) : null, !here ? buttons(link("add/back", t.had_before)) : null], foot: [cat] };
   }
 
-  // Who comes in from outside, each device in its boat.
-  const ends = (o) => [t.away_key(Math.max(o.expires, 0)), " ", make("a", { href: o.site, target: "_blank", rel: "noreferrer" }, t.away_open)];
+  // Who comes in from outside: each device by its name, and the one that is chosen, drawn.
+  const water = () => make("div", { class: "water", "data-sea": "", "data-stars": "" });
   function devices(f) {
-    const { s, o, sub } = f, on = k.want({ do: "outside", on: true }), off = button(t.gate_shut, async () => { if (confirm(t.away_off_sure)) await k.want({ do: "outside", on: false })(); });
+    const { s, o, sub } = f, off = !s.busy && button(t.gate_shut, k.close);
     if (!k.apps.size) return { top: [...title(t.gate_closed, t.first_add), buttons(link("add", t.at.add, "main"))], foot: [] };
-    const doing = () => ({ quiet: true, top: [...title(t.gate_doing, t.close_ok), make("progress"), buttons(!s.busy && off)], foot: [] });
-    if (f.opening) return doing();
+    if (f.opening || ["asking", "signin", "approve"].includes(o?.stage)) return { quiet: true, top: [...title(f.opening ? t.gate_doing : t.away_half, f.opening ? t.trip_opening : t.away_half_why), buttons(link("devices/away", t.trip_go_on, "main"), off)], foot: [] };
     const note = s.busy && (!o || o.stage === "stopped") ? make("p", { class: "soft" }, t.e_busy) : null;
-    if (!o) return sub === "what" && !s.busy ? { quiet: true, top: [...title(t.gate_open, t.gate_open_why), rows(row(t.gate_uses, t.gate_uses_why), row(t.gate_sees, t.gate_sees_why)), buttons(button(t.confirm, on, "main"), link("devices", t.cancel))], foot: [] }
-      : { top: [...title(t.gate_closed, t.gate_closed_why), note ?? buttons(link("devices/what", t.away_look, "main"))], foot: [] };
-    if (o.stage === "asking") return doing();
-    if (o.stage === "approve") return { quiet: true, top: [...title(t.step_left, t.step_left_why), steps(t.away_approve_steps(o.address)), buttons(site(o.site, t.away_open, "main"), !s.busy && off), small(t.away_again)], foot: [] };
-    if (o.stage === "signin") {
-      const shown = f.link && f.link.of === o.link ? f.link : null;
-      return { quiet: true, top: [...title(t.sign_in, o.link ? t.sign_in_why : t.away_wait), ...(!o.link ? [make("progress"), buttons(!s.busy && off)] : shown ? [k.picture(shown), buttons(site(shown.link, t.away_open, "main"), !s.busy && off)] : [buttons(button(t.away_link, k.get_link, "main"), !s.busy && off)])], foot: [] };
-    }
-    if (o.stage !== "ready") return { quiet: true, top: [...title(o.stage === "offline" ? t.no_tunnel : t.away_stopped, o.stage === "offline" ? t.no_tunnel_why : t.gate_closed_why, "warn"), note ?? buttons(o.stage !== "offline" && button(t.away_on, on, "main"), off)], foot: [] };
-    if (!o.who) return { top: [...title(t.who, t.who_why), make("progress"), buttons(!s.busy && off)], foot: [] };
+    if (!o) return { top: [...title(t.gate_closed, t.gate_closed_why), note ?? buttons(link("devices/away", t.away_look, "main"))], foot: [] };
+    if (o.stage !== "ready") return { quiet: true, top: [...title(o.stage === "offline" ? t.no_tunnel : t.away_stopped, o.stage === "offline" ? t.no_tunnel_why : t.gate_closed_why, "warn"), note ?? buttons(o.stage !== "offline" && button(t.away_on, k.want({ do: "outside", on: true }), "main"), off)], foot: [] };
+    if (!o.who) return { top: [...title(t.who, t.who_why), make("progress"), buttons(off)], foot: [] };
     if (o.who.damaged) return { quiet: true, top: [...title(t.who_nobody_in, t.who_damaged, "warn"), buttons(button(t.who_over, async () => { if (confirm(t.who_over_sure)) await k.tell({ what: "startover" }); }, "main"), off)], foot: [] };
-    const waits = new Set(f.waits), people = o.who.people, list = k.classic ? sheet([t.col_device, t.col_state, ""], f.boats.map(({ d, p }) => { const asks = waits.has(p) && !d.blocked; return [d.name, asks ? (p.named === false ? t.unsure : t.boat_accepted) : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", "),
-      mark(asks ? "wrong" : d.blocked || !opens(p) ? "off" : "right", asks ? t.boat_asks : d.blocked ? t.who_blocked : opens(p) ? t.boat_enters : t.boat_nothing), button(p.mine ? t.boat_see : t.boat_opens, () => k.boat(d.id))]; })) : make("ul", { class: "boats" }, ...f.boats.map(({ d, p }) => make("li", { "data-id": d.id, class: d.blocked ? "off" : waits.has(p) ? "new" : "" }, make("b", {}, d.name),
-      make("span", {}, d.blocked ? t.who_blocked : waits.has(p) ? t.boat_waits : [p.mine && t.boat_yours, d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : ""].filter(Boolean).join(", ")),
-      button(waits.has(p) && !d.blocked ? t.boat_choose : p.mine ? t.boat_see : t.boat_opens, () => k.boat(d.id)))));
-    const foot = f.boats.length ? [list] : [], person = f.boat && f.boats.find(({ d }) => d.id === f.boat);
-    if (person) {
-      const { d, p } = person, block = button(d.blocked ? t.who_allow : waits.has(p) ? t.boat_refuse : t.boat_block, async () => { if (d.blocked || confirm(t.who_block_sure)) { await k.tell({ what: "device", device: d.id, blocked: !d.blocked }, d.blocked ? t.boat_in(d.name) : t.boat_out(d.name)); k.boat(null); } });
+    // Of one's own, what matters is if it has got in from outside; of the others, if they wait for a yes.
+    const waits = new Set(f.waits), asks = ({ d, p }) => waits.has(p) && !d.blocked, never = ({ d, p }) => p.mine && !d.blocked && !d.entered && o.sees !== false;
+    const seen = (d) => (d.online ? t.who_now : d.seen ? small_first(when(d.seen)) : "");
+    const state = (b) => (b.d.blocked ? t.who_blocked : asks(b) ? t.boat_waits : never(b) ? t.never_in : b.p.mine && b.d.last ? t.came_in(small_first(when(b.d.last))) : [!b.p.mine && b.p.login && b.p.named !== false && nick(b.p.login), b.p.mine || opens(b.p) ? seen(b.d) : t.boat_nothing].filter(Boolean).join(", "));
+    const all = f.boats, one = all.find(({ d }) => d.id === (f.boat ?? f.picked)) ?? all.find(asks) ?? all.find(never) ?? all[0];
+    const table = () => sheet([t.col_device, t.col_state, ""], all.map((b) => [b.d.name, asks(b) ? (b.p.named === false ? t.unsure : t.boat_accepted) : [b.p.mine && t.boat_yours, seen(b.d)].filter(Boolean).join(", "),
+      mark(asks(b) || never(b) ? "wrong" : b.d.blocked || !opens(b.p) ? "off" : "right", asks(b) ? t.boat_asks : b.d.blocked ? t.who_blocked : never(b) ? t.never_in : opens(b.p) ? t.boat_enters : t.boat_nothing), make("div", { class: "buttons" }, never(b) ? button(t.try_first, () => k.prove(b.d.id)) : null, button(b.p.mine ? t.boat_see : t.boat_opens, () => k.boat(b.d.id)))]));
+    // Until it can open something, it is of the sea.
+    const foot = k.classic ? (all.length ? [table()] : []) : [make("div", { class: "route whole" }, one && make("i", { "data-device": kind_of(one.d), "data-on": "water", "data-mine": !one.d.blocked && opens(one.p), "aria-hidden": "true" })), water()];
+    if (f.boat && one?.d.id === f.boat) {
+      const { d, p } = one, here = o.here === d.id;
+      const block = button(d.blocked ? t.who_allow : asks(one) ? t.boat_refuse : t.boat_block, async () => { if (d.blocked || confirm(here ? t.block_here : t.who_block_sure)) { await k.tell({ what: "device", device: d.id, blocked: !d.blocked }, d.blocked ? t.boat_in(d.name) : t.boat_out(d.name)); k.boat(null); } });
       const leave = button(t.back, () => k.boat(null));
       if (p.mine) return { quiet: true, top: [...title(`${d.name}.`, `${t.boat_mine} ${d.blocked ? t.boat_is_out : t.boat_lose}`), buttons(block, leave)], foot };
-      return { quiet: true, top: [...title(t.boat_what(!p.login ? d.name : p.named === false ? small_first(t.a_device(d.name)) : nick(p.login)), p.login && p.named === false ? `${t.whose_all}${waits.has(p) ? ` ${t.whose_sure}` : ""}` : t.boat_what_why(p.login ?? t.who_nobody)),
+      return { quiet: true, top: [...title(t.boat_what(!p.login ? d.name : p.named === false ? small_first(t.a_device(d.name)) : nick(p.login)), p.login && p.named === false ? `${t.whose_all}${asks(one) ? ` ${t.whose_sure}` : ""}` : t.boat_what_why(p.login ?? t.who_nobody)),
         make("div", { class: "marks" }, ...[...k.apps.keys()].filter((a) => ["jellyfin", "seerr", "immich", "opencloud"].includes(a) || f.picks.has(a)).map((a) => make("label", {}, make("input", { type: "checkbox", checked: f.picks.has(a), onchange: (e) => (e.target.checked ? f.picks.add(a) : f.picks.delete(a)) }), role(a)))),
-        buttons(button(waits.has(p) ? t.boat_let : t.who_save, async () => { const some = [...f.picks]; await k.tell({ what: "person", person: p.id, apps: some }, some.length ? t.boat_opens_now(p.login && p.named !== false ? nick(p.login) : d.name, all_of(some.map(role))) : ""); k.boat(null); }, "main"), block, leave)], foot };
+        buttons(button(asks(one) ? t.boat_let : t.who_save, async () => { const some = [...f.picks]; await k.tell({ what: "person", person: p.id, apps: some }, some.length ? t.boat_opens_now(p.login && p.named !== false ? nick(p.login) : d.name, all_of(some.map(role))) : ""); k.boat(null); }, "main"), block, leave)], foot };
     }
-    if (sub === "add") return { quiet: true, top: [...title(t.boat_add, t.boat_add_why), make("div", { class: "two" }, make("div", {}, make("h2", {}, t.boat_own), steps(t.who_mine_steps.slice(0, 2)), k.picture(o.get)), make("div", {}, make("h2", {}, t.who_other), steps(t.who_other_steps), buttons(site(o.invite, t.boat_invite)))), buttons(link("devices", t.back)), details(t.away_doubt, make("ul", { class: "said" }, ...t.away_doubts.map((x) => make("li", {}, x))), o.account ? small(`${t.away_as} ${o.account}`) : null, o.expires >= 30 ? small(...ends(o)) : null)], foot };
     if (sub === "visits") return { quiet: true, top: [...title(t.visits_title, t.visits_why), k.visits, buttons(link("devices", t.back))], foot };
-    return { top: [...title(t.who, waits.size ? t.who_waits(who(f.waits[0])) : t.who_why), buttons(link("devices/add", t.boat_add_to), link("devices/visits", t.visits), !s.busy && off),
-      o.expires != null && o.expires < 30 ? make("p", { class: "bad" }, ...ends(o)) : null,
-      people.every((p) => !p.devices.length) ? make("p", {}, t.boat_none) : null], foot };
+    const expires = o.expires != null && o.expires < 30 ? make("p", { class: "bad" }, t.away_key(Math.max(o.expires, 0)), " ", word("devices/away", t.trip_go_on)) : null, ways = [link("devices/add", t.add_own), link("devices/invite", t.trip_invite), link("devices/visits", t.visits), off];
+    const doubts = details(t.away_doubt, make("ul", { class: "said" }, ...t.away_doubts.map((x) => make("li", {}, x))), o.account ? small(`${t.away_as} ${o.account}`) : null);
+    if (!all.length) return { top: [...title(...t.away_left[5]), buttons(link("devices/away", t.trip_go_on, "main"), ...ways.slice(1)), expires], foot };
+    if (k.classic) return { top: [...title(t.who, waits.size ? t.who_waits(who(f.waits[0])) : t.who_why), buttons(...ways), expires, doubts], foot };
+    return { quiet: true, top: [make("h1", { class: "asks-of" }, t.at.devices),
+      make("ul", { class: `names crew${all.length > 5 ? " many" : all.length > 3 ? " some" : ""}` }, ...all.map((b) => make("li", { class: asks(b) || never(b) ? "new" : "" }, make("button", { type: "button", "aria-pressed": String(b === one), onclick: () => k.look_at(b.d.id) }, b.d.name), make("span", {}, state(b))))),
+      buttons(never(one) && button(t.try_first, () => k.prove(one.d.id), "main"), button(asks(one) ? t.boat_choose : one.p.mine ? t.boat_see : t.boat_opens, () => k.boat(one.d.id), asks(one) ? "main" : "")), expires,
+      make("nav", { class: "tail", "aria-label": t.at.devices }, word("devices/add", t.add_own), word("devices/invite", t.trip_invite), word("devices/visits", t.visits), !s.busy && button(t.gate_shut, k.close, "plain"), doubts)], foot };
   }
 
   // Under the water, how everything was each night.
