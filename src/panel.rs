@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -25,7 +25,7 @@ use webauthn_rs::prelude::{
 
 use crate::door::{DEVICE, Door};
 use crate::files::{self, Files};
-use crate::photos::{self, How, Photos, Trouble};
+use crate::photos::{self, How, Only, Photos, Trouble};
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
 use crate::{compose, installed, lost, names, notices, package, saving, tunnel};
 
@@ -2551,11 +2551,16 @@ struct Leave {
     all: bool,
 }
 
-async fn of_months(panel: Arc<Panel>, visit: Visit, bin: bool) -> Response {
+async fn of_months(panel: Arc<Panel>, visit: Visit, only: Option<Only>) -> Response {
+    let Some(only) = only else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     seeing(panel, visit, move |p, d, t| {
-        let ask = |all: &Photos, app: &photos::App| match bin {
-            true => Ok(json!({ "days": all.bin_days(app)?, "months": all.months(app, true)? })),
-            false => all.months(app, false),
+        let ask = |all: &Photos, app: &photos::App| match only {
+            Only::Bin => {
+                Ok(json!({ "days": all.bin_days(app)?, "months": all.months(app, only)? }))
+            }
+            _ => all.months(app, only),
         };
         let all = p.of_photos(d, t, Instant::now(), ask)?;
         Ok(all.map(Json).into_response())
@@ -2563,9 +2568,12 @@ async fn of_months(panel: Arc<Panel>, visit: Visit, bin: bool) -> Response {
     .await
 }
 
-async fn of_month(panel: Arc<Panel>, visit: Visit, month: String, bin: bool) -> Response {
+async fn of_month(panel: Arc<Panel>, visit: Visit, month: String, only: Option<Only>) -> Response {
+    let Some(only) = only else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     seeing(panel, visit, move |p, d, t| {
-        let ask = |all: &Photos, app: &photos::App| all.month(app, &month, bin);
+        let ask = |all: &Photos, app: &photos::App| all.month(app, &month, only);
         let all = p.of_photos(d, t, Instant::now(), ask)?;
         Ok(all.map(Json).into_response())
     })
@@ -2575,6 +2583,22 @@ async fn of_month(panel: Arc<Panel>, visit: Visit, month: String, bin: bool) -> 
 #[derive(Deserialize)]
 struct Several {
     ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Liked {
+    ids: Vec<String>,
+    on: bool,
+}
+
+/// Which photos an address asks for. None: something unknown.
+fn wanted(address: &Uri) -> Option<Only> {
+    match address.query() {
+        None => Some(Only::All),
+        Some("only=videos") => Some(Only::Videos),
+        Some("only=favorites") => Some(Only::Favorites),
+        Some(_) => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -2618,18 +2642,26 @@ type Doing = fn(&Photos, &photos::App, &[String]) -> Result<(), Trouble>;
 fn photos_do(what: Doing) -> axum::routing::MethodRouter<Arc<Panel>> {
     post(
         move |State(p): Shared, Extension(v): Who, Json(some): Json<Several>| {
-            seeing(p, v, move |p, d, t| {
-                let ask = |all: &Photos, app: &photos::App| what(all, app, &some.ids);
-                let done = p.of_photos(d, t, Instant::now(), ask)?;
-                Ok(match done {
-                    Ok(()) => Json(json!({})).into_response(),
-                    // One of them is not there: the app does nothing with the others either.
-                    Err(StatusCode::NOT_FOUND) => gone(),
-                    Err(status) => status.into_response(),
-                })
-            })
+            to_photos(p, v, move |all, app| what(all, app, &some.ids))
         },
     )
+}
+
+async fn to_photos(
+    panel: Arc<Panel>,
+    visit: Visit,
+    what: impl FnOnce(&Photos, &photos::App) -> Result<(), Trouble> + Send + 'static,
+) -> Response {
+    seeing(panel, visit, move |p, d, t| {
+        let done = p.of_photos(d, t, Instant::now(), what)?;
+        Ok(match done {
+            Ok(()) => Json(json!({})).into_response(),
+            // One of them is not there: the app does nothing with the others either.
+            Err(StatusCode::NOT_FOUND) => gone(),
+            Err(status) => status.into_response(),
+        })
+    })
+    .await
 }
 
 fn photo_of(how: How) -> axum::routing::MethodRouter<Arc<Panel>> {
@@ -3003,17 +3035,19 @@ pub fn router(panel: Arc<Panel>) -> Router {
         )
         .route(
             "/api/photos/months",
-            get(|State(p): Shared, Extension(v): Who| of_months(p, v, false)),
+            get(|State(p): Shared, Extension(v): Who, address: Uri| {
+                of_months(p, v, wanted(&address))
+            }),
         )
         .route(
             "/api/photos/bin/months",
-            get(|State(p): Shared, Extension(v): Who| of_months(p, v, true)),
+            get(|State(p): Shared, Extension(v): Who| of_months(p, v, Some(Only::Bin))),
         )
         .route(
             "/api/photos/month/{month}",
             get(
-                |State(p): Shared, Extension(v): Who, UrlPath(m): UrlPath<String>| {
-                    of_month(p, v, m, false)
+                |State(p): Shared, Extension(v): Who, UrlPath(m): UrlPath<String>, address: Uri| {
+                    of_month(p, v, m, wanted(&address))
                 },
             ),
         )
@@ -3021,7 +3055,7 @@ pub fn router(panel: Arc<Panel>) -> Router {
             "/api/photos/bin/month/{month}",
             get(
                 |State(p): Shared, Extension(v): Who, UrlPath(m): UrlPath<String>| {
-                    of_month(p, v, m, true)
+                    of_month(p, v, m, Some(Only::Bin))
                 },
             ),
         )
@@ -3198,6 +3232,14 @@ pub fn router(panel: Arc<Panel>) -> Router {
         )
         .route("/api/photos/delete", photos_do(Photos::delete))
         .route("/api/photos/restore", photos_do(Photos::restore))
+        .route(
+            "/api/photos/favorite",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(what): Json<Liked>| {
+                    to_photos(p, v, move |all, app| all.favorite(app, &what.ids, what.on))
+                },
+            ),
+        )
         .route(
             "/api/photos/zip",
             post(
@@ -4027,6 +4069,8 @@ mod tests {
             format!("original/{id}"),
             "bin/months".to_owned(),
             "bin/month/2026-12".to_owned(),
+            "months?only=videos".to_owned(),
+            "month/2026-12?only=favorites".to_owned(),
         ];
         let mut b = Browser::new();
         for what in &all {
@@ -4038,8 +4082,8 @@ mod tests {
             let got = b.send(&p, &format!("/api/photos/{what}"), some).await;
             assert_eq!(got, (401, NO("enter")), "{what}");
         }
-        for what in ["delete", "restore", "zip"] {
-            let some = Some(json!({"ids": [id]}));
+        for what in ["delete", "restore", "zip", "favorite"] {
+            let some = Some(json!({"ids": [id], "on": true}));
             let got = b.send(&p, &format!("/api/photos/{what}"), some).await;
             assert_eq!(got, (401, NO("enter")), "{what}");
         }
@@ -4047,8 +4091,8 @@ mod tests {
         assert_eq!(b.send(&p, &zip, None).await, (401, NO("enter")));
         b.add(&p, Some(&secret(&p.link().unwrap()))).await;
         assert_eq!(b.send(&p, &zip, None).await.0, 404, "nobody chose it");
-        for what in ["delete", "restore"] {
-            let some = Some(json!({"ids": [id]}));
+        for what in ["delete", "restore", "favorite"] {
+            let some = Some(json!({"ids": [id], "on": true}));
             let (status, _) = b.send(&p, &format!("/api/photos/{what}"), some).await;
             assert!(status >= 500, "there is no such app here: {what}");
         }
@@ -4056,6 +4100,8 @@ mod tests {
             let (status, _) = b.send(&p, &format!("/api/photos/{what}"), None).await;
             assert!(status >= 500, "there is no such app here: {what}");
         }
+        let odd = b.send(&p, "/api/photos/months?only=hidden", None).await;
+        assert_eq!(odd.0, 400);
         let other = b.send(&p, "/api/photos/users/me", None).await;
         assert_eq!(other.0, 404);
     }

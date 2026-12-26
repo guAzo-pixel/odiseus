@@ -35,6 +35,8 @@ The screens are thought first for a computer, and work on a phone too.
   for ever.
 - R8: **Get back** is one place: first what is in the trash, and below it what is only in the backups.
 - R9: Several photos can be chosen to download, delete or get back at once.
+- R9b: One can see only the videos or only the favorites, and mark photos as favorites or take the mark away,
+  one or several. It is the same mark that the app has. (Approved by Marcos on 2026-12-26.)
 - R10: If the photos app is off, being updated or does not answer, it says so in plain words and offers to
   turn it on. It never says that there are no photos if it could not look.
 
