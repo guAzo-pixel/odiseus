@@ -3,17 +3,21 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
+use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -2679,10 +2683,44 @@ fn photo_of(how: How) -> axum::routing::MethodRouter<Arc<Panel>> {
     )
 }
 
+/// Only for the files of the panel, which are the same for everybody. An answer with data or with a
+/// session is never compressed: its size could tell what is inside.
+fn squeezed(all: &[u8]) -> Bytes {
+    let mut out = GzEncoder::new(Vec::new(), Compression::best());
+    out.write_all(all)
+        .and_then(|()| out.finish())
+        .expect("writing to memory does not fail")
+        .into()
+}
+
+fn takes_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|one| {
+            let (name, how) = one.split_once(';').unwrap_or((one, ""));
+            let much = how.trim().strip_prefix("q=").unwrap_or("1");
+            name.trim().eq_ignore_ascii_case("gzip") && much.parse().is_ok_and(|q: f32| q > 0.0)
+        })
+}
+
 /// What Caddy reaches. Nothing of the root's socket is here (R8).
 pub fn router(panel: Arc<Panel>) -> Router {
     let file = |kind: &'static str, text: &'static str| {
-        get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
+        let small: Arc<OnceLock<Bytes>> = Arc::default();
+        get(move |headers: HeaderMap| async move {
+            let said = [
+                (header::CONTENT_TYPE, kind),
+                (header::VARY, "Accept-Encoding"),
+            ];
+            if !takes_gzip(&headers) {
+                return (said, text).into_response();
+            }
+            let small = small.get_or_init(|| squeezed(text.as_bytes())).clone();
+            (said, [(header::CONTENT_ENCODING, "gzip")], small).into_response()
+        })
     };
     let picture = |all: &'static [u8]| {
         get(move || async move { ([(header::CONTENT_TYPE, "image/png")], all) })
@@ -3433,6 +3471,7 @@ mod tests {
         async fn send(&mut self, p: &Arc<Panel>, path: &str, body: Option<Value>) -> (u16, Value) {
             let mut request = Request::builder().uri(path).header("Host", NAME);
             if let Some(c) = &self.cookie {
+                request = request.header("Accept-Encoding", "gzip");
                 request = request.header("Cookie", format!("other=1; {COOKIE}={c}"));
             }
             let request = match body {
@@ -3454,6 +3493,8 @@ mod tests {
                 self.cookie = Some(value.to_owned());
             }
             let status = answer.status().as_u16();
+            // It asked for it compressed, and an answer with data never is.
+            assert!(!answer.headers().contains_key("content-encoding"), "{path}");
             let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
             (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
         }
@@ -4131,6 +4172,45 @@ mod tests {
         assert_eq!(*p.held.lock().unwrap(), 0);
     }
 
+    #[tokio::test]
+    async fn only_the_files_of_the_panel_travel_compressed() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let ask = async |path: &str, takes: Option<&str>| {
+            let mut r = Request::get(path).header("Host", NAME);
+            if let Some(takes) = takes {
+                r = r.header("Accept-Encoding", takes);
+            }
+            let r = r.body(Body::empty()).unwrap();
+            let r = router(Arc::clone(&p)).oneshot(r).await.unwrap();
+            let how = r.headers().get(header::CONTENT_ENCODING).cloned();
+            let all = to_bytes(r.into_body(), usize::MAX).await.unwrap();
+            (how, all)
+        };
+        let whole = include_str!("panel/app.js").as_bytes();
+        for takes in ["gzip", "br, GZIP;q=0.5", "deflate, gzip, zstd"] {
+            let (how, all) = ask("/app.js", Some(takes)).await;
+            assert_eq!(how.unwrap(), "gzip", "{takes}");
+            assert!(all.len() < whole.len() / 2);
+            let mut back = Vec::new();
+            let mut from = flate2::read::GzDecoder::new(&all[..]);
+            std::io::Read::read_to_end(&mut from, &mut back).unwrap();
+            assert!(back == whole);
+        }
+        for takes in [None, Some("br"), Some("gzip;q=0"), Some("gzip; q=0.0")] {
+            let (how, all) = ask("/app.js", takes).await;
+            assert!(how.is_none() && all == whole, "{takes:?}");
+        }
+        for path in [
+            "/api/look",
+            "/api/state",
+            "/icon-180.png",
+            "/host-grotesk.woff2",
+        ] {
+            assert!(ask(path, Some("gzip")).await.0.is_none(), "{path}");
+        }
+    }
+
     #[test]
     fn the_page_is_light_and_writes_nothing_as_page_code() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/panel");
@@ -4141,7 +4221,14 @@ mod tests {
             if name.ends_with(".txt") {
                 continue; // The license, which is not served.
             }
-            all += file.metadata().unwrap().len();
+            // As it travels: a letter or a picture is small already and goes as it is.
+            let whole = fs::read(file.path()).unwrap();
+            let as_it_is = name.ends_with(".woff2") || name.ends_with(".png");
+            all += if as_it_is {
+                whole.len()
+            } else {
+                squeezed(&whole).len()
+            };
             if name.ends_with(".js") {
                 let code = fs::read_to_string(file.path()).unwrap();
                 for bad in [
@@ -4155,7 +4242,7 @@ mod tests {
                 }
             }
         }
-        assert!(all < 520 * 1024, "{all}");
+        assert!(all < 200 * 1024, "{all}");
     }
 
     /// Nobody has to know an app to understand the panel (docs/specs/plain-names.md).
