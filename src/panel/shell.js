@@ -94,7 +94,7 @@ export function drops(b, fill) {
 }
 // What goes together in it, under its name.
 export function set_of(title, ...inside) {
-  const e = el("div", "set", ...(title ? [el("b", "", title)] : []), ...inside);
+  const e = el("div", "set", ...(title ? [el("b", "", title)] : []), ...inside.filter(Boolean));
   e.setAttribute("role", "group");
   if (title) e.setAttribute("aria-label", title);
   return e;

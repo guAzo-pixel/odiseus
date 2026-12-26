@@ -953,7 +953,7 @@ function home(s) {
   const bin_days = make("p", { class: "soft" }), up = (to, name) => make("p", { class: "up" }, make("a", { href: `#${to}` }, `‹ ${name}`));
   const binned = seen_photos && gallery({ ask: call, trouble: no_photos, enter: start, bin: true, days: (n) => { bin_days.textContent = n ? t.bin_why(n) : ""; } });
   const bin_page = binned && make("div", { hidden: true }, up("photos", t.at.photos), make("h1", {}, t.bin_title), bin_days, binned.box, make("p", { class: "else" }, t.bin_else), make("div", { class: "buttons" }, goto(["mine/recover", t.mine_back])));
-  const grid_page = seen_photos && make("div", {}, up("mine", t.at.mine), make("div", { class: "head-of" }, make("h1", {}, `${t.at.photos}.`), make("div", { class: "tools" }, seen_photos.kit, tool(send.buttons[0], "up", t.tools.up, t.send))), send, seen_photos.box);
+  const grid_page = seen_photos && make("div", {}, up("mine", t.at.mine), make("div", { class: "head-of" }, make("h1", {}, `${t.at.photos}.`), make("div", { class: "tools" }, seen_photos.kit, tool(send.buttons[0], "up", t.tools.up, t.send))), make("p", { class: "soft whose" }, t.photos_yours), send, seen_photos.box);
   const thrown_page = thrown && make("div", { hidden: true }, thrown.box);
   const files_page = seen_files && make("div", {}, seen_files.box);
   seen_files?.uploads(send_files);

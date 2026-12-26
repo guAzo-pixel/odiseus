@@ -41,7 +41,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   // Those that are chosen, each with its month, or nothing while one is not choosing.
   let picked = null, last = null;
   // If only the videos or the favorites are seen, and how the server is asked for them.
-  let only = "";
+  let only = "", none = true;
   const query = (how) => (how ? `?only=${how}` : "");
   // How many go in one order.
   const MOST = 1000;
@@ -113,7 +113,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   }
   const seen_month = () => { const y = 100 - field.getBoundingClientRect().top; return months.findLast((m) => m.top <= y) ?? months[0]; };
   const named = (m, how) => new Date(`${m.name}-15T12:00:00Z`).toLocaleDateString(lang, { timeZone: "UTC", ...how });
-  const dates = drops(tool(el("button"), "date", matchMedia("(min-width: 56.3125em)").matches ? t.photos_date : t.tools.date, t.photos_date), () => Object.values(Object.groupBy(months, (m) => `y${m.name.slice(0, 4)}`)).map((all) =>
+  const dates = drops(tool(el("button"), "date", matchMedia("(min-width: 56.3125em)").matches ? t.photos_date : t.tools.date, t.photos_date), () => [...new Set(months.map((m) => m.name.slice(0, 4)))].map((year) => months.filter((m) => m.name.startsWith(year))).map((all) =>
     set_of(all[0].name.slice(0, 4), ...all.map((m) => { const b = press("", () => to_month(m)); b.append(el("span", "", named(m, { month: "long" })), el("small", "", num(m.count))); return b; }))));
   const wide = drops(tool(el("button"), "big", t.tools.size), () => [set_of("", ...Object.keys(sizes).map((x) => {
     const b = press(t.photos_sizes[x], () => { const m = seen_month(); size = x; try { localStorage.setItem(key, x); } catch { /* private window */ } measure(); to_month(m); });
@@ -126,12 +126,18 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
     filters.forEach((b, i) => b.setAttribute("aria-pressed", only === ["videos", "favorites"][i]));
     if (picked) unpick();
     say();
-    // The videos are looked for month by month, and that can take a while.
-    field.hidden = true;
-    said.replaceChildren(el("progress"));
-    while (asking) await new Promise((ok) => setTimeout(ok, 50));
-    [months, total, drawn, at, seen] = [[], 0, "", 0, null];
+    // Nothing of what was seen before stays, also if the server does not answer. The videos are looked
+    // for month by month, and that can take a while.
+    const begin = () => {
+      [months, total, drawn, at, seen] = [[], 0, "", 0, null];
+      for (const all of [tiles, heads]) { for (const e of all.values()) { clearTimeout(e.later); e.remove(); } all.clear(); }
+      field.hidden = true;
+      said.replaceChildren(el("progress"));
+      bar();
+    };
+    begin();
     scrollTo(0, 0);
+    if (asking) { while (asking) await new Promise((ok) => setTimeout(ok, 50)); begin(); }
     await look();
   }
   if (bin) tools.append(pick);
@@ -140,7 +146,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   function bar() {
     pick.hidden = !total || (bin && !!picked);
     dates.hidden = wide.hidden = !total;
-    for (const b of filters) b.hidden = !total && !only;
+    for (const b of filters) b.hidden = none;
     if (!bin) pick.setAttribute("aria-pressed", !!picked);
     some.hidden = !picked;
     tools.classList.toggle("on", !!picked);
@@ -467,7 +473,8 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
         if (large.open && total) label();
       }
       field.hidden = !total;
-      if (!total) said.replaceChildren(el("p", "", bin ? t.bin_empty : only ? t.photos_empty_of[only] : t.photos_empty));
+      none = !total && !asked_for;
+      if (!total) said.replaceChildren(el("p", "", bin ? t.bin_empty : asked_for ? t.photos_empty_of[asked_for] : t.photos_empty));
       bar();
       paint();
       for (const [id, b] of tiles) if (!b.querySelector("img")) { clearTimeout(b.later); picture(b, id); }

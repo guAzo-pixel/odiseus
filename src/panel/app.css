@@ -314,6 +314,7 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
 /* The bar of the files and of the photos, and what it opens. */
 .head-of .tools { display: flex; align-items: center; gap: .9rem; margin: 0; position: relative; }
 .head-of h1 { margin: 0; }
+.whose { margin: -.6rem 0 0; font-size: .9rem; }
 .tools > .main { gap: .6rem; }
 .kit { display: flex; padding: 3px; border: 1px solid var(--line); border-radius: calc(var(--round, 0px) + 3px); }
 [data-style] :is(.kit, .pop) :is(button, .button) { display: flex; align-items: center; gap: .6rem; min-height: 40px; margin: 0; padding: 0 .8rem; border: 0; background: none; color: var(--ink); text-decoration: none; }
