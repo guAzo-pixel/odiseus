@@ -101,7 +101,7 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
   one already chosen. A device that already used the panel opens in Modern and is told once, on Home,
   where to change it.
 - R23: Settings changes the look: style, background (light included), colors of the drawing, paint and
-  sail of the ship, name of the server, corners (rounded unless one changes it), size of the letters, contrast, movement,
+  sail of the ship, name of the server, corners (very round unless one changes it: Marcos, 2026-12-26), size of the letters, contrast, movement,
   labels, and what is seen on Home. There are ready sets, and a short code to copy a look to another
   device. It is seen at once, and one button puts it all back. It is kept in that browser only and is
   not sent. Something kept or pasted that is damaged or unknown is ignored.
