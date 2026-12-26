@@ -216,6 +216,11 @@ export function sending({ ask, changed, enter, here, into, see }) {
   // Where the new photos are, below what was done.
   const spot = el("div", "spots");
   l.spot = () => {
+    const on = spot.contains(document.activeElement);
+    tell();
+    if (on) spot.querySelector("button")?.focus({ preventScroll: true });
+  };
+  const tell = () => {
     const w = l.work, all = [...(w?.months ?? [])].sort(([a], [b]) => (a < b ? 1 : -1)), n = w?.ids.length ?? 0;
     if (!see || !n) return spot.replaceChildren();
     const named = (m) => new Date(`${m}-15T12:00:00Z`).toLocaleDateString(lang, { timeZone: "UTC", month: "long", year: "numeric" });

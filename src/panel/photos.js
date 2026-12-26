@@ -336,7 +336,9 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
       while (asking) await new Promise((ok) => setTimeout(ok, 50));
       if (!months.some((m) => m.name === month)) await look();
       newly = new Set(ids);
-      const n = await where(ids[0], month);
+      // One that was deleted meanwhile leaves its place to the next one.
+      let n = -1;
+      for (const id of ids) if ((n = await where(id, month)) >= 0) break;
       if (n >= 0) await to(n);
       paint();
     } catch (e) { failed(e); }

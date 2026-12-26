@@ -622,7 +622,7 @@ function status(apps, bar, codes, secret) {
     },
     ask_off: (a) => { asks_off = a; again(); },
     password: () => { next = { secret: true }; if (here() === "services/password") secret.show.click(); else location.hash = "services/password"; },
-    update: (name) => async () => { if (confirm([t.update_sure, "", ...last.updates.filter((u) => u.package === name).map((u) => `${role(u.app)}: ${u.from} → ${u.to}`)].join("\n"))) await want({ do: "update", package: name })(); },
+    update: (name) => async () => { if (confirm([t.update_sure, "", ...last.updates.filter((u) => u.package === name).map((u) => `${nameOf(u.app)}: ${u.from} → ${u.to}`)].join("\n"))) await want({ do: "update", package: name })(); },
     plan: (name, disk = null) => async () => { asked = name; await want({ do: "plan", package: name, disk })(); if (here() !== "add/") location.hash = "add"; },
     unplan: () => { asked = null; again(); head(views.add.top); },
     person: (p) => k.boat((p.devices.find((d) => !d.blocked) ?? p.devices[0]).id),
