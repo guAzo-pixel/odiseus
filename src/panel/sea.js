@@ -55,9 +55,6 @@ const signs = {
   bazarr: "#########|#.......#|#.......#|#.##.##.#|#.####..#|#########",
   music: "...######|...#....#|...#....#|...#....#|.###..###|####.####|.##...##.",
   books: ".###.###.|#...#...#|#...#...#|#...#...#|#...#...#|.###.###.|....#....",
-  phone: ".#######.|.#.....#.|.#.....#.|.#.....#.|.#.....#.|.#..#..#.|.#######.",
-  computer: ".#######.|.#.....#.|.#.....#.|.#.....#.|.#######.|#########",
-  unknown: "..#####..|.##...##.|......##.|....###..|....##...|.........|....##...",
 };
 signs.jellyfin = signs.multimedia = signs.cinema;
 signs.photos = signs.immich;
@@ -105,7 +102,9 @@ function visit(name) {
 // size of the ship and how deep the sea is, as parts of the window. Past the edge there is no ship.
 const order = ["door", "home", "services", "add", "mine", "devices", "backups"];
 const spots = { door: [0.7, 0.66, 0.3, 0.42], home: [0.735, 0.6, 0.3, 0.18], services: [1.4, 0.7, 0.16, 0.17], add: [0.875, 0.62, 0.15, 0.11], mine: [1.4, 0.76, 0.16, 0.3], devices: [1.4, 0.6, 0.16, 0.12], backups: [0.71, 0.36, 0.2, 0.2] };
-const placed = (name) => (order.includes(name) ? name : "home");
+const placed = (name) => (order.includes(name) || beside[name] ? name : "home");
+// Pages that say themselves where the water is, and the place that each one is next to.
+const beside = { files: "mine", trip: "devices" };
 // What the pointer does by itself, so that the drawing does not take it.
 const busy = "a, button, input, select, textarea, summary, label, dialog, form, [data-id], .settings, .solid, .top > *, .foot > *";
 
@@ -118,7 +117,7 @@ export function sea(pick = () => {}) {
   if (!g) return { canvas, tell() {}, at() {}, wear() {} };
   let ship, wide = 0, high = 0, dense = 0, cell = 4, cols = 0, rows = 0, tiles = {}, depth, matter, light, shade, tall;
   let now = 6, before = 0, asked = 0, place = "door", touch = [], over = null, was = null, slowness = 1, pace = 0.016, eased = 0, stirred = 0, ticked = 0;
-  let want = { hurt: 0, known: true, islands: [], offers: [], boats: [], nights: [], night: 0, tunnel: true, photos: false, guides: {} };
+  let want = { hurt: 0, known: true, islands: [], offers: [], nights: [], night: 0, tunnel: true, photos: false, guides: {} };
   let look = { sail: "eye", motion: "auto", labels: "yes" };
   let paper = false, ground = rgb(grounds.black), [water, land, high_light] = seas.odyssey, inks = made;
   const resting = () => rests(look), grown = new Map();
@@ -352,38 +351,6 @@ export function sea(pick = () => {}) {
     grid.forEach((l, j) => [...l].forEach((p, i) => { if (p === "#" && hash(i + 9, j + seed(id)) < (k - 0.55) * 2.4 && room(x0 + i * cell, y0 + j * cell, cell) >= 1) put(full(c), x0 + i * cell, y0 + j * cell); }));
   }
 
-  // ---- A boat with the drawing of its device on the sail. One that waits for a yes is still of the sea
-  function boat(x, line, n, d, up, lit) {
-    const strange = d.waiting, grid = signs[strange ? "unknown" : d.kind], down = (1 - up) * cell * 26, foot = line(x) - cell * 2.6 + down;
-    const lean = Math.sin(now * 1.1 + x) * 0.07 + (strange ? 0 : (1 - up) * 0.5), act = d.online || strange;
-    const cloth = strange ? red : lit ? "#fffffe" : act ? "#e6e6de" : "#7e8494", hem = strange ? "#b83a22" : act ? "#b9bbb8" : "#5c6170", drawn = strange ? "#fffffe" : "#1a3bc4";
-    const dot = (i, j, c, still) => {
-      const X = snap(x + i * cell), Y = snap(foot) + (still ? j : Math.round(j + i * lean)) * cell;
-      if (Y > line(X) + cell || room(X, Y, cell * 1.2) < 1) return;
-      if (strange || c === drawn) put(square(c), X, Y); else written(c, X, Y);
-    };
-    for (let j = 0; j < 5; j++) {
-      const a = n - Math.floor(j * j * 0.42 + j * 0.5);
-      for (let i = -a; i <= a; i++) dot(i, j, j === 0 ? red : j === 1 && i % 3 === 0 ? sun : i > a - 3 ? "#8b8f9c" : j > 2 ? "#767b89" : "#c9cbd0");
-    }
-    for (let q = 1; q < 5; q++) { dot(-n - Math.floor(q / 3), -q, red); dot(n + Math.floor(q / 2), -q, red); }
-    dot(-n + 1, -5, red);
-    for (let j = -20; j < 0; j++) dot(0, j, "#9a9ca3");
-    const half = n < 7 ? 5 : 7;
-    for (let j = -18; j <= -4; j++) {
-      const belly = n < 7 ? 0 : Math.round(Math.sin((j + 18) / 14 * Math.PI) * 1.4);
-      for (let i = -half; i <= half + belly; i++) dot(i, j, j === -18 ? sun : grid[j + 15]?.[i + 4] === "#" ? drawn : i === half + belly || j === -4 ? hem : cloth, true);
-    }
-    // Its flag: it is using something now.
-    if (d.online) for (let q = 1; q < 7; q++) dot(-q, -20 + Math.round(Math.sin(now * 6 + q * 0.9) * 0.8), sun);
-    for (let i = -n; i <= n; i++) {
-      const q = Math.round((x + i * cell) / cell);
-      if (q < 0 || q >= cols) continue;
-      shade[q] = Math.abs(i) < 8 ? (strange ? 3 : 1) : 2;
-      tall[q] = cell * (Math.abs(i) < 8 ? 11 : 5) * Math.min(1, up * 1.2);
-    }
-  }
-
   // ---- The mountain of photos
   function mountain(x0, width, most, line) {
     const n = Math.floor(width / cell / 9), rises = Math.floor(most / cell / 7);
@@ -436,7 +403,7 @@ export function sea(pick = () => {}) {
   let visits = 0, noted = "";
   function guide(line) {
     if (!stage || look.labels !== "yes" || is.on < 1) return;
-    const small = innerWidth < 900, say = want.guides ?? {}, boat_waits = want.boats.some((d) => d.waiting && !d.blocked), key = place === "home" && want.hurt ? "home-hurt" : place === "devices" && boat_waits ? "devices-new" : place;
+    const small = innerWidth < 900, say = want.guides ?? {}, key = place === "home" && want.hurt ? "home-hurt" : place;
     const first = want.islands[0], offer = want.offers.find((o) => !o.have && !o.later && !o.tight && !o.step), at_first = first && centers.get(first.id), at_offer = offer && centers.get(offer.id);
     // Where it is, what it says, on which side, and where its line goes.
     const all = {
@@ -444,7 +411,6 @@ export function sea(pick = () => {}) {
       services: () => want.picked || want.group || !at_first || want.islands.length > 6 ? null : [at_first[0], line(at_first[0]) - (grown.get(`h ${first.id}`) ?? 0) * 0.5, say.services, "over", at_first[0] + cell * 6],
       add: () => at_offer && [at_offer[0], line(at_offer[0]) - cell * 11, say.add, "above"],
       mine: () => want.photos && [wide * 0.46, is.base - high * 0.07, say.mine, "left", wide * 0.515],
-      devices: () => want.tunnel && want.boats.length && (boat_waits ? [is.strange, line(is.strange) - cell * 25, say.waits, "right", is.strange + 60] : [wide * 0.5, is.base - high * 0.33, say.devices, ""]),
     }[place]?.();
     if (!all || !all[2] || want.quiet || !isFinite(all[0]) || !isFinite(all[1])) return;
     if (noted !== key) { noted = key; visits = visit(key); }
@@ -578,25 +544,6 @@ export function sea(pick = () => {}) {
       gate(x, y, r, { open: 0.1 + 0.95 * is.tunnel, there: 1 - is.tunnel });
       if (!small && !want.tunnel) touch.push([x - r, y - r, x + r, y + r, want.quiet ? null : "gate"]);
     }
-    if (close("devices") && is.tunnel > 0.4) {
-      const x0 = left("devices"), strange = want.boats.filter((d) => d.waiting && !d.blocked), n = small ? 5 : 9, listed = place === "devices" && !small && want.boats.some((d) => centers.has(d.id));
-      let all = want.boats, a = 0.03, b = small ? 0.97 : 0.73;
-      if (small) all = [...all.filter((d) => !strange.includes(d) && !d.blocked).slice(0, 3 - Math.min(1, strange.length)), ...strange.slice(0, 1)];
-      else if (listed) { const y0 = Math.min(...[...centers.values()].map((c) => c[2])); all = all.filter((d) => centers.has(d.id) && centers.get(d.id)[2] < y0 + 8); }
-      else if (place === "devices") { a = Math.max(0, ...rooms.filter((r) => r[1] > 76 && r[1] < base).map((r) => r[2])) / wide + 0.02; b = 0.98; all = all.filter((d) => !d.blocked).slice(0, Math.max(1, Math.floor((b - a) * wide / cell / 23))); }
-      all.forEach((d, i) => {
-        const waits = strange.includes(d), c = place === "devices" ? here(d.id) : null, k = slow(`boat ${d.id}`, d.blocked ? 0 : waits ? 0.9 : 1, 0.7), x = x0 + slow(`x ${d.id}`, c ? c[0] : spread(all.length, i, a, b), wide * 0.6) + (waits ? Math.sin(t * 0.7) * cell * 2 : 0);
-        const there = slow(`fits= ${d.id}`, small || roof(x - 10 * cell, x + 11 * cell, base) < line(x) - cell * 24.5 ? 1 : 0, 1.3), up = k - (1 - there);
-        if (waits) is.strange = x;
-        if (there < 0.03 || k < 0.03) return;
-        if (k > 0.05 && k < 0.9 && !waits && Math.random() < 0.5) splash(x, line(x), 2, [spray, white], 0.7);
-        boat(x, line, n, { ...d, waiting: waits }, Math.max(0, waits ? there : up), over === d.id);
-        touch.push([x - 10 * cell, line(x) - 20 * cell, x + 10 * cell, line(x) + 20, d.id]);
-        // The line that nobody crosses without your leave.
-        const other = i && !small && waits && !strange.includes(all[i - 1]) && c && centers.get(all[i - 1].id);
-        if (other) for (let q = 0; q < 26; q += 2) { const X = snap(x0 + (c[0] + other[0]) / 2), Y = snap(line(X) - q * cell); if (room(X, Y, cell * 2) >= 1) put(point(q % 4 ? "#7a2d20" : red), X, Y); }
-      });
-    }
 
     // ---- The ship, after the gate
     const sea_at = line(is.x * wide);
@@ -688,8 +635,54 @@ export function sea(pick = () => {}) {
     for (let i = drops.length; i--;) if (drops[i].t <= 0) drops.splice(i, 1);
   }
 
-  // ---- The files. The page says where: `data-sea` is where the water begins, `data-thing` a place for something
-  // written, as large as that place, and `data-boat` the one of the ship. What is broken comes back to squares.
+  // ---- What one takes away from home. Until it gets in, it is of the sea; then it is written, and it carries the ship.
+  function gadget(e, line, still) {
+    const r = e.getBoundingClientRect(), phone = e.dataset.device === "phone", W = Math.round(r.width / cell), H = Math.round(r.height / cell), X0 = snap(r.left), at = line((r.left + r.right) / 2), foot = r.bottom < at - cell * 3 ? r.bottom : at, Y0 = snap(e.dataset.on === "water" ? foot - H * cell + cell : r.top);
+    if (W < 4 || r.bottom < -40 || r.top > high + 40) return;
+    const mine = "mine" in e.dataset, was = made_mine.get(e.dataset.device) ?? (mine && !still ? 0 : +mine), so = still ? +mine : was + clamp(mine - was, -eased, eased * 0.8);
+    made_mine.set(e.dataset.device, so);
+    // Where its glass is, in cells, and what is under a laptop.
+    const lid = phone ? H : Math.round(H * 0.84), in_x = phone ? 0 : Math.round(W * 0.085), rim = Math.max(1, Math.round((phone ? 0.09 : 0.045) * W)), up = Math.max(1, Math.round((phone ? 0.08 : 0.07) * H)), low = lid - Math.max(1, Math.round((phone ? 0.12 : 0.07) * H)), left = in_x + rim, right = W - in_x - rim, level = up + (low - up) * 0.66, middle = W / 2;
+    const [body, base, dark] = paper ? ["#a3a9ba", "#878ea3", "#4c5470"] : ["#e9ebf2", "#c4cadb", "#7d86a6"];
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+      const X = X0 + i * cell, Y = Y0 + j * cell, glass = i >= left && i < right && j >= up && j < low, on = hash(i + 7, j) < so;
+      if (e.dataset.on === "water" && Y > line(X) + cell) continue;
+      let c = body;
+      if (j >= lid) { const a = in_x * (1 - (j - lid) / Math.max(1, H - lid - 2)); if (i < a || i >= W - a) continue; c = Math.abs(i - middle + 0.5) < W * 0.1 && j === lid + Math.floor((H - lid) / 2) ? dark : base; }
+      else if (glass) c = !on ? (paper ? "#b9c0d8" : "#34407a") : j > level + 1 ? "#2f5cff" : j > level ? "#f4fbff" : "#0c1a4c";
+      else if (i < in_x || i >= W - in_x || ((i === in_x || i === W - in_x - 1) && (j === 0 || (phone && j === H - 1)))) continue;
+      else if (phone && j === H - Math.ceil((H - low) / 2) && Math.abs(i - middle + 0.5) < W * 0.14) c = dark;
+      if (!on) { put(square(c, glass ? 5 : 9), X, Y); continue; }
+      if (glass && "broken" in e.dataset && hash(i, j + 31) < 0.3) continue;
+      written(c, X, Y);
+    }
+    if (so < 1) return;
+    const k = Math.min((right - left) * cell / 2.5, (low - up) * cell / 2.3);
+    rooms = [];
+    vessel(X0 + middle * cell, Y0 + level * cell + cell - k * 0.12, k, { turn: turn_of(), there: "broken" in e.dataset ? 0.62 : 1 });
+  }
+  const made_mine = new Map();
+  // One buoy for each step. The ones that were passed have their light on, also in the water.
+  function buoy(e, line) {
+    const r = e.getBoundingClientRect(), u = r.width / 7, x = r.left, y = line(r.left + r.width / 2) + 5 - 11 * u, on = "lit" in e.dataset;
+    const part = (c, a, b, w, h) => { g.fillStyle = c; g.fillRect(x + a * u, y + b * u, w * u - 0.5, h * u - 0.5); };
+    if (on) for (let j = 0; j < 9; j++) for (let i = -2; i < 3; i++) if (hash(i + Math.round(x), j + Math.floor(now * 1.5)) > 0.35 + j * 0.05 && Math.abs(i) < 2 - j * 0.15) { g.fillStyle = `rgba(255, 226, 140, ${0.85 - j * 0.085})`; g.fillRect(x + r.width / 2 + i * 6 - 3, y + 11 * u + 2 + j * 6, 5.4 - j * 0.45, 5.4 - j * 0.45); }
+    const off = paper ? ["#8791b5", "#a3abc8"] : ["#33406e", "#26315c"];
+    [[2.5, 0, 2, 2, "#fff3b8", 0], [3, 2, 1, 2, "#b9c0d4", 0], [2, 4, 3, 2, "#ff6a4d", 1], [1, 6, 5, 2, "#f4f4ee", 0], [0, 8, 7, 3, "#ff6a4d", 1]].forEach(([a, b, w, h, c, q]) => part(on ? (paper && !q ? "#5b6480" : c) : off[q], a, b, w, h));
+  }
+  // What one writes to somebody: a roll, with its two rods.
+  function roll(e) {
+    const r = e.getBoundingClientRect(), i0 = Math.round(r.left / cell), i1 = Math.round(r.right / cell), j0 = Math.round(r.top / cell), j1 = Math.round(r.bottom / cell);
+    for (let j = j0 - 1; j < j1 + 1; j++) for (let i = i0 - 1; i < i1 + 1; i++) {
+      const rod = j < j0 + 2 || j >= j1 - 2;
+      if (!rod && (i < i0 || i >= i1)) continue;
+      written(!rod ? "#e9d29a" : i < i0 + 1 || i >= i1 - 1 ? "#8a5a1e" : "#c98f3a", i * cell, j * cell);
+    }
+  }
+
+  // ---- The files, and what is for away from home. The page says where: `data-sea` is where the water begins,
+  // `data-thing` a place for something written, as large as that place, and `data-boat` the one of the ship.
+  // What is broken comes back to squares. `data-buoy`, `data-device` and `data-roll` are the three above.
   const born = new WeakMap(), seen = (e) => e.getClientRects().length;
   function afloat(dt) {
     const t = now, still = resting(), edge = [...document.querySelectorAll("[data-sea]")].find(seen), to = edge ? edge.getBoundingClientRect().top : high, deep = edge?.dataset.sea === "deep";
@@ -720,10 +713,20 @@ export function sea(pick = () => {}) {
         put(square(c, Math.max(1, Math.round((0.22 + k * 0.68) * (1 - d * 0.35) * 10))), X, Y);
       }
     }
+    if (place === "trip") {
+      const all = (name) => [...document.querySelectorAll(`[data-${name}]`)].filter(seen);
+      for (const e of all("roll")) roll(e);
+      for (const e of all("device")) gadget(e, line, still);
+      for (const e of all("buoy")) buoy(e, line);
+    }
     const ship_at = [...document.querySelectorAll("[data-boat]")].find(seen)?.getBoundingClientRect();
     if (ship_at && ship_at.bottom > -40 && base > -60) {
-      const r = ship_at.width / 2.5, cx = (ship_at.left + ship_at.right) / 2;
-      rooms = rooms.filter((q) => q[0] > ship_at.right);
+      const r = ship_at.width / 2.5, to = (ship_at.left + ship_at.right) / 2;
+      // Between two steps it sails.
+      if (place === "trip") is.sail = still || is.sail == null ? to : is.sail + clamp((to - is.sail) * 2.2 * dt, -wide * dt * 0.4, wide * dt * 0.4);
+      const cx = place === "trip" ? is.sail : to;
+      if (Math.abs(to - cx) > 12) splash(cx + r * Math.sign(to - cx) * 0.9, line(cx), 1, [white, spray], 0.5);
+      rooms = place === "trip" ? [] : rooms.filter((q) => q[0] > ship_at.right);
       vessel(cx, line(cx) - r * 0.15, r, { line, oars: true, turn: turn_of() });
     }
     for (const e of document.querySelectorAll("[data-thing]")) {
@@ -785,7 +788,7 @@ export function sea(pick = () => {}) {
     eased = dt;
     // Nobody knows how it is: it does not move either.
     if (!still && want.known) now += dt * (look.motion === "calm" ? 0.4 : 1);
-    if (stage) { if (still || measured > 10) measure(); if (place === "files") { measured++; afloat(dt); } else draw(dt); } else strip(dt);
+    if (stage) { if (still || measured > 10) measure(); if (beside[place]) { measured++; afloat(dt); } else draw(dt); } else strip(dt);
     // A still one is drawn again only when something changes.
     if (!still) again();
   }
@@ -795,9 +798,9 @@ export function sea(pick = () => {}) {
   for (const what of ["visibilitychange", "resize"]) addEventListener(what, again);
   new ResizeObserver(moved).observe(canvas);
   // A sea that is still is drawn again when the places of the files change or are scrolled.
-  const still_files = () => { if (place === "files" && resting()) moved(); };
+  const still_files = () => { if (beside[place] && resting()) moved(); };
   addEventListener("scroll", still_files, { passive: true });
-  new MutationObserver(still_files).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "data-mode"] });
+  new MutationObserver(still_files).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "data-mode", "data-on", "data-device"] });
   document.addEventListener("animationend", moved);
   document.addEventListener("toggle", moved, true);
   Promise.all([document.fonts?.load('700 16px "JetBrains Mono"'), document.fonts?.ready]).catch(() => {}).then(() => { tiles = {}; if (look.sail === "letter") ship = null; moved(); });
@@ -846,11 +849,10 @@ export function sea(pick = () => {}) {
     tell(news) { want = { ...want, ...news }; moved(); },
     // `travel`: the camera goes there. Without it, one is there already.
     at(name, travel = false) {
-      const to = name === "files" ? name : placed(name);
-      if (to === "files" && to !== place) {
-        // These are beside the photos: from there one leaves.
+      const to = placed(name);
+      if (beside[to] && to !== place) {
         place = to;
-        is.cam = order.indexOf("mine");
+        is.cam = order.indexOf(beside[to]);
         is.on = 1;
         is.lift = null;
         point_at(null, false);

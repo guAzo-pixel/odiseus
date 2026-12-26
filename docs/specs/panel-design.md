@@ -29,7 +29,7 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
 | Services | Apps by package, open, turn on and off, states, update, a setting changed outside, the password of the apps | An island for each thing |
 | Add | The packages, the plan before installing, what does not fit, installing, bringing back a whole server | Islands of dots, not there yet |
 | Photos and files | Open them, connect the phone and the computer, get back a file, a folder or a photo | A mountain of photos |
-| Devices | What the tunnel is, entering Tailscale, approving, people, what each one opens, block, visits, adding, turning off | A boat for each device |
+| Devices | What the tunnel is, entering Tailscale, approving, people, what each one opens, block, visits, adding, turning off | The device that is looked at, with your ship inside once it is yours. In the assistant, a buoy for each step |
 | Backups | Prepare, key, where and how often, the last one of each kind, make one now, stop, what failed | The ship, and a copy of it below for each night |
 | Settings | Devices that enter the panel, codes, notices, the look, version, leave, close all the sessions | None |
 
@@ -73,7 +73,7 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
 | The same island, dimmed | It is turned off |
 | Outline of dots | Not installed |
 | Island rising from the water | Installing, by its real steps |
-| Red boat outside | Somebody waits for a yes. It opens nothing until then |
+| Device of loose squares, with a red name | Somebody waits for a yes. It opens nothing until then |
 
 - R15: What belongs to the person is made of letters, and what is outside is made of squares.
 - R16: A drawing is whole or it is not there. Text never cuts a ship, a boat, an island or the line of
@@ -113,7 +113,7 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
   and the few letters of JetBrains Mono that the ship is made of. The security policy
   of the page gains `font-src 'self'` and nothing else: no style or script written inside the page. What
   the prototype does with inline styles is done in another way.
-- R26: All the files of the panel together weigh less than 480 KB without compressing (400 before the screens of the files).
+- R26: All the files of the panel together weigh less than 512 KB without compressing (400 before the screens of the files, 480 before the assistant for away from home).
 - R27: Text that comes from outside (names of files, people, devices, apps) is written as text, never as
   page code, as now. The prototype writes page code; the panel does not copy that part.
 

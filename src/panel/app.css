@@ -325,6 +325,7 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
 .names .on { color: var(--ink); }
 .names .on sup, .found mark { color: var(--ring); }
 [data-contrast="high"] { --faint: 100%; }
+[data-contrast="high"] .names [aria-pressed="true"] { text-decoration: underline; text-decoration-thickness: .06em; text-underline-offset: .12em; }
 [data-light="light"], [data-ground="paper"][data-style="modern"] {
   --faint: 74%;
   /* What is white in a drawing is seen on what is white. */
@@ -489,6 +490,143 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
     & .deep { padding-bottom: 6rem; }
   }
 }
+/* Taking it away from home. Each step has what it says at one side, and what one looks at on the other. */
+.trip { display: flex; flex-direction: column; flex: 1; }
+.trip[hidden], .devices > [hidden] { display: none !important; }
+.way-of { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .2rem 1.4rem; color: var(--soft); }
+.way-of p { margin: 0; }
+.way-of b { color: var(--ink); font-weight: 500; }
+.way-of nav { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1.4rem; }
+[data-style] .way-of :is(a, button.plain) { min-height: 32px; padding: 0; color: var(--soft); font-weight: 400; text-decoration: underline; text-underline-offset: 5px; }
+.way-of .short { display: none; }
+.trip h1 { white-space: pre-line; }
+[data-style][data-size] h1.asks-of, [data-style] :is(.trip, .top) h1.asks-of { font-size: 1.2rem; font-weight: 400; letter-spacing: 0; line-height: 1.4; color: var(--soft); }
+.ready { margin-bottom: 1.2rem; color: var(--soft); }
+.ready > * { display: block; }
+.ready b { color: var(--ink); font-weight: 600; }
+.trip :is(.steps, .first) { color: var(--soft); }
+.trip :is(.steps, .first) b, [data-style] .trip .steps li::before { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.wait { display: flex; align-items: center; gap: 6px; }
+.wait i { flex: none; width: 7px; height: 7px; background: var(--ink); animation: wait 1.5s infinite; }
+.wait i:nth-child(2) { animation-delay: .25s; }
+.wait i:nth-child(3) { animation-delay: .5s; }
+.wait span { margin-left: 10px; }
+@keyframes wait { 0%, 70%, 100% { transform: scale(.45); opacity: .45; } 25% { transform: none; opacity: 1; } }
+[data-rests="yes"] .wait i { animation: none; }
+[data-rests="yes"] .wait i:nth-child(2) { transform: scale(.8); opacity: .7; }
+[data-rests="yes"] .wait i:nth-child(3) { transform: scale(.55); opacity: .4; }
+.which-of { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: 1rem; }
+.which-of [aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--ring); }
+.aside figure { margin: 0; }
+.aside figcaption { margin-bottom: .6rem; font-size: .94rem; color: var(--soft); }
+.trip .code { width: clamp(200px, 40vh, 310px); max-width: 100%; }
+[data-style] .trip .qr { display: block; width: 100%; max-width: 100%; height: auto; margin: 0; }
+.trip .beside .code { width: min(240px, 100%); }
+/* A drawing of their website, always light as theirs. */
+.web > div { padding: 0 18px 18px; background: #f6f6f1; color: #171b2a; border-radius: calc(var(--round, 0px) * .8 + 4px); font-size: .94rem; }
+.web .tab { display: flex; align-items: center; gap: 6px; margin: 0 -18px 14px; padding: 8px 14px; border-bottom: 1px solid #d6d9e2; color: #5d667f; font-size: .82rem; }
+.web .tab i { width: 9px; height: 9px; background: #c9cedb; }
+.web .tab i + i { margin-right: 8px; }
+.web .line { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 14px 0; color: #5d667f; }
+.web .line > b { color: #171b2a; }
+.web hr { border: 0; border-top: 1px solid #d6d9e2; }
+.web .drop { display: grid; justify-items: start; gap: 10px; width: fit-content; margin: 18px 0 0 auto; padding: 14px 48px 14px 14px; background: #fff; border: 1px solid #d6d9e2; color: #5d667f; }
+.web .spot { position: relative; padding: 4px 10px; color: #171b2a; box-shadow: 0 0 0 3px #ffd83d, 0 0 0 4px #14120a; border-radius: calc(var(--round, 0px) * .6); }
+.web strong { background: #2f4fd0; color: #fff !important; }
+.spot i { position: absolute; left: 100%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -4px; background: #ffd83d; color: #14120a; border-radius: 50%; font: 700 .94rem/26px "Host Grotesk", sans-serif; text-align: center; }
+.line > .spot:last-child:not(:first-child) i { left: auto; right: 100%; margin: -13px -4px 0 0; }
+.roll textarea { display: block; width: 100%; max-width: none; margin: 0; resize: vertical; background: #f4e6bd; color: #231a08; border: 1px solid #8a5a1e; line-height: 1.4; }
+[data-style="classic"] {
+  & :is(.route, .water) { display: none; }
+  & .way-of { margin-bottom: 14px; }
+  & .both-of, & .trip > .tell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px; background: var(--card); padding: 1.3rem 1.6rem; border-radius: calc(var(--round, 0px) * .8 + 4px); }
+  & .trip h1 { white-space: normal; }
+  & .aside { max-width: 26rem; }
+  & .trip .names { gap: 4px; }
+  & .trip .names button { font-size: 1.9rem; }
+  & .names [aria-pressed="true"] { color: var(--ink); }
+  & .roll { margin-bottom: 14px; }
+}
+@media (min-width: 75em) { [data-style="classic"] .both-of:has(.aside) { grid-template-columns: minmax(0, 1fr) minmax(0, 26rem); } }
+[data-style="modern"] {
+  & .trip .water, & .foot > .water { position: static; flex: none; height: 150px; }
+  & [data-at="take"] .water, & .foot > .water { height: 120px; }
+  & .trip { pointer-events: auto; margin-top: calc(clamp(16px, 3.6vh, 42px) * -.4); }
+  & .trip h1:not(.asks-of) { font-size: min(5.6vw, 10vh, 80px); }
+  & .both-of { display: grid; grid-template-columns: minmax(0, 620px) minmax(0, 418px); justify-content: space-between; gap: 0 40px; margin-top: 8px; }
+  & .both-of > .aside { padding-top: 14px; }
+  & .both-of.beside { grid-template-columns: minmax(0, 620px) 240px; justify-content: start; column-gap: clamp(20px, 4vw, 70px); }
+  & .tell > * + .wait, & .tell > .steps + .buttons { margin-top: 18px; }
+  & .trip :is(.steps, .first, .ready) { max-width: 38rem; }
+  &[data-style] .trip :is(.first, h1 + .steps, h1 + .which-of) { margin: 20px 0 18px; }
+  & [data-at="invite"] .both-of { grid-template-columns: minmax(0, 560px) minmax(0, 480px); }
+  /* The way: one buoy for each step, and what one takes at the end. Above all of it, room for the ship. */
+  & .route { --gap: clamp(76px, 9.2vw, 132px); position: relative; flex: none; height: 118px; margin-top: auto; pointer-events: none; }
+  & .route.whole { height: 24px; }
+  & .route > i { position: absolute; bottom: 0; }
+  & [data-buoy] { left: calc(56px + var(--i) * var(--gap)); width: 32px; height: 50px; }
+  & [data-boat] { left: calc(72px + var(--i) * var(--gap) - 87px); width: 175px; height: 100px; }
+  & .trip [data-device="laptop"], & .foot [data-device="laptop"] { --h: min(23vw, 42vh, 330px); right: 0; height: var(--h); width: calc(var(--h) * 1.62); }
+  & .trip [data-device="phone"], & .foot [data-device="phone"] { --h: min(34vw, 50vh, 410px); right: 4vw; height: var(--h); width: calc(var(--h) * .52); }
+  & .route > i.two-of[data-device="laptop"] { --h: min(18vw, 34vh, 250px); right: 170px; }
+  & .route > i.two-of[data-device="phone"] { --h: min(15vw, 29vh, 210px); right: 10px; }
+  & .trip:has(.beside[data-kind="laptop"] .code) [data-device="laptop"] { --h: min(14vw, 26vh, 200px); }
+  & .near { position: absolute; right: 0; bottom: calc(min(23vw, 42vh, 330px) + 10px); width: min(23vw, 17rem); margin: 0; }
+  & [data-at="need"] .route { height: 146px; }
+  & [data-at="done"] .route { height: 150px; }
+  & [data-at="done"] [data-buoy] { left: calc(var(--i) * 62px); }
+  & [data-at="done"] [data-boat] { left: 394px; width: 240px; }
+  & .trip .names { width: 100%; margin-bottom: 14px; }
+  & .trip .names button { font-size: min(6.4vw, 11.5vh, 92px); line-height: 1; }
+  & .names [aria-pressed="true"] { color: var(--ink); }
+  & .trip .names button > span, & .crew button { white-space: nowrap; }
+  & .roll { padding: 26px 24px; margin: 10px 0 14px; }
+  & .roll textarea { min-height: 268px; border-radius: 0; font-size: 1rem; }
+  /* The list of them. */
+  & .crew { width: 100%; list-style: none; margin: 2px 0 14px; padding: 0; gap: 8px; }
+  & .crew li { margin: 0; max-width: 100%; }
+  & .crew button { font-size: min(5vw, 9vh, 72px); }
+  & .crew.some button { font-size: min(3.6vw, 6.6vh, 50px); }
+  & .crew.many button { font-size: min(2.6vw, 4.6vh, 34px); }
+  & .crew span { display: block; margin-top: 2px; color: var(--soft); }
+  & .crew .new span { color: var(--bad); }
+  & .devices .top > .tail { margin-top: 16px; }
+}
+@media (max-width: 75em) { [data-style="modern"] .trip:has(.beside .code) [data-device="phone"] { --h: min(28vh, 215px); } }
+@media (max-width: 56.25em) {
+  .way-of .long { display: none; }
+  .way-of .short { display: inline; }
+  .way-of:not(:has(.short)) .long { display: inline; }
+  .way-of nav { gap: 0 .75rem; }
+  .way-of { gap: .2rem .5rem; font-size: .9rem; }
+  [data-style="modern"] {
+    & .trip h1:not(.asks-of) { font-size: min(11.8vw, 46px); }
+    & .both-of, & .both-of.beside { display: block; position: relative; }
+    & .both-of > .aside { margin: 20px 0; }
+    & .trip .water, & .foot > .water { height: 140px; }
+    & .route { --gap: calc((100% - 32px) / 5); height: 92px; }
+    & [data-buoy] { left: calc(var(--i) * var(--gap) + 5px); width: 21px; }
+    & [data-boat] { left: clamp(-14px, calc(16px + var(--i) * var(--gap) - 59px), calc(100% - 104px)); width: 118px; }
+    & [data-at="need"] .route { height: 190px; }
+    & .route > i.two-of[data-device="laptop"] { --h: 116px; right: 50px; bottom: 58px; }
+    & .route > i.two-of[data-device="phone"] { --h: 100px; right: 0; bottom: 50px; }
+    & .trip:not([data-at="done"]) [data-device]:not(.two-of), & .near { display: none; }
+    & [data-at="done"] .route { height: 170px; }
+    & [data-at="done"] [data-buoy] { display: none; }
+    & [data-at="done"] [data-boat] { left: 0; width: 150px; }
+    & .trip[data-at="done"] [data-device="laptop"] { --h: 118px; right: -6px; }
+    & .trip[data-at="done"] [data-device="phone"] { --h: 150px; right: 20px; }
+    & .trip .names button { font-size: min(13.4vw, 52px); }
+    & .crew button { font-size: 40px; }
+    & .crew.some button { font-size: 32px; }
+    & .crew.many button { font-size: 26px; }
+    & .foot .route { height: 150px; }
+    & .trip .route.whole { height: 24px; }
+    & .roll textarea { min-height: 350px; }
+    & .foot [data-device="laptop"] { --h: 118px; }
+    & .foot [data-device="phone"] { --h: 140px; }
+  }
+}
 dialog.place { width: min(520px, calc(100vw - 28px)); max-height: min(640px, calc(100dvh - 28px)); box-sizing: border-box; padding: 20px; border: 1px solid var(--edge); background: var(--card); color: var(--ink); }
 dialog.place[open] { display: flex; flex-direction: column; }
 dialog.place::backdrop { background: rgb(4 8 20 / .7); }
@@ -510,13 +648,13 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 .up { margin: 0 0 .4rem; }
 .first { max-width: 27em; text-wrap: pretty; }
 .small { font-size: .94rem; }
-.list, .under, .offers, .boats, .ideas, .three ul { margin: 0; }
+.list, .under, .offers, .ideas, .three ul { margin: 0; }
 .list li { display: flex; justify-content: space-between; align-items: center; gap: 6px 18px; margin: 0; padding: 8px 0; border-top: 1px solid var(--line); }
 .list li:first-child { border-top: 0; }
 .list li > div:first-child { flex: 1; overflow-wrap: anywhere; }
-.list b, .list span, .ideas b, .ideas span, .under b, .under span, .offers b, .offers span, .boats b, .boats span { display: block; }
-.list span, .list i, .ideas span, .under span, .offers span, .offers i, .boats span { color: var(--soft); font-style: normal; font-size: .94rem; line-height: 1.3; }
-.list :is(button, .button), .ideas :is(button, .button), .offers :is(button, .button), .boats button { white-space: nowrap; }
+.list b, .list span, .ideas b, .ideas span, .under b, .under span, .offers b, .offers span { display: block; }
+.list span, .list i, .ideas span, .under span, .offers span, .offers i { color: var(--soft); font-style: normal; font-size: .94rem; line-height: 1.3; }
+.list :is(button, .button), .ideas :is(button, .button), .offers :is(button, .button) { white-space: nowrap; }
 .list span.bad { color: var(--bad); }
 .list li.found { display: block; }
 .lost > .list { margin-bottom: 1rem; }
@@ -583,9 +721,9 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
   & .ideas li { display: block; }
   & .ideas li > :is(button, .button) { margin-top: 6px; }
   & .three section { margin: 0; }
-  & .foot > :is(.boats, .offers) li { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 14px; margin: 0; padding: 9px 0; border-top: 1px solid var(--line); }
-  & .foot > :is(.boats, .offers) li:first-child { border-top: 0; }
-  & :is(.boats, .offers) li > :is(button, .button, i) { grid-area: 1 / 2 / 3 / 3; }
+  & .foot > .offers li { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 14px; margin: 0; padding: 9px 0; border-top: 1px solid var(--line); }
+  & .foot > .offers li:first-child { border-top: 0; }
+  & .offers li > :is(button, .button, i) { grid-area: 1 / 2 / 3 / 3; }
   & .pair { display: grid; gap: 14px; align-items: start; }
   & .pair.open { grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); }
   & .pair.open small { display: none; }
@@ -605,6 +743,8 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
     & .sheet tr:first-child { border-top: 0; }
     & .sheet td { padding: 0 0 0 6px; border: 0; }
     & .sheet td.do { grid-area: 1 / 2 / 4 / 3; }
+    & .sheet tr:has(td.do .buttons > :nth-child(2)) td { grid-column: 1 / 3; }
+    & .sheet tr:has(td.do .buttons > :nth-child(2)) td.do { grid-row: auto; margin-top: 8px; }
     & .three section, & .pair section { margin-bottom: 14px; }
     & .strip .top { width: auto; padding: 1.3rem 1.3rem 0; }
     & .pair { display: flex !important; flex-direction: column-reverse; align-items: stretch; }
@@ -637,7 +777,7 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
   & #page { position: relative; flex: 1; display: flex; flex-direction: column; max-width: none; margin: 0; padding: 0 var(--side) 92px; pointer-events: none; }
   & main { flex: 1; display: flex; flex-direction: column; }
   & .at { flex: 1; display: flex; flex-direction: column; padding-top: clamp(16px, 3.6vh, 42px); }
-  & :is(.top, .foot) > *, & .out section, & .flat .at, & .afloat .files, & .settings { pointer-events: auto; }
+  & :is(.top, .foot) > *, & .out section, & .flat .at, & .afloat .files, & .trip, & .settings { pointer-events: auto; }
   & .foot { margin-top: auto; }
   & .top { width: min(620px, 46vw); }
   & .services .top { width: 76vw; }
@@ -676,19 +816,17 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
   & .three .list li { padding: 5px 0; }
   & .three .list li span { line-height: 1.25; }
 
-  & :is(.under, .boats, .offers) { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; }
-  & :is(.under, .boats, .offers) li { margin: 0; }
-  & :is(.under, .boats) { text-align: center; }
-  & :is(.under, .boats) b { font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  & :is(.under, .offers) { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; }
+  & :is(.under, .offers) li { margin: 0; }
+  & .under { text-align: center; }
+  & .under b { font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   & .under button { width: 100%; min-height: 84px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 0; padding: 6px 8px 0; border: 0; border-top: 3px solid transparent; border-radius: 0; background: none; white-space: normal; font-weight: 400; }
   & .under b { font-size: 1.18rem; }
   & .under.many b { font-size: 1.06rem; }
   & .under :is(button:hover, [aria-expanded="true"], .lit button) { background: none; color: var(--ink); border-color: var(--main); }
   & .under [aria-expanded="true"] b { color: var(--ring); }
-  & .under .wrong b, & .boats .new b { color: var(--bad); }
-  & :is(.under, .boats) .off b, & .offers .no b { color: var(--soft); }
-  & .boats button { margin: 9px 4px 0; }
-  & .boats .lit b { color: var(--ring); }
+  & .under .wrong b { color: var(--bad); }
+  & .under .off b, & .offers .no b { color: var(--soft); }
   & .offers { gap: 14px; }
   & .offers li { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
   & .offers span { padding-bottom: 8px; }
@@ -794,7 +932,7 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
   @media (max-height: 800px) {
     [data-style="modern"] :is(.devices, .add) h1 { font-size: 44px; }
     [data-style="modern"] .devices .first { max-width: none; margin: 6px 0; }
-    [data-style="modern"] :is(.boats, .ideas) span { font-size: 15px; line-height: 1.25; }
+    [data-style="modern"] .ideas span { font-size: 15px; line-height: 1.25; }
     [data-style="modern"] .three { gap: 32px; }
   }
   [data-style="modern"] .under.many { gap: 0 2px; }
@@ -803,7 +941,6 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
   [data-style="modern"] .under.many li:not(.off, .wrong) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @media (min-width: 56.3125em) { [data-style="classic"] #menu .pix { display: none; } }
-@media (max-width: 75em) { [data-style="modern"] .boats button { white-space: normal; } }
 @media (max-width: 56.25em) { [data-style="classic"] button.name { min-height: 44px; } }
 /* On a phone the menu goes under the thumb, and nothing over the words. */
 @media (max-width: 56.25em) {
@@ -830,11 +967,11 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
     & .out main { padding-bottom: 80vw; }
     & .three { grid-template-columns: 1fr; gap: 26px; }
     & .three section { margin: 0; }
-    & :is(.under, .boats, .offers) { display: block; text-align: left; }
+    & :is(.under, .offers) { display: block; text-align: left; }
     & .under button { align-items: flex-start; min-height: 62px; padding: 8px 0; text-align: left; border-top: 1px solid color-mix(in srgb, var(--edge) 40%, transparent); }
-    & :is(.boats, .offers) li { display: grid; grid-template-columns: 1fr auto; gap: 0 14px; align-items: center; padding: 9px 0; border-top: 1px solid color-mix(in srgb, var(--edge) 40%, transparent); }
-    & :is(.boats, .offers) li > span { grid-row: 2; padding: 0; }
-    & :is(.boats, .offers) li > :is(button, .button, i) { grid-area: 1 / 2 / 3 / 3; margin: 0; max-width: 10em; }
+    & .offers li { display: grid; grid-template-columns: 1fr auto; gap: 0 14px; align-items: center; padding: 9px 0; border-top: 1px solid color-mix(in srgb, var(--edge) 40%, transparent); }
+    & .offers li > span { grid-row: 2; padding: 0; }
+    & .offers li > :is(button, .button, i) { grid-area: 1 / 2 / 3 / 3; margin: 0; max-width: 10em; }
     & .settings { top: auto; width: 100vw; height: 58dvh; border-right: 0; border-top: 3px solid var(--main); }
     &:not([data-rests="yes"]) .settings { animation-name: climb; }
     & .find > ul { grid-template-columns: 1fr; }
@@ -845,7 +982,7 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 @media (max-width: 18.75em) {
   [data-style="modern"] {
     & h1, & .services h1 { font-size: 34px; }
-    & :is(.list li, .boats li, .offers li, .ideas li) { display: block; }
+    & :is(.list li, .offers li, .ideas li) { display: block; }
     & :is(button, a.button) { white-space: normal; }
   }
 }
