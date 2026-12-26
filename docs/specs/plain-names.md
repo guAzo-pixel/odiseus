@@ -17,7 +17,7 @@ Nobody has to know the name of an app to understand the panel.
 - R4: Exception: when one has to install something from a shop, its name there is said, because it has to be
   looked for by that name. The sentence says first what it is for: "the app of your photos (in the shop it is
   called Immich)".
-- R5: The helpers that one never opens, as the databases, are "a part of" what they serve: "a part of Photos".
+- R5: The helpers that one never opens, as the databases, are told by what they serve: "The database of Photos".
 - R6: The CLI and the logs keep the names of the apps: they are for whoever does know them.
 
 ## How it is checked

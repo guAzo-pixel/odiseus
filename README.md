@@ -9,8 +9,8 @@ Odiseus is a tool to install and manage a home server on Ubuntu Server, simply a
 
 ## Try it
 On a spare or virtual machine with Ubuntu Server 26.04 (amd64). One package needs 4 GB of memory;
-both, 8 GB. For the name, make a free one at [DuckDNS](https://www.duckdns.org) and have its token
-at hand:
+Multimedia and Photos together, 8 GB. For the name, make a free one at
+[DuckDNS](https://www.duckdns.org) and have its token at hand:
 
 ```sh
 curl -fsSL https://github.com/guAzo-pixel/odiseus/releases/latest/download/install.sh | sudo sh
