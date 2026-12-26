@@ -11,18 +11,21 @@ use webauthn_rs::prelude::Uuid;
 use crate::media::IMMICH_USER;
 
 /// What the panel may do with the photos: only what it already offers (R12).
-const PERMISSIONS: [&str; 5] = [
+const PERMISSIONS: [&str; 6] = [
     "asset.read",
     "asset.view",
     "asset.upload",
     "asset.download",
     "asset.delete",
+    "asset.update",
 ];
 const KEY_NAME: &str = "Odiseus panel";
 /// For anything but a video, which can be long.
 pub(crate) const ALL: Duration = Duration::from_secs(20);
 /// How many photos go in one order.
 const MOST: usize = 1000;
+/// How many months are looked at together.
+const AT_ONCE: usize = 6;
 /// A page asks for many pictures at once: if there is no way in, the app is not asked for each.
 pub(crate) const NOT_AGAIN: Duration = Duration::from_secs(10);
 
@@ -237,40 +240,72 @@ impl Photos {
         })
     }
 
-    /// Every month that has photos, the newest first, and how many. Those that stay, or those
-    /// in the trash.
-    pub fn months(&self, app: &App, bin: bool) -> Result<Value, Trouble> {
-        let path = format!("/timeline/buckets?visibility=timeline&isTrashed={bin}");
+    /// Every month that has some of these, the newest first, and how many.
+    pub fn months(&self, app: &App, only: Only) -> Result<Value, Trouble> {
+        let path = format!("/timeline/buckets?{}", only.asked());
         let all = json_of(Ok(self.get(app, &path, None)?))?;
         let month = |m: &Value| {
-            let name = m["timeBucket"].as_str()?.get(..7)?;
-            let count = m["count"].as_u64()?;
-            is_month(name).then(|| json!([name, count]))
+            let name = m["timeBucket"].as_str()?.get(..7)?.to_owned();
+            is_month(&name).then_some((name, m["count"].as_u64()?))
         };
         let all = all.as_array().ok_or_else(odd)?;
-        Ok(all.iter().filter_map(month).collect())
+        let mut all: Vec<_> = all.iter().filter_map(month).collect();
+        if only == Only::Videos {
+            self.count_videos(app, &mut all)?;
+        }
+        Ok(all.iter().map(|(name, n)| json!([name, n])).collect())
     }
 
-    /// The photos of a month: id, when, hours from UTC, if it is a video, and how long it lasts.
-    pub fn month(&self, app: &App, month: &str, bin: bool) -> Result<Value, Trouble> {
+    /// The app does not count them apart, so each month is looked at, some at the same time.
+    fn count_videos(&self, app: &App, all: &mut Vec<(String, u64)>) -> Result<(), Trouble> {
+        let password = (app.password)();
+        let (port, each) = (app.port, all.len().div_ceil(AT_ONCE).max(1));
+        std::thread::scope(|s| {
+            let parts: Vec<_> = (all.chunks_mut(each))
+                .map(|part| {
+                    let password = &password;
+                    s.spawn(move || {
+                        let password = || password.clone();
+                        let password = &password;
+                        part.iter_mut().try_for_each(|(name, n)| {
+                            let of = self.month(&App { port, password }, name, Only::Videos)?;
+                            *n = of.as_array().map_or(0, Vec::len) as u64;
+                            Ok(())
+                        })
+                    })
+                })
+                .collect();
+            let ends = parts.into_iter().map(|p| p.join());
+            ends.map(|e| e.unwrap_or_else(|_| Err(odd())))
+                .collect::<Result<Vec<()>, _>>()
+        })?;
+        all.retain(|(_, n)| *n > 0);
+        Ok(())
+    }
+
+    /// The photos of a month: id, when, hours from UTC, if it is a video, how long it lasts, and
+    /// if it is a favorite.
+    pub fn month(&self, app: &App, month: &str, only: Only) -> Result<Value, Trouble> {
         if !is_month(month) {
             return Err(Trouble::None);
         }
-        let path =
-            format!("/timeline/bucket?visibility=timeline&isTrashed={bin}&timeBucket={month}-01");
+        let path = format!("/timeline/bucket?{}&timeBucket={month}-01", only.asked());
         let all = json_of(Ok(self.get(app, &path, None)?))?;
         let ids = all["id"].as_array().ok_or_else(odd)?;
         let one = |(i, id): (usize, &Value)| {
             let id = id.as_str().filter(|i| is_id(i))?;
             let of = |what: &str| all[what].get(i).cloned().unwrap_or(Value::Null);
             let video = of("isImage") == json!(false);
-            Some(json!([
-                id,
-                of("fileCreatedAt"),
-                of("localOffsetHours"),
-                video,
-                of("duration")
-            ]))
+            (video || only != Only::Videos).then(|| {
+                json!([
+                    id,
+                    of("fileCreatedAt"),
+                    of("localOffsetHours"),
+                    video,
+                    of("duration"),
+                    of("isFavorite") == json!(true)
+                ])
+            })
         };
         Ok(ids.iter().enumerate().filter_map(one).collect())
     }
@@ -373,6 +408,12 @@ impl Photos {
             .map(|_| ())
     }
 
+    /// Marks them as favorites, or takes the mark away.
+    pub fn favorite(&self, app: &App, ids: &[String], on: bool) -> Result<(), Trouble> {
+        let what = json!({ "ids": ids, "isFavorite": on });
+        self.many(app, ids, "PATCH", "/assets", &what).map(|_| ())
+    }
+
     /// Does it answer, and would it take these?
     pub fn takes(&self, app: &App, ids: &[String]) -> Result<(), Trouble> {
         if ids.is_empty() || ids.len() > MOST || !ids.iter().all(|i| is_id(i)) {
@@ -442,6 +483,26 @@ impl Photos {
             true => Ok(r),
             false => Err(Trouble::Broken("the photo is of an unknown kind".into())),
         }
+    }
+}
+
+/// Which photos: all that stay, some of them, or those in the trash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Only {
+    All,
+    Videos,
+    Favorites,
+    Bin,
+}
+
+impl Only {
+    fn asked(self) -> String {
+        let bin = self == Only::Bin;
+        let more = match self {
+            Only::Favorites => "&isFavorite=true",
+            _ => "",
+        };
+        format!("visibility=timeline&isTrashed={bin}{more}")
     }
 }
 
@@ -673,7 +734,9 @@ pub(crate) mod tests {
         let p = Photos::default();
         std::thread::scope(|s| {
             for _ in 0..4 {
-                s.spawn(|| assert_eq!(p.months(&app(port), false), Ok(json!([["2026-12", 5]]))));
+                s.spawn(|| {
+                    assert_eq!(p.months(&app(port), Only::All), Ok(json!([["2026-12", 5]])))
+                });
             }
         });
         let asked = asked.lock().unwrap();
@@ -705,8 +768,8 @@ pub(crate) mod tests {
             })
         });
         let p = Photos::default();
-        assert_eq!(p.months(&app(port), false), Ok(json!([])));
-        assert_eq!(p.months(&app(port), false), Ok(json!([])));
+        assert_eq!(p.months(&app(port), Only::All), Ok(json!([])));
+        assert_eq!(p.months(&app(port), Only::All), Ok(json!([])));
         let logins = |a: &Asked| {
             let a = a.lock().unwrap();
             a.iter().filter(|a| a.contains("/auth/login")).count()
@@ -717,7 +780,7 @@ pub(crate) mod tests {
         let (port, asked) = server(|_, _| (401, JSON, "{}".into()));
         let p = Photos::default();
         for _ in 0..5 {
-            assert_eq!(p.months(&app(port), false), Err(Trouble::Key));
+            assert_eq!(p.months(&app(port), Only::All), Err(Trouble::Key));
         }
         assert_eq!(asked.lock().unwrap().len(), 1);
     }
@@ -743,7 +806,7 @@ pub(crate) mod tests {
             assert_eq!(got, Err(Trouble::None), "{bad}");
         }
         for bad in ["2026-13", "2026-1", "2026-01-01", "2026-01&", "é026-1"] {
-            assert_eq!(p.month(&app, bad, false), Err(Trouble::None), "{bad}");
+            assert_eq!(p.month(&app, bad, Only::All), Err(Trouble::None), "{bad}");
         }
         assert!(asked.lock().unwrap().is_empty());
         let small = p.see(&app, ID, How::Small, Some("bytes=0-1")).unwrap();
@@ -752,7 +815,7 @@ pub(crate) mod tests {
         assert!(matches!(page, Err(Trouble::Broken(_))));
         p.see(&app, ID, How::Video, Some("bytes=5-")).unwrap();
         p.see(&app, ID, How::Video, Some("lines=5-")).unwrap();
-        assert_eq!(p.month(&app, "2026-12", false), Err(Trouble::None));
+        assert_eq!(p.month(&app, "2026-12", Only::All), Err(Trouble::None));
         let asked = asked.lock().unwrap();
         let ranges: Vec<_> = asked.iter().filter(|a| a.contains("bytes")).collect();
         assert_eq!(ranges.len(), 1, "{asked:?}");
@@ -764,7 +827,7 @@ pub(crate) mod tests {
         // Caddy is there, and nobody behind.
         let (port, _) = server(|_, _| (502, JSON, String::new()));
         assert_eq!(
-            Photos::default().months(&app(port), false),
+            Photos::default().months(&app(port), Only::All),
             Err(Trouble::Away)
         );
         // Not even Caddy.
@@ -772,9 +835,47 @@ pub(crate) mod tests {
         let port = free.local_addr().unwrap().port();
         drop(free);
         assert_eq!(
-            Photos::default().months(&app(port), false),
+            Photos::default().months(&app(port), Only::All),
             Err(Trouble::Away)
         );
+    }
+
+    #[test]
+    fn only_the_videos_or_the_favorites() {
+        let (port, asked) = server(|ask, _| {
+            login(ask, "k").unwrap_or_else(|| {
+                if ask.starts_with("PATCH") {
+                    return (204, JSON, String::new());
+                }
+                let all = match ask {
+                    a if a.contains("/buckets?") => json!([
+                        {"timeBucket": "2026-12-01", "count": 3},
+                        {"timeBucket": "2026-11-01", "count": 2}
+                    ]),
+                    a if a.contains("2026-12") => json!({
+                        "id": [ID, ID, ID], "isImage": [true, false, false],
+                        "isFavorite": [false, true, false]
+                    }),
+                    _ => json!({"id": [ID, ID], "isImage": [true, true]}),
+                };
+                (200, JSON, all.to_string())
+            })
+        });
+        let (p, app) = (Photos::default(), app(port));
+        assert_eq!(p.months(&app, Only::Videos), Ok(json!([["2026-12", 2]])));
+        let videos = p.month(&app, "2026-12", Only::Videos).unwrap();
+        assert_eq!(videos[0], json!([ID, null, null, true, null, true]));
+        assert_eq!(videos.as_array().unwrap().len(), 2);
+        p.months(&app, Only::Favorites).unwrap();
+        p.month(&app, "2026-12", Only::Favorites).unwrap();
+        for bad in [vec![], vec!["../x".into()], vec![ID.to_owned(); MOST + 1]] {
+            assert_eq!(p.favorite(&app, &bad, true), Err(Trouble::None));
+        }
+        assert_eq!(p.favorite(&app, &[ID.to_owned()], true), Ok(()));
+        let asked = asked.lock().unwrap();
+        let of = |what: &str| asked.iter().filter(|a| a.contains(what)).count();
+        assert_eq!(of("isTrashed=false&isFavorite=true"), 2, "{asked:?}");
+        assert_eq!(of("PATCH /api/assets k"), 1);
     }
 
     #[test]
@@ -791,10 +892,10 @@ pub(crate) mod tests {
             })
         });
         assert_eq!(
-            Photos::default().month(&app(port), "2026-12", false),
+            Photos::default().month(&app(port), "2026-12", Only::All),
             Ok(json!([
-                [ID, "2026-12-23T21:19:25", 1, false, null],
-                [ID, "2026-12-02T08:00:00", 0, true, 5000]
+                [ID, "2026-12-23T21:19:25", 1, false, null, false],
+                [ID, "2026-12-02T08:00:00", 0, true, 5000, false]
             ]))
         );
     }
