@@ -5,11 +5,12 @@ Defined in [decision 0025](decisions/0025-scope-v08.md).
 
 | # | Step | Spec | State |
 | --- | --- | --- | --- |
-| 1 | The stick, and the question about the disk | [usb-install](specs/usb-install.md) | Waits for the approval of the spec |
-| 2 | The installed server and its screen | [usb-install](specs/usb-install.md) | Not started |
-| 3 | The first page and its code | [usb-install](specs/usb-install.md) | Not started |
-| 4 | The guide of the name | [usb-install](specs/usb-install.md) | Not started |
-| 5 | The guide to burn it, and the whole journey | [usb-install](specs/usb-install.md) | Not started |
+| 1 | The stick, and looking at the computer | [usb-install](specs/usb-install.md) | Waits for the approval of the spec |
+| 2 | The guide, the suggestion, erasing and installing | [usb-install](specs/usb-install.md) | Not started |
+| 3 | The installed server and its screen | [usb-install](specs/usb-install.md) | Not started |
+| 4 | The two codes and their pages | [usb-install](specs/usb-install.md) | Not started |
+| 5 | The guide of the name | [usb-install](specs/usb-install.md) | Not started |
+| 6 | The guide to burn it, and the whole journey | [usb-install](specs/usb-install.md) | Not started |
 
 ## v0.7: everything inside Odiseus
 Defined in [decision 0024](decisions/0024-scope-v07.md).
