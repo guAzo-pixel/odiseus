@@ -630,7 +630,8 @@ export function files({ ask, trouble, enter }) {
       if (!seeking) b.dataset.to = id;
       return i ? [el("span", "soft", "/"), b] : [b];
     }));
-    way.hidden = !back.length;
+    // From the first one, to the place that it shares with the photos.
+    if (!back.length) { const up = el("a", "", `‹ ${t.at.mine}`); up.href = "#mine"; way.append(up); }
     for (const x of way.querySelectorAll(":scope > .soft")) x.setAttribute("aria-hidden", "true");
     title.textContent = parts.at(-1)[1];
     field.setAttribute("aria-label", parts.at(-1)[1]);

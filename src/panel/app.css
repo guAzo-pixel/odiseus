@@ -447,7 +447,6 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
   .folder .said h1 { padding-right: 7.5rem; font-size: 2.5rem; }
   .folder .tools > button { padding-inline: .8rem; }
   .folder .tools > .main { position: absolute; right: 0; top: 1.5rem; }
-  .folder:has(> .way[hidden], .way[hidden]) .tools > .main { top: 0; }
   [data-mode="menu"] .head-of { gap: .7rem; }
   .folder .order { display: none; }
   [data-mode="menu"] .tools { width: 52%; }
