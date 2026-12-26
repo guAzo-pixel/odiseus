@@ -29,8 +29,9 @@ The screens are thought first for a computer, and work on a phone too.
 ### Doing
 - R5: **Upload:** one chooses photos and videos, or drops them on the page, and sees how many are done and which one is on its way.
   It says that the page must stay open. If it is cut, choosing the same ones again uploads only what is
-  missing. The original is kept as the phone gives it. At the end it says in which month the new ones are, that is the one when they were taken,
-  and goes there with a button, where they have a mark. With more than 60 it only says how they are ordered.
+  missing. The original is kept as the phone gives it.
+- R5b: At the end one is told in which month the new ones are, and can go there, where they have a mark: an old photo does not
+  go at the top. With more than 60 it only says how they are ordered.
 - R6: **Download** gives the original file.
 - R7: **Delete** asks once and sends it to the trash, where it stays 30 days. Nothing in the panel deletes
   for ever.

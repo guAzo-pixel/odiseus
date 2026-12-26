@@ -1965,7 +1965,7 @@ impl Panel {
         Self::session(&self.live_of(domain), token, at)?;
         let _held = self.hold(new.size)?;
         let added = self.of_photos(domain, token, at, |p, app| p.add(app, new, from))?;
-        let added = added.map(|new| Json(json!({ "new": new })));
+        let added = added.map(|(new, id)| Json(json!({ "new": new, "id": id })));
         Ok(added.into_response())
     }
 
@@ -3258,6 +3258,18 @@ pub fn router(panel: Arc<Panel>) -> Router {
                 },
             ),
         )
+        .route(
+            "/api/photos/about/{id}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(id): UrlPath<String>| {
+                    seeing(p, v, move |p, d, t| {
+                        let ask = |all: &Photos, app: &photos::App| all.month_of(app, &id);
+                        let about = p.of_photos(d, t, Instant::now(), ask)?;
+                        Ok(about.map(Json).into_response())
+                    })
+                },
+            ),
+        )
         .route("/api/photos/small/{id}", photo_of(How::Small))
         .route("/api/photos/large/{id}", photo_of(How::Large))
         .route("/api/photos/video/{id}", photo_of(How::Video))
@@ -4067,6 +4079,7 @@ mod tests {
             format!("large/{id}"),
             format!("video/{id}"),
             format!("original/{id}"),
+            format!("about/{id}"),
             "bin/months".to_owned(),
             "bin/month/2026-12".to_owned(),
             "months?only=videos".to_owned(),
