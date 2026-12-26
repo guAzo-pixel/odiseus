@@ -14,7 +14,7 @@ packages of self-hosted services (Docker Compose) behind Caddy, with local DNS.
 - Code, comments, docs, commit messages and CLI text are in English.
   Conversation with Marcos is in Spanish.
 
-- Current target: v0.7 as defined in `docs/decisions/0024-scope-v07.md`.
+- Current target: v0.8 as defined in `docs/decisions/0025-scope-v08.md`.
   Work follows `docs/roadmap.md`. Do not build anything listed there as out of scope.
 - Before asking for review, run the spec's acceptance checks on the lab VM
   (Ubuntu Server 26.04, reached with `ssh -p 2222 guazo@127.0.0.1` using a key; never type or store passwords).
