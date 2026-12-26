@@ -2701,7 +2701,8 @@ fn takes_gzip(headers: &HeaderMap) -> bool {
         .flat_map(|v| v.split(','))
         .any(|one| {
             let (name, how) = one.split_once(';').unwrap_or((one, ""));
-            let much = how.trim().strip_prefix("q=").unwrap_or("1");
+            let much = how.trim().strip_prefix(['q', 'Q']).unwrap_or("=1");
+            let much = much.strip_prefix('=').unwrap_or("0");
             name.trim().eq_ignore_ascii_case("gzip") && much.parse().is_ok_and(|q: f32| q > 0.0)
         })
 }
@@ -3470,8 +3471,8 @@ mod tests {
 
         async fn send(&mut self, p: &Arc<Panel>, path: &str, body: Option<Value>) -> (u16, Value) {
             let mut request = Request::builder().uri(path).header("Host", NAME);
+            request = request.header("Accept-Encoding", "gzip");
             if let Some(c) = &self.cookie {
-                request = request.header("Accept-Encoding", "gzip");
                 request = request.header("Cookie", format!("other=1; {COOKIE}={c}"));
             }
             let request = match body {
@@ -4197,7 +4198,7 @@ mod tests {
             std::io::Read::read_to_end(&mut from, &mut back).unwrap();
             assert!(back == whole);
         }
-        for takes in [None, Some("br"), Some("gzip;q=0"), Some("gzip; q=0.0")] {
+        for takes in [None, Some("br"), Some("gzip;q=0"), Some("gzip; Q=0.0")] {
             let (how, all) = ask("/app.js", takes).await;
             assert!(how.is_none() && all == whole, "{takes:?}");
         }
