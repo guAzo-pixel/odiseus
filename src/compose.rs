@@ -409,6 +409,26 @@ pub const NAMES_LABEL: &str = "odiseus.names";
 pub const CADDY_IMAGE: &str =
     "caddy:2.11.7@sha256:f2a1290d0463aad60660d4ec134943f183ee2a5f6c3eb7bf32dd984f2f020772";
 
+/// Do these settings of Caddy tell the panel which device comes through the tunnel? Older ones do
+/// not, until they are repaired.
+pub fn tells_the_device(config: &str) -> bool {
+    fn tells(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(o) => {
+                v["headers"]["request"]["set"][crate::door::DEVICE].is_array()
+                    // Who the door asks is told too, also in the older ones.
+                    && v["upstreams"][0]["dial"]
+                        .as_str()
+                        .is_some_and(|d| d.ends_with("/panel.sock"))
+                    || o.values().any(tells)
+            }
+            serde_json::Value::Array(a) => a.iter().any(tells),
+            _ => false,
+        }
+    }
+    serde_json::from_str(config).is_ok_and(|v| tells(&v))
+}
+
 impl Layout {
     pub fn caddy_dir(&self) -> PathBuf {
         self.apps().join(CADDY)
@@ -920,6 +940,15 @@ mod caddy_tests {
             serde_json::from_str(&text).unwrap()
         };
         let (off, mut on) = (read(false), read(true));
+        assert!(tells_the_device(&on.to_string()));
+        assert!(!tells_the_device(&off.to_string()));
+        // As it was before the panel knew who comes.
+        let old = on.to_string().replace(
+            r#""headers":{"request":{"set":{"X-Odiseus-Device":["{http.request.remote.host}"]}}},"#,
+            "",
+        );
+        assert_ne!(old, on.to_string());
+        assert!(!tells_the_device(&old));
         let servers = on["apps"]["http"]["servers"].as_object_mut().unwrap();
         let door = servers.remove("by_tunnel").unwrap();
         // A port alone would open it to the apps too, and one could say to be any device.

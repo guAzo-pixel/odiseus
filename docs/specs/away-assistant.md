@@ -16,7 +16,8 @@ got into Odiseus by the same way that it will use away from home.
   has no end, 5 when a device of the administrator is there, 6 when that device has got into the panel
   through the tunnel. To see the page before getting in is not enough.
   Closing the door forgets it: the next tunnel is proved again.
-- R3 Steps 4, 5 and 6 can be skipped. Home says what is left, and goes on from there.
+- R3 Steps 4, 5 and 6 can be skipped. Home says what is left, and goes on from there. The server
+  remembers what was skipped, so that another device goes on at the same step. Closing the door forgets it.
 - R4 In step 5 one chooses phone or laptop. The phone gets a code to point at; the laptop, a button.
   On Linux it also says the command that is needed.
 - R5 In step 6 the phone turns its Wi-Fi off, and the laptop goes to the internet through the phone. If the
@@ -24,7 +25,7 @@ got into Odiseus by the same way that it will use away from home.
   street.
 - R6 Devices says which ones of the administrator never got in from outside.
 - R7 A step that does not go on in two minutes says the most likely reasons. "Close the door" is in every
-  step once it is being opened.
+  step once it is being opened. Step 2 can ask for another link, as the one there is may be too old.
 - R8 To invite: the person pastes the link of the invitation, made on the website of Tailscale, and Odiseus
   writes the whole message to send. The link stays in the page: the server never gets it.
 - R9 Everything that the panel does at home, it does through the tunnel. What would leave the person out

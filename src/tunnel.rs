@@ -260,13 +260,21 @@ pub enum Seen {
     SignIn { link: Option<String> },
     /// Signed in, without connection.
     Offline { account: String },
-    /// The user has to approve it on the website: the server, or its address.
-    Approve { account: String },
+    /// The user has to approve it on the website.
+    Approve { account: String, needs: Needs },
     Ready {
         account: String,
         /// Days until its key ends. None: it does not.
         expires: Option<i64>,
     },
+}
+
+/// What is not approved yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Needs {
+    Server,
+    Address,
 }
 
 /// Asks the container. It takes a moment.
@@ -291,6 +299,43 @@ pub fn look_at(said: Option<&Value>) -> Seen {
     }
 }
 
+/// The link to sign in may have got old. Starting again gives another one, some seconds later.
+/// It only does something while the tunnel itself says that nobody has signed in: one that does
+/// not answer may be in use. False: it did nothing.
+pub fn another_link() -> Result<bool, String> {
+    match status().map(|v| seen(&v, 0)) {
+        Some(Seen::SignIn { .. }) => docker(&["restart", "-t", "2", CONTAINER], 60).map(|_| true),
+        _ => Ok(false),
+    }
+}
+
+/// Does the tunnel get to who gives the link? Asked in its container: the service of the panel
+/// does not go out to the internet. None: it cannot be asked.
+pub fn reaches(control: &str) -> Option<bool> {
+    let (host, port) = place(control);
+    let try_it = format!("timeout 5 nc -z -w 3 {host} {port} 2>/dev/null && echo yes || echo no");
+    let said = docker(&["exec", CONTAINER, "sh", "-c", &try_it], 10).ok()?;
+    match said.trim() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// The name and the port of an address of the web. Only what a shell takes as it is.
+fn place(address: &str) -> (String, u16) {
+    let (usual, rest) = match address.split_once("://") {
+        Some(("http", rest)) => (80, rest),
+        Some((_, rest)) => (443, rest),
+        None => (443, address),
+    };
+    let rest = rest.split('/').next().unwrap_or_default();
+    let (host, port) = rest.split_once(':').unwrap_or((rest, ""));
+    let plain = |c: &char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+    let host = host.chars().filter(plain).collect();
+    (host, port.parse().unwrap_or(usual))
+}
+
 fn seen(status: &Value, now: i64) -> Seen {
     let me = &status["Self"];
     let user = status["User"].get(me["UserID"].to_string());
@@ -309,14 +354,23 @@ fn seen(status: &Value, now: i64) -> Seen {
                 link: link.map(str::to_owned),
             }
         }
-        "NeedsMachineAuth" => Seen::Approve { account },
+        "NeedsMachineAuth" => Seen::Approve {
+            account,
+            needs: Needs::Server,
+        },
         "Running" if me["Online"] != true => Seen::Offline { account },
-        "Running" if !approved => Seen::Approve { account },
+        "Running" if !approved => Seen::Approve {
+            account,
+            needs: Needs::Address,
+        },
         "Running" => Seen::Ready {
             account,
+            // One that is not understood ends now: better than to say that it never does.
             expires: me["KeyExpiry"]
                 .as_str()
-                .and_then(seconds)
+                .map(|end| seconds(end).unwrap_or(now))
+                // A date without a value is the year 1.
+                .filter(|end| *end > 0)
                 .map(|end| (end - now).div_euclid(86400)),
         },
         _ => Seen::Offline { account },
@@ -417,6 +471,7 @@ mod tests {
                 json!({"BackendState": "NeedsMachineAuth"}),
                 Seen::Approve {
                     account: String::new(),
+                    needs: Needs::Server,
                 },
                 true,
             ),
@@ -438,6 +493,7 @@ mod tests {
                 running(true, Value::Null, None),
                 Seen::Approve {
                     account: account.clone(),
+                    needs: Needs::Address,
                 },
                 true,
             ),
@@ -458,6 +514,22 @@ mod tests {
                 false,
             ),
             (
+                running(true, route.clone(), Some("0001-01-01T00:00:00Z")),
+                Seen::Ready {
+                    account: account.clone(),
+                    expires: None,
+                },
+                false,
+            ),
+            (
+                running(true, route.clone(), Some("soon")),
+                Seen::Ready {
+                    account: account.clone(),
+                    expires: Some(0),
+                },
+                true,
+            ),
+            (
                 running(true, route, Some("2027-02-13T07:59:59Z")),
                 Seen::Ready {
                     account,
@@ -472,6 +544,18 @@ mod tests {
             assert_eq!(trouble(&got).is_some(), bad, "{got:?}");
         }
         assert!(trouble(&Seen::Stopped).is_some());
+    }
+
+    #[test]
+    fn knows_where_one_signs_in() {
+        for (address, host, port) in [
+            ("https://control.example", "control.example", 443),
+            ("http://172.17.0.1:18080/a", "172.17.0.1", 18080),
+            ("http://lab", "lab", 80),
+            ("https://a.example;reboot $(x)", "a.examplerebootx", 443),
+        ] {
+            assert_eq!(place(address), (host.to_owned(), port));
+        }
     }
 
     #[test]
