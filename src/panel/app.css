@@ -291,6 +291,8 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
 .photo[aria-pressed]::after { content: ""; position: absolute; left: 8px; top: 8px; width: 26px; height: 26px; box-sizing: border-box; border: 2px solid #fff; border-radius: 50%; background: rgb(0 0 0 / .45); color: #14120a; font: 700 16px/22px sans-serif; text-align: center; }
 .photo[aria-pressed="true"]::after { content: "✓"; background: #ffd83d; border-color: #14120a; }
 .photo[aria-pressed="true"] img { opacity: .55; }
+.fresh::after { content: ""; position: absolute; inset: 0; border: 4px solid var(--main); border-radius: inherit; }
+.spots { margin: 0 0 1rem; }
 .loved::before { content: "♥"; position: absolute; z-index: 1; right: 8px; top: 5px; color: #fff; font-size: 1.15rem; line-height: 1.3; text-shadow: 0 0 5px #000, 0 0 2px #000; }
 .large .acts button .pix { display: block; margin: auto; }
 .large .acts button span:empty { display: none; }
