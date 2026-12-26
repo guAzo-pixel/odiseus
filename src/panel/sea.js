@@ -60,6 +60,18 @@ signs.jellyfin = signs.multimedia = signs.cinema;
 signs.photos = signs.immich;
 signs.files = signs.opencloud;
 for (const k of Object.keys(signs)) signs[k] = signs[k].split("|");
+// The rock of each one, from the shadow to the light. Its top is the same evening light for them all, the
+// one of the land. An app that is not here has the land of the sea that was chosen.
+const rocks = {
+  jellyfin: ["#2a1550", "#4d2a8c", "#7d4fd0", "#a987f0"], immich: ["#4a150f", "#8f2a18", "#d8492c", "#ff7d4f"], opencloud: ["#062f2c", "#0d5a50", "#1f9480", "#5cc9ad"],
+  seerr: ["#3d1038", "#74245f", "#b8468f", "#e883bb"], sonarr: ["#0b2f42", "#155a78", "#2b8fb5", "#74c4dd"], radarr: ["#45290a", "#80500f", "#bd7f1f", "#e8ad4a"],
+  prowlarr: ["#4a1d0a", "#8c3d12", "#cf6a24", "#f79a55"], qbittorrent: ["#1c2350", "#35438c", "#5a6cc8", "#98a6ee"], bazarr: ["#2b3410", "#53651f", "#879c3a", "#bccb74"],
+};
+rocks.cinema = rocks.multimedia = rocks.jellyfin;
+rocks.photos = rocks.immich;
+rocks.files = rocks.opencloud;
+// In the other seas each one takes a part of the color of their land, so that they go together.
+const blend = (a, b, k) => { const to = rgb(b); return `#${rgb(a).map((v, i) => Math.round(mixed(v, to[i], k)).toString(16).padStart(2, "0")).join("")}`; };
 // How high the island of each one is.
 const heights = { cinema: 1, jellyfin: 0.88, qbittorrent: 0.66, immich: 0.6, radarr: 0.42, opencloud: 0.4, sonarr: 0.38, seerr: 0.25, prowlarr: 0.2, bazarr: 0.18 };
 
@@ -296,6 +308,8 @@ export function sea(pick = () => {}) {
     }
   }
 
+  let stone = {}, own = [];
+  const rock = (id) => stone[id] ??= rocks[id] ? land.map((c, i) => (rocks[id][i] ? blend(rocks[id][i], c, land === seas.odyssey[1] ? 0 : 0.3) : c)) : land;
   // ---- An island with a shape of its own. `up`: how much of it is out of the water
   const shapes = {};
   const shape = (id) => shapes[id] ??= (() => {
@@ -305,7 +319,7 @@ export function sea(pick = () => {}) {
   })();
   // `edge`: how its outline is drawn, "lit" the one that is looked at, "dots" the one that is not here yet.
   function island(x, half, h, line, id, { up = 1, hurt = 0, alpha = 1, lit = false, edge = "" }) {
-    const at = shape(id), n = seed(id), height = (X) => at((X - x) / half) * h * (0.9 + 0.2 * noise(X / cell * 0.45 + n, 2)), beat = Math.floor(now * 7);
+    const of = rock(id), at = shape(id), n = seed(id), height = (X) => at((X - x) / half) * h * (0.9 + 0.2 * noise(X / cell * 0.45 + n, 2)), beat = Math.floor(now * 7);
     g.globalAlpha = alpha;
     for (let i = Math.max(0, Math.floor((x - half) / cell)); i <= Math.min(cols - 1, Math.ceil((x + half) / cell)); i++) {
       const X = i * cell, a = height(X), b = height(X + cell), c = height(X - cell), foot = line(X) + cell * 2;
@@ -313,16 +327,17 @@ export function sea(pick = () => {}) {
       const crown = foot - a * up - cell * 1.4;
       if (up > 0.01) {
         shade[i] = 3;
+        own[i] = of[2];
         tall[i] = a * up * 0.9;
         for (let j = Math.floor(crown / cell); j * cell < foot; j++) {
           const Y = j * cell;
           if (room(X, Y, cell * 1.6) < 1) continue;
           // Its crown sparkles while it rises.
           if (up < 0.985 && Y - crown < cell * 1.4 && hash(i, j + beat) > 0.35) { written(["#2f5cff", spray, sun, red, white][Math.floor(hash(j, i) * 5)], X, Y); continue; }
-          if (hurt > 0.02 && (X - x) / half > 0.12 && hash(i >> 1, j >> 1) < hurt * 0.8) { loose(i, j, X, Y, foot, land[3]); continue; }
+          if (hurt > 0.02 && (X - x) / half > 0.12 && hash(i >> 1, j >> 1) < hurt * 0.8) { loose(i, j, X, Y, foot, of[3]); continue; }
           const e = (foot - Y + a * (1 - up)) / h, slope = clamp((c - b) / (cell * 2.6), -1, 1);
           const v = clamp(0.9 + e * 2.7 + slope * 1.15 + (noise(i * 0.33 + n, j * 0.55) - 0.5) * 1.1 + (dither(i, j) - 0.5) * 0.75 + (lit ? 0.7 : 0), 0, 5.4);
-          written(land[Math.floor(v)], X, Y);
+          written(of[Math.floor(v)], X, Y);
         }
       }
       if (!edge) continue;
@@ -582,7 +597,7 @@ export function sea(pick = () => {}) {
       return f * Math.exp(-h / (cell * (1.2 + 1.6 * f)));
     };
     const bands = (x, y0, y, flow) => 0.5 + 0.5 * Math.sin((y - y0) / cell * 1.15 + Math.sin(x * 0.011 + t * 0.5) * 1.6 + flow * 1.2);
-    const mirror = [, "#c3cdea", "#c2563f", land[2], "#6a7284", "#7f8fd0"], middle = wide * (small ? 0.5 : 0.71);
+    const mirror = [, "#c3cdea", "#c2563f", null, "#6a7284", "#7f8fd0"], middle = wide * (small ? 0.5 : 0.71);
     for (let i = 0; i < cols; i++) {
       if (dry(i)) continue;
       const x = i * cell, y0 = line(x + cell / 2), X = x + cam * 0.85, side = under > 0.02 && !small ? mixed(1, smooth((x / wide - (kept ? 0.36 : 0.475)) / 0.16), under) : 1, end = under > 0.05 ? high : y0 + deep * 1.25;
@@ -607,7 +622,7 @@ export function sea(pick = () => {}) {
         else if (shade[i] && under < 0.3) {
           // What stands above, trembling on the water.
           const q = (y - y0) / Math.max(1, tall[i]);
-          if (q < 1 && Math.sin(y * 0.16 - t * 2.6 + Math.sin(x * 0.05 + t) * 1.4) > q * 1.7 - 0.45) { c = paper ? water[2] : mirror[shade[i]]; k = (0.88 - 0.5 * q) * Math.min(1, w + 0.25); }
+          if (q < 1 && Math.sin(y * 0.16 - t * 2.6 + Math.sin(x * 0.05 + t) * 1.4) > q * 1.7 - 0.45) { c = paper ? water[2] : mirror[shade[i]] ?? own[i]; k = (0.88 - 0.5 * q) * Math.min(1, w + 0.25); }
         }
         const s = Math.round(clamp(k) * 10);
         if (s > 0) put(square(paper && c === water[4] ? water[3] : c, s), x, y);
@@ -841,6 +856,7 @@ export function sea(pick = () => {}) {
       paper = modern && now_look.ground === "paper";
       ground = rgb(grounds[modern ? now_look.ground : "black"]);
       [water, land, high_light] = seas[now_look.tone];
+      stone = {};
       if (paper) water = [between(ground, rgb(water[1]), 0.34), ...water.slice(1, 4), "#d9e4ff"];
       inks = [...made.map((c, i) => (i === 1 ? rgb(hulls[now_look.hull][0]) : i === 3 ? rgb(hulls[now_look.hull][1]) : c)), [90, 130, 255]];
       tiles = {};
