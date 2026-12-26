@@ -41,7 +41,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   // Those that are chosen, each with its month, or nothing while one is not choosing.
   let picked = null, last = null;
   // If only the videos or the favorites are seen, and how the server is asked for them.
-  let only = "", none = true;
+  let only = "", none = true, newly = new Set();
   const query = (how) => (how ? `?only=${how}` : "");
   // How many go in one order.
   const MOST = 1000;
@@ -301,6 +301,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
         b.dataset.n = n;
         b.tabIndex = n === at ? 0 : -1;
         b.classList.toggle("loved", !!what[5]);
+        b.classList.toggle("fresh", newly.has(what[0]));
         if (picked) b.setAttribute("aria-pressed", picked.has(what[0])); else b.removeAttribute("aria-pressed");
         Object.assign(b.style, { top: `${top_of(n)}px`, left: `${(i % columns) * (side + GAP)}px`, width: `${side}px`, height: `${side}px` });
       }
@@ -328,6 +329,20 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   addEventListener("scroll", later, { passive: true });
   addEventListener("resize", later);
 
+  // The ones that were just uploaded, all of them with a mark, and the first one in sight.
+  async function show(ids, month) {
+    try {
+      if (only) await filter(only);
+      while (asking) await new Promise((ok) => setTimeout(ok, 50));
+      if (!months.some((m) => m.name === month)) await look();
+      newly = new Set(ids);
+      // One that was deleted meanwhile leaves its place to the next one.
+      let n = -1;
+      for (const id of ids) if ((n = await where(id, month)) >= 0) break;
+      if (n >= 0) await to(n);
+      paint();
+    } catch (e) { failed(e); }
+  }
   async function to(n) {
     if (!total) return;
     at = Math.min(Math.max(n, 0), total - 1);
@@ -496,12 +511,12 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   bar();
   return {
     // Something changed in the app.
-    box, kit, again() { if (here) look(); },
+    box, kit, show, again() { if (here) look(); },
     // Called when the address changes.
     at(on, open) {
       here = on;
       if (on) { paint(); look(); }
-      else { if (picked) unpick(); note.replaceChildren(); }
+      else { newly = new Set(); if (picked) unpick(); note.replaceChildren(); }
       if (open && !total) return void history.replaceState(null, "", `#${home}`);
       if (open && !large.open) { large.showModal(); close.focus(); see(); }
       else if (!open && large.open) { turn++; stage.replaceChildren(); told.replaceChildren(); large.close(); to(at); }

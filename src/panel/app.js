@@ -622,7 +622,7 @@ function status(apps, bar, codes, secret) {
     },
     ask_off: (a) => { asks_off = a; again(); },
     password: () => { next = { secret: true }; if (here() === "services/password") secret.show.click(); else location.hash = "services/password"; },
-    update: (name) => async () => { if (confirm([t.update_sure, "", ...last.updates.filter((u) => u.package === name).map((u) => `${capital(u.app)}: ${u.from} → ${u.to}`)].join("\n"))) await want({ do: "update", package: name })(); },
+    update: (name) => async () => { if (confirm([t.update_sure, "", ...last.updates.filter((u) => u.package === name).map((u) => `${nameOf(u.app)}: ${u.from} → ${u.to}`)].join("\n"))) await want({ do: "update", package: name })(); },
     plan: (name, disk = null) => async () => { asked = name; await want({ do: "plan", package: name, disk })(); if (here() !== "add/") location.hash = "add"; },
     unplan: () => { asked = null; again(); head(views.add.top); },
     person: (p) => k.boat((p.devices.find((d) => !d.blocked) ?? p.devices[0]).id),
@@ -949,7 +949,7 @@ function home(s) {
   const thrown = seen_files && trash({ ask: call, trouble: no_files, enter: start });
   const send_files = seen_files && sending({ ask: call, enter: start, changed: () => seen_files.again(), here: seen_files.seen, into: seen_files.folder });
   const seen_photos = apps.has("immich") ? gallery({ ask: call, trouble: no_photos, enter: start }) : null;
-  const send = seen_photos && sending({ ask: call, enter: start, changed: () => seen_photos.again(), here: () => route().at === "photos" && route().sub === "" });
+  const send = seen_photos && sending({ ask: call, enter: start, changed: () => seen_photos.again(), here: () => route().at === "photos" && route().sub === "", see: seen_photos.show });
   const bin_days = make("p", { class: "soft" }), up = (to, name) => make("p", { class: "up" }, make("a", { href: `#${to}` }, `‹ ${name}`));
   const binned = seen_photos && gallery({ ask: call, trouble: no_photos, enter: start, bin: true, days: (n) => { bin_days.textContent = n ? t.bin_why(n) : ""; } });
   const bin_page = binned && make("div", { hidden: true }, up("photos", t.at.photos), make("h1", {}, t.bin_title), bin_days, binned.box, make("p", { class: "else" }, t.bin_else), make("div", { class: "buttons" }, goto(["mine/recover", t.mine_back])));

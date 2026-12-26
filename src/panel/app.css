@@ -264,6 +264,10 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
   .field h2 { font-size: 1.1rem; }
   /* There one slides them, and the buttons stay below, away from the photo. */
   .large .before, .large .after { top: auto; bottom: max(16px, env(safe-area-inset-bottom)); }
+  /* The date has a row for itself, and the controls of a video end above those buttons. */
+  .large:not([data-as]) .cap-of { flex-direction: column-reverse; gap: .6rem; }
+  .large:not([data-as]) .acts { align-self: flex-end; }
+  .stage video { align-self: start; height: calc(100dvh - 64px - max(16px, env(safe-area-inset-bottom))); }
 }
 .large .acts { display: flex; flex: none; gap: 10px; }
 .large .stage button { width: auto; height: auto; padding: .4rem 1rem; font-size: 1rem; }
@@ -287,8 +291,11 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
 .photo[aria-pressed]::after { content: ""; position: absolute; left: 8px; top: 8px; width: 26px; height: 26px; box-sizing: border-box; border: 2px solid #fff; border-radius: 50%; background: rgb(0 0 0 / .45); color: #14120a; font: 700 16px/22px sans-serif; text-align: center; }
 .photo[aria-pressed="true"]::after { content: "✓"; background: #ffd83d; border-color: #14120a; }
 .photo[aria-pressed="true"] img { opacity: .55; }
+.fresh::after { content: ""; position: absolute; inset: 0; border: 4px solid var(--main); border-radius: inherit; }
+.spots { margin: 0 0 1rem; }
 .loved::before { content: "♥"; position: absolute; z-index: 1; right: 8px; top: 5px; color: #fff; font-size: 1.15rem; line-height: 1.3; text-shadow: 0 0 5px #000, 0 0 2px #000; }
 .large .acts button .pix { display: block; margin: auto; }
+.large .acts button span:empty { display: none; }
 .large .acts [aria-pressed="true"] { color: #ff8a75; }
 .large button.word { width: auto; padding: 0 1rem; font-size: 1rem; }
 .told { position: absolute; z-index: 3; left: 50%; bottom: max(84px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 1rem; width: max-content; max-width: min(calc(100vw - 32px), 32rem); }

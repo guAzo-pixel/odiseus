@@ -85,7 +85,7 @@ async function place(one, ask, made) {
 }
 // What is on its way lives here and not in the page, which is made again now and then.
 const lines = {};
-const line_of = (kind) => (lines[kind] ??= { kind: kinds[kind], work: null, draw: () => {}, came: () => {}, go_in: () => {}, hands: null });
+const line_of = (kind) => (lines[kind] ??= { kind: kinds[kind], work: null, draw: () => {}, spot: () => {}, came: () => {}, go_in: () => {}, hands: null });
 
 function send(one, w, l, sum) {
   const { file } = one;
@@ -110,7 +110,7 @@ const all_stop = ["net", "photos", "photos_key", "files", "files_key", "enter", 
 // `lost` are those that could not even be read.
 async function run(files, ask, l, lost = []) {
   const { app, have } = l.kind, made = new Map();
-  const w = (l.work = { files, at: 0, sent: 0, fresh: 0, same: 0, bin: 0, other: [], bad: lost.map((name) => [{ file: { name } }, "read"]), why: "", over: false, stop: false, now: null });
+  const w = (l.work = { files, at: 0, sent: 0, fresh: 0, same: 0, bin: 0, ids: [], months: null, other: [], bad: lost.map((name) => [{ file: { name } }, "read"]), why: "", over: false, stop: false, now: null });
   let told = Date.now();
   l.draw();
   for (; w.at < files.length && !w.stop; w.at++) {
@@ -133,6 +133,7 @@ async function run(files, ask, l, lost = []) {
           const got = await send(one, w, l, s);
           if (app === "files" && got?.name && got.name !== file.name) w.other.push(got.name);
           if (app === "files" || got?.new) w.fresh++; else w.same++;
+          if (got?.new && got.id) w.ids.push(got.id);
         }
         break;
       } catch (e) {
@@ -157,13 +158,35 @@ async function run(files, ask, l, lost = []) {
   l.came();
   l.draw();
   if (w.why === "enter") l.go_in();
+  else if (w.ids.length && w.ids.length <= MOST) places(w, ask, l);
+}
+
+// In which month each new photo is: it is the one when it was taken, and an old one is far below. Until
+// the app has read it, that month can be another, so it is asked twice. With many of them it is not asked.
+const MOST = 60;
+async function places(w, ask, l) {
+  for (const wait of [1500, 6000]) {
+    await new Promise((ok) => setTimeout(ok, wait));
+    if (l.work !== w) return;
+    const months = new Map();
+    for (let at = 0; at < w.ids.length; at += 6) {
+      const some = w.ids.slice(at, at + 6), found = await Promise.all(some.map((id) => ask(`/api/photos/about/${id}`).then((x) => x.month, () => null)));
+      if (l.work !== w) return;
+      some.forEach((id, i) => { if (found[i]) months.set(found[i], [...(months.get(found[i]) ?? []), id]); });
+    }
+    if (!months.size || JSON.stringify([...months]) === JSON.stringify([...(w.months ?? [])])) continue;
+    w.months = months;
+    l.came();
+    l.spot();
+  }
 }
 
 addEventListener("beforeunload", (e) => { if (Object.values(lines).some((l) => l.work && !l.work.over)) e.preventDefault(); });
 
 // `ask` is how the page calls the server, `changed` what to do when there are new ones, `enter` without a
-// session, `here` says if they are what is seen, and `into` in which folder the files go.
-export function sending({ ask, changed, enter, here, into }) {
+// session, `here` says if they are what is seen, `into` in which folder the files go and `see` shows
+// the new photos of a month.
+export function sending({ ask, changed, enter, here, into, see }) {
   const what = into ? "files" : "photos", l = line_of(what), say = into ? { ...t, ...t.send_files, send_why: { ...t.send_why, ...t.send_files.send_why } } : t;
   const box = el("div", "send"), pick = el("input"), said = el("div"), end = el("div", "end");
   // Here from the beginning, or what is written in it would not be read aloud.
@@ -190,6 +213,22 @@ export function sending({ ask, changed, enter, here, into }) {
   const stop = press(t.send_stop, () => { if (l.work) { l.work.stop = true; l.work.now?.abort(); l.draw(); } });
   const going = el("div", "going", line, bar, name, stay, el("div", "buttons", stop));
   let shown = null;
+  // Where the new photos are, below what was done.
+  const spot = el("div", "spots");
+  l.spot = () => {
+    const on = spot.contains(document.activeElement);
+    tell();
+    if (on) spot.querySelector("button")?.focus({ preventScroll: true });
+  };
+  const tell = () => {
+    const w = l.work, all = [...(w?.months ?? [])].sort(([a], [b]) => (a < b ? 1 : -1)), n = w?.ids.length ?? 0;
+    if (!see || !n) return spot.replaceChildren();
+    const named = (m) => new Date(`${m}-15T12:00:00Z`).toLocaleDateString(lang, { timeZone: "UTC", month: "long", year: "numeric" });
+    const go = (label, [m, ids]) => press(label, () => see(ids, m));
+    const know = all.reduce((k, [, ids]) => k + ids.length, 0) === n;
+    if (know && all.length === 1) return spot.replaceChildren(el("p", "", t.send_in(named(all[0][0]), n)), el("div", "buttons", go(t.send_see(n), all[0])));
+    spot.replaceChildren(el("p", "", know ? t.send_in_many(num(all.length)) : t.send_by_day), all.length ? el("div", "buttons", ...all.slice(0, 4).map((x) => go(named(x[0]), x)), all.length > 4 ? el("span", "soft", t.send_months_more(num(all.length - 4), all.length - 4)) : "") : "");
+  };
   l.came = changed;
   l.go_in = enter;
   l.draw = () => {
@@ -223,6 +262,8 @@ export function sending({ ask, changed, enter, here, into }) {
       end.append(el("p", "", t.send_bad(num(w.bad.length), w.bad.length)), el("ul", "", ...w.bad.slice(0, 5).map(([{ file: f }, e]) => el("li", "", `${f.name}: ${e === "kind" ? t.send_kind : e === "read" ? t.send_unread : e === "full" ? t.send_full : e === "name" ? t.files_name : t.send_failed}`))));
       if (w.bad.length > 5) end.append(el("p", "soft", t.send_more(num(w.bad.length - 5))));
     }
+    l.spot();
+    end.append(spot);
     const again = [...w.bad.filter(([, e]) => !["kind", "read"].includes(e)).map(([f]) => f), ...(w.stop ? left : [])];
     end.append(el("div", "buttons", again.length ? press(t.send_again, () => { shown = null; start(again); }, "main") : "", press(t.send_ok, () => { l.work = null; shown = null; l.draw(); choose.focus({ preventScroll: true }); })));
     said.replaceChildren();
