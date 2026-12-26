@@ -35,10 +35,12 @@ export function away(k) {
 
   let f = null, sub = "", drawn = "", since = 0, clock;
   // What one takes, the one that is being proved, and the ones that were here before adding another.
-  let choice = on_phone ? "this" : "phone", target = null, before = null, told = "", also_linux = system === "linux";
+  let choice = on_phone ? "this" : "phone", target = null, before = null, also_linux = system === "linux";
   // The link to sign in, and the one that makes a passkey.
-  let link = null, asked = null, door = null, no_key = false;
+  let visit = 0, link = null, asked = null, door = null, no_key = false;
   const reached = new Map();
+  // Since this page was opened: step 4 was left for later, and somebody was asked to try a device.
+  let later = false, tried = false;
 
   // ---- Which step it is
   function where() {
@@ -53,19 +55,20 @@ export function away(k) {
     const mine = own_of(o), one = target ? mine.find((d) => d.id === target) : before ? mine.find((d) => !before.has(d.id)) : null, skipped = o.skipped ?? [];
     if (target && one) return prove(one, [one]);
     if (before) return one ? prove(one, [one]) : { at: "take", n: 5 };
-    const [next] = left(o);
-    // It was skipped, and what came after it is done now.
-    if (!next || (skipped.includes(next) && told === "prove")) return { at: "done", d: mine.find((d) => d.entered) ?? mine[0] };
+    const next = left(o).find((n) => !(n === 4 && later)), inside = mine.find((d) => d.entered);
+    // What was skipped before does not hide that the test has just gone well. Without a device that got in, it is never done.
+    if (inside && (!next || (tried && skipped.includes(next)))) return { at: "done", d: inside };
     if (next === 4) return { at: "lasting", n: 4 };
     if (next === 5) return { at: "take", n: 5 };
     return prove(mine.find((d) => kind_of(d) === (choice === "laptop" ? "laptop" : "phone")) ?? mine[0], mine);
   }
   function prove(d, all) {
     if (d.entered) return { at: "done", d };
+    tried = true;
     if (f.o.sees === false) return { at: "blind", n: 6, d };
     // While somebody puts their finger, it is not missing yet.
-    if (d.reached != null && !reached.has(d.id)) { reached.set(d.id, Date.now()); setTimeout(() => again(), 25500); }
-    if (no_key || (d.reached != null && Date.now() - reached.get(d.id) > 25000)) return { at: "no_key", n: 6, d };
+    if (d.reached != null && !reached.has(d.id)) { reached.set(d.id, Date.now()); setTimeout(() => again(), 45500); }
+    if (no_key || (d.reached != null && Date.now() - reached.get(d.id) > 45000)) return { at: "no_key", n: 6, d };
     return { at: "prove", n: 6, d, all };
   }
 
@@ -86,7 +89,7 @@ export function away(k) {
     opening: () => ({ title: t.gate_doing, tell: [first(t.trip_opening), make("progress")] }),
     account: ({ o }, stuck) => {
       const again = button(t.trip_link_again, async () => { await k.sure(() => k.call("/api/outside/again", {})); link = asked = null; since = Date.now(); await k.refresh(); }, stuck ? "main" : "");
-      const open = () => link ? site(link.link, stuck ? t.trip_reopen : t.away_open, stuck ? "" : "main") : button(t.away_link, async () => { link = { of: o.link, ...await k.sure(() => k.call("/api/outside/link", {})) }; again_now(); }, "main");
+      const open = () => link ? site(link.link, stuck ? t.trip_reopen : t.away_open, stuck ? "" : "main") : button(t.away_link, async () => { const mine = visit, l = await k.sure(() => k.call("/api/outside/link", {})); if (mine !== visit) return; link = { of: o.link, ...l }; again_now(); }, "main");
       if (o.internet === false) return { title: t.trip_no_net, tell: [first(t.trip_no_net_why), wait(t.trip_waits.net)] };
       if (!o.link) return { title: t.trip_account, tell: [first(t.trip_account_why), wait(t.away_wait)] };
       return { title: t.trip_account, tell: [first(t.trip_account_why), buttons(open()), link || !asked ? wait(t.trip_waits.account) : null, on_phone && link ? small(t.trip_nobody) : null], stuck: [buttons(again, open())],
@@ -116,14 +119,14 @@ export function away(k) {
       return { title: t.trip_prove, tell: [which, steps(here ? t.trip_prove_here : phone ? t.trip_prove_phone : t.trip_prove_laptop(location.host)), open, wait(phone ? t.trip_waits.in_phone : t.trip_waits.in_laptop), make("p", { class: "small" }, button(phone ? t.trip_no_key.phone : t.trip_no_key.laptop, async () => { no_key = true; again_now(); }, "plain"))],
         stuck: [open], reasons: t.trip_stuck.prove, aside: phone && !here && o.panel ? code(o.panel) : null, beside: true, route: [gadget(kind_of(d), { "data-mine": "" })] };
     },
-    no_key: (_, __, { d }) => ({ title: t.trip_unknown(mine_name(d)), tell: [first(t.trip_unknown_why), door ? null : buttons(button(t.trip_make_key, async () => { door = await k.sure(() => k.call("/api/device/link", {})); again_now(); }, "main")),
+    no_key: (_, __, { d }) => ({ title: t.trip_unknown(mine_name(d)), tell: [first(t.trip_unknown_why), door ? null : buttons(button(t.trip_make_key, async () => { const mine = visit, l = await k.sure(() => k.call("/api/device/link", {})); if (mine !== visit) return; door = l; again_now(); }, "main")),
       door ? make("p", { class: "small link" }, door.link) : small(t.trip_make_key_why), door ? buttons(button(t.copy, async (b) => { await navigator.clipboard.writeText(door.link); b.textContent = t.copied_one; })) : null, door ? wait(kind_of(d) === "phone" ? t.trip_waits.in_phone : t.trip_waits.in_laptop) : null,
       make("p", { class: "small" }, button(t.trip_has_key, async () => { no_key = false; reached.set(d.id, Infinity); again_now(); }, "plain"))],
       aside: door ? code(door, "", t.trip_door) : null, beside: true, route: [gadget(kind_of(d), { "data-mine": "", "data-broken": "" })] }),
     blind: ({ s }, _, { d }) => ({ title: t.trip_blind, tell: [first(t.trip_blind_why), s.busy ? make("p", { class: "soft" }, t.e_busy) : buttons(button(t.repair, k.want({ do: "repair" }), "main"))], route: [gadget(kind_of(d))] }),
     done: (_, __, { d }) => ({ title: t.trip_done, tell: [first(t.trip_done_why(mine_name(d))), buttons(go("devices", t.trip_end, "main"), button(t.trip_another, async () => { if (sub === "add") { begin(); again_now(); } else location.hash = "devices/add"; }), go("devices/invite", t.trip_invite)), small(t.trip_only_yours)], route: [gadget(kind_of(d), { "data-mine": "" })] }),
   };
-  const skipper = (n, label, kind = "") => button(label, async () => { await k.call("/api/outside/skip", { step: n, skip: true }); if (n > 4) { location.hash = "devices"; return k.refresh(); } await k.refresh(); }, kind);
+  const skipper = (n, label, kind = "") => button(label, async () => { await k.call("/api/outside/skip", { step: n, skip: true }); if (n === 4) later = true; if (n > 4) { location.hash = "devices"; return k.refresh(); } await k.refresh(); }, kind);
   const shut = () => button(t.gate_shut, async () => { if (await k.close()) location.hash = "devices"; }, "plain");
 
   // ---- The page of a step
@@ -139,8 +142,8 @@ export function away(k) {
     if (changed) { since = Date.now(); if (now.at !== "no_key") door = null; }
     if (now.at === "account" && f.o.link && asked !== f.o.link) {
       // By itself when it can. If the passkey is needed, the button asks for it.
-      const of = asked = f.o.link;
-      k.call("/api/outside/link", {}).then((l) => { link = { of, ...l }; again_now(); }, () => again_now());
+      const of = asked = f.o.link, mine = visit;
+      k.call("/api/outside/link", {}).then((l) => { if (mine === visit) { link = { of, ...l }; again_now(); } }, () => again_now());
     }
     if (link && link.of !== f.o?.link) link = null;
     const waits = ["account", "leave", "lasting", "take", "prove"].includes(now.at), stuck = waits && Date.now() - since > 119000 && !(now.at === "account" && (!f.o.link || f.o.internet === false));
@@ -162,14 +165,18 @@ export function away(k) {
     k.redraw(box, parts);
     if (changed && drawn && !box.hidden) { scrollTo(0, 0); k.head(box); }
     drawn = key;
-    if (now.at !== "unsure") told = now.at === "done" ? told : now.at;
   }
 
   // ---- Inviting somebody. What is pasted is seen by nobody else: it goes in the message, and with the page
   const pasted = make("input", { autocomplete: "off", spellcheck: "false", inputmode: "url", placeholder: "https://login.tailscale.com/…", "aria-label": t.invite_steps[1] });
   const letter = make("textarea", { rows: 11, spellcheck: "false", "aria-label": t.invite_letter }), wrong = make("p", { class: "bad", role: "alert" }), many = make("p", { class: "small soft" });
   let in_letter = t.invite_blank;
-  const real = () => { const m = /^(?:https:\/\/)?(login\.tailscale\.com\/\S+)$/.exec(pasted.value.trim()); return m && `https://${m[1]}`; };
+  // The link of step 2 is of the same site, and gives the server away: it is never sent to anybody.
+  const real = () => {
+    const m = /^(?:https:\/\/)?(login\.tailscale\.com\/\S+)$/i.exec(pasted.value.trim());
+    if (!m) return null;
+    try { return /^\/+(a(\/|$)|$)/i.test(decodeURIComponent(new URL(`https://${m[1]}`).pathname)) ? null : `https://${m[1]}`; } catch { return null; }
+  };
   pasted.addEventListener("input", () => {
     const l = real() ?? t.invite_blank;
     wrong.textContent = "";
@@ -200,7 +207,7 @@ export function away(k) {
 
   const again_now = () => { if (f && sub) (sub === "invite" ? draw_invite : draw_step)(); };
   const again = () => { if (!box.hidden) again_now(); };
-  function begin() { target = null; before = sub === "add" ? new Set(own_of(f?.o).map((d) => d.id)) : null; door = null; no_key = false; told = ""; }
+  function begin() { target = null; before = sub === "add" ? new Set(own_of(f?.o).map((d) => d.id)) : null; door = null; no_key = later = tried = false; }
   let next = null;
   return {
     box,
@@ -211,8 +218,11 @@ export function away(k) {
       box.hidden = !mine;
       if (mine === sub) return again_now();
       if (sub === "invite") forget();
-      // Whoever opens that link keeps the server: it does not stay in the page.
+      // Whoever opens that link keeps the server: it does not stay in the page, not even hidden. What
+      // was asked for and comes now is not kept either.
+      visit++;
       link = asked = null;
+      box.replaceChildren();
       drawn = "";
       sub = mine;
       begin();
@@ -224,6 +234,7 @@ export function away(k) {
       // Without the devices nobody knows which one is new.
       const first = sub === "add" && !f?.o?.who && facts.o?.who;
       f = facts;
+      if (!f.o) later = tried = false;
       if (first) begin();
       again();
     },
