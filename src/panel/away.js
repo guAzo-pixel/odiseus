@@ -126,7 +126,8 @@ export function away(k) {
     blind: ({ s }, _, { d }) => ({ title: t.trip_blind, tell: [first(t.trip_blind_why), s.busy ? make("p", { class: "soft" }, t.e_busy) : buttons(button(t.repair, k.want({ do: "repair" }), "main"))], route: [gadget(kind_of(d))] }),
     done: (_, __, { d }) => ({ title: t.trip_done, tell: [first(t.trip_done_why(mine_name(d))), buttons(go("devices", t.trip_end, "main"), button(t.trip_another, async () => { if (sub === "add") { begin(); again_now(); } else location.hash = "devices/add"; }), go("devices/invite", t.trip_invite)), small(t.trip_only_yours)], route: [gadget(kind_of(d), { "data-mine": "" })] }),
   };
-  const skipper = (n, label, kind = "") => button(label, async () => { await k.call("/api/outside/skip", { step: n, skip: true }); if (n === 4) later = true; if (n > 4) { location.hash = "devices"; return k.refresh(); } await k.refresh(); }, kind);
+  // If it was already skipped, what the server says is the same and nobody else draws it again.
+  const skipper = (n, label, kind = "") => button(label, async () => { await k.call("/api/outside/skip", { step: n, skip: true }); if (n === 4) later = true; if (n > 4) { location.hash = "devices"; return k.refresh(); } await k.refresh(); again_now(); }, kind);
   const shut = () => button(t.gate_shut, async () => { if (await k.close()) location.hash = "devices"; }, "plain");
 
   // ---- The page of a step
