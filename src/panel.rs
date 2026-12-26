@@ -4178,8 +4178,19 @@ mod tests {
             w.replace(f, "")
         });
         for name in [
-            "Immich", "OpenCloud", "Jellyfin", "Seerr", "Radarr", "Sonarr", "Prowlarr",
-            "qBittorrent", "Bazarr", "Caddy", "Docker", "Valkey", "PostgreSQL",
+            "Immich",
+            "OpenCloud",
+            "Jellyfin",
+            "Seerr",
+            "Radarr",
+            "Sonarr",
+            "Prowlarr",
+            "qBittorrent",
+            "Bazarr",
+            "Caddy",
+            "Docker",
+            "Valkey",
+            "PostgreSQL",
         ] {
             let line = rest.lines().position(|l| l.contains(name));
             assert_eq!(line, None, "{name}, in the line after this one");
