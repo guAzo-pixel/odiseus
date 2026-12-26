@@ -1,6 +1,6 @@
 # The look of the player, from the player
 
-- Status: draft
+- Status: approved by Marcos on 2026-12-26, to be built after v0.8
 - Marcos asked for it on 2026-12-26, and chose one look for the whole home.
 
 ## Goal
