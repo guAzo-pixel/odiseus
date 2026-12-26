@@ -2,10 +2,10 @@
 
 Odiseus is a tool to install and manage a home server on Ubuntu Server, simply and securely.
 
-> Status: v0.3 installs the Multimedia and Photos packages from a web panel, gives the server a name
-> with HTTPS, and makes encrypted backups. It works at home only: access from outside comes next, see
-> the [roadmap](docs/roadmap.md). It is tested on virtual machines only, so keep another copy of your
-> photos.
+> Status: v0.7 keeps your photos, files and films at home, and you see and manage them from one web
+> panel, at home or away. It gives the server a name with HTTPS and makes encrypted backups. See what
+> comes next in the [roadmap](docs/roadmap.md). It is tested on virtual machines only, so keep another
+> copy of your photos and files.
 
 ## Try it
 On a spare or virtual machine with Ubuntu Server 26.04 (amd64). One package needs 4 GB of memory;

@@ -8,9 +8,9 @@ Defined in [decision 0024](decisions/0024-scope-v07.md).
 | 1 | Photos: see them | [photos-inside](specs/photos-inside.md) | Done |
 | 2 | Photos: upload and download | [photos-inside](specs/photos-inside.md) | Done |
 | 3 | Photos: delete and get back | [photos-inside](specs/photos-inside.md) | Done, except on real devices |
-| 4 | Files, the same | [files-inside](specs/files-inside.md) | In progress |
-| 5 | Plain names in the whole panel | | |
-| 6 | The assistant for the access away from home | [away-assistant](specs/away-assistant.md) | In progress |
+| 4 | Files, the same | [files-inside](specs/files-inside.md) | Done |
+| 5 | Plain names in the whole panel | [plain-names](specs/plain-names.md) | Done |
+| 6 | The assistant for the access away from home | [away-assistant](specs/away-assistant.md) | Done, except with another person |
 
 ## v0.6: the new design, in the real panel
 Defined in [decision 0023](decisions/0023-scope-v06.md).
@@ -42,8 +42,8 @@ approval, and gets its own decision then.
 - **v0.9** A small catalog, removing apps, marking a service as not managed, and downloading a video.
 - **v1.0** Nothing new: real machines, beginners, a security review by an expert, and the rights to the
   name and look of Ulysses 31.
-- **After v1** Live activity, a map of the connections, an editor of the container, advanced permissions
-  and Nono.
+- **After v1** A panel for each one of the family, with only what is theirs (Marcos, 2026-12-26). Live
+  activity, a map of the connections, an editor of the container, advanced permissions and Nono.
 
 ## v0.4: your server away from home
 Defined in [decision 0021](decisions/0021-scope-v04.md).
