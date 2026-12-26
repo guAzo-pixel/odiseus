@@ -2,7 +2,7 @@
 // letters, what is in one with larger names for what takes more, or a list as in any file manager. A folder can have
 // thousands: only those near the screen are in the page. Which one it is stays in the history and never in the address.
 import { kind_of, picture } from "/kinds.js";
-import { el, presser, whole as viewer } from "/shell.js";
+import { drops, el, presser, set_of, tool, whole as viewer } from "/shell.js";
 import { lang, t } from "/words.js";
 
 const TOP = "top", TOGETHER = 100;
@@ -80,7 +80,7 @@ function mixed(all, W, more) {
 
 // `ask` is how the page calls the server, `trouble` what is shown when it cannot, and `enter` what to do without a session.
 export function files({ ask, trouble, enter }) {
-  const box = el("div", "folder"), way = el("nav", "way"), title = el("h1"), why = el("p", "why"), tools = el("div", "tools"), more_of = el("div", "extras"), sending = el("div");
+  const box = el("div", "folder"), way = el("nav", "way"), title = el("h1"), why = el("p", "why"), tools = el("div", "tools"), sending = el("div");
   const names = el("div", "names"), figure = el("div", "figure"), said = el("div", "", el("progress")), sorts = el("div", "sorts"), field = el("div", "rows");
   const tray = el("div", "tray"), asks = el("form", "asks"), note = el("div", "note"), some = el("div", "doing"), thrown = el("a", "thrown-in"), water = el("div", "water");
   way.setAttribute("aria-label", t.files_way);
@@ -93,7 +93,7 @@ export function files({ ask, trouble, enter }) {
   for (const e of [way, title, why, tools]) e.dataset.room = "";
   water.dataset.sea = "low";
   thrown.href = "#files/bin";
-  asks.hidden = more_of.hidden = thrown.hidden = true;
+  asks.hidden = thrown.hidden = true;
   const head = el("div", "head-of", el("div", "", way, el("div", "said", title, why)), tools);
   // The folder that is seen, the way to it, all that is in it, and what is seen of that in its order, each one with its place.
   let folder = TOP, path = [], raw = null, all = [], places = [], here = false, went = 0, turn = 0, clock = 0, at = 0;
@@ -120,37 +120,28 @@ export function files({ ask, trouble, enter }) {
   };
 
   // ---- What can be done here, and how it is seen
-  const make_one = press(t.files_make, () => question(t.files_make, t.files_make_name, "", t.files_make_go, async (name) => {
+  const make_one = tool(press("", () => question(t.files_make, t.files_make_name, "", t.files_make_go, async (name) => {
     const got = await ask("/api/files/make", { folder, name });
     say(el("p", "", t.files_made(got.name)));
     await look(false, got.id);
-  }));
-  const seek_one = press(t.find_do, () => go(folder, { loose, seek: true }));
+  })), "make", t.files_make);
+  const seek_one = tool(press("", () => go(folder, { loose, seek: true })), "find", t.tools.find, t.files_search);
   const as_list = press("", () => { way_of.list = !way_of.list; keep_way(); unpick(); show(); scrollTo(0, 0); });
-  const pick = press(t.files_choose, () => { several = true; more_of.hidden = true; say(); hush(); if (mode() === "menu") { way_of.list = true; show(); } bar(); paint(); all_of_them.focus({ preventScroll: true }); });
-  const opens = (b, ...what) => { b.setAttribute("aria-expanded", "false"); return () => {
-    const on = more_of.hidden || more_of.dataset.of !== b.textContent;
-    more_of.replaceChildren(...what.map((f) => f()).filter(Boolean));
-    more_of.dataset.of = b.textContent;
-    more_of.hidden = !on;
-    for (const x of [order, more]) x.setAttribute("aria-expanded", on && x === b);
-  }; };
-  const shut = () => { more_of.hidden = true; for (const x of [order, more]) x.setAttribute("aria-expanded", "false"); };
-  const row_of = (cls, title, ...buttons) => { const e = el("div", `buttons ${cls}`, el("b", "", title), ...buttons); e.setAttribute("role", "group"); e.setAttribute("aria-label", title); return e; };
-  const by_what = (cls) => () => mode() === "big" && row_of(cls, t.files_sort, ...[1, 3, 4].map((by) => {
-    const b = press(t.files_orders[by], () => { Object.assign(way_of, { by, down: by !== 1 }); keep_way(); shut(); show(); });
+  const pick = tool(press("", () => { several = true; say(); hush(); if (mode() === "menu") { way_of.list = true; show(); } bar(); paint(); all_of_them.focus({ preventScroll: true }); }), "pick", t.files_choose);
+  const by_what = () => [set_of("", ...[1, 3, 4].map((by) => {
+    const b = press(t.files_orders[by], () => { Object.assign(way_of, { by, down: by !== 1 }); keep_way(); show(); });
     b.setAttribute("aria-pressed", way_of.by === by && way_of.down === (by !== 1));
     return b;
-  }));
+  }))];
+  const line = (sign, text, action, name = "") => tool(press("", action, name), sign, text);
   // The folder where one is, as one more of those that are chosen.
-  const this_one = () => folder !== TOP && row_of("", t.files_this, press(t.original, () => take([itself()])), press(t.files_move, () => move_to([itself()])), press(t.files_rename, () => rename(itself())), press(t.files_delete, () => remove([itself()])));
   const itself = () => [folder, path.at(-1)[1], true, 0, "", null, path.at(-2)?.[0] ?? TOP];
+  const this_one = () => folder !== TOP && set_of(t.files_the(path.at(-1)[1]), line("down", t.original, () => take([itself()])), line("move", t.files_move, () => move_to([itself()])), line("name", t.files_rename, () => rename(itself())), line("bin", t.files_delete, () => remove([itself()]), "red"));
   let whole = null, upload = null;
-  const order = press(t.files_order, () => {}, "order"), more = press(t.files_more, () => {});
-  order.addEventListener("click", opens(order, by_what("")));
-  more.addEventListener("click", opens(more, by_what("thin"), () => row_of("", t.files_new, make_one, whole ?? "", pick), this_one, () => folder === TOP && el("p", "soft", t.files_yours)));
-  const make_too = press(t.files_make, () => make_one.click());
-  tools.append(seek_one, order, make_too, as_list, more);
+  const order = drops(tool(el("button"), "order", t.tools.order, t.files_sort), by_what), more_do = tool(el("button"), "more", t.tools.more);
+  const more = drops(more_do, () => [set_of(t.files_add(loose ? t.at.files : title.textContent), make_one, whole), this_one(), set_of("", pick), folder === TOP && el("p", "", t.files_yours)]);
+  const shut = () => { order.shut(); more.shut(); };
+  tools.append(el("div", "kit", seek_one, order, as_list, more));
 
   // ---- One question at a time, over the water: with a name to write, or only to say yes
   let working = false;
@@ -159,7 +150,7 @@ export function files({ ask, trouble, enter }) {
     // The one before is still being done: its end would close this one.
     if (working) return say(el("p", "", `${t.working}…`));
     const go = el("button", "main", yes), bad = el("p", "bad"), name = label ? el("input") : null, from = document.activeElement;
-    const leave = () => { if (working) return; hush(); if (from?.isConnected && from.offsetWidth) from.focus({ preventScroll: true }); };
+    const leave = () => { if (working) return; hush(); (from?.isConnected && from.offsetWidth ? from : more_do).focus({ preventScroll: true }); };
     bad.setAttribute("role", "alert");
     asks.replaceChildren(el("p", "asked", title));
     if (name) { Object.assign(name, { type: "text", value, maxLength: 255, autocomplete: "off", required: true }); name.setAttribute("aria-label", label); asks.append(name); }
@@ -463,9 +454,8 @@ export function files({ ask, trouble, enter }) {
     tools.hidden = seeking || !raw;
     seek_one.hidden = !raw;
     order.hidden = now !== "big" || !some;
-    make_too.hidden = now !== "menu";
-    as_list.textContent = way_of.list ? t.files_as_names : t.files_as_list;
-    if (upload) { upload.textContent = root ? t.send_files.send : t.files_here_up; upload.hidden = busy(); if (whole) whole.hidden = busy(); }
+    if (way_of.list) tool(as_list, "big", t.tools.big, t.files_as_names); else tool(as_list, "list", t.tools.list, t.files_as_list);
+    if (upload) { tool(upload, "up", t.tools.up, root ? t.send_files.send : t.files_here_up); upload.hidden = busy(); if (whole) whole.hidden = busy(); }
     words.parentElement.hidden = !seeking;
     thrown.hidden = !root || seeking || !thrown.dataset.some;
     rows.clear(); field.replaceChildren();
@@ -831,7 +821,7 @@ export function files({ ask, trouble, enter }) {
     see(next[0]);
   }
   large.addEventListener("close", () => { showing++; shown = null; waiting = false; stage.replaceChildren(); if (here && raw) to(at); });
-  box.append(head, typed, more_of, sending, figure, names, said, sorts, field, place, tray, thrown, water, large);
+  box.append(head, typed, sending, figure, names, said, sorts, field, place, tray, thrown, water, large);
   let busy = () => false;
   show();
 
@@ -851,6 +841,7 @@ export function files({ ask, trouble, enter }) {
     uploads(send) {
       [upload, whole] = send.buttons;
       busy = send.busy;
+      if (whole) tool(whole, "whole", whole.textContent);
       tools.append(upload);
       sending.append(send);
       show();

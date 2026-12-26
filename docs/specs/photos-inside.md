@@ -56,6 +56,9 @@ The screens are thought first for a computer, and work on a phone too.
 ### Whose photos
 - R17: They are the photos of whoever manages the server. The family keeps using the app, each with their
   own account, and the panel says so in one line.
+- R18: **The bar** (approved by Marcos on 2026-12-26): go to a date, only the videos, only the favorites, the size of the
+  photos, choose several, the deleted ones and upload. A photo is made a favorite from its own page or choosing it. The
+  size is kept in this browser.
 
 ## Steps, one PR each
 1. The access, and seeing: R1 to R4, R10 to R14, R16, R17.

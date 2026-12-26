@@ -25,6 +25,21 @@ const grids = {
   settings: ".........|..#......|#####.###|..#......|......#..|###.#####|......#..|.........|.........",
   boat: "....#....|...##.#..|..###.##.|.####.###|....#....|#########|.#######.|..#####..",
   find: "..#####....|.#.....#...|#.......#..|#.......#..|#.......#..|#.......#..|.#.....#...|..#######..|........##.|.........##|..........#",
+  order: "..#......|.###.####|#.#.#....|..#..####|..#......|..#..###.|..#......|..#..##..|..#......",
+  list: "##.######|##.######|.........|##.######|##.######|.........|##.######|##.######|.........",
+  big: "####.####|####.####|####.####|####.####|.........|####.####|####.####|####.####|####.####",
+  more: ".........|.........|.........|##..##..#|##..##..#|.........|.........|.........|.........",
+  up: "....#....|...###...|..#####..|.#######.|....#....|....#....|....#....|#.......#|#########",
+  make: ".........|###......|#..#####.|#.......#|#...#...#|#..###..#|#...#...#|#.......#|#########",
+  whole: ".........|###......|#..#####.|#...#...#|#..###..#|#.#.#.#.#|#...#...#|#.......#|#########",
+  pick: "#########|#.......#|#......##|#.....#.#|#.#..#..#|#..##...#|#...#...#|#.......#|#########",
+  down: "....#....|....#....|....#....|.#######.|..#####..|...###...|....#....|#.......#|#########",
+  move: ".........|....#....|....##...|########.|#########|########.|....##...|....#....|.........",
+  name: "......##.|.....####|....####.|...####..|..####...|.####....|.###.....|.#.......|#########",
+  bin: "...###...|#########|.........|.#######.|.#.#.#.#.|.#.#.#.#.|.#.#.#.#.|.#.#.#.#.|.#######.",
+  videos: "#########|#.#.#.#.#|#########|#..#....#|#..###..#|#..#....#|#########|#.#.#.#.#|#########",
+  favorites: ".........|.##...##.|####.####|#########|#########|.#######.|..#####..|...###...|....#....",
+  date: ".#.....#.|#########|#########|#.......#|#.#.#.#.#|#.......#|#.#.#.#.#|#.......#|#########",
 };
 function draw(name, box, ...lines) {
   const say = "http://www.w3.org/2000/svg", svg = document.createElementNS(say, "svg");
@@ -58,6 +73,32 @@ export const el = (tag, name, ...children) => {
   e.append(...children);
   return e;
 };
+// A button of a bar or of what a bar opens: its drawing and its word. `full` is what is read aloud when it says more.
+export function tool(b, sign, text, full = "") {
+  b.replaceChildren(icon(sign), el("span", "", text));
+  if (full) { b.setAttribute("aria-label", full); b.title = full; }
+  return b;
+}
+// What a button opens under it. `fill` gives what is in it each time.
+export function drops(b, fill) {
+  const pop = el("div", "pop"), all = el("div", "has-pop", b, pop);
+  const set = (on) => { pop.hidden = !on; b.setAttribute("aria-expanded", on); };
+  const shut = () => { const on = pop.contains(document.activeElement); set(false); if (on) b.focus({ preventScroll: true }); };
+  b.addEventListener("click", () => { if (pop.hidden) pop.replaceChildren(...fill().filter(Boolean)); set(pop.hidden); });
+  pop.addEventListener("click", (e) => { if (e.target.closest("button")) shut(); });
+  all.addEventListener("keydown", (e) => { if (e.key === "Escape" && !pop.hidden) { e.stopPropagation(); set(false); b.focus({ preventScroll: true }); } });
+  all.addEventListener("focusout", (e) => { if (e.relatedTarget && !all.contains(e.relatedTarget)) set(false); });
+  document.addEventListener("pointerdown", (e) => { if (!all.contains(e.target)) set(false); });
+  set(false);
+  return Object.assign(all, { shut: () => set(false) });
+}
+// What goes together in it, under its name.
+export function set_of(title, ...inside) {
+  const e = el("div", "set", ...(title ? [el("b", "", title)] : []), ...inside);
+  e.setAttribute("role", "group");
+  if (title) e.setAttribute("aria-label", title);
+  return e;
+}
 // A button that waits for what it does. `failed` is told what went wrong, `done` comes after, and `not_yet` stops it.
 export const presser = (failed, done = () => {}, not_yet = () => false) => (label, action, name = "") => {
   const b = el("button", name, label);

@@ -1,9 +1,13 @@
 // The photos, inside the panel (docs/specs/photos-inside.md). With thousands of them only the ones near
 // the screen are in the page: the height of each month is known from how many it has.
-import { el, presser, whole } from "/shell.js";
+import { drops, el, presser, set_of, tool, whole } from "/shell.js";
 import { lang, t } from "/words.js";
 
 const GAP = 6, HEAD = 56;
+// How wide each one is, more or less, and the fewest in a row. It is kept in this browser.
+const sizes = { small: [112, 4], normal: [170, 3], large: [280, 2] }, key = "odiseus-photos";
+let size = "normal";
+try { const kept = localStorage.getItem(key); if (Object.hasOwn(sizes, kept)) size = kept; } catch { /* private window */ }
 
 // Immich gives the hour of the place where it was taken as hours from UTC.
 function when([, at, hours]) {
@@ -36,6 +40,9 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
 
   // Those that are chosen, each with its month, or nothing while one is not choosing.
   let picked = null, last = null;
+  // If only the videos or the favorites are seen, and how the server is asked for them.
+  let only = "";
+  const query = (how) => (how ? `?only=${how}` : "");
   // How many go in one order.
   const MOST = 1000;
 
@@ -46,7 +53,8 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   function measure() {
     const wide = field.clientWidth;
     if (!wide) return false;
-    columns = Math.max(3, Math.floor((wide + GAP) / (170 + GAP)));
+    const [about, least] = sizes[size];
+    columns = Math.max(least, Math.floor((wide + GAP) / (about + GAP)));
     side = (wide - GAP * (columns - 1)) / columns;
     let top = 0;
     for (const m of months) { m.top = top; top += HEAD + Math.ceil(m.count / columns) * (side + GAP) + 18; }
@@ -55,7 +63,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   }
 
   // A month is asked for when it is about to be seen. One that fails is tried again on moving.
-  const load = (m) => (m.asked ??= ask(`${from}/month/${m.name}`).then((all) => {
+  const load = (m) => (m.asked ??= ask(`${from}/month/${m.name}${query(m.how)}`).then((all) => {
     m.all = all;
     m.old = false;
     prune(m.name, new Set(all.map((x) => x[0])));
@@ -89,16 +97,51 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   // Choosing several.
   const many = el("p");
   many.setAttribute("role", "status");
-  const pick = press(t.pick, () => { picked = new Map(); last = null; say(); bar(); paint(); stop.focus({ preventScroll: true }); });
+  const pick = press(t.pick, () => { if (picked) return unpick(); picked = new Map(); last = null; say(); bar(); paint(); stop.focus({ preventScroll: true }); });
   const stop = press(t.cancel, () => unpick());
   const chosen = () => [...picked.keys()];
   const doing = bin
     ? [press(t.bin_back, () => change(chosen), "main")]
-    : [press(t.original, () => bring(chosen())), press(t.delete, () => change(chosen))];
+    : [press(t.original, () => bring(chosen())), press(t.photos_fav, () => mark(chosen())), press(t.delete, () => change(chosen))];
   const some = el("div", "some", many, el("div", "buttons", ...doing, stop));
-  tools.append(pick, some);
+  // The bar of the page. In the trash there is only one thing to do.
+  const kit = el("div", "kit");
+  function to_month(m) {
+    at = m.first;
+    scrollTo(0, scrollY + field.getBoundingClientRect().top + m.top - 90);
+    paint();
+  }
+  const seen_month = () => { const y = 100 - field.getBoundingClientRect().top; return months.findLast((m) => m.top <= y) ?? months[0]; };
+  const named = (m, how) => new Date(`${m.name}-15T12:00:00Z`).toLocaleDateString(lang, { timeZone: "UTC", ...how });
+  const dates = drops(tool(el("button"), "date", matchMedia("(min-width: 56.3125em)").matches ? t.photos_date : t.tools.date, t.photos_date), () => Object.values(Object.groupBy(months, (m) => `y${m.name.slice(0, 4)}`)).map((all) =>
+    set_of(all[0].name.slice(0, 4), ...all.map((m) => { const b = press("", () => to_month(m)); b.append(el("span", "", named(m, { month: "long" })), el("small", "", num(m.count))); return b; }))));
+  const wide = drops(tool(el("button"), "big", t.tools.size), () => [set_of("", ...Object.keys(sizes).map((x) => {
+    const b = press(t.photos_sizes[x], () => { const m = seen_month(); size = x; try { localStorage.setItem(key, x); } catch { /* private window */ } measure(); to_month(m); });
+    b.setAttribute("aria-pressed", size === x);
+    return b;
+  }))]);
+  const filters = ["videos", "favorites"].map((x) => { const b = tool(press("", () => filter(x)), x, t.tools[x]); b.setAttribute("aria-pressed", "false"); return b; });
+  async function filter(x) {
+    only = only === x ? "" : x;
+    filters.forEach((b, i) => b.setAttribute("aria-pressed", only === ["videos", "favorites"][i]));
+    if (picked) unpick();
+    say();
+    // The videos are looked for month by month, and that can take a while.
+    field.hidden = true;
+    said.replaceChildren(el("progress"));
+    while (asking) await new Promise((ok) => setTimeout(ok, 50));
+    [months, total, drawn, at, seen] = [[], 0, "", 0, null];
+    scrollTo(0, 0);
+    await look();
+  }
+  if (bin) tools.append(pick);
+  else { const gone = el("a", "button"); gone.href = "#photos/bin"; kit.append(dates, ...filters, wide, tool(pick, "pick", t.tools.pick, t.pick), tool(gone, "bin", t.tools.bin, t.photos_more)); }
+  tools.append(some);
   function bar() {
-    pick.hidden = !!picked || !total;
+    pick.hidden = !total || (bin && !!picked);
+    dates.hidden = wide.hidden = !total;
+    for (const b of filters) b.hidden = !total && !only;
+    if (!bin) pick.setAttribute("aria-pressed", !!picked);
     some.hidden = !picked;
     tools.classList.toggle("on", !!picked);
     if (!picked) return;
@@ -189,6 +232,25 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
     say(el("p", "", (back ? t.bin_out : t.bin_in)(num(n), n)), back ? "" : press(t.undo, () => change(() => ids, true)));
   }
 
+  const known = (id) => { for (const m of months) { const x = m.all?.find((y) => y[0] === id); if (x) return x; } };
+  // Favorites, or not any more if all of them were.
+  async function mark(ids) {
+    if (!ids.length) return;
+    const on = !ids.every((id) => known(id)?.[5]), open = large.open && seen;
+    try { await ask("/api/photos/favorite", { ids, on }); } catch (e) { await fresh(); throw e; }
+    for (const id of ids) { const x = known(id); if (x) x[5] = on; }
+    if (picked) unpick();
+    if (only === "favorites" && !on) {
+      await fresh();
+      const m = open && months.find((x) => x.name === open.month);
+      if (m) await load(m).catch(() => {});
+      if (large.open && !total) { history.back(); await new Promise((ok) => large.addEventListener("close", ok, { once: true })); }
+    }
+    loved();
+    paint();
+    say(el("p", "", (on ? t.fav_in : t.fav_out)(num(ids.length), ids.length)));
+  }
+
   // One that is still being prepared, or an app that is starting, has no small picture yet: later, then.
   function picture(b, id, wait = 3000) {
     const img = el("img");
@@ -232,6 +294,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
         if (!b) { b = tile(n, what); tiles.set(what[0], b); put(b); }
         b.dataset.n = n;
         b.tabIndex = n === at ? 0 : -1;
+        b.classList.toggle("loved", !!what[5]);
         if (picked) b.setAttribute("aria-pressed", picked.has(what[0])); else b.removeAttribute("aria-pressed");
         Object.assign(b.style, { top: `${top_of(n)}px`, left: `${(i % columns) * (side + GAP)}px`, width: `${side}px`, height: `${side}px` });
       }
@@ -298,8 +361,10 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   const { large, stage, title: date, count, get, close, acts, ends } = whole((n) => go(n), t.photo_before, t.photo_after);
   large.setAttribute("aria-label", t.photo);
   const away = press(bin ? t.bin_back : t.delete, () => change(() => (shown ? [shown] : [])), "word"), told = el("div", "told");
+  const fav = press("", () => (shown ? mark([shown]) : null));
+  const loved = () => { const on = !!known(shown)?.[5]; tool(fav, "favorites", "", on ? t.photos_unfav : t.photos_fav); fav.setAttribute("aria-pressed", on); };
   told.setAttribute("role", "status");
-  acts.prepend(away);
+  acts.prepend(...(bin ? [] : [fav]), away);
   large.append(told);
   // The id of the one on the screen, and of no other.
   let turn = 0, shown = null;
@@ -334,7 +399,8 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
     remember();
     const what = one(at);
     shown = what?.[0] ?? null;
-    get.hidden = away.hidden = !what;
+    get.hidden = away.hidden = fav.hidden = !what;
+    loved();
     if (what) get.href = `/api/photos/original/${what[0]}`;
     const url = (how) => `/api/photos/${how}/${what[0]}`;
     if (!what) return nothing(t.photo_not);
@@ -384,15 +450,16 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   async function look() {
     if (asking) return;
     asking = true;
+    const asked_for = only;
     try {
-      const all = await ask(`${from}/months`).then((got) => { if (bin) days(got.days); return bin ? got.months : got; }), now = JSON.stringify(all);
+      const all = await ask(`${from}/months${query(asked_for)}`).then((got) => { if (bin) days(got.days); return bin ? got.months : got; }), now = JSON.stringify(all);
       said.replaceChildren();
       // With the same count there may be others: they are read again when they are near.
       for (const m of months) { m.old = true; m.asked = null; }
       if (now !== drawn) {
         const old = new Map(months.map((m) => [m.name, m]));
         for (const m of new Set(picked?.values())) if (!all.some(([name]) => name === m)) prune(m, new Set());
-        months = all.map(([name, count]) => (old.get(name)?.count === count ? old.get(name) : { name, count }));
+        months = all.map(([name, count]) => (old.get(name)?.count === count && old.get(name).how === asked_for ? old.get(name) : { name, count, how: asked_for }));
         drawn = now;
         number();
         place();
@@ -400,7 +467,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
         if (large.open && total) label();
       }
       field.hidden = !total;
-      if (!total) said.replaceChildren(el("p", "", bin ? t.bin_empty : t.photos_empty));
+      if (!total) said.replaceChildren(el("p", "", bin ? t.bin_empty : only ? t.photos_empty_of[only] : t.photos_empty));
       bar();
       paint();
       for (const [id, b] of tiles) if (!b.querySelector("img")) { clearTimeout(b.later); picture(b, id); }
@@ -411,7 +478,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
       field.hidden = true;
       picked = null;
       bar();
-      pick.hidden = true;
+      for (const b of [pick, dates, wide, ...filters]) b.hidden = true;
       // The same again does not take the focus away from its button.
       const why = trouble(e, look);
       if (why.textContent !== said.textContent) said.replaceChildren(why);
@@ -422,7 +489,7 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   bar();
   return {
     // Something changed in the app.
-    box, again() { if (here) look(); },
+    box, kit, again() { if (here) look(); },
     // Called when the address changes.
     at(on, open) {
       here = on;
