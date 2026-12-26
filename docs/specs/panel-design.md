@@ -80,6 +80,9 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
   the water: the water goes down, or what does not fit is not drawn and its button stays.
 - R17: Each island has its name under it, and an app without a picture of its own shows its first letter.
   When they do not all fit, a button shows the others. On a phone five are drawn and the list has all.
+  The rock of each one has the color of its service, and the light on their tops is the same for all
+  (Marcos, 2026-12-26). In the other seas the rocks take a part of the color of their land. An app
+  without a color of its own has the color of that land. The color never says a state.
 - R18: The drawing never says something that the words do not. It is hidden from screen readers. If it
   fails, the screen stays and everything can be done.
 - R19: It is made in the browser with our own code, without libraries. The waves are drawn 30 times a
