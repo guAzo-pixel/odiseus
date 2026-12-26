@@ -342,7 +342,13 @@ impl Photos {
     }
 
     /// Takes a file to the app while it comes. True: it was not there.
-    pub fn add(&self, app: &App, new: &New, from: impl Read) -> Result<bool, Trouble> {
+    /// Its id is told too, when the app says it: that is how one finds it afterwards.
+    pub fn add(
+        &self,
+        app: &App,
+        new: &New,
+        from: impl Read,
+    ) -> Result<(bool, Option<String>), Trouble> {
         // What comes can be read only once, so the key has to be good before.
         self.have(app, &["0".repeat(40)])?;
         let key = self.key(app, None)?;
@@ -375,11 +381,15 @@ impl Photos {
         match sent {
             _ if whole.cut => Err(Trouble::Cut),
             Err(ureq::Error::Status(400 | 415, _)) => Err(Trouble::Kind),
-            r => match json_of(r)?["status"].as_str() {
-                Some("created") => Ok(true),
-                Some("duplicate") => Ok(false),
-                _ => Err(odd()),
-            },
+            r => {
+                let kept = json_of(r)?;
+                let id = kept["id"].as_str().filter(|i| is_id(i)).map(str::to_owned);
+                match kept["status"].as_str() {
+                    Some("created") => Ok((true, id)),
+                    Some("duplicate") => Ok((false, id)),
+                    _ => Err(odd()),
+                }
+            }
         }
     }
 
@@ -443,6 +453,17 @@ impl Photos {
             let ask = self.agent.request(method, &app.at(path));
             unless_refused(ask.set("x-api-key", key).send_json(what))
         })
+    }
+
+    /// The month where it is in the list. A new one may move, once the app reads its date.
+    pub fn month_of(&self, app: &App, id: &str) -> Result<Value, Trouble> {
+        if !is_id(id) {
+            return Err(Trouble::None);
+        }
+        let about = json_of(Ok(self.get(app, &format!("/assets/{id}"), None)?))?;
+        let month = about["localDateTime"].as_str().and_then(|d| d.get(..7));
+        let month = month.filter(|m| is_month(m)).ok_or_else(odd)?;
+        Ok(json!({ "month": month }))
     }
 
     /// The very file that was uploaded, and its name.
@@ -904,7 +925,18 @@ pub(crate) mod tests {
     fn a_file_goes_whole_or_not_at_all() {
         let (port, asked) = server(|ask, _| {
             login(ask, "k").unwrap_or_else(|| match ask {
-                "POST /api/assets" => (201, JSON, json!({"status": "created"}).to_string()),
+                "POST /api/assets" => {
+                    let kept = json!({"status": "created", "id": Uuid::nil()});
+                    (201, JSON, kept.to_string())
+                }
+                // The night of the last day of a year, in the place where it was taken.
+                a if a.starts_with("GET /api/assets/") => {
+                    let about = json!({
+                        "localDateTime": "2025-12-31T23:30:00.000Z",
+                        "fileCreatedAt": "2026-01-01T04:30:00.000Z",
+                    });
+                    (200, JSON, about.to_string())
+                }
                 _ => {
                     let bin = json!({"id": "1", "reason": "duplicate", "isTrashed": true});
                     let yes = json!({"id": "2", "reason": "duplicate", "isTrashed": false});
@@ -924,7 +956,13 @@ pub(crate) mod tests {
             size,
         };
         // More than what was said is not taken.
-        assert_eq!(p.add(&app, &new(5), "photo and more".as_bytes()), Ok(true));
+        let id = Uuid::nil().to_string();
+        assert_eq!(
+            p.add(&app, &new(5), "photo and more".as_bytes()),
+            Ok((true, Some(id.clone())))
+        );
+        assert_eq!(p.month_of(&app, &id), Ok(json!({"month": "2025-12"})));
+        assert_eq!(p.month_of(&app, "../users/me"), Err(Trouble::None));
         {
             let sent = SENT.lock().unwrap();
             assert_eq!(sent.len(), 1);
