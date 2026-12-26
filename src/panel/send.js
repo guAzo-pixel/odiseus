@@ -178,12 +178,13 @@ export function sending({ ask, changed, enter, here, into }) {
   // Each file with the folder where it goes, and those that have to be made on the way.
   const as_one = (file, dirs = file.webkitRelativePath?.split("/").slice(0, -1) ?? []) => (into ? { file, dirs, into: into() } : { file });
   pick.addEventListener("change", () => { start([...pick.files].map((f) => as_one(f))); pick.value = ""; });
-  const choose = press(say.send, () => { pick.webkitdirectory = false; pick.click(); }, "main"), first = el("div", "buttons", choose);
+  const choose = press(say.send, () => { pick.webkitdirectory = false; pick.click(); }, "main");
+  // Whoever draws the page puts them where they go.
+  choose.title = say.send_drop;
   box.buttons = [choose];
   box.busy = () => !!l.work;
   if (into && "webkitdirectory" in pick) { const whole = press(t.send_folder, () => { pick.webkitdirectory = true; pick.click(); }); box.buttons.push(whole); }
-  first.append(el("span", "soft drop", say.send_drop));
-  box.append(first, pick, said, end);
+  box.append(pick, said, end);
 
   const num = (n) => n.toLocaleString(lang), bar = el("progress"), line = el("p"), name = el("p", "soft name"), stay = el("p", "soft", t.send_stay);
   const stop = press(t.send_stop, () => { if (l.work) { l.work.stop = true; l.work.now?.abort(); l.draw(); } });
@@ -194,8 +195,7 @@ export function sending({ ask, changed, enter, here, into }) {
   l.draw = () => {
     const w = l.work, lost = document.activeElement === document.body || box.contains(document.activeElement);
     // What just ended is closed first: one thing to press at a time.
-    first.hidden = !!w || !!into;
-    if (into) for (const b of box.buttons) b.hidden = !!w;
+    for (const b of box.buttons) b.hidden = !!w;
     if (!w) { end.replaceChildren(); return said.replaceChildren(); }
     if (!w.over) {
       const file = w.files[w.at]?.file;

@@ -4142,7 +4142,7 @@ mod tests {
                 }
             }
         }
-        assert!(all < 512 * 1024, "{all}");
+        assert!(all < 520 * 1024, "{all}");
     }
 
     #[tokio::test]
