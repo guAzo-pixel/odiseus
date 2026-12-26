@@ -26,6 +26,10 @@ pub const DEVICE: &str = "X-Odiseus-Device";
 pub const APP: &str = "X-Odiseus-App";
 /// Which devices got into the panel from outside.
 const ENTERED: &str = "entered.json";
+/// The steps of the assistant that the administrator left for later.
+const SKIPPED: &str = "skipped.json";
+/// When the last tunnel was closed.
+const CLOSED: &str = "closed.json";
 /// The panel, as an app. No app can have a name with `_`.
 pub const PANEL: &str = "_panel";
 
@@ -195,9 +199,14 @@ impl Visits {
 
 /// Another tunnel has to prove itself again, also with the same devices.
 pub fn forget_entered(folder: &std::path::Path) {
-    if let Err(e) = fs::remove_file(folder.join(ENTERED))
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
+    for file in [ENTERED, SKIPPED] {
+        if let Err(e) = fs::remove_file(folder.join(file))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("door: {e}");
+        }
+    }
+    if let Err(e) = write_json(&folder.join(CLOSED), &now()) {
         eprintln!("door: {e}");
     }
 }
@@ -326,6 +335,19 @@ impl Door {
             rules.people.clear();
         }
         let entered = self.entered();
+        let closed: u64 = self.kept(CLOSED);
+        // The last time of each one: with any app, and with the page of the panel, got in or not.
+        let (mut last, mut reached) = (BTreeMap::new(), BTreeMap::new());
+        for v in &self.book().visits.get_or_insert_default().0 {
+            let newer = |at: &mut u64| *at = v.to.max(*at);
+            if !v.refused {
+                newer(last.entry(v.device.clone()).or_default());
+                // Through a tunnel that is closed proves nothing of this one.
+                if v.app == PANEL && v.to > closed {
+                    newer(reached.entry(v.device.clone()).or_default());
+                }
+            }
+        }
         let mut people: Vec<Value> = Vec::new();
         let mut ids: Vec<&String> = net.devices.iter().map(|d| &d.person).collect();
         // The administrator goes first.
@@ -344,7 +366,8 @@ impl Door {
                 .map(|d| {
                     json!({ "id": d.id, "name": d.name, "system": d.system, "online": d.online,
                         "seen": d.seen, "blocked": rules.blocked.contains(&d.id),
-                        "entered": entered.get(&d.id) })
+                        "entered": entered.get(&d.id), "reached": reached.get(&d.id),
+                        "last": last.get(&d.id) })
                 })
                 .collect();
             people.push(json!({
@@ -363,8 +386,42 @@ impl Door {
     /// each time: closing the tunnel, which another process does, takes the file away. Without it
     /// the page only asks to try again.
     fn entered(&self) -> BTreeMap<String, u64> {
-        let text = fs::read(self.entered_file()).unwrap_or_default();
+        self.kept(ENTERED)
+    }
+
+    /// What one of the files beside the rules says. Nothing, if it cannot be read.
+    fn kept<T: serde::de::DeserializeOwned + Default>(&self, file: &str) -> T {
+        let text = fs::read(self.file.with_file_name(file)).unwrap_or_default();
         serde_json::from_slice(&text).unwrap_or_default()
+    }
+
+    /// The steps of the assistant that were left for later.
+    pub fn skipped(&self) -> BTreeSet<u8> {
+        self.kept(SKIPPED)
+    }
+
+    /// False: that step cannot be left.
+    pub fn skip(&self, step: u8, skip: bool) -> Result<bool, String> {
+        if !(4..=6).contains(&step) {
+            return Ok(false);
+        }
+        let _alone = self.entering.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = self.skipped();
+        let changed = match skip {
+            true => all.insert(step),
+            false => all.remove(&step),
+        };
+        if changed {
+            write_json(&self.file.with_file_name(SKIPPED), &all)?;
+        }
+        Ok(true)
+    }
+
+    /// Which device of the administrator comes from this address.
+    pub fn whose(&self, address: IpAddr) -> Option<String> {
+        let (_, net) = self.last()?;
+        let mine = |d: &&Device| d.person == net.owner && d.addresses.contains(&address);
+        net.devices.iter().find(mine).map(|d| d.id.clone())
     }
 
     /// Somebody with a session is in the panel, and the tunnel says that they come from here.
@@ -372,16 +429,15 @@ impl Door {
         let Some((_, net)) = self.last() else {
             return;
         };
-        let mine = |d: &&Device| d.person == net.owner && d.addresses.contains(&address);
-        let Some(device) = net.devices.iter().find(mine) else {
+        let Some(device) = self.whose(address) else {
             return;
         };
         let _alone = self.entering.lock().unwrap_or_else(PoisonError::into_inner);
         let mut all = self.entered();
-        if all.contains_key(&device.id) {
+        if all.contains_key(&device) {
             return;
         }
-        all.insert(device.id.clone(), now());
+        all.insert(device, now());
         all.retain(|id, _| net.devices.iter().any(|d| d.id == *id));
         if let Err(e) = write_json(&self.entered_file(), &all) {
             eprintln!("door: {e}");
@@ -881,11 +937,20 @@ mod tests {
             again.learn(&status());
             assert_eq!(times(&again)["n2"], kept);
         }
+        // Whose page was only seen is said apart, and only of this tunnel.
+        let of = |d: &Door, what: &str| d.list()["people"][0]["devices"][0][what].is_u64();
+        assert!(of(&d, "reached") && of(&d, "last"));
         // With another tunnel it is proved again.
         d.enters("100.64.0.2".parse().unwrap());
         assert!(times(&d)["n2"]);
+        assert!(d.skip(4, true).unwrap() && d.skip(6, true).unwrap());
+        assert!(d.skip(4, false).unwrap());
+        assert!(!d.skip(3, true).unwrap() && !d.skip(7, true).unwrap());
+        assert_eq!(door(&dir).skipped(), [6].into());
         forget_entered(dir.path());
         assert!(!times(&d)["n2"]);
+        assert!(d.skipped().is_empty());
+        assert!(!of(&d, "reached") && of(&d, "last"));
     }
 
     #[tokio::test]

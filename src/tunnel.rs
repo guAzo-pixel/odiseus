@@ -3,7 +3,7 @@
 //! door of Caddy that nothing else reaches.
 
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, TcpStream, ToSocketAddrs};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -260,13 +260,21 @@ pub enum Seen {
     SignIn { link: Option<String> },
     /// Signed in, without connection.
     Offline { account: String },
-    /// The user has to approve it on the website: the server, or its address.
-    Approve { account: String },
+    /// The user has to approve it on the website.
+    Approve { account: String, needs: Needs },
     Ready {
         account: String,
         /// Days until its key ends. None: it does not.
         expires: Option<i64>,
     },
+}
+
+/// What is not approved yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Needs {
+    Server,
+    Address,
 }
 
 /// Asks the container. It takes a moment.
@@ -291,6 +299,32 @@ pub fn look_at(said: Option<&Value>) -> Seen {
     }
 }
 
+/// The link to sign in may have got old. Starting again gives another one, some seconds later.
+/// It only does something while nobody has signed in.
+pub fn another_link() -> Result<(), String> {
+    match look() {
+        Seen::SignIn { .. } => docker(&["restart", "-t", "2", CONTAINER], 60).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// Does this server get to who gives the link? With bad luck it takes some seconds.
+pub fn reaches(control: &str) -> bool {
+    let (host, port) = match control.split_once("://") {
+        Some(("http", host)) => (host, 80),
+        Some((_, host)) => (host, 443),
+        None => (control, 443),
+    };
+    let host = host.split('/').next().unwrap_or_default();
+    let all = match host.contains(':') {
+        true => host.to_socket_addrs(),
+        false => (host, port).to_socket_addrs(),
+    };
+    let wait = Duration::from_secs(2);
+    let mut all = all.into_iter().flatten().take(4);
+    all.any(|a| TcpStream::connect_timeout(&a, wait).is_ok())
+}
+
 fn seen(status: &Value, now: i64) -> Seen {
     let me = &status["Self"];
     let user = status["User"].get(me["UserID"].to_string());
@@ -309,14 +343,23 @@ fn seen(status: &Value, now: i64) -> Seen {
                 link: link.map(str::to_owned),
             }
         }
-        "NeedsMachineAuth" => Seen::Approve { account },
+        "NeedsMachineAuth" => Seen::Approve {
+            account,
+            needs: Needs::Server,
+        },
         "Running" if me["Online"] != true => Seen::Offline { account },
-        "Running" if !approved => Seen::Approve { account },
+        "Running" if !approved => Seen::Approve {
+            account,
+            needs: Needs::Address,
+        },
         "Running" => Seen::Ready {
             account,
+            // One that is not understood ends now: better than to say that it never does.
             expires: me["KeyExpiry"]
                 .as_str()
-                .and_then(seconds)
+                .map(|end| seconds(end).unwrap_or(now))
+                // A date without a value is the year 1.
+                .filter(|end| *end > 0)
                 .map(|end| (end - now).div_euclid(86400)),
         },
         _ => Seen::Offline { account },
@@ -417,6 +460,7 @@ mod tests {
                 json!({"BackendState": "NeedsMachineAuth"}),
                 Seen::Approve {
                     account: String::new(),
+                    needs: Needs::Server,
                 },
                 true,
             ),
@@ -438,6 +482,7 @@ mod tests {
                 running(true, Value::Null, None),
                 Seen::Approve {
                     account: account.clone(),
+                    needs: Needs::Address,
                 },
                 true,
             ),
@@ -458,6 +503,22 @@ mod tests {
                 false,
             ),
             (
+                running(true, route.clone(), Some("0001-01-01T00:00:00Z")),
+                Seen::Ready {
+                    account: account.clone(),
+                    expires: None,
+                },
+                false,
+            ),
+            (
+                running(true, route.clone(), Some("soon")),
+                Seen::Ready {
+                    account: account.clone(),
+                    expires: Some(0),
+                },
+                true,
+            ),
+            (
                 running(true, route, Some("2027-02-13T07:59:59Z")),
                 Seen::Ready {
                     account,
@@ -472,6 +533,16 @@ mod tests {
             assert_eq!(trouble(&got).is_some(), bad, "{got:?}");
         }
         assert!(trouble(&Seen::Stopped).is_some());
+    }
+
+    #[test]
+    fn says_if_it_gets_to_who_signs_in() {
+        let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = there.local_addr().unwrap();
+        assert!(reaches(&format!("http://{address}/path")));
+        drop(there);
+        assert!(!reaches(&format!("http://{address}")));
+        assert!(!reaches("https://nobody.invalid"));
     }
 
     #[test]
