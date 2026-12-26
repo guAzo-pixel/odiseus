@@ -106,3 +106,5 @@ The screens are thought first for a computer, and work on a phone too.
 - R6: keep both when the name exists, and not ask each time.
 - R9: empty the trash after 30 days. Kept until somebody empties it, it would fill
   the disk.
+- R17: **The bar** (approved by Marcos on 2026-12-26): a lens to search, the order, list or large, and "More", which opens a
+  list with what is added here and what is done with this folder.

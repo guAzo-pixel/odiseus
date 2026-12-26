@@ -35,7 +35,7 @@ export function away(k) {
 
   let f = null, sub = "", drawn = "", since = 0, clock;
   // What one takes, the one that is being proved, and the ones that were here before adding another.
-  let choice = on_phone ? "this" : "phone", target = null, before = null, also_linux = system === "linux";
+  let choice = on_phone ? "this" : "phone", target = null, before = null, unaware = false, also_linux = system === "linux";
   // The link to sign in, and the one that makes a passkey.
   let visit = 0, link = null, asked = null, door = null, no_key = false;
   const reached = new Map();
@@ -89,7 +89,7 @@ export function away(k) {
     opening: () => ({ title: t.gate_doing, tell: [first(t.trip_opening), make("progress")] }),
     account: ({ o }, stuck) => {
       const again = button(t.trip_link_again, async () => { await k.sure(() => k.call("/api/outside/again", {})); link = asked = null; since = Date.now(); await k.refresh(); }, stuck ? "main" : "");
-      const open = () => link ? site(link.link, stuck ? t.trip_reopen : t.away_open, stuck ? "" : "main") : button(t.away_link, async () => { const mine = visit, l = await k.sure(() => k.call("/api/outside/link", {})); if (mine !== visit) return; link = { of: o.link, ...l }; again_now(); }, "main");
+      const open = () => link ? site(link.link, t.away_open, "main") : button(t.away_link, async () => { const mine = visit, l = await k.sure(() => k.call("/api/outside/link", {})); if (mine !== visit) return; link = { of: o.link, ...l }; since = Date.now(); again_now(); }, stuck ? "" : "main");
       if (o.internet === false) return { title: t.trip_no_net, tell: [first(t.trip_no_net_why), wait(t.trip_waits.net)] };
       if (!o.link) return { title: t.trip_account, tell: [first(t.trip_account_why), wait(t.away_wait)] };
       return { title: t.trip_account, tell: [first(t.trip_account_why), buttons(open()), link || !asked ? wait(t.trip_waits.account) : null, on_phone && link ? small(t.trip_nobody) : null], stuck: [buttons(again, open())],
@@ -148,6 +148,8 @@ export function away(k) {
     }
     if (link && link.of !== f.o?.link) link = null;
     const waits = ["account", "leave", "lasting", "take", "prove"].includes(now.at), stuck = waits && Date.now() - since > 119000 && !(now.at === "account" && (!f.o.link || f.o.internet === false));
+    // Nobody is looking at it any more: the code goes, and it is asked for again.
+    if (stuck && now.at === "account") link = null;
     clearTimeout(clock);
     if (waits && !stuck) clock = setTimeout(again, 120500 - (Date.now() - since));
     let parts;
@@ -176,7 +178,7 @@ export function away(k) {
   const real = () => {
     const m = /^(?:https:\/\/)?(login\.tailscale\.com\/\S+)$/i.exec(pasted.value.trim());
     if (!m) return null;
-    try { return /^\/+(a(\/|$)|$)/i.test(decodeURIComponent(new URL(`https://${m[1]}`).pathname)) ? null : `https://${m[1]}`; } catch { return null; }
+    try { return /^\/+((a|login)(\/|$)|$)/i.test(decodeURIComponent(new URL(`https://${m[1]}`).pathname)) ? null : `https://${m[1]}`; } catch { return null; }
   };
   pasted.addEventListener("input", () => {
     const l = real() ?? t.invite_blank;
@@ -208,7 +210,7 @@ export function away(k) {
 
   const again_now = () => { if (f && sub) (sub === "invite" ? draw_invite : draw_step)(); };
   const again = () => { if (!box.hidden) again_now(); };
-  function begin() { target = null; before = sub === "add" ? new Set(own_of(f?.o).map((d) => d.id)) : null; door = null; no_key = later = tried = false; }
+  function begin() { target = null; before = sub === "add" ? new Set(own_of(f?.o).map((d) => d.id)) : null; unaware = !!before && !f?.o?.who; door = null; no_key = later = tried = false; }
   let next = null;
   return {
     box,
@@ -232,11 +234,11 @@ export function away(k) {
       again_now();
     },
     draw(facts) {
-      // Without the devices nobody knows which one is new.
-      const first = sub === "add" && !f?.o?.who && facts.o?.who;
       f = facts;
-      if (!f.o) later = tried = false;
-      if (first) begin();
+      // Closed: in the next tunnel every device is new.
+      if (!f.o) { later = tried = unaware = false; if (before) before = new Set(); }
+      // Without the devices nobody knows which one is new. Once known, a moment without them changes nothing.
+      if (unaware && f.o.who) begin();
       again();
     },
   };

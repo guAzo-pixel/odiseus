@@ -273,7 +273,6 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
 .send h2 { margin-top: 0; }
 .send .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dropping main { outline: 3px dashed var(--main); outline-offset: -6px; }
-@media (hover: none) { .send .drop { display: none; } }
 /* Choosing several. */
 .tools { margin-top: 1rem; }
 .tools.on { position: sticky; top: 0; z-index: 3; padding: .6rem 0; background: var(--ground); }
@@ -288,6 +287,9 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
 .photo[aria-pressed]::after { content: ""; position: absolute; left: 8px; top: 8px; width: 26px; height: 26px; box-sizing: border-box; border: 2px solid #fff; border-radius: 50%; background: rgb(0 0 0 / .45); color: #14120a; font: 700 16px/22px sans-serif; text-align: center; }
 .photo[aria-pressed="true"]::after { content: "✓"; background: #ffd83d; border-color: #14120a; }
 .photo[aria-pressed="true"] img { opacity: .55; }
+.loved::before { content: "♥"; position: absolute; z-index: 1; right: 8px; top: 5px; color: #fff; font-size: 1.15rem; line-height: 1.3; text-shadow: 0 0 5px #000, 0 0 2px #000; }
+.large .acts button .pix { display: block; margin: auto; }
+.large .acts [aria-pressed="true"] { color: #ff8a75; }
 .large button.word { width: auto; padding: 0 1rem; font-size: 1rem; }
 .told { position: absolute; z-index: 3; left: 50%; bottom: max(84px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 1rem; width: max-content; max-width: min(calc(100vw - 32px), 32rem); }
 .told:not(:empty) { padding: .5rem 1rem; background: #1b1d26; border: 1px solid #aeb6ca; border-radius: 10px; }
@@ -309,10 +311,28 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
 [data-style] :is(.said, .over-water) h1 { margin: 0; font-size: 2.75rem; font-weight: 500; letter-spacing: -.04em; line-height: 1.05; outline: none; }
 .why { margin: 0; color: var(--soft); }
 .folder .tools { margin: 0; display: flex; flex-wrap: wrap; gap: .6rem; }
-.extras { display: grid; gap: .6rem; margin: 0 0 1.4rem; }
-.extras :is(p, .buttons) { margin: 0; align-items: center; }
-.extras b { min-width: 7.5rem; font-weight: 500; color: var(--soft); }
-.extras [aria-pressed="true"], .folder .tools [aria-expanded="true"] { background: var(--ink); color: var(--ground); }
+/* The bar of the files and of the photos, and what it opens. */
+.head-of .tools { display: flex; align-items: center; gap: .9rem; margin: 0; position: relative; }
+.head-of h1 { margin: 0; }
+.whose { margin: -.6rem 0 0; font-size: .9rem; }
+.tools > .main { gap: .6rem; }
+.kit { display: flex; padding: 3px; border: 1px solid var(--line); border-radius: calc(var(--round, 0px) + 3px); }
+[data-style] :is(.kit, .pop) :is(button, .button) { display: flex; align-items: center; gap: .6rem; min-height: 40px; margin: 0; padding: 0 .8rem; border: 0; background: none; color: var(--ink); text-decoration: none; }
+[data-style] :is(.kit, .pop) :is(button, .button):not([aria-pressed="true"], [aria-expanded="true"]):hover { background: var(--over); }
+[data-style] :is(.kit, .pop) [aria-pressed="true"], [data-style] .kit [aria-expanded="true"] { background: var(--ink); color: var(--ground); }
+:is(.kit, .pop, .tools) [hidden] { display: none !important; }
+.has-pop { position: relative; display: flex; }
+.pop { position: absolute; z-index: 5; top: calc(100% + 9px); right: 0; width: 18.5rem; max-height: min(62vh, 30rem); overflow: auto; overscroll-behavior: contain; padding: 7px; border: 1px solid var(--line); border-radius: calc(var(--round, 0px) + 4px); background: color-mix(in srgb, var(--ground) 93%, var(--ink)); box-shadow: 0 18px 50px rgb(0 0 0 / .45); }
+.pop[hidden] { display: none; }
+.set + .set { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line); }
+.set > b { display: block; padding: 7px .8rem 4px; font-size: .88rem; font-weight: 500; color: var(--soft); overflow-wrap: anywhere; }
+[data-style] .pop button { width: 100%; justify-content: flex-start; text-align: left; font-weight: 400; }
+.pop small { margin-left: auto; color: var(--soft); }
+.pop span::first-letter { text-transform: uppercase; }
+.pop .pix { color: var(--ring); }
+[data-style] .pop .red, .pop .red .pix { color: var(--bad); }
+.pop p { margin: 7px 0 0; padding: 9px .8rem 5px; border-top: 1px solid var(--line); font-size: .9rem; color: var(--soft); }
+@media (min-width: 56.3125em) { .kit > button:first-child:not([aria-expanded]) { width: 42px; padding: 0; justify-content: center; } .kit > button:first-child:not([aria-expanded]) span { display: none; } }
 .none { font-size: 1.6rem; letter-spacing: -.02em; }
 /* The folders of the beginning. */
 [data-style] :is([data-mode="menu"], [data-mode="found"]) .said h1 { font-size: 1.06rem; font-weight: 400; letter-spacing: 0; color: var(--soft); }
@@ -445,13 +465,20 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
   .head-of { gap: .8rem; margin-bottom: 1.1rem; }
   .folder .head-of > :first-child { width: 100%; }
   .folder .said h1 { padding-right: 7.5rem; font-size: 2.5rem; }
-  .folder .tools > button { padding-inline: .8rem; }
-  .folder .tools > .main { position: absolute; right: 0; top: 1.5rem; }
-  .folder:has(> .way[hidden], .way[hidden]) .tools > .main { top: 0; }
+  .head-of { position: relative; }
+  .head-of .tools { width: 100%; position: static; }
+  .head-of .tools > .main { position: absolute; right: 0; top: 0; }
+  .folder .tools > .main { top: 1.5rem; }
+  .kit { position: relative; flex: 1; }
+  .kit > *, .kit .has-pop > button { flex: 1; }
+  .has-pop { position: static; }
+  [data-style] .kit > :is(button, .button), [data-style] .kit .has-pop > button { flex-direction: column; justify-content: center; gap: 5px; min-height: 54px; padding: 0 2px; font-size: .78rem; font-weight: 500; }
+  .pop { left: -1px; right: -1px; width: auto; }
   [data-mode="menu"] .head-of { gap: .7rem; }
-  .folder .order { display: none; }
-  [data-mode="menu"] .tools { width: 52%; }
-  [data-mode="menu"] .tools > .main { position: static; order: -1; }
+  .folder[data-mode="menu"] .tools { width: 52%; flex-direction: column; align-items: flex-start; }
+  .folder[data-mode="menu"] .tools > .main { position: static; order: -1; }
+  [data-mode="menu"] .kit { width: 100%; }
+  [data-mode="menu"] .pop { right: auto; width: calc(100vw - 2.4rem); }
   .names, [data-mode="found"] .rows { width: 100%; }
   .sorts { display: flex; gap: 1.3rem; }
   .folder .row-of.lined { grid-template: "k n n n" 1.5em "k s z w" 1.3em / 32px auto auto 1fr; align-content: center; gap: 0 10px; }
@@ -468,10 +495,8 @@ dialog.large { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-widt
   .doing .buttons { gap: .5rem; }
   .folder .doing button { padding-inline: .7rem; }
   .thin { display: inline-flex; }
-  .extras .thin { display: flex; }
   .doing.whole .late { display: inline-flex; }
   .doing .late, .doing.whole .thin { display: none; }
-  .extras b { width: 100%; }
   [data-style="modern"] {
     & .thrown-in { bottom: 66px; padding-block: 2px; }
     & .thrown-in .kind { width: 30px; }
