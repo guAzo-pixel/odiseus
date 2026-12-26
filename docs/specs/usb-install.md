@@ -36,18 +36,25 @@ with the phone. The rest is done from the panel. No order is written at any mome
   again by itself: it asks again, and says that this disk already has Odiseus.
 
 ### The first minutes
-- R12 The screen of the server shows a QR code and the same address in letters. It opens a page of the server
-  at home, that only works with the code of that QR: 128 random bits, never in a log.
-- R13 **The first one to open it keeps it.** The page stays tied to that browser, and the screen says that
-  somebody is on it. With Enter on the keyboard, the screen makes a new code, and the other one stops working.
-- R14 The page lasts 30 minutes without use. Then the screen offers a new code. It does only three things:
-  look at whether all is well, set the name, and pass to the panel. No other order goes through it.
-- R15 The name: a guide of DuckDNS, one step on each screen, that checks each one by itself. The wrong name
-  or token says which of the two it is.
-- R16 When the name works, the page goes to `https://NAME`, with the link of the first device, and the person
-  adds their face, finger or PIN (as in [panel-entry](panel-entry.md)). From then on the first page no longer exists.
+The key of DuckDNS is worth a lot: with it, somebody at home could ask for a valid certificate of the name,
+stand between the phone and the server, and take the session after the face or the finger. So it never
+crosses the network in the clear.
+
+- R12 The screen of the server shows a QR code. It opens a fixed page of the project, with a padlock, on
+  GitHub Pages. The code carries, after the `#`, the address of the server at home and a secret of 256 random
+  bits. What goes after the `#` is not sent to GitHub, and the page has no counters and loads nothing from others.
+- R13 That page is the guide of DuckDNS, one step on each screen. It encrypts the name and the key on the phone
+  with that secret (AES-GCM of the browser), and passes to the server at home with only the encrypted text.
+- R14 The server accepts only what was encrypted with the secret on its screen, once. Each code lasts 30
+  minutes, and Enter on the keyboard makes another one and cancels the last. Neither the secret nor the key is ever in a log.
+- R15 The page of the server at home, without a padlock, only says how it goes: no secret passes through it,
+  and it takes no other order. It refuses anybody from another network. A wrong name or a wrong key says which
+  of the two it is, and the screen shows a new code.
+- R16 When the name works, **the screen of the server** shows a second QR code, the link of the first device at
+  `https://NAME`, as in [panel-entry](panel-entry.md). That link is not on the page without a padlock.
+  From then on that page no longer exists.
 - R17 If it is cut or restarted at any moment before that, it goes on where it was, with a new code.
-- R18 The first page is only for the network at home: it refuses anybody who comes from another one.
+- R18 If the page of the project does not open, the name and the key can be written with the keyboard of the server.
 
 ### Afterwards
 - R19 The screen of the server shows its name and whether all is well, and nothing private.
@@ -59,19 +66,18 @@ with the phone. The rest is done from the panel. No order is written at any mome
 
 ## What the user must know
 - The disk is erased whole and cannot be recovered.
-- The first page has no padlock, because the name does not exist yet. The key of DuckDNS travels once through
-  the network at home without encryption. Somebody who is already in that network and listening could read
-  it. With it they could move the name, but not enter the panel. It can be changed at DuckDNS.
+- Until the server has a name, setting it up needs the page of the project on the internet. Whoever controlled
+  that page could read the key, as whoever controlled the downloads could change Odiseus.
 
 ## Out of scope
 What decision 0025 leaves out, encrypting the disk, several disks, and moving an existing server.
 
 ## Screens to draw (the designer)
 - **On the server**, in letters, 80 by 25, 16 colours: language; what is missing (R9); the list of disks; write
-  `ERASE`; installing; take the stick out; the QR code; somebody is on it; the resting screen and its menu;
+  `ERASE`; installing; take the stick out; the first QR code; writing the name by hand; setting the name; the second QR code; the resting screen and its menu;
   something failed.
-- **On the phone first**, and on a computer: hello and check; the guide of DuckDNS; waiting for the name; it is
-  ready; the code is used or old.
+- **On the phone first**, and on a computer. Page of the project: hello; the guide of DuckDNS; the code is not
+  complete. Page of the server: working on it; it is ready, look at the screen; the code is used or old.
 - **The guide to burn the stick**, with drawings, for Windows and Mac, and the keys to start from it.
 
 ## Acceptance criteria
@@ -82,7 +88,9 @@ In the lab, in simulated computers:
   equal serials. In all of them no disk changes.
 - [ ] R9 Little memory, small disk, no cable, no internet.
 - [ ] R10 From another computer, no port answers but those of Odiseus.
-- [ ] R12-R18 A second phone, an old code, a restart in each step, another network, wrong name and token.
+- [ ] R12-R18 An old code, a code used twice, a text changed on the way, a restart in each step, another network,
+  wrong name and key. Listening to the whole network at home, neither the key, the secret nor the link appear.
+  On an iPhone and an Android, the page of the project passes to the one of the server.
 - [ ] R16 From an empty computer to the first photo without writing an order.
 - [ ] R20, R21 Losing the only device, and getting back in from the screen.
 - [ ] An independent audit of the disk and of the first minutes before joining each one.
@@ -93,7 +101,7 @@ With Marcos:
 ## Steps, one pull request each
 1. The stick: how it is built, and the question about the disk.
 2. The installed server: Odiseus, the screen and its menu.
-3. The first page and its code.
+3. The two codes, the page of the project and the one of the server.
 4. The guide of the name, and passing to the panel.
 5. The guide to burn it, and the whole journey.
 
@@ -101,4 +109,5 @@ With Marcos:
 - Where the file lives. It takes about 3 GB, and GitHub admits up to 2 GB for each file. Recommended:
   SourceForge, free for open projects, with the link and the SHA-256 on GitHub. Marcos would open the account.
 - R20: whoever is in front of the server can ask for a way in. Recommended: yes, with the notice.
-- The key of DuckDNS without encryption, once. Recommended: accept it in this version, and say so.
+- R12: the guide of the name lives on a page of the project (GitHub Pages, free). Recommended: yes. The other way is
+  to write the key, 36 letters and numbers, with the keyboard of the server.
