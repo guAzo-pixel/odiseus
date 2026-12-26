@@ -448,10 +448,12 @@ export function sea(pick = () => {}) {
       for (let i = 1; i <= n; i++) put(point(paper ? "#1335c4" : sun), snap(mixed(ax, to, i / n)), snap(mixed(ay, y, i / n)));
     }
     g.fillStyle = paper ? white : "#0b0d16";
-    g.fillRect(X, Y, w, h);
+    g.beginPath();
+    g.roundRect(X, Y, w, h, { round: 20, soft: 12 }[look.edges]);
+    g.fill();
     g.strokeStyle = paper ? "#1335c4" : high_light;
     g.lineWidth = 1.5;
-    g.strokeRect(X + 0.75, Y + 0.75, w - 1.5, h - 1.5);
+    g.stroke();
     g.fillStyle = paper ? "#12162a" : "#f3f4ef";
     g.textAlign = "left";
     g.textBaseline = "middle";
