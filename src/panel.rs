@@ -4158,6 +4158,45 @@ mod tests {
         assert!(all < 520 * 1024, "{all}");
     }
 
+    /// Nobody has to know an app to understand the panel (docs/specs/plain-names.md).
+    #[test]
+    fn the_words_name_an_app_only_where_one_has_to_look_for_it() {
+        let words = include_str!("panel/words.js");
+        // In a shop, and the engine that is installed with the apps.
+        let fine = [
+            "store it is called Immich.",
+            "tienda se llama Immich.",
+            "store it is called OpenCloud.",
+            "tienda se llama OpenCloud.",
+            "It is called OpenCloud.",
+            "Se llama OpenCloud.",
+            "Docker, the program",
+            "Docker, el programa",
+        ];
+        let rest = fine.iter().fold(words.to_owned(), |w, f| {
+            assert!(w.contains(f), "not needed any more: {f}");
+            w.replace(f, "")
+        });
+        for name in [
+            "Immich",
+            "OpenCloud",
+            "Jellyfin",
+            "Seerr",
+            "Radarr",
+            "Sonarr",
+            "Prowlarr",
+            "qBittorrent",
+            "Bazarr",
+            "Caddy",
+            "Docker",
+            "Valkey",
+            "PostgreSQL",
+        ] {
+            let line = rest.lines().position(|l| l.contains(name));
+            assert_eq!(line, None, "{name}, in the line after this one");
+        }
+    }
+
     #[tokio::test]
     async fn another_name_starts_again_and_memory_does_not_grow() {
         let d = tempfile::tempdir().unwrap();
