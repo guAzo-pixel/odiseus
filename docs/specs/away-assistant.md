@@ -18,8 +18,9 @@ got into Odiseus by the same way that it will use away from home.
   Closing the door forgets it: the next tunnel is proved again.
 - R3 Steps 4, 5 and 6 can be skipped. Home says what is left, and goes on from there. The server
   remembers what was skipped, so that another device goes on at the same step. Closing the door forgets it.
-- R4 In step 5 one chooses phone or laptop. The phone gets a code to point at; the laptop, a button.
-  On Linux it also says the command that is needed.
+- R4 In step 5 one chooses phone or laptop. The phone gets a code to point at; the laptop, the
+  address where Tailscale is, to type there, as away from home it cannot open Odiseus before having
+  it. Whoever is already on a computer gets a button too. On Linux it also says the command that is needed.
 - R5 In step 6 the phone turns its Wi-Fi off, and the laptop goes to the internet through the phone. If the
   device has no passkey yet, the step gives the link that adds it, so that nobody finds out in the
   street.
