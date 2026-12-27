@@ -39,6 +39,8 @@ Marcos left the way to v1 to Claude's judgement on 2026-12-24. Each milestone st
 approval, and gets its own decision then.
 
 - **v0.8** Install without a terminal, from a USB stick.
+- **Waiting for Marcos's approval** One line for the whole panel: the same situation looks the same in every screen
+  (`docs/specs/one-line.md`).
 - **After v0.8, before v0.9** The look of the player, from the player (`docs/specs/player-look.md`).
 - **v0.9** A small catalog, removing apps, marking a service as not managed, and downloading a video.
 - **v1.0** Nothing new: real machines, beginners, a security review by an expert, and the rights to the
