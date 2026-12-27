@@ -116,8 +116,10 @@ function start() {
     }, () => go('enter'))],
     key: () => [form(Object.assign(document.createElement('input'), { placeholder: text.key_, ariaLabel: text.key[0], maxLength: 80 }), '', [part('p', text.secret)], text.done, async (value) => {
       if (!isKey(value)) return text.badKey;
+      if (Date.now() >= now.end) return void show();
       const sealed = await seal(now.secret, now.name, value.trim());
       keep(null);
+      main.querySelector('input').value = '';
       location.replace(`http://${now.address}:8470/#${sealed}`);
     }, () => go('name'))],
   };
@@ -132,5 +134,10 @@ function start() {
   keep(now.secret ? now : null);
   show();
   sea = under(main);
+  if (now.end) setTimeout(show, now.end - Date.now());
 }
-if (globalThis.document) start();
+if (globalThis.document) {
+  // Another drawing opened in the same tab.
+  addEventListener('hashchange', () => location.reload());
+  start();
+}

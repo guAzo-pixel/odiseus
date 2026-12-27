@@ -1344,9 +1344,9 @@ impl Panel {
 
     /// The groups of packages that this machine can have together, while it has none.
     fn choices(&self) -> Vec<Vec<&'static str>> {
-        match installed::read(&self.state.join("package")) {
-            Ok(there) if !there.is_empty() => vec![],
-            _ => choices_in(crate::preflight::memory()),
+        match installed::apps(&self.state.join("package")) {
+            Ok(there) if there.is_empty() => choices_in(crate::preflight::memory()),
+            _ => vec![],
         }
     }
 
@@ -4491,6 +4491,17 @@ mod tests {
         assert!(!small.contains(&vec!["multimedia", "photos"]));
         assert!(!small.contains(&package::OFFICIAL.to_vec()));
         assert_eq!(choices_in(7400).len(), 7);
+
+        // Only while there are no apps: its name alone leaves a package without any.
+        let d = tempfile::tempdir().unwrap();
+        let (p, dir) = (panel(d.path()), d.path().join("package"));
+        assert!(!p.choices().is_empty());
+        crate::backup::save_package(&dir, package::EMPTY).unwrap();
+        assert!(!p.choices().is_empty());
+        crate::backup::save_package(&dir, package::official("files").unwrap()).unwrap();
+        assert!(p.choices().is_empty());
+        fs::write(dir.join("files.toml"), "?").unwrap();
+        assert!(p.choices().is_empty());
     }
 
     #[tokio::test]

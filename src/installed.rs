@@ -18,6 +18,15 @@ fn file(name: &str) -> String {
     format!("{name}.toml")
 }
 
+/// The apps that are here, of any package. None in a new server, also when it only has its name.
+pub fn apps(dir: &Path) -> Result<Vec<String>, String> {
+    if !dir.exists() {
+        return Ok(vec![]);
+    }
+    let all = read(dir)?.into_iter().flat_map(|(p, _)| p.services);
+    Ok(all.map(|s| s.app).collect())
+}
+
 /// The installed packages, in the order of their names. An error if there is none.
 pub fn read(dir: &Path) -> Result<Vec<One>, String> {
     let bad = |e: std::io::Error| format!("cannot read {}: {e}", dir.display());
