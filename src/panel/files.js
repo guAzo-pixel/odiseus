@@ -2,7 +2,7 @@
 // letters, what is in one with larger names for what takes more, or a list as in any file manager. A folder can have
 // thousands: only those near the screen are in the page. Which one it is stays in the history and never in the address.
 import { kind_of, picture } from "/kinds.js";
-import { drops, el, presser, set_of, tool, whole as viewer } from "/shell.js";
+import { drops, el, presser, set_of, sink, tool, whole as viewer } from "/shell.js";
 import { lang, t } from "/words.js";
 
 const TOP = "top", TOGETHER = 100;
@@ -210,6 +210,7 @@ export function files({ ask, trouble, enter }) {
     const done = [], others = [], up = leave && out_of(list) && list[0][6];
     let wrong = null;
     for (const x of list) try { other_name(others, x, await action(x)); done.push(x); } catch (e) { wrong = e; break; }
+    if (leave) await sink(done.map((x) => rows.get(x[0])).filter((b) => b?.isConnected));
     // Only what is deleted comes from a question. The end of a move does not close one that was opened meanwhile.
     unpick(!leave);
     if (done.length) {

@@ -516,9 +516,10 @@ export function sea(pick = () => {}) {
     const here = (id) => (small ? null : centers.get(id)), spread = (n, i, a = 0.03, b = 0.97) => wide * mixed(a, b, (i + 0.5) / n), foam = [spray, white, "#3f7bff"];
     if (close("services")) {
       const x0 = left("services"), all = want.islands.slice(0, small && !want.group ? 5 : 99), n = all.length, most = Math.max(small ? wide * 0.14 : 90, Math.min(base - (small ? 0 : want.picked ? page * 0.4 : page * 0.3), small ? wide * 0.42 : page * 0.36));
-      const tops = new Map();
+      // The one that is looked at stays out of the water, and the others sink a little.
+      const tops = new Map(), one = all.find((s) => s.id === over || s.id === want.picked)?.id;
       all.forEach((s, i) => {
-        const c = place === "services" ? here(s.id) : null, k = slow(`up ${s.id}`, s.updating ? 0.3 : 1, 0.75), x = x0 + (c ? c[0] : spread(n, i)), w = (c ? c[1] : wide * 0.94 / n) * (small ? 0.62 : 0.56), side = Math.max(w * 0.8, cell * 6);
+        const c = place === "services" ? here(s.id) : null, k = slow(`up ${s.id}`, s.updating ? 0.3 : one && one !== s.id ? 0.6 : 1, 0.75), x = x0 + (c ? c[0] : spread(n, i)), w = (c ? c[1] : wide * 0.94 / n) * (small ? 0.62 : 0.56), side = Math.max(w * 0.8, cell * 6);
         const space = line(x) - roof(x - side, x + side, base) - cell * (small ? 15 : 16), fits = small || space > cell * 6 ? 1 : 0, there = slow(`fits ${s.id}`, fits, 1.6), alpha = slow(`on ${s.id}`, (s.off ? 0.42 : 1) * (want.known ? 1 : 0.6), 1.2);
         if (there < 0.03) return;
         if (k < 1 && k > 0.3 && Math.random() < 0.5) splash(x + (Math.random() - 0.5) * w, line(x), 2, foam, 0.6);
@@ -652,6 +653,16 @@ export function sea(pick = () => {}) {
     for (let i = drops.length; i--;) if (drops[i].t <= 0) drops.splice(i, 1);
   }
 
+  // ---- What is being sent comes out of the water as it arrives: `data-on` is how much of it is here, from 0 to 1.
+  function rise(e, line) {
+    const { all, end } = cells(e.dataset.rise), n = 22, k = clamp(+e.dataset.on || 0), X0 = snap(wide - Math.max(40, wide * 0.05)) - n * cell, at = line(X0 + n * cell / 2), top = snap(at - n * cell * end / 16 * k);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const c = all[Math.floor((j + 0.5) * 16 / n) * 16 + Math.floor((i + 0.5) * 16 / n)], X = X0 + i * cell, Y = top + j * cell;
+      if (c && Y < at) written(c, X, Y, 0.5);
+      else if (c) { g.fillStyle = `rgb(${ground})`; g.fillRect(X, Y, cell, cell); put(square(c, 6), X, Y); }
+    }
+  }
+
   // ---- What one takes away from home. Until it gets in, it is of the sea; then it is written, and it carries the ship.
   function gadget(e, line, still) {
     const r = e.getBoundingClientRect(), phone = e.dataset.device === "phone", W = Math.round(r.width / cell), H = Math.round(r.height / cell), X0 = snap(r.left), at = line((r.left + r.right) / 2), foot = r.bottom < at - cell * 3 ? r.bottom : at, Y0 = snap(e.dataset.on === "water" ? foot - H * cell + cell : r.top);
@@ -761,6 +772,7 @@ export function sea(pick = () => {}) {
         if (hash(i + 3, j) > 0.45) put(square(c, 4 + Math.round(hash(j, i) * 4)), X + (hash(i, j) - 0.5) * 60 * broken + Math.sin(t + i) * 3, Y + (hash(j, i + 9) - 0.5) * 50 * broken + Math.sin(t * 0.7 + j) * 3);
       }
     }
+    if (matchMedia("(min-width: 56.3125em)").matches) for (const e of document.querySelectorAll("[data-rise]")) if (seen(e.parentElement)) rise(e, line);
     rain(dt, line);
     is.base = base;
     is.line = line;
