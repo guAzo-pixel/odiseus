@@ -101,6 +101,7 @@ fn main() -> ExitCode {
         Ok(Command::OutsideOff) => or_fail(outside_off()),
         Ok(Command::Serve) => or_fail(odiseus::service::serve().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Job(id)) => or_fail(run_job(id)),
+        Ok(Command::StickLook) => or_fail(stick_look()),
         Ok(Command::Status) => state_command(None),
         Ok(Command::Manual(id, enabled)) => state_command(Some((id, enabled))),
         Err(e) => {
@@ -113,6 +114,13 @@ fn main() -> ExitCode {
 fn run_job(id: u64) -> Result<ExitCode, String> {
     use odiseus::service::{JOBS, PROGRAM, run_job};
     run_job(Path::new(JOBS), id, Path::new(PROGRAM)).map(|()| ExitCode::SUCCESS)
+}
+
+fn stick_look() -> Result<ExitCode, String> {
+    let seen = odiseus::computer::look()?;
+    let json = serde_json::to_string_pretty(&seen).map_err(|e| e.to_string())?;
+    println!("{json}");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn or_fail(r: Result<ExitCode, String>) -> ExitCode {
@@ -165,6 +173,8 @@ enum Command<'a> {
     /// For systemd, not for people: the service, and one of its jobs.
     Serve,
     Job(u64),
+    /// Only for the stick: what this computer and its disks are like.
+    StickLook,
     Status,
     Manual(&'a str, bool),
 }
@@ -233,6 +243,7 @@ impl<'a> Command<'a> {
             ["outside", "on"] => Ok(Self::OutsideOn),
             ["outside", "off"] => Ok(Self::OutsideOff),
             ["serve"] => Ok(Self::Serve),
+            ["stick", "look"] => Ok(Self::StickLook),
             ["job", id] => id.parse().map(Self::Job).map_err(|_| "not a job".into()),
             ["status"] => Ok(Self::Status),
             ["manual", id, "on"] if !id.is_empty() => Ok(Self::Manual(id, true)),

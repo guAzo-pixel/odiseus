@@ -1,0 +1,14 @@
+[Unit]
+Description=Odiseus on the screen
+After=systemd-udev-settle.service systemd-networkd.service
+Wants=systemd-udev-settle.service
+
+[Service]
+ExecStart=/usr/local/bin/odiseus stick look
+StandardInput=tty-force
+StandardOutput=tty
+TTYPath=/dev/tty1
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

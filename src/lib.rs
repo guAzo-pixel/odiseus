@@ -4,6 +4,7 @@ pub mod adapters;
 pub mod backup;
 pub mod cloudflare;
 pub mod compose;
+pub mod computer;
 pub mod doctor;
 pub mod door;
 pub mod engine;

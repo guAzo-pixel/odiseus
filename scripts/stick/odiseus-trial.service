@@ -1,0 +1,13 @@
+[Unit]
+Description=What the trial needs to know, by the serial port
+After=odiseus-stick.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'sleep 5; echo BEGIN; odiseus stick look; echo END; blockdev --report; echo MOUNTS; findmnt -rno SOURCE,OPTIONS --real; echo SWAPS; cat /proc/swaps /proc/mdstat; echo DONE'
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+
+[Install]
+WantedBy=multi-user.target

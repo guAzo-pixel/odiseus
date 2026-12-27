@@ -1,0 +1,2 @@
+# R8: every disk is read-only from the moment it is seen, before anything can look at it.
+ACTION=="add", SUBSYSTEM=="block", KERNEL!="loop*|ram*|zram*|dm-*", RUN+="/usr/sbin/blockdev --setro /dev/%k"
