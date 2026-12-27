@@ -8,6 +8,8 @@ export const films = ["seerr", "radarr", "sonarr", "prowlarr", "qbittorrent", "b
 // The two that Odiseus shows by itself.
 export const own = { immich: "photos", opencloud: "files" };
 export const packages = { multimedia: "cinema", photos: "immich", files: "opencloud" };
+// In the order in which they are asked the first time.
+export const firsts = ["photos", "multimedia", "files"];
 const later = ["music", "books"];
 
 export const purpose = (app) => t.roles[app] ?? `${app.charAt(0).toUpperCase()}${app.slice(1)}`;
@@ -79,7 +81,10 @@ export function scenes(k) {
       if (waits.length) top.push(make("p", { class: "also" }, t.also_waits(who(waits[0], true)), " ", word("devices", t.waits_see)));
     } else if (!f.report) top.push(...title(s.looked ? t.unsure_now : t.never, s.looked ? t.unsure_why(ago(s.looked)) : "", "warn"), buttons(button(t.look, k.want({ do: "look" }), "main")));
     else if (!k.apps.size) top.push(...title(t.empty, t.empty_why), buttons(link("add", t.empty_go, "main")));
-    else if (waits.length) top.push(...title(t.wants_in(who(waits[0])), waits[0].named === false ? t.whose : t.wants_in_why), buttons(button(t.wants_in_go, () => k.person(waits[0]), "main")));
+    else if (s.work?.order.do === "prepare" && s.work.state === "done" && s.work.recent) {
+      const photo = k.apps.has("immich");
+      top.push(...title(t.first_done, photo ? t.first_photo : t.first_see), buttons(link(photo ? "photos" : "services", photo ? t.first_photo_go : t.first_see_go, "main")));
+    } else if (waits.length) top.push(...title(t.wants_in(who(waits[0])), waits[0].named === false ? t.whose : t.wants_in_why), buttons(button(t.wants_in_go, () => k.person(waits[0]), "main")));
     else {
       const off = [...k.apps.keys()].filter((a) => f.state(a) === "off");
       top.push(...title(t.fine_now, f.todo.length ? t.fine_todo : off.length ? t.fine_off(all_of(off.map(role))) : t.nothing_to_do, "good"));
@@ -158,8 +163,23 @@ export function scenes(k) {
     return { top, foot };
   }
 
+  // The first time: all that is chosen is prepared at once, and the page can be closed.
+  function first(f) {
+    const { s, keep, preparing } = f, on = (id) => (keep ?? preparing.order.packages).includes(id);
+    const end = (id) => {
+      if (preparing) return !on(id) ? make("i") : !s.offers.includes(id) ? make("i", {}, t.first_ready) : make("i", { class: f.at_now === id ? "load" : "" }, f.at_now === id ? t.first_now : t.first_wait);
+      if (!s.choices.some((c) => c.includes(id))) return make("i", {}, t.first_no);
+      return make("button", { type: "button", class: "take", "aria-pressed": String(on(id)), "aria-label": t.firsts[id][0], onclick: () => k.keep(id) });
+    };
+    const foot = [make("ul", { class: "offers asked" }, ...firsts.map((id) => make("li", { "data-id": id, class: on(id) ? "" : "no" }, make("b", {}, t.firsts[id][0]), make("span", {}, t.firsts[id][1]), end(id))))];
+    if (preparing) return { top: [...title(t.first_doing, t.close_ok), ...going(preparing.step ? `${f.at_now ? `${t.firsts[f.at_now][0]}. ` : ""}${at_step({ ...preparing.step, about: "" })}` : t.adding_now, preparing.step)], foot };
+    const most = Math.max(...s.choices.map((c) => c.length));
+    return { top: [...title(t.first_what, t.first_fits[most - 1]), buttons(button(t.first_go, k.want({ do: "prepare", packages: keep }), "main"))],
+      foot: [...foot, make("p", { class: "small soft others" }, make("button", { type: "button", class: "plain", onclick: k.one_by_one(true) }, t.first_disk), word("add/back", t.had_before))] };
+  }
   // The dotted island rises out of the water.
   function add(f) {
+    if (f.keep || f.preparing) return first(f);
     const { s, plan } = f, here = k.apps.size > 0, going_on = s.busy && s.work?.order.do === "install" ? s.work : null;
     const cat = k.classic ? sheet(null, [...Object.keys(packages).map((name) => {
       const tight = s.tight?.[name], mine = going_on?.order.package === name;
@@ -184,7 +204,7 @@ export function scenes(k) {
     }
     const none = !f.offers.length, tight = !none && f.offers.every((n) => s.tight?.[n]);
     return { top: [...title(!here ? t.start_what : tight ? t.tight_all : t.add_new, !here ? t.start_what_why : tight ? t.tight_all_why : none ? t.add_all : t.add_new_how),
-      s.busy ? make("p", { class: "soft" }, t.e_busy) : null, !here ? buttons(link("add/back", t.had_before)) : null], foot: [cat] };
+      s.busy ? make("p", { class: "soft" }, t.e_busy) : null, !here ? buttons(link("add/back", t.had_before), s.choices?.length ? button(t.first_all, k.one_by_one(false)) : null) : null], foot: [cat] };
   }
 
   // Who comes in from outside: each device by its name, and the one that is chosen, drawn.

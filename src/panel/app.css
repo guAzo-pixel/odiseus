@@ -1049,3 +1049,10 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
     & .crew.some button { font-size: min(2.6vw, 4.6vh, 50px); }
   }
 }
+/* What to keep, the first time: the whole row can be touched. */
+.asked li { position: relative; }
+.asked .take { width: 34px; height: 34px; min-height: 34px !important; padding: 0; border: 2px solid var(--edge); border-radius: 50%; background: none; }
+.asked .take::after { content: ""; position: absolute; inset: 0; }
+.asked .take[aria-pressed="true"] { border-color: var(--main); background: radial-gradient(var(--main) 0 42%, transparent 46%); }
+@media (hover: hover) { .asked li:has(.take):hover b { color: var(--ring); } }
+.others { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem 1.6rem; margin-top: 1rem; }
