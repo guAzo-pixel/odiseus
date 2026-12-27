@@ -1,6 +1,6 @@
 # Installing with a USB stick
 
-- Status: draft, waiting for Marcos's approval. Nothing of it is built before that.
+- Status: approved by Marcos on 2026-12-27
 - Decision: [0025](../decisions/0025-scope-v08.md)
 
 ## Goal
@@ -10,7 +10,7 @@ and recommends. No order is written at any moment.
 
 Marcos accepted the design on 2026-12-27: [the sketch](https://claude.ai/artifact/YMv7shAnDX1TSEox5Uaggu) is the
 reference for the screens and their words, in Spanish and English. Where it and a rule of this spec differ, the
-rule wins until Marcos decides (see the open questions).
+rule wins.
 
 ## Requirements
 
@@ -28,17 +28,22 @@ It prepares the stick on the computer one already uses. It asks for two things: 
 - P1 For Windows 10 and 11 of 64 bits. One small file that is not installed. It asks for the administrator's
   permission, because Windows needs it to write a whole stick.
 - P2 **It never shows the disks inside the computer, and cannot write on them.** It asks to plug the stick in, and
-  offers only what Windows gives as removable and by USB. An external hard disk is not offered either.
-- P3 It says the maker, the size and how many files the stick has, and that they will be erased, and asks. One that is too
+  offers only what Windows gives as removable and by USB. An external hard disk is not offered either,
+  nor the disk of the Windows that is running, wherever it is.
+- P3 It says the maker, the size and how many files the stick has, and that they will be erased, and asks. If the files cannot
+  be counted, it says so, never zero. One that is too
   small is not offered, and it says why.
 - P4 It downloads the image of its own version from GitHub and checks it against the SHA-256 the program itself
   carries. **The stick is not touched until that is right.**
 - P5 Right before writing, it checks that the stick is still the same one: serial, size and place. If not, it stops.
-  Afterwards it reads all of it again and compares.
+  It closes and locks everything the stick has, and checks and writes without letting it go; if it cannot, it stops. The
+  SHA-256 is calculated again on what is being written, and what is read back at the end has to give the same.
 - P6 The language is kept on the stick.
 - P7 At the end it asks where Odiseus will live. In another computer: which key to press, by maker. In this same
   one: it says that this Windows will be erased with everything in it, asks for a copy first, and only then
-  restarts through Windows's own menu. It erases no disk itself: the stick asks for that, with all its rules.
+  restarts through Windows's own menu. It never forces a program
+  to close. If Windows is encrypted, it asks to save the recovery key first. It asks to unplug the disk with the copy. It
+  erases no disk itself: the stick asks for that, with all its rules.
 - P8 It sends nothing about the person or the computer, and leaves nothing running when it is closed.
 - P9 For now it is published without a signature, so Windows shows its warning. The page of the download explains what
   the warning means and how to go on, gives the SHA-256, and says to download it only from there. It never asks
@@ -60,23 +65,36 @@ It prepares the stick on the computer one already uses. It asks for two things: 
   give the age of the computer, which is not reliable, nor names of files.
 
 ### The disk (what matters most)
-- R8 **Looking at the disks never changes them.** They are not mounted; everything is only read.
+- R8 **Looking at the disks never changes them.** They are not mounted; everything is only read. From the start every
+  disk is set read-only in the system, and nothing is assembled, activated, resumed, repaired or used as swap. Only
+  the chosen one is opened for writing, when it is going to be erased.
 - R9 For each disk: maker, size, inside or by USB, fast or slow, its health if it tells, whether it has Windows
   or Linux, and about how much is in use. An encrypted one says so, and that its content cannot be known. One
-  with nothing visible says "I see nothing in it", not "empty".
-- R10 It suggests one, with the reason: inside the computer, healthy, of 32 GB or more, with nothing visible, and
-  fast if there are two. A disk with something in it is never suggested when there is another one that works. If all
-  have something, it says what, and to stop and copy it first. If two are as good, it explains the difference
-  and suggests none. It advises against disks by USB and those that warn of failure, and says why.
-- R11 **The suggestion chooses nothing.** No disk is marked beforehand, not even when there is only one. To erase,
-  one chooses the disk and then writes `ERASE` (`BORRAR` in Spanish). Any other thing goes back.
+  with nothing visible says "I see nothing in it", not "empty". If Windows was left asleep or not closed well, the
+  space in use is "at least". One that belongs to a group of disks (RAID, LVM, ZFS, Storage Spaces) says so, and
+  cannot be chosen: erasing it could lose what is on the others.
+- R10 It suggests one, with the reason: inside the computer, healthy, of 32 GB or more, blank, and fast if there are
+  two. **Blank has to be proved**: no mark of any kind (partitions, a filesystem without them, encryption, a group), no
+  error when reading, and only zeros at its start, its end and in samples across it. If not, it says "I cannot
+  tell". A disk with something in it, or that cannot be read, is never suggested, even if it is the only one: it
+  says what it has, and to stop and copy it first. If two are as good, it explains the difference and suggests none. It
+  advises against disks by USB and those that warn of failure, and says why.
+- R11 **What it recommends comes already chosen, and that erases nothing.** Only a disk that R10 can recommend, and never one
+  where it sees something, one it cannot read, or one that warns of failure. If there is none, none comes chosen. To erase,
+  two things are always needed: pressing the button of that disk, and writing `ERASE` (`BORRAR` in Spanish)
+  on another screen, that says which disk it is and what it has. That box starts empty, keys pressed before a screen appears do not count, Enter alone does nothing
+  there, any other word neither, and one can go back.
 - R12 The stick is never in the list. A disk without a serial number, or two with the same one, are shown but
-  cannot be chosen, with an explanation: they could be confused.
+  cannot be chosen, with an explanation: they could be confused. A filler number (all zeros) counts as none. If it
+  cannot tell which one is the stick, no disk can be chosen.
 - R13 **The disk is erased only when Ubuntu is already downloaded** and Canonical's signature is right. If internet
-  fails before, or the question is left alone, nothing has changed.
+  fails before, or the question is left alone, nothing has changed. The download is kept in memory, never on a disk, and what
+  is written is that same copy.
 - R14 Right before erasing, serial, size and place are read again and have to be the same. The disk is followed by its
-  serial, never by its position (`sda`), which changes from one start to the next.
-- R15 Only that disk is written. If something fails afterwards, such as internet while the drivers come, it
+  serial, never by its position (`sda`), which changes from one start to the next. Place is the connector. Its start
+  and its end are also compared with what was read before. If any disk is connected or taken out after choosing, the
+  choice is cancelled.
+- R15 Only that disk is written, and the files to start of the others are not touched either. If something fails afterwards, such as internet while the drivers come, it
   says that the disk is already erased, and starting again from the stick repeats the installation.
 
 ### The installed server
@@ -169,6 +187,8 @@ In the lab, in simulated computers:
 - [ ] R8, R15 The other disk has the same SHA-256 before and after.
 - [ ] R9, R10 A real Windows, Linux, an encrypted disk, one by USB, one that warns of failure, two alike, and
   all with something in them: what it says of each one and what it suggests.
+- [ ] R9, R10 A disk with unreadable content, a damaged table, and one of a RAID, LVM and ZFS: none is suggested.
+- [ ] R12, R14 The stick not found, another disk of the same size put in the place of the chosen one, one plugged in halfway.
 - [ ] R11 Pressing Enter many times from the first screen, drawn and in letters, erases nothing.
 - [ ] R11-R14 No answer, another word, a false signature, internet cut in the download, power cut in the question,
   disk taken out after choosing it, no serial, two equal serials. In all of them no disk changes.
@@ -197,9 +217,4 @@ With Marcos:
 
 ## Answered by Marcos on 2026-12-27
 - R29 and R21: both are in v0.8.
-
-## Open questions
-- **R11, which protects the disks.** The rule says that no disk is marked beforehand. In the accepted sketch, the recommended one
-  appears already chosen, and its yellow button leads to the screen where `BORRAR` is written. Marcos has not
-  been asked about that difference. Whichever he chooses, nothing is erased without pressing a button and writing
-  the word, and a disk with something in it is never the one chosen beforehand.
+- R11: the recommended disk comes already chosen, as in the design. Before, no disk was marked beforehand.
