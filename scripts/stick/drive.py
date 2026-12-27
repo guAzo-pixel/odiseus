@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Starts the trial image in a simulated computer, presses keys and shows what is on the screen.
 
-Usage: drive.py <image> <folder of the disks> <uefi|bios> <memory in MB> <file:SERIAL:kind>... -- <step>...
+Usage: drive.py <image> <folder of the disks> <uefi|bios> <memory in MB> <file:SERIAL:kind[:first]>... -- <step>...
 A step is `see:words` (waits until they are on the screen), `not:words`, `keys:abc` (`\\n` is Enter, `<` Esc), `press:delete` (a key by
 its name), `gone:SERIAL`
-(takes that disk out), `cable:off`, `cable:on`, `wait:seconds` or `photo:name` (name.ppm). It ends with 1 if something is not seen.
+(takes that disk out), `cable:off`, `cable:on`, `wait:seconds`, `ended:`
+(it restarted), `serial:words` or `photo:name` (name.ppm). It ends with 1 if something is not seen.
 """
 import os
 import re
@@ -20,8 +21,6 @@ disks, steps = sys.argv[5:cut], sys.argv[cut + 1:]
 os.chdir(folder)
 args = ["qemu-system-x86_64", "-machine", "q35,smm=on", "-cpu", "max", "-smp", "3", "-m", memory, "-display", "none",
         "-device", "ich9-ahci,id=h", "-device", "qemu-xhci,id=x", "-no-reboot",
-        "-drive", f"if=none,id=u,format=raw,readonly=on,file={image}",
-        "-device", "usb-storage,bus=x.0,drive=u,bootindex=0,serial=STICK",
         "-nic", "user,id=net", "-monitor", "unix:monitor,server,nowait", "-serial", "file:serial.log"]
 if os.access("/dev/kvm", os.W_OK):
     args += ["-enable-kvm"]
@@ -30,15 +29,19 @@ if way == "uefi":
     args += ["-global", "driver=cfi.pflash01,property=secure,value=on",
              "-drive", "if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd",
              "-drive", "if=pflash,format=raw,unit=1,file=vars.fd"]
+if os.environ.get("STICK") != "no":
+    args += ["-drive", f"if=none,id=u,format=raw,readonly=on,file={image}",
+             "-device", "usb-storage,bus=x.0,drive=u,bootindex=0,serial=STICK,id=kSTICK"]
 for n, disk in enumerate(disks):
-    name, serial, kind = disk.split(":")
+    # `first` is the one the computer starts from.
+    name, serial, kind, *first = disk.split(":")
     args += ["-drive", f"if=none,id=d{n},format=raw,cache=unsafe,discard=unmap,file={name}.disk"]
     args += ["-device", {
         "ssd": f"ide-hd,drive=d{n},bus=h.{n},rotation_rate=1",
         "hdd": f"ide-hd,drive=d{n},bus=h.{n},rotation_rate=7200",
         "nvme": f"nvme,drive=d{n}",
         "usb": f"usb-storage,bus=x.0,drive=d{n}",
-    }[kind] + f",serial={serial},id=k{serial}"]
+    }[kind] + f",serial={serial},id=k{serial}" + (",bootindex=0" if first else "")]
 for old in ("monitor", "serial.log"):
     if os.path.exists(old):
         os.remove(old)
@@ -77,6 +80,10 @@ try:
             limit = time.time() + (int(os.environ.get("LIMIT", 240)) if what == "see" else 4)
             while time.time() < limit and value not in flat(screen()) and computer.poll() is None:
                 time.sleep(0.5)
+                if "quedado a medias" in flat(screen()) and "medias" not in value:
+                    tell("sendkey 2")
+                    time.sleep(3)
+                    break
             if (value in flat(screen())) != (what == "see"):
                 bad = 1
                 print(f"BAD  {step}\n{screen()}")
@@ -89,6 +96,20 @@ try:
             tell(f"sendkey {value}")
         elif what == "gone":
             tell(f"device_del k{value}")
+        elif what == "ended":
+            # `-no-reboot` turns a restart into the end.
+            try:
+                computer.wait(60)
+            except subprocess.TimeoutExpired:
+                bad = 1
+                print("BAD  it did not restart")
+        elif what == "serial":
+            limit = time.time() + 400
+            while time.time() < limit and f"\n{value}" not in open("serial.log", errors="replace").read():
+                time.sleep(1)
+            if time.time() >= limit:
+                bad = 1
+                print(f"BAD  {step}")
         elif what == "cable":
             tell(f"set_link net {value}")
         elif what == "wait":

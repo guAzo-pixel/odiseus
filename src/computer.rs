@@ -12,8 +12,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::preflight;
 use crate::system::{Output, run};
+use crate::{install, preflight};
 
 const LIMIT: Duration = Duration::from_secs(20);
 /// Ubuntu, the apps and some room. A disk sold as 32 GB can have a little less.
@@ -62,6 +62,8 @@ pub struct Disk {
     pub model: String,
     pub serial: String,
     pub size: u64,
+    /// The number the kernel gave it when it was plugged in, and gives to no other.
+    pub seq: u64,
     /// The connector.
     pub place: String,
     /// By USB, or a card.
@@ -72,10 +74,22 @@ pub struct Disk {
     pub parts: Vec<Part>,
     /// Belongs to a group of disks, or something is using it.
     pub group: bool,
+    /// Odiseus was put in it before.
+    pub ours: Option<Ours>,
+    /// Its sectors are of another size, and Ubuntu's image does not start in it.
+    pub unsuited: bool,
     pub blank: Blank,
     /// SHA-256 of its start and its end, to know that it is still the same one. Two disks without it
     /// are never the same.
     pub mark: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ours {
+    /// The installation did not end.
+    Half,
+    Whole,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -126,6 +140,9 @@ pub enum Cannot {
     SameSerial,
     Group,
     TooSmall,
+    Unsuited,
+    /// Its start or its end cannot be read, so it could not be known again.
+    Unreadable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -160,6 +177,10 @@ pub fn judge(disks: Vec<Disk>, stick: Option<&str>) -> (Vec<Judged>, Option<usiz
                 Some(Cannot::Group)
             } else if disk.size < SMALLEST {
                 Some(Cannot::TooSmall)
+            } else if disk.unsuited {
+                Some(Cannot::Unsuited)
+            } else if disk.mark.is_none() || disk.seq == 0 {
+                Some(Cannot::Unreadable)
             } else {
                 None
             };
@@ -237,7 +258,7 @@ const LSBLK: [&str; 5] = [
     "--bytes",
     "--tree",
     "--output",
-    "KNAME,TYPE,SIZE,TRAN,ROTA,RM,MODEL,SERIAL,FSTYPE,PARTTYPE",
+    "KNAME,TYPE,SIZE,TRAN,ROTA,RM,MODEL,SERIAL,FSTYPE,PARTTYPE,PARTLABEL,LOG-SEC",
 ];
 
 #[derive(Debug, Deserialize)]
@@ -255,6 +276,9 @@ struct Block {
     serial: Option<String>,
     fstype: Option<String>,
     parttype: Option<String>,
+    partlabel: Option<String>,
+    #[serde(rename = "log-sec")]
+    sector: Option<u64>,
     #[serde(default)]
     children: Vec<Block>,
 }
@@ -310,7 +334,7 @@ fn stick() -> Option<String> {
     Some(disk.trim().to_owned()).filter(|d| !d.is_empty())
 }
 
-fn asked_for(cmdline: &str) -> Option<&str> {
+pub(crate) fn asked_for(cmdline: &str) -> Option<&str> {
     let mut all = cmdline.split_whitespace();
     all.find_map(|w| w.strip_prefix("live-media="))
         .filter(|p| p.starts_with("/dev/disk/by-uuid/"))
@@ -368,6 +392,10 @@ fn read(b: &Block) -> Disk {
         model: text(&b.model),
         serial: serial_of(b),
         size,
+        seq: std::fs::read_to_string(format!("/sys/block/{}/diskseq", b.kname))
+            .ok()
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0),
         place: of("ID_PATH"),
         outside: b.rm
             || b.tran.as_deref() == Some("usb")
@@ -377,10 +405,22 @@ fn read(b: &Block) -> Disk {
         fast: !b.rota,
         healthy: health(&dev),
         group: in_group(b),
+        ours: ours(b),
+        unsuited: b.sector != Some(512),
         blank: blank(b.children.is_empty(), signs.as_deref(), zeros),
         parts: parts(b),
         mark,
     }
+}
+
+fn ours(b: &Block) -> Option<Ours> {
+    b.children
+        .iter()
+        .find_map(|p| match p.partlabel.as_deref() {
+            Some(install::WHOLE) => Some(Ours::Whole),
+            Some(install::HALF) => Some(Ours::Half),
+            _ => None,
+        })
 }
 
 /// Every known mark on the disk itself, or `None` if it could not be looked at.
@@ -619,6 +659,8 @@ mod tests {
             size: 240_000_000_000,
             fast: true,
             blank: Blank::Proved,
+            seq: 1,
+            mark: Some("abc".into()),
             ..Disk::default()
         }
     }
