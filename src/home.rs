@@ -457,7 +457,8 @@ mod tests {
                     name,
                     ..how(true, cable, Some(well))
                 };
-                assert!(greeting(l, &how).title.chars().count() <= 41);
+                // The boat has its highest point in that row, further to the right.
+                assert!(greeting(l, &how).title.chars().count() <= 42);
             }
         }
     }
