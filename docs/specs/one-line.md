@@ -49,7 +49,7 @@ Three small pull requests, each one with screenshots of before and after:
 2. Choosing and what is on its way (R4, R5).
 3. Deleting and failing (R6, R7).
 
-The first one was tried on a copy of the panel: some 40 lines. The panel is close to its size limit (520 KB), so
+The first one was tried on a copy of the panel: some 40 lines. The panel is close to its size limit (200 KB compressed), so
 each step says how much it adds.
 
 ## Acceptance criteria

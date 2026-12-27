@@ -1,6 +1,7 @@
 // Uploading photos (docs/specs/photos-inside.md) and files (docs/specs/files-inside.md). One goes after another. It goes on while
 // one looks at other sections, and stops if the page is closed.
 import { el, presser } from "/shell.js";
+import { kind_of } from "/kinds.js";
 import { lang, t } from "/words.js";
 
 // The SHA-1 of a file, piece by piece: the browser's own needs it whole in memory, and a video can be
@@ -211,7 +212,7 @@ export function sending({ ask, changed, enter, here, into, see }) {
 
   const num = (n) => n.toLocaleString(lang), bar = el("progress"), line = el("p"), name = el("p", "soft name"), stay = el("p", "soft", t.send_stay);
   const stop = press(t.send_stop, () => { if (l.work) { l.work.stop = true; l.work.now?.abort(); l.draw(); } });
-  const going = el("div", "going", line, bar, name, stay, el("div", "buttons", stop));
+  const rising = el("i"), going = el("div", "going", rising, line, bar, name, stay, el("div", "buttons", stop));
   let shown = null;
   // Where the new photos are, below what was done.
   const spot = el("div", "spots");
@@ -245,6 +246,8 @@ export function sending({ ask, changed, enter, here, into, see }) {
       // The end of a large one is the app keeping it.
       bar.value = w.at + (file?.size ? Math.min(w.sent / file.size, 1) * 0.98 : 0);
       bar.setAttribute("aria-label", line.textContent);
+      rising.dataset.rise = kind_of(file?.name ?? "");
+      rising.dataset.on = (bar.value / bar.max).toFixed(3);
       name.textContent = file?.name ?? "";
       return;
     }
