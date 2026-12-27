@@ -411,18 +411,6 @@ async fn name(State(home): State<Home>, text: String) -> Json<serde_json::Value>
 /// The real work: the same order an expert would write.
 pub fn work(asked: Option<Asked>, say: &dyn Fn(Step)) -> Step {
     let saved = || names::read(STATE.as_ref()).ok().flatten();
-    let (domain, key) = match asked {
-        Some(asked) => match try_it(&asked) {
-            Ok(domain) => (domain, asked.key.trim().to_owned()),
-            Err(step) => return step,
-        },
-        // Its key was saved, and Enter keeps it.
-        None => match saved() {
-            Some(name) => (name.domain, String::new()),
-            None => return Step::Failed,
-        },
-    };
-    say(Step::Working);
     // `None` if it ended well, or what it said.
     let order = |args: &[&str], typed: &str| {
         let time = Duration::from_secs(3600);
@@ -442,11 +430,38 @@ pub fn work(asked: Option<Asked>, say: &dyn Fn(Step)) -> Step {
         eprintln!("the name: {said}");
         Some(said)
     };
-    // The second time it forgets the one before, although its key no longer works.
-    for _ in 0..2 {
-        if saved().is_some_and(|name| name.domain != domain) {
-            order(&["name", "off"], "");
+    // The second time it forgets the name, although its key no longer works.
+    let forget = || {
+        for _ in 0..2 {
+            if saved().is_some() {
+                order(&["name", "off"], "");
+            }
         }
+    };
+    let (domain, key) = match asked {
+        Some(asked) => match try_it(&asked) {
+            Ok(domain) => (domain, asked.key.trim().to_owned()),
+            Err(step) => return step,
+        },
+        // Its key was saved, and Enter keeps it.
+        None => match saved() {
+            // What was left halfway is forgetting it.
+            Some(name) if name.stage == names::Stage::Leaving => {
+                say(Step::Working);
+                forget();
+                return if saved().is_none() {
+                    Step::Waiting
+                } else {
+                    Step::Failed
+                };
+            }
+            Some(name) => (name.domain, String::new()),
+            None => return Step::Failed,
+        },
+    };
+    say(Step::Working);
+    if saved().is_some_and(|name| name.domain != domain) {
+        forget();
     }
     for again in 0..3 {
         if again > 0 {

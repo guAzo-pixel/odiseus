@@ -189,12 +189,15 @@ fn name(
     let mut shown = None;
     // They want another name or key than the ones that were saved.
     let mut other = false;
+    let mut until = Instant::now();
     let mut worked = false;
     loop {
         let (how, step) = (world.how(), world.step());
         // First, because the name can be there before what opens with it.
         if step.is_busy() {
             (shown, worked) = (None, true);
+            // Also after what the phone began: the certificates that fail are counted.
+            *next = Instant::now() + AGAIN;
             screen.rest(&busy(l, step), MOMENT / 10)?;
             continue;
         }
@@ -202,7 +205,9 @@ fn name(
             return Ok(false);
         }
         // It was saved, so there is only to go on with it.
-        if std::mem::take(&mut worked) && matches!(step, Step::Failed | Step::Waiting) {
+        let ended = std::mem::take(&mut worked) && matches!(step, Step::Failed | Step::Waiting);
+        // Nor does it stop trying for ever because they pressed it.
+        if ended || Instant::now() >= until {
             other = false;
         }
         if how.half && !other {
@@ -232,7 +237,7 @@ fn name(
             ask.chosen = Some(usize::from(step == Step::NoKey));
             match screen.rest(&ask, LOOK)?.and_then(|key| picked(&ask, key)) {
                 Some(Some(0)) => *next = Instant::now(),
-                Some(Some(1)) => other = true,
+                Some(Some(1)) => (other, until) = (true, Instant::now() + AGAIN),
                 Some(Some(_)) if terminal_now(screen, world, l)? => return Ok(true),
                 _ => {}
             }
@@ -286,6 +291,7 @@ fn name(
         ];
         let ask = drawing(l, code, title, words, &options);
         match screen.rest(&ask, LOOK)?.and_then(|key| picked(&ask, key)) {
+            Some(None) => other = false,
             Some(Some(0)) => shown = None,
             Some(Some(1)) => {
                 let asked = write(screen, l)?;
@@ -626,7 +632,14 @@ impl World for Real {
             Ok(Some(name)) if name.stage == names::Stage::Getting => {
                 return How { half: true, ..how };
             }
-            Ok(Some(name)) => name.domain,
+            Ok(Some(name)) => {
+                let file = Path::new(service::PANEL_FILE);
+                // It was changing it for another one, and that was cut.
+                if name.stage == names::Stage::Leaving && !panel::has_devices(file, &name.domain) {
+                    return How { half: true, ..how };
+                }
+                name.domain
+            }
             Err(_) => {
                 return How {
                     name: Some("Odiseus".into()),
