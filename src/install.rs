@@ -349,8 +349,15 @@ pub fn erase(
 
 /// Closes what `finish` opened.
 fn leave() -> Result<(), Trouble> {
+    let mut tries = 0;
     while run("mountpoint", &["-q", ON], None, MOMENT).is_ok_and(|o| o.ok()) {
-        go("umount", &["--recursive", ON], LONG)?;
+        match go("umount", &["--recursive", ON], LONG) {
+            Ok(_) => {}
+            Err(e) if tries == 10 => return Err(e),
+            // What was running there can take a moment to end.
+            Err(_) => std::thread::sleep(Duration::from_secs(1)),
+        }
+        tries += 1;
     }
     Ok(())
 }
@@ -554,6 +561,8 @@ fn percent(line: &str) -> Option<u8> {
 
 /// Puts the new disk the first in the list of the computer. The other entries stay.
 fn starts_first(disk: &Target, efi: u32) -> Result<(), Trouble> {
+    // Its name has just changed, so the links of its partitions are being made again.
+    go("udevadm", &["settle"], MOMENT)?;
     let here = go(
         "lsblk",
         &["--noheadings", "--raw", "--output", "PARTUUID"],
@@ -567,15 +576,10 @@ fn starts_first(disk: &Target, efi: u32) -> Result<(), Trouble> {
         &disk.part(efi),
     ];
     let mine = go("lsblk", &id, MOMENT)?;
-    for line in go("efibootmgr", &[], MOMENT)?.lines() {
-        // Of this disk, or of one that is no longer here. Another disk with Odiseus keeps its own.
-        let stays = here
-            .lines()
-            .any(|p| !p.is_empty() && p != mine.trim() && line.contains(p));
-        if let Some(n) = old_entry(line).filter(|_| !stays) {
-            go("efibootmgr", &["--bootnum", n, "--delete-bootnum"], MOMENT)?;
-        }
+    if mine.trim().is_empty() {
+        return Err(Trouble::Other("the start partition has no number".into()));
     }
+    let before = go("efibootmgr", &[], MOMENT)?;
     let real = fs::canonicalize(&disk.path).map_err(other)?;
     let (real, efi) = (real.to_string_lossy().into_owned(), efi.to_string());
     let add = [
@@ -589,7 +593,18 @@ fn starts_first(disk: &Target, efi: u32) -> Result<(), Trouble> {
         "--loader",
         r"\EFI\BOOT\BOOTX64.EFI",
     ];
-    go("efibootmgr", &add, MOMENT).map(|_| ())
+    go("efibootmgr", &add, MOMENT)?;
+    for line in before.lines() {
+        // Of this disk, or of one that is no longer here. Another disk with Odiseus keeps its own.
+        let stays = here
+            .lines()
+            .any(|p| !p.is_empty() && p != mine.trim() && line.contains(p));
+        if let Some(n) = old_entry(line).filter(|_| !stays) {
+            // One too many does no harm.
+            let _ = go("efibootmgr", &["--bootnum", n, "--delete-bootnum"], MOMENT);
+        }
+    }
+    Ok(())
 }
 
 /// The number of an entry of ours from another time: `Boot0003* Odiseus HD(...)`.

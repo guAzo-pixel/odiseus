@@ -107,6 +107,9 @@ pub fn move_in(screen: &mut impl Screen, l: Lang, work: &mut impl Work) -> Resul
         tick(0);
         work.erase(&image, &mut tick)
     };
+    if !matches!(done, Err(Trouble::Changed | Trouble::Before(_))) {
+        stick::ERASED.set(true);
+    }
     match done {
         Ok(()) => {}
         Err(e @ (Trouble::Changed | Trouble::Before(_))) => return untouched(screen, l, &e),
@@ -192,10 +195,14 @@ fn working(l: Lang, title: String, words: Vec<String>, percent: u8) -> Page {
 
 fn fetching(l: Lang, n: u8) -> Page {
     let words = vec![
-        l.t(
-            "**Todavía no he borrado nada.**",
-            "**I have erased nothing yet.**",
-        ),
+        if stick::ERASED.get() {
+            nothing_erased(l)
+        } else {
+            l.t(
+                "**Todavía no he borrado nada.**",
+                "**I have erased nothing yet.**",
+            )
+        },
         l.t("Puedes irte y volver.", "You can leave and come back."),
     ];
     working(
@@ -218,7 +225,7 @@ fn settling(l: Lang, n: u8) -> Page {
 }
 
 fn nothing_erased(l: Lang) -> String {
-    l.t("**No he borrado nada.**", "**I have erased nothing.**")
+    format!("**{}**", stick::nothing_erased(l))
 }
 
 fn cut(l: Lang, erased: bool) -> Page {
@@ -258,8 +265,8 @@ fn untouched(screen: &mut impl Screen, l: Lang, e: &Trouble) -> Result<(), Gone>
         (
             l.t("No he podido seguir.", "I could not go on."),
             l.t(
-                "Miramos otra vez desde el principio.",
-                "We look again from the start.",
+                "Miramos otra vez. Si se repite, apaga el ordenador y vuelve a encenderlo.",
+                "We look again. If it happens again, turn the computer off and on.",
             ),
         )
     };
@@ -395,6 +402,25 @@ mod tests {
         assert_eq!(seen[1], "Se ha cortado internet.");
         assert_eq!(seen[3], "Esto no es auténtico.");
         assert_eq!(seen.last().unwrap(), "Ya estoy en casa.");
+    }
+
+    #[test]
+    fn it_never_says_that_nothing_was_erased_when_it_was() {
+        let erase = |e: Trouble| {
+            after(Fake {
+                erase: vec![e].into(),
+                ..Fake::default()
+            });
+            [
+                nothing_erased(Lang::Es),
+                fetching(Lang::Es, 0).words[0].clone(),
+            ]
+        };
+        for e in [Trouble::Changed, Trouble::Before("x".into())] {
+            assert!(erase(e).iter().all(|t| !t.contains("Esta vez")));
+        }
+        let said = erase(Trouble::Other("x".into()));
+        assert!(said.iter().all(|t| t.contains("Esta vez")), "{said:?}");
     }
 
     #[test]

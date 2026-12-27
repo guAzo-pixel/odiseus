@@ -73,6 +73,23 @@ pub fn online() -> bool {
     })
 }
 
+thread_local! {
+    /// Whether another try already erased a disk, since the computer was turned on.
+    pub static ERASED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Always true, also after a try that was left halfway.
+pub fn nothing_erased(l: Lang) -> String {
+    if ERASED.get() {
+        l.t(
+            "Esta vez no he borrado nada.",
+            "This time I have erased nothing.",
+        )
+    } else {
+        l.t("No he borrado nada.", "I have erased nothing.")
+    }
+}
+
 /// `odiseus stick start`, on the first console.
 pub fn start() -> Result<(), String> {
     let mut screen = Console::open()?;
@@ -113,10 +130,13 @@ pub fn ask(
             Ok(seen) => seen,
             Err(why) => {
                 eprintln!("{why}");
-                let words = [l.t(
-                    "Apaga el ordenador y vuelve a encenderlo. No he borrado nada.",
-                    "Turn the computer off and on again. I have erased nothing.",
-                )];
+                let words = [
+                    l.t(
+                        "Apaga el ordenador y vuelve a encenderlo.",
+                        "Turn the computer off and on again.",
+                    ),
+                    nothing_erased(l),
+                ];
                 let title = l.t("No puedo mirar los discos.", "I can't look at the disks.");
                 choose(
                     screen,
@@ -171,7 +191,11 @@ fn again(screen: &mut impl Screen, l: Lang, seen: &Seen) -> Result<bool, Gone> {
             "You will find me as always, with all your things.",
         ),
     ];
-    let title = l.t("No he tocado nada.", "I have touched nothing.");
+    let title = if ERASED.get() {
+        l.t("Lo dejo como está.", "I leave it as it is.")
+    } else {
+        l.t("No he tocado nada.", "I have touched nothing.")
+    };
     choose(screen, &page(l, title, words, &[l.t("Volver", "Back")]))?;
     Ok(false)
 }
@@ -235,7 +259,7 @@ pub(crate) fn choose(screen: &mut impl Screen, page: &Page) -> Result<Option<usi
 /// What stops the installation (R3, R5, R6), and the page that explains how to solve it.
 fn problem(l: Lang, seen: &Seen, online: impl FnOnce() -> bool) -> Option<(Page, Page)> {
     let c = &seen.computer;
-    let nothing = l.t("No he borrado nada.", "I have erased nothing.");
+    let nothing = nothing_erased(l);
     let again = l.t("Mirar otra vez", "Look again");
     let fix = l.t("¿Se puede arreglar?", "Can it be fixed?");
     let back = [l.t("Volver", "Back")];
