@@ -116,7 +116,7 @@ const order = ["door", "home", "services", "add", "mine", "devices", "backups"];
 const spots = { door: [0.7, 0.66, 0.3, 0.42], home: [0.735, 0.6, 0.3, 0.18], services: [1.4, 0.7, 0.16, 0.17], add: [0.875, 0.62, 0.15, 0.11], mine: [1.4, 0.76, 0.16, 0.3], devices: [1.4, 0.6, 0.16, 0.12], backups: [0.71, 0.36, 0.2, 0.2] };
 const placed = (name) => (order.includes(name) || beside[name] ? name : "home");
 // Pages that say themselves where the water is, and the place that each one is next to.
-const beside = { files: "mine", trip: "devices" };
+const beside = { files: "mine", photos: "mine", trip: "devices" };
 // What the pointer does by itself, so that the drawing does not take it.
 const busy = "a, button, input, select, textarea, summary, label, dialog, form, [data-id], .settings, .solid, .top > *, .foot > *";
 
@@ -466,9 +466,9 @@ export function sea(pick = () => {}) {
     // A long page does not make a bigger sea.
     const page = Math.min(high, innerHeight * 1.2), [, l, , d] = spots[place];
     if (small) return (top_end + wide * (place === "backups" ? 0.42 : 0.52)) / high;
-    const usual = foot_top ? Math.min(high > page ? 1 : 0.8, (foot_top - Math.min(page * d * 0.86, page * 0.17)) / high) : l * page / high;
-    if (place === "backups" || place === "door") return usual;
-    return Math.max(usual, Math.min(top_end + page * 0.045, (foot_top || high * 0.9) - page * 0.05) / high);
+    // Two heights in the whole panel: one thing at a time, or many. Only words that do not fit lower it.
+    if (place !== "backups" && place !== "door") return Math.max((place === "mine" ? 0.82 : 0.64) * innerHeight, top_end + 24) / high;
+    return foot_top ? Math.min(high > page ? 1 : 0.8, (foot_top - Math.min(page * d * 0.86, page * 0.17)) / high) : l * page / high;
   }
   const wipe = () => { g.setTransform(dense, 0, 0, dense, 0, 0); g.clearRect(0, 0, wide, high); };
   function draw(dt) {

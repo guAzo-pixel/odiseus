@@ -13,7 +13,7 @@ Everything happens at the line of the water. What is out of the water is here an
 not here yet, or not any more.
 
 ## Requirements
-- R1: The water has two heights in a computer's window, and no others: 60 % of the window when a screen is about
+- R1: The water has two heights in a computer's window, and no others: 64 % of the window when a screen is about
   one thing (Home, Services, Add), and 82 % when it shows many (Photos and files, Photos, Files, Devices). It
   does not move when one goes between two screens of the same kind.
 - R2: Backups keeps its own height: its days are under the water, one below another, which is the same rule.
@@ -58,7 +58,8 @@ each step says how much it adds.
 - [ ] The last photo and the last file can be seen whole, above the water.
 - [ ] Uploading a photo, deleting it and recovering it follow R5 and R6, also with motion turned off.
 - [ ] With a service stopped by hand in the lab, its island loses a piece and gets it back when repaired.
-- [ ] No text is under the search bar or over the water, with the large letter too.
+- [ ] No text is under the search bar or over the water. With the large letter, what does not fit is reached by going
+  down the page.
 - [ ] The phone and the Classic style look as before.
 
 ## Open questions
