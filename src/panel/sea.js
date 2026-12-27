@@ -179,7 +179,7 @@ export function sea(pick = () => {}) {
   const plank = (m, l, v) => tile(`w${m} ${l}${v}`, (k) => {
     const f = l / 7, c = inks[m];
     if (paper) letter(k, between(c, night, pale.includes(m) || m === 6 ? 0.78 - 0.42 * f : 0.34 - 0.24 * f), letters[pale.includes(m) ? clamp(7 - l, 1, 6) : clamp(l, 3, 7)][v], (m === 2 ? 0.16 : 0.34) + 0.2 * f);
-    else letter(k, between(ground, m === 3 ? c.map((x) => Math.min(255, x + (255 - x) * 0.14)) : c, 0.62 + 0.38 * f), letters[l][v], 0.2 + 0.36 * f);
+    else letter(k, between(ground, m === 3 ? c.map((x) => Math.min(255, x + (255 - x) * 0.14)) : c, 0.84 + 0.16 * f), letters[Math.max(l, 2)][v], 0.46 + 0.12 * f);
   });
 
   // ---- Where something is written, and nothing is drawn
