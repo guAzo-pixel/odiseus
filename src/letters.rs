@@ -1,0 +1,471 @@
+//! Screens in letters, for the stick and for the screen of the server (docs/specs/usb-install.md, R20b).
+//!
+//! 80 by 25 and 16 colours, the ones a console always has. The design is the accepted sketch: one line of
+//! water, words above it, and whatever Odiseus talks about floating on it. `scripts/stick/font.py` makes
+//! the font with the signs used here.
+
+use std::io::{Read, Write};
+use std::time::Duration;
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::termios::{self, OptionalActions, QueueSelector, Termios};
+
+const WIDE: usize = 80;
+const HIGH: usize = 25;
+/// Where the water starts when nothing else is said.
+pub const WATER: usize = 17;
+/// Words end here, because the drawing starts.
+const WORDS: usize = 39;
+
+const BLACK: u8 = 0;
+const RED: u8 = 4;
+const GREY: u8 = 7;
+const DIM: u8 = 8;
+const LIGHT_RED: u8 = 12;
+const YELLOW: u8 = 14;
+const WHITE: u8 = 15;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Page {
+    pub title: String,
+    /// Of something that cannot be undone.
+    pub serious: bool,
+    /// Each one is wrapped. What is between `**` stands out.
+    pub words: Vec<String>,
+    pub percent: Option<u8>,
+    /// What has been written, and the word that is asked for.
+    pub write: Option<(String, &'static str)>,
+    pub options: Vec<String>,
+    /// The one Enter takes.
+    pub chosen: Option<usize>,
+    pub hint: String,
+    pub drawing: Drawing,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Drawing {
+    /// How much of the boat is out of the water, from 0 to 1.
+    Boat(f32),
+    /// The name of each disk, and whether it stands out from the others.
+    Disks(Vec<(String, bool)>),
+    /// The one that is going to be erased, sinking.
+    Sinking(String),
+}
+
+impl Default for Drawing {
+    fn default() -> Self {
+        Self::Boat(1.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Enter,
+    Esc,
+    Back,
+    /// Letters come in capitals.
+    Sign(char),
+    Other,
+}
+
+/// The screen went away.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Gone;
+
+pub trait Screen {
+    fn show(&mut self, page: &Page) -> Result<(), Gone>;
+    /// Shows it and waits for a key. The ones pressed before a new page is seen do not count.
+    fn ask(&mut self, page: &Page) -> Result<Key, Gone>;
+}
+
+type Cell = (char, u8, u8);
+
+struct Sheet {
+    cells: Vec<Vec<Cell>>,
+    /// Where the 80 by 25 are, in the middle of a bigger screen.
+    left: usize,
+    top: usize,
+}
+
+impl Sheet {
+    fn put(&mut self, x: usize, y: usize, cell: Cell) {
+        let (x, y) = (x + self.left, y + self.top);
+        if let Some(c) = self.cells.get_mut(y).and_then(|r| r.get_mut(x)) {
+            *c = cell;
+        }
+    }
+
+    /// `**` turns the bright white on and off.
+    fn write(&mut self, x: usize, y: usize, text: &str, ink: u8, back: u8) {
+        let mut at = x;
+        for (i, piece) in text.split("**").enumerate() {
+            for c in piece.chars() {
+                self.put(at, y, (c, if i % 2 == 1 { WHITE } else { ink }, back));
+                at += 1;
+            }
+        }
+    }
+
+    /// It goes from side to side and down to the end, also out of the 80 by 25.
+    fn water(&mut self) {
+        let line = self.top + WATER;
+        for (y, row) in self.cells.iter_mut().enumerate().skip(line) {
+            for (x, cell) in row.iter_mut().enumerate() {
+                let (a, b) = (x as f32, (y - self.top) as f32);
+                let w = (a * 0.21 + b * 1.3).sin() + (a * 0.09 - b * 0.8).sin();
+                *cell = if y == line {
+                    ('▀', if w > 0.3 { WHITE } else { 11 }, BLACK)
+                } else {
+                    let sign = if w > 0.95 {
+                        '■'
+                    } else if w > -0.3 {
+                        '▪'
+                    } else {
+                        '·'
+                    };
+                    let ink = if w > 1.35 {
+                        11
+                    } else if w > 0.2 {
+                        9
+                    } else {
+                        1
+                    };
+                    (sign, ink, BLACK)
+                };
+            }
+        }
+    }
+
+    fn boat(&mut self, x: usize, out: f32) {
+        const INK: [u8; 5] = [GREY, YELLOW, WHITE, 9, LIGHT_RED];
+        let first = WATER as i32 - (BOAT.len() as f32 * out).round() as i32;
+        for (j, row) in BOAT.iter().enumerate() {
+            let y = first + j as i32;
+            if !(0..HIGH as i32).contains(&y) {
+                continue;
+            }
+            for (i, c) in row.chars().enumerate() {
+                let Some(ink) = c.to_digit(10).map(|n| INK[n as usize]) else {
+                    continue;
+                };
+                for half in 0..2 {
+                    let cell = if (y as usize) < WATER {
+                        let signs = ['#', '%', '8', '&'];
+                        (signs[(i * 3 + j + half) % 4], ink, BLACK)
+                    } else {
+                        ('▪', if ink > 8 { ink - 8 } else { ink }, BLACK)
+                    };
+                    self.put(x + i * 2 + half, y as usize, cell);
+                }
+            }
+        }
+    }
+
+    fn disk(&mut self, x: usize, (wide, high): (usize, usize), out: f32, name: &str, bright: bool) {
+        let top = WATER - (high as f32 * out).round() as usize;
+        for j in 0..high {
+            for i in 0..wide {
+                let edge = i == 0 || i == wide - 1 || j == 0 || j == high - 1;
+                let cell = match (top + j < WATER, edge) {
+                    (true, true) => ('#', GREY, BLACK),
+                    (true, false) => ('%', 9, BLACK),
+                    (false, true) => ('▪', DIM, BLACK),
+                    (false, false) => ('▪', 1, BLACK),
+                };
+                self.put(x + i, top + j, cell);
+            }
+        }
+        let at = (x + wide / 2).saturating_sub(name.chars().count() / 2);
+        self.write(at, top - 1, name, if bright { WHITE } else { GREY }, BLACK);
+    }
+}
+
+const BOAT: [&str; 14] = [
+    ".......0........",
+    "...111111111....",
+    "...222222222....",
+    "...222333222....",
+    "44.223222322....",
+    "4..223232322....",
+    "4..223222322..44",
+    "4..222333222...4",
+    "44.222222222..44",
+    ".4.333333333.44.",
+    ".44....0....442.",
+    ".44444444444422.",
+    "..2222222222222.",
+    "...1111111111111",
+];
+
+/// Cuts at the spaces. The marks of `**` take no room, and are closed and opened again at each line.
+fn wrap(text: &str, wide: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let (mut used, mut bright) = (0, false);
+    for word in text.split(' ') {
+        let long = word.replace("**", "").chars().count();
+        let line = lines.last_mut().expect("there is one");
+        if used > 0 && used + 1 + long > wide {
+            let next = if bright { "**" } else { "" };
+            line.push_str(next);
+            lines.push(format!("{next}{word}"));
+            used = long;
+        } else {
+            if used > 0 {
+                line.push(' ');
+                used += 1;
+            }
+            line.push_str(word);
+            used += long;
+        }
+        if word.matches("**").count() % 2 == 1 {
+            bright = !bright;
+        }
+    }
+    lines
+}
+
+impl Page {
+    /// The first row that is free under everything it has, to know that it fits.
+    #[cfg(test)]
+    pub fn rows(&self) -> usize {
+        let words: usize = self.words.iter().map(|w| wrap(w, WORDS).len()).sum();
+        5 + words + 1 + self.options.len().max(usize::from(self.write.is_some()))
+    }
+}
+
+fn draw(page: &Page, wide: usize, high: usize) -> Sheet {
+    let mut s = Sheet {
+        cells: vec![vec![(' ', GREY, BLACK); wide]; high],
+        left: wide.saturating_sub(WIDE) / 2,
+        top: high.saturating_sub(HIGH) / 2,
+    };
+    s.water();
+    match &page.drawing {
+        Drawing::Boat(out) => s.boat(44, *out),
+        Drawing::Sinking(name) => s.disk(56, (12, 9), 0.5, name, true),
+        Drawing::Disks(all) => {
+            let places = [(45, (8, 6)), (55, (10, 7)), (67, (12, 8))];
+            for ((name, bright), (x, size)) in all.iter().zip(places) {
+                let out = if *bright { 1.0 } else { 0.45 };
+                s.disk(x, size, out, name, *bright);
+            }
+        }
+    }
+    s.write(3, 1, "ODISEUS", YELLOW, BLACK);
+    let ink = if page.serious { LIGHT_RED } else { WHITE };
+    s.write(3, 3, &page.title, ink, BLACK);
+    let mut y = 5;
+    for line in page.words.iter().flat_map(|w| wrap(w, WORDS)) {
+        s.write(3, y, &line, GREY, BLACK);
+        y += 1;
+    }
+    if let Some(n) = page.percent {
+        s.write(3, y + 1, &format!("{n} %"), YELLOW, BLACK);
+    }
+    if let Some((typed, word)) = &page.write {
+        let mut typed = typed.chars();
+        for (i, wanted) in word.chars().enumerate() {
+            let (sign, ink, back) = match typed.next() {
+                Some(c) => (c, WHITE, RED),
+                None => (wanted, DIM, BLACK),
+            };
+            s.write(3 + i * 4, y + 1, &format!(" {sign} "), ink, back);
+        }
+    }
+    for (i, option) in page.options.iter().enumerate() {
+        let (ink, back) = if page.chosen == Some(i) {
+            (BLACK, YELLOW)
+        } else {
+            (WHITE, BLACK)
+        };
+        s.write(3, y + 1 + i, &format!(" {}  {option} ", i + 1), ink, back);
+    }
+    s.write(3, HIGH - 1, &format!(" {} ", page.hint), WHITE, BLACK);
+    s
+}
+
+/// The orders for the console.
+fn orders(s: &Sheet) -> String {
+    // The console counts the colours in another order.
+    let ansi = |c: u8| [0, 4, 2, 6, 1, 5, 3, 7][(c & 7) as usize];
+    let mut out = String::new();
+    for (y, row) in s.cells.iter().enumerate() {
+        out += &format!("\x1b[{};1H", y + 1);
+        let mut last = None;
+        for &(sign, ink, back) in row {
+            if last != Some((ink, back)) {
+                let first = if ink > 7 { 90 } else { 30 };
+                out += &format!("\x1b[0;{};{}m", first + ansi(ink), 40 + ansi(back));
+                last = Some((ink, back));
+            }
+            out.push(sign);
+        }
+    }
+    out
+}
+
+/// The console this program was started in.
+pub struct Console {
+    before: Termios,
+    last: Option<Page>,
+}
+
+impl Console {
+    pub fn open() -> Result<Self, String> {
+        let input = std::io::stdin();
+        let before =
+            termios::tcgetattr(&input).map_err(|e| format!("this is not a screen: {e}"))?;
+        let mut raw = before.clone();
+        raw.make_raw();
+        termios::tcsetattr(&input, OptionalActions::Flush, &raw).map_err(|e| e.to_string())?;
+        // UTF-8, our yellow, no cursor, no jump at the end of a line, and never go dark.
+        print!(
+            "\x1b%G\x1b]P3ffd83d\x1b]PBffd83d\x1b[?25l\x1b[?7l\x1b[9;0]\x1b[14;0]\x1b[40m\x1b[2J"
+        );
+        Ok(Self { before, last: None })
+    }
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        let _ = termios::tcsetattr(std::io::stdin(), OptionalActions::Now, &self.before);
+        print!("\x1b[0m\x1b[?25h\x1b[?7h\x1b[2J\x1b[H");
+        let _ = std::io::stdout().flush();
+    }
+}
+
+impl Screen for Console {
+    fn show(&mut self, page: &Page) -> Result<(), Gone> {
+        let (wide, high) = match termios::tcgetwinsize(std::io::stdout()) {
+            Ok(w) if w.ws_col > 0 && w.ws_row > 0 => (w.ws_col.into(), w.ws_row.into()),
+            _ => (WIDE, HIGH),
+        };
+        let mut out = std::io::stdout().lock();
+        out.write_all(orders(&draw(page, wide, high)).as_bytes())
+            .and_then(|()| out.flush())
+            .map_err(|_| Gone)?;
+        self.last = Some(page.clone());
+        Ok(())
+    }
+
+    fn ask(&mut self, page: &Page) -> Result<Key, Gone> {
+        // Writing a letter changes the page, but it is still the same question.
+        let same = self
+            .last
+            .as_ref()
+            .is_some_and(|l| l.title == page.title && l.words == page.words);
+        self.show(page)?;
+        if !same {
+            termios::tcflush(std::io::stdin(), QueueSelector::IFlush).map_err(|_| Gone)?;
+        }
+        let byte = || {
+            let mut b = [0];
+            match std::io::stdin().lock().read(&mut b) {
+                Ok(1) => Ok(b[0]),
+                _ => Err(Gone),
+            }
+        };
+        let first = byte()?;
+        let mut more = Vec::new();
+        while first == 0x1b && waiting() {
+            more.push(byte()?);
+        }
+        Ok(key(first, more.is_empty()))
+    }
+}
+
+/// The rest of a key that is several signs, such as an arrow, comes at once.
+fn waiting() -> bool {
+    let input = std::io::stdin();
+    let mut fds = [PollFd::new(&input, PollFlags::IN)];
+    let soon = Timespec::try_from(Duration::from_millis(30)).ok();
+    poll(&mut fds, soon.as_ref()).is_ok_and(|n| n > 0)
+}
+
+fn key(first: u8, alone: bool) -> Key {
+    match first {
+        b'\r' | b'\n' => Key::Enter,
+        0x1b if alone => Key::Esc,
+        0x08 | 0x7f => Key::Back,
+        b'!'..=b'~' => Key::Sign(first.to_ascii_uppercase() as char),
+        _ => Key::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(s: &Sheet) -> Vec<String> {
+        let line = |r: &Vec<Cell>| r.iter().map(|c| c.0).collect::<String>();
+        s.cells.iter().map(line).collect()
+    }
+
+    #[test]
+    fn long_words_go_to_the_next_line_and_keep_what_stands_out() {
+        assert_eq!(
+            wrap("one **two three** four", 10),
+            ["one **two**", "**three** four"].map(String::from).to_vec()
+        );
+        assert_eq!(wrap("", 9), [""]);
+    }
+
+    #[test]
+    fn it_draws_in_any_screen() {
+        let page = Page {
+            title: "Hello".into(),
+            words: vec!["Some words".into()],
+            options: vec!["Go on".into(), "Go back".into()],
+            chosen: Some(0),
+            hint: "Press".into(),
+            ..Page::default()
+        };
+        let small = draw(&page, 80, 25);
+        assert!(text(&small)[3].starts_with("   Hello "));
+        assert!(text(&small)[7].starts_with("    1  Go on "));
+        assert_eq!(small.cells[7][4], ('1', BLACK, YELLOW));
+        assert_eq!(small.cells[8][4].2, BLACK);
+        assert!(text(&small)[WATER].starts_with("▀▀▀"));
+        // In a big one it is in the middle, and the water reaches the sides.
+        let big = draw(&page, 160, 50);
+        assert!(text(&big)[15][40..].starts_with("   Hello "));
+        assert_eq!(big.cells[12 + WATER][0].0, '▀');
+        assert_ne!(big.cells[49][159].0, ' ');
+        // One that is too small does not break it.
+        draw(&page, 40, 10);
+        for drawing in [
+            Drawing::Boat(0.0),
+            Drawing::Sinking("240 GB".into()),
+            Drawing::Disks(vec![("1 TB".into(), true); 9]),
+        ] {
+            draw(
+                &Page {
+                    drawing,
+                    ..page.clone()
+                },
+                80,
+                25,
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_written_is_seen_letter_by_letter() {
+        let page = Page {
+            write: Some(("ER".into(), "ERASE")),
+            ..Page::default()
+        };
+        let s = draw(&page, 80, 25);
+        assert_eq!(s.cells[6][4], ('E', WHITE, RED));
+        assert_eq!(s.cells[6][12], ('A', DIM, BLACK));
+    }
+
+    #[test]
+    fn keys() {
+        assert_eq!(key(b'e', true), Key::Sign('E'));
+        assert_eq!(key(0x1b, true), Key::Esc);
+        assert_eq!(key(0x1b, false), Key::Other);
+        assert_eq!(key(b'\r', true), Key::Enter);
+        assert_eq!(key(0xc3, true), Key::Other);
+    }
+}
