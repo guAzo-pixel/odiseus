@@ -2844,6 +2844,9 @@ fn files_care() {
 /// Tells the phones of the administrator that the data is not safe (spec: notices).
 fn notices_care() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
+    if let Err(e) = notices::tell_asked(Path::new(notices::DIR)) {
+        eprintln!("odiseus: {e}");
+    }
     let signs = unsafe_data(&base, names::now());
     notices::care(Path::new(notices::DIR), &signs).map(|()| ExitCode::SUCCESS)
 }

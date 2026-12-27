@@ -960,7 +960,9 @@ pub fn install() -> Result<(), String> {
             "the service runs {PROGRAM}; install Odiseus there first"
         ));
     }
-    let screen = Path::new(UNITS_DIR).join(SCREEN.0).exists();
+    // Not a link: that is how somebody turns it off.
+    let screen =
+        fs::symlink_metadata(Path::new(UNITS_DIR).join(SCREEN.0)).is_ok_and(|m| m.is_file());
     write_units(screen)?;
     let on = ["odiseus.service", "odiseus-care.timer"];
     systemctl(&["daemon-reload"])?;
@@ -981,6 +983,9 @@ pub fn install() -> Result<(), String> {
 
 /// `odiseus service prepare`: for a server that is being installed. Everything starts when it does.
 pub fn prepare() -> Result<(), String> {
+    if !Path::new(crate::home::LANGUAGE).exists() {
+        return Err("this is only for the installation with the stick".into());
+    }
     write_units(true)?;
     systemctl(&[
         "enable",

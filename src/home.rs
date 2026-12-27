@@ -12,7 +12,7 @@ use crate::install::{HALF, WHOLE};
 use crate::letters::{Console, Drawing, Gone, Page, Screen};
 use crate::stick::{Lang, choose, page, picked};
 use crate::system::run;
-use crate::{names, notices, service};
+use crate::{lock, names, notices, preflight, service};
 
 /// What the stick leaves written: the language of the person.
 pub const LANGUAGE: &str = "/var/lib/odiseus/language";
@@ -21,7 +21,15 @@ pub const EXPERT: &str = "owner";
 const MOMENT: Duration = Duration::from_secs(20);
 /// How often it is looked at again.
 const LOOK: Duration = Duration::from_secs(5);
-const DOCTOR: Duration = Duration::from_secs(10 * 60);
+const DOCTOR: Duration = Duration::from_secs(30 * 60);
+/// When it was not well, or could not be known.
+const SOON: Duration = Duration::from_secs(5 * 60);
+const OLD: Duration = Duration::from_secs(45 * 60);
+const STATE: &str = "/srv/odiseus/state";
+/// The installation leaves it at its end.
+const ENDED: &str = "/var/lib/odiseus/moved-in";
+/// And this one, until the expert chooses a password.
+const NEVER: &str = "/var/lib/odiseus/no-password-yet";
 /// As the link itself.
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
 
@@ -207,8 +215,11 @@ fn expert(screen: &mut impl Screen, l: Lang) -> Result<bool, Gone> {
     Ok(choose(screen, &page(l, title, words, &options))? == Some(1))
 }
 
+/// Whether all is well, and when it was seen.
+type Seen = Option<(bool, Instant)>;
+
 struct Real {
-    well: Arc<Mutex<Option<bool>>>,
+    well: Arc<Mutex<Seen>>,
     /// The number of its file: an update puts another one in its place.
     program: Option<u64>,
 }
@@ -225,10 +236,13 @@ impl Real {
         // Apart, because it can take a minute, and the keys do not wait.
         std::thread::spawn(move || {
             loop {
-                if let Some(now) = is_well() {
-                    *write.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+                let now = is_well(Path::new(STATE));
+                if let Some(now) = now {
+                    let seen = Some((now, Instant::now()));
+                    *write.lock().unwrap_or_else(PoisonError::into_inner) = seen;
                 }
-                std::thread::sleep(DOCTOR);
+                // Nothing else can be done with the apps while it looks, so not often.
+                std::thread::sleep(if now == Some(true) { DOCTOR } else { SOON });
             }
         });
         Self {
@@ -238,34 +252,69 @@ impl Real {
     }
 }
 
-/// `None` if it cannot be known now, for example while a backup goes on.
-fn is_well() -> Option<bool> {
-    if !Path::new("/srv/odiseus/state/odiseus.db").exists() {
+/// What was seen long ago is not known now.
+fn still(seen: Seen, now: Instant) -> Option<bool> {
+    seen.filter(|(_, at)| now.duration_since(*at) < OLD)
+        .map(|(well, _)| well)
+}
+
+/// `None` if it cannot be known now, because something else is being done, such as a backup.
+fn is_well(state: &Path) -> Option<bool> {
+    let there = |file: &str| state.join(file).try_exists();
+    if let (Ok(false), Ok(false)) = (there("odiseus.db"), there(preflight::INSTALLED)) {
+        // There are no apps yet.
         return Some(true);
     }
+    let busy = || lock::is_busy(&state.join("lock"));
+    let was_busy = busy();
     let time = Duration::from_secs(300);
-    let said = run(service::PROGRAM, &["doctor", "--json"], None, time).ok()?;
-    let said: serde_json::Value = serde_json::from_str(&said.stdout).ok()?;
-    said["problems"].as_u64().map(|n| n == 0)
+    let said = run(service::PROGRAM, &["doctor", "--json"], None, time);
+    let said = said.map(|o| o.stdout).unwrap_or_default();
+    match serde_json::from_str::<serde_json::Value>(&said) {
+        Ok(said) => Some(said["problems"].as_u64() == Some(0)),
+        Err(_) if was_busy || busy() => None,
+        // It could not even look.
+        Err(_) => Some(false),
+    }
+}
+
+/// Whether some real card has its cable in.
+fn cable() -> bool {
+    let cards = std::fs::read_dir("/sys/class/net").into_iter().flatten();
+    cards.flatten().any(|card| {
+        let card = card.path();
+        card.join("device").exists()
+            && std::fs::read_to_string(card.join("carrier")).is_ok_and(|c| c.trim() == "1")
+    })
 }
 
 impl World for Real {
     fn how(&mut self) -> How {
-        let name = names::read(Path::new("/srv/odiseus/state")).ok().flatten();
+        let well = still(
+            *self.well.lock().unwrap_or_else(PoisonError::into_inner),
+            Instant::now(),
+        );
+        let (name, well) = match names::read(Path::new(STATE)) {
+            Ok(name) => (name.map(|n| n.domain), well),
+            Err(_) => (Some("Odiseus".into()), Some(false)),
+        };
         How {
-            name: name.map(|n| n.domain),
-            cable: names::home_address().is_ok(),
-            well: *self.well.lock().unwrap_or_else(PoisonError::into_inner),
+            name,
+            cable: cable(),
+            well,
         }
     }
 
     fn link(&mut self) -> Result<String, String> {
+        if let Err(e) = notices::ask(Path::new(notices::DIR)) {
+            eprintln!("the devices will not be told: {e}");
+        }
         let link = service::panel_link()?;
-        std::thread::spawn(|| {
-            if let Err(e) = notices::tell(Path::new(notices::DIR), "device") {
-                eprintln!("the devices were not told: {e}");
-            }
-        });
+        // Its timer does it anyway, but later.
+        let tell = ["start", "--no-block", "odiseus-care.service"];
+        if let Err(e) = run("systemctl", &tell, None, MOMENT) {
+            eprintln!("{e}");
+        }
         Ok(link)
     }
 
@@ -277,11 +326,16 @@ impl World for Real {
 /// `odiseus screen`, on the first console.
 pub fn start() -> Result<(), String> {
     let l = Lang::from_code(&std::fs::read_to_string(LANGUAGE).unwrap_or_default());
-    if let Err(e) = whole() {
+    let whole = whole().unwrap_or_else(|e| {
         eprintln!("{e}");
-    }
+        true
+    });
     let mut screen = Console::open()?;
-    let end = stay(&mut screen, &mut Real::new(), l);
+    let end = if whole {
+        stay(&mut screen, &mut Real::new(), l)
+    } else {
+        cut(&mut screen, l)
+    };
     // It leaves the console as it was, for the programs that come now.
     drop(screen);
     match end {
@@ -291,8 +345,29 @@ pub fn start() -> Result<(), String> {
     }
 }
 
-/// The installation can be cut just before it says that it ended. If this starts, it did.
-fn whole() -> Result<(), String> {
+/// The installation was cut, and what there is starts, but it is not all there.
+fn cut(screen: &mut impl Screen, l: Lang) -> Result<End, Gone> {
+    let words = [l.t(
+        "No terminé de instalarme. Apaga el ordenador, pon el USB y empieza otra vez.",
+        "I did not finish moving in. Turn the computer off, put the stick in and start again.",
+    )];
+    let ask = Page {
+        drawing: Drawing::Boat(0.55),
+        hint: String::new(),
+        ..page(
+            l,
+            l.t("Me he quedado a medias.", "I was left halfway."),
+            words,
+            &[],
+        )
+    };
+    loop {
+        screen.ask(&ask)?;
+    }
+}
+
+/// Whether the installation ended. It can be cut just before the disk says so, and then it is said now.
+fn whole() -> Result<bool, String> {
     let ask = |args: &[&str]| {
         let said = run(args[0], &args[1..], None, MOMENT).map_err(|e| e.to_string())?;
         Ok::<_, String>(said.stdout.trim().to_owned())
@@ -300,16 +375,25 @@ fn whole() -> Result<(), String> {
     let part = ask(&["findmnt", "--noheadings", "--output", "SOURCE", "/"])?;
     let of = |what: &str| ask(&["lsblk", "--noheadings", "--nodeps", "--output", what, &part]);
     if of("PARTLABEL")? != HALF {
-        return Ok(());
+        return Ok(true);
+    }
+    if !Path::new(ENDED).exists() {
+        return Ok(false);
     }
     let disk = format!("/dev/{}", of("PKNAME")?);
     let args = ["--part-label", &disk, &of("PARTN")?, WHOLE];
     let said = run("sfdisk", &args, None, MOMENT).map_err(|e| e.to_string())?;
     if said.ok() {
-        Ok(())
+        Ok(true)
     } else {
         Err(format!("sfdisk: {}", said.stderr.trim()))
     }
+}
+
+/// Whether the password can be chosen here: only if nobody ever did, and Linux says the same. `passwd` does not
+/// ask root for the one there was, so with any doubt it is not offered.
+fn is_first(never: &Path, status: &str) -> bool {
+    never.exists() && status.split(' ').take(2).eq([EXPERT, "L"])
 }
 
 /// This program becomes the terminal, and when it ends its service starts the screen again. The programs of
@@ -322,9 +406,9 @@ fn terminal(l: Lang) -> Result<(), String> {
         command.args(args).stderr(out.map_err(|e| e.to_string())?);
         Ok::<_, String>(command)
     };
-    let has = run("passwd", &["--status", EXPERT], None, MOMENT)
-        .is_ok_and(|said| said.stdout.split(' ').nth(1) == Some("P"));
-    if !has {
+    let status = run("passwd", &["--status", EXPERT], None, MOMENT);
+    let status = status.map(|said| said.stdout).unwrap_or_default();
+    if is_first(Path::new(NEVER), &status) {
         println!(
             "{}\n",
             l.t(
@@ -334,8 +418,17 @@ fn terminal(l: Lang) -> Result<(), String> {
         );
         let done = on_screen("passwd", &[EXPERT])?.status();
         if !done.map_err(|e| e.to_string())?.success() {
+            println!(
+                "\n{}",
+                l.t(
+                    "No ha cambiado nada. Pulsa Enter para volver.",
+                    "Nothing has changed. Press Enter to go back.",
+                )
+            );
+            let _ = std::io::stdin().read_line(&mut String::new());
             return Ok(());
         }
+        std::fs::remove_file(NEVER).map_err(|e| e.to_string())?;
     }
     println!(
         "\n{}\n",
@@ -418,6 +511,41 @@ mod tests {
             "m".repeat(32),
             "a".repeat(43)
         ))
+    }
+
+    #[test]
+    fn a_password_that_exists_is_never_changed_here() {
+        let t = tempfile::tempdir().unwrap();
+        let never = t.path().join("never");
+        let locked = "owner L 2026-12-27 0 99999 7 -1\n";
+        // Somebody chose one, and then the account was locked.
+        assert!(!is_first(&never, locked));
+        std::fs::write(&never, "").unwrap();
+        assert!(is_first(&never, locked));
+        for doubt in [
+            "",
+            "owner P 2026-12-27",
+            "owner NP 2026-12-27",
+            "error: L",
+            "root L",
+        ] {
+            assert!(!is_first(&never, doubt), "{doubt}");
+        }
+    }
+
+    #[test]
+    fn it_does_not_say_that_all_is_well_without_knowing() {
+        let now = Instant::now();
+        assert_eq!(still(Some((true, now)), now + SOON), Some(true));
+        assert_eq!(still(Some((true, now)), now + OLD), None);
+        assert_eq!(still(None, now), None);
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(is_well(t.path()), Some(true));
+        // There were apps, and what is known of them is gone.
+        std::fs::write(t.path().join(preflight::INSTALLED), "").unwrap();
+        assert_eq!(is_well(t.path()), Some(false));
+        let _lock = lock::acquire(&t.path().join("lock")).unwrap();
+        assert_eq!(is_well(t.path()), None);
     }
 
     #[test]

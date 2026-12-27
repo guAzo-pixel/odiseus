@@ -272,19 +272,78 @@ pub fn test(dir: &Path, id: &str) -> Result<(), String> {
     }
 }
 
-/// Tells every device now something that happened, without remembering it.
-pub fn tell(dir: &Path, what: &str) -> Result<(), String> {
+/// Somebody asked at the server to add a device: who has not been told yet. It is written before the link is seen, so
+/// that neither a cut nor being without internet hides it.
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+struct Asked {
+    at: u64,
+    left: BTreeSet<String>,
+}
+
+fn asked_file(dir: &Path) -> PathBuf {
+    dir.join("notices-asked.json")
+}
+
+/// The timer tells them, and goes on until it can.
+pub fn ask(dir: &Path) -> Result<(), String> {
     let saved: Saved = read(&saved_file(dir))?;
-    if saved.devices.is_empty() {
+    let asked = Asked {
+        at: now(),
+        left: saved.devices.iter().map(Device::mark).collect(),
+    };
+    write_json(&asked_file(dir), &asked).or_else(|_| {
+        // As with the others: a full disk is no reason to be silent.
+        fs::create_dir_all(SPARE).map_err(|e| e.to_string())?;
+        write_json(&asked_file(Path::new(SPARE)), &asked)
+    })
+}
+
+/// What `ask` left.
+pub fn tell_asked(dir: &Path) -> Result<(), String> {
+    let both = [dir, Path::new(SPARE)].map(|d| tell_asked_with(dir, &asked_file(d), now(), &post));
+    both.into_iter().collect()
+}
+
+fn tell_asked_with(
+    dir: &Path,
+    file: &Path,
+    now: u64,
+    post: &impl Fn(&str, &str, &[u8]) -> Result<u16, String>,
+) -> Result<(), String> {
+    if !file.exists() {
         return Ok(());
     }
-    let pair = pair(&saved.key)?;
+    // If it is damaged, everybody is told.
+    let asked = read::<Asked>(file);
+    let saved: Saved = read(&saved_file(dir))?;
+    let left = match &asked {
+        Ok(a) if now.saturating_sub(a.at) > LIFE => BTreeSet::new(),
+        Ok(a) => a.left.clone(),
+        Err(_) => saved.devices.iter().map(Device::mark).collect(),
+    };
+    let to: Vec<&Device> = (saved.devices.iter())
+        .filter(|d| left.contains(&d.mark()))
+        .collect();
     let mut failed = None;
-    for device in &saved.devices {
-        // One that is gone is forgotten by the timer.
-        if let Err(e) = send(&pair, device, what, &post) {
-            failed = Some(e);
+    let mut later = BTreeSet::new();
+    if !to.is_empty() {
+        let pair = pair(&saved.key)?;
+        for device in to {
+            if let Err(e) = send(&pair, device, "device", post) {
+                failed = Some(e);
+                later.insert(device.mark());
+            }
         }
+    }
+    // Asked again while this was sending: that one is for the next time.
+    let at = asked.map(|a| a.at).unwrap_or(now);
+    if read::<Asked>(file).is_ok_and(|a| a.at != at) {
+        return Ok(());
+    }
+    if later.is_empty() {
+        fs::remove_file(file).map_err(|e| e.to_string())?;
+    } else {
+        write_json(file, &Asked { at, left: later })?;
     }
     failed.map_or(Ok(()), Err)
 }
@@ -571,6 +630,41 @@ mod tests {
                 auth: B64.encode([n; 16]),
             },
         }
+    }
+
+    #[test]
+    fn who_was_not_told_that_a_device_was_asked_for_is_told_later() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let file = asked_file(dir);
+        key(dir).unwrap();
+        for n in [1, 2] {
+            add(dir, "phone", "es", device(n)).unwrap();
+        }
+        ask(dir).unwrap();
+        let sent = RefCell::new(vec![]);
+        let tell = |works: &[&str], now: u64| {
+            let post = |to: &str, _: &str, _: &[u8]| {
+                sent.borrow_mut().push(to.chars().last().unwrap());
+                if works.iter().any(|w| to.ends_with(w)) {
+                    Ok(201)
+                } else {
+                    Err("no internet".to_owned())
+                }
+            };
+            tell_asked_with(dir, &file, now, &post)
+        };
+        assert!(tell(&[], now()).is_err());
+        assert!(tell(&["1"], now()).is_err());
+        assert!(tell(&["1", "2"], now()).is_ok());
+        assert_eq!(sent.take(), ['1', '2', '1', '2', '2']);
+        // Once.
+        assert!(tell(&["1", "2"], now()).is_ok());
+        assert!(!file.exists() && sent.take().is_empty());
+        // Too late to be of use.
+        ask(dir).unwrap();
+        assert!(tell(&[], now() + LIFE + 60).is_ok());
+        assert!(!file.exists() && sent.take().is_empty());
     }
 
     #[test]

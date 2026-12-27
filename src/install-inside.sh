@@ -6,6 +6,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt="apt-get -q -y -o APT::Status-Fd=1 -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o DPkg::Lock::Timeout=60"
 
 echo step:settings
+rm -f /var/lib/odiseus/moved-in
 # R17: nothing on the network can give it orders when it starts.
 touch /etc/cloud/cloud-init.disabled
 echo odiseus > /etc/hostname
@@ -47,9 +48,11 @@ if grep -E '^[^:]*:[^!*]' /etc/shadow || grep -E '^[^:]*::' /etc/shadow; then
     exit 1
 fi
 # The account of an expert, without a password until they choose it on the screen of the server.
-id owner >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --groups sudo,adm owner >&2
+id owner >/dev/null 2>&1 || useradd --create-home --shell /bin/bash owner >&2
+usermod --append --groups sudo,adm owner
 # What Odiseus runs, and its screen in the place of the first console.
 install -d -m 700 /var/lib/odiseus
+touch /var/lib/odiseus/no-password-yet
 echo "$lang" > /var/lib/odiseus/language
 if [ "$lang" = es ]; then
     sed -i 's/^XKBLAYOUT=.*/XKBLAYOUT="es"/' /etc/default/keyboard
@@ -90,4 +93,5 @@ update-grub >&2
 # Every way to start is by its number, and with the drivers.
 [ "$(grep -c '^[[:space:]]*linux[[:space:]]' /boot/grub/grub.cfg)" = "$(grep -c "root=UUID=$(blkid -p -o value -s UUID "$(findmnt -no SOURCE /)") " /boot/grub/grub.cfg)" ]
 grep -q "initrd.*/initrd.img-$new" /boot/grub/grub.cfg
+touch /var/lib/odiseus/moved-in
 echo pmstatus:end:100:
