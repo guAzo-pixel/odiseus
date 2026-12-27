@@ -1,7 +1,5 @@
 // Takes the encrypted text to the server, and says how it goes. It cannot read it: the secret stayed in the
 // page of the project.
-import { under } from './scene.js';
-
 const spanish = document.documentElement.lang === 'es';
 const words = {
   waiting: ['Mira la otra pantalla.', 'Apunta con la cámara del móvil al dibujo que hay en ella.',
@@ -57,4 +55,5 @@ async function start() {
   }
 }
 start();
-sea = under(document.querySelector('main'));
+// Last, and only if it arrives: without its drawing, the page works the same.
+import('./scene.js').then(({ under }) => { sea = under(document.querySelector('main')); }).catch(() => {});

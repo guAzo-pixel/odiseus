@@ -4,7 +4,7 @@ import { away, left } from "/away.js";
 import { files as folders, trash } from "/files.js";
 import { photos as gallery } from "/photos.js";
 import { sending } from "/send.js";
-import { films, packages, purpose, scenes, when, who } from "/scenes.js";
+import { films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
 import { acts, brand, menu, route, shut, tool } from "/shell.js";
 import { grounds, hulls, sea, tones } from "/sea.js";
 import { allowed, change, chosen, code as lookCode, decode, follow, less, longest, look, parts as homeParts, read as readLook, sets, suits } from "/look.js";
@@ -560,6 +560,14 @@ function status(apps, bar, codes, secret) {
 
   // Everything that a scene needs to say how things are.
   let offers = [], facts = null;
+  // What to keep, the first time: the groups that fit together in this machine, and the one that is chosen.
+  let keep = null, by_one = false, led = false;
+  const group_of = (s) => {
+    const fits = (names) => (s.choices ?? []).find((c) => c.length === names.length && names.every((n) => c.includes(n)));
+    // As much as fits, and with one place less, the photos and the files.
+    keep = fits(keep ?? []) ?? fits(["photos", "multimedia", "files"]) ?? fits(["photos", "files"]) ?? [...(s.choices ?? [])].sort((a, b) => b.length - a.length)[0];
+    return keep;
+  };
   const owner = (x) => (apps.has(x) ? x : [...apps.keys()].find((a) => x.startsWith(`${a}-`)) ?? x);
   function know(s) {
     const r = seenNow(s), states = new Map(r?.apps ?? []), bad = wrong(s), waits = waiting(s), mine = [...apps.keys()], o = s.outside, b = s.backup, { at, sub } = route();
@@ -573,6 +581,10 @@ function status(apps, bar, codes, secret) {
     const updating = s.busy && !s.looking && ["update", "finish", "rollback"].includes(s.work?.order.do) ? s.work.step?.about : null;
     const isle = (id, name, all) => { const off = all.filter((a) => states.get(a) === "off").length; return { id, name, off: off === all.length, parts_off: off === all.length ? 0 : off, wrong: all.some((a) => states.get(a) === "wrong"), updating: all.includes(updating), changed: bad.some((m) => m.action.do === "decide" && all.includes(m.about)), uses: uses(id) }; };
     const adding_now = s.busy && s.work?.order.do === "install" ? s.work : null;
+    const preparing = s.busy && !s.looking && s.work?.order.do === "prepare" ? s.work : null, part = preparing?.step && owner(preparing.step.about);
+    // Which one it is at now: its steps say the app.
+    const at_now = part && (films.includes(part) ? "multimedia" : Object.keys(packages).find((n) => packages[n] === part) ?? null);
+    const choosing = !mine.length && !s.busy && !gone && !!s.choices?.length && !by_one;
     // While one is being added it is still an island that rises.
     offers = adding_now ? [...new Set([...offers, ...s.offers, adding_now.order.package])] : s.offers;
     const boats = (o?.who?.damaged ? [] : o?.who?.people ?? []).flatMap((p) => p.devices.map((d) => ({ d, p }))), late = ({ d, p }) => (waits.includes(p) && !d.blocked ? 1 : 0);
@@ -585,7 +597,7 @@ function status(apps, bar, codes, secret) {
     // The one that was chosen, also when a newer one comes before it.
     if (night) night = Math.max(0, nights.findIndex((n) => n.at === night_at));
     return {
-      s, bad, waits, gone, turned, turning, group, uses, sub, packs, offers, adding_now, o, b, boats, boat, picks, night, nights, picked, asks_off, states, cinema, back_failed: back_failed(s), first: bad[0], doing: doing(s), report: r, saving: saving(s),
+      preparing, at_now, choosing, keep: choosing ? group_of(s) : null, s, bad, waits, gone, turned, turning, group, uses, sub, packs, offers, adding_now, o, b, boats, boat, picks, night, nights, picked, asks_off, states, cinema, back_failed: back_failed(s), first: bad[0], doing: doing(s), report: r, saving: saving(s),
       owner, opening: opening(s), state: (a) => states.get(a), name_of: nameOf, plan: asked && s.plan?.package === asked ? s.plan : null,
       islands: group ? cinema.map((a) => isle(a, role(a), [a])) : [...(cinema.length > 1 ? [isle("cinema", t.films, cinema)] : cinema.map((a) => isle(a, role(a), [a]))), ...rest.map((a) => isle(a, role(a), [a]))],
       failed: s.look_failed != null ? t.look_failed : work && !back_failed(s) ? (bad.length || !r ? t.work_failed : t.work_failed_fine) : "",
@@ -624,6 +636,15 @@ function status(apps, bar, codes, secret) {
     password: () => { next = { secret: true }; if (here() === "services/password") secret.show.click(); else location.hash = "services/password"; },
     update: (name) => async () => { if (confirm([t.update_sure, "", ...last.updates.filter((u) => u.package === name).map((u) => `${nameOf(u.app)}: ${u.from} → ${u.to}`)].join("\n"))) await want({ do: "update", package: name })(); },
     plan: (name, disk = null) => async () => { asked = name; await want({ do: "plan", package: name, disk })(); if (here() !== "add/") location.hash = "add"; },
+    // One more, or one less. When it does not fit with the others, it takes the place of what is needed.
+    keep(name) {
+      const less = keep.filter((n) => n !== name), stay = (c) => c.filter((n) => keep.includes(n)).length + (c.includes("files") ? 0.5 : 0);
+      // Something has to be kept.
+      if (less.length < keep.length) keep = less.length ? less : keep;
+      else keep = last.choices.filter((c) => c.includes(name) && c.every((n) => n === name || keep.includes(n))).sort((a, b) => stay(b) - stay(a))[0];
+      again();
+    },
+    one_by_one: (yes) => () => { by_one = yes; again(); head(views.add.top); },
     unplan: () => { asked = null; again(); head(views.add.top); },
     person: (p) => k.boat((p.devices.find((d) => !d.blocked) ?? p.devices[0]).id),
     boat(id) {
@@ -660,10 +681,10 @@ function status(apps, bar, codes, secret) {
     drawing.tell({
       hurt: mending ? 1 - (mending.at - 1) / mending.of : !bad.length ? 0 : ["save", "copies", "kept", "update"].includes(bad[0].kind) ? 0.6 : 1, known: !gone && (!!mending || !!r),
       islands: f.islands, group: f.group, picked,
-      offers: [...Object.keys(packages).map((id) => ({ id, name: t.packages[id].short, have: !f.offers.includes(id), tight: !!s.tight?.[id], step: adding?.order.package === id ? (adding.step ? (adding.step.at - 0.5) / adding.step.of : 0.02) : null })), ...Object.keys(t.later).map((id) => ({ id, name: t.later[id][0], later: true }))],
+      offers: f.keep || f.preparing ? firsts.map((id) => ({ id, name: t.firsts[id][0], tight: f.keep && !s.choices.some((c) => c.includes(id)), chosen: (f.keep ?? f.preparing.order.packages).includes(id), have: !!f.preparing && !s.offers.includes(id), step: f.at_now === id && s.offers.includes(id) ? (f.preparing.step.at - 0.5) / f.preparing.step.of : null })) : [...Object.keys(packages).map((id) => ({ id, name: t.packages[id].short, have: !f.offers.includes(id), tight: !!s.tight?.[id], step: adding?.order.package === id ? (adding.step ? (adding.step.at - 0.5) / adding.step.of : 0.02) : null })), ...Object.keys(t.later).map((id) => ({ id, name: t.later[id][0], later: true }))],
       tunnel: ["ready", "offline"].includes(f.o?.stage), nights: f.nights.map((n, i) => (i && i < 6 && new Date(n.at * 1000).toDateString() !== new Date(f.nights[i - 1].at * 1000).toDateString() ? when(n.at).split(",")[0] : when(n.at))), night, copying: f.saving || !!b?.photos?.running, photos: apps.has("immich"), empty: !apps.size,
       quiet: at === "mine" ? !!sub : !!views[at]?.quiet,
-      guides: { ...t.guides, home: t.guides.home(own || t.guide_own), hurt: mending ? t.guides.mending : t.guides.hurt },
+      guides: { ...t.guides, add: f.keep || f.preparing ? t.guides.keep : t.guides.add, home: t.guides.home(own || t.guide_own), hurt: mending ? t.guides.mending : t.guides.hurt },
     });
   }
 
@@ -672,11 +693,14 @@ function status(apps, bar, codes, secret) {
     last = s;
     // Once: after that it draws itself again.
     if (apps.size && !warned.firstChild) warned.append(notices(s.notices));
+    // The first time there is one thing to do, and it is there.
+    if (!led && !apps.size && !s.busy && s.choices?.length && !back_failed(s) && here() === "home/") location.hash = "add";
+    led = true;
     const f = facts = know(s), { bad, waits, report: r, turned, o, b } = f;
     Object.assign(f, ideas(f));
     lost.hidden = !b?.photos?.last;
     // New apps are here: the page is another one now.
-    if (!s.busy && ["install", "bring"].includes(s.work?.order.do) && (s.work.state === "done" || s.work.order.do === "bring") && seen) {
+    if (!s.busy && ["install", "bring", "prepare"].includes(s.work?.order.do) && (s.work.state === "done" || s.work.order.do !== "install") && seen) {
       location.hash = s.work.order.do === "install" ? "services" : "home";
       over = true;
       return void start();

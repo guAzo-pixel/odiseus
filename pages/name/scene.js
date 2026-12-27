@@ -116,7 +116,8 @@ export function scene(canvas, measure) {
     pen.putImageData(image, 0, 0);
   }
 
-  const again = () => { if (still.matches) draw(2); };
+  // What goes wrong here is only a drawing: it never reaches who asks for it.
+  const again = () => { try { if (still.matches) draw(2); } catch { /* No drawing. */ } };
   const frame = (now) => {
     // Slowly on purpose: it is water behind some words, on the battery of a phone.
     if (!still.matches && now - last > 48) { last = now; draw(now / 1000); }

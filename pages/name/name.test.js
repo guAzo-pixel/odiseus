@@ -38,3 +38,10 @@ test('it has the ship and the letters of the panel', () => {
     assert.ok(here.equals(panel), `copy src/panel/${file} here again`);
   }
 });
+
+test('the drawing never stops the page', () => {
+  for (const file of ['./name.js', '../../src/welcome/page.js']) {
+    const text = readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.ok(!/^import /m.test(text) && text.includes("import('./scene.js')"), file);
+  }
+});

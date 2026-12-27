@@ -1,8 +1,6 @@
 // Gives the server its name (docs/specs/usb-install.md, R21 to R23). The address of this page brings, after the
 // `#`, the language, the address of the server at home and the secret of its drawing. A browser never sends that
 // part. The name and the key leave this phone encrypted with that secret, and only towards that address.
-import { under } from './scene.js';
-
 const encode = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const decode = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
@@ -134,7 +132,8 @@ function start() {
   keep(now.secret ? now : null);
   show();
   if (now.end) setTimeout(show, now.end - Date.now());
-  sea = under(main);
+  // Last, and only if it arrives: without its drawing, the page works the same.
+  import('./scene.js').then(({ under }) => { sea = under(main); }).catch(() => {});
 }
 if (globalThis.document) {
   // Another drawing opened in the same tab.

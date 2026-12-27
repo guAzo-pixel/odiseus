@@ -36,7 +36,8 @@ const STATE: &str = "/srv/odiseus/state";
 /// This page takes no more visits at once, in all and from one device, and none is longer: nobody at home can keep
 /// the phone out, nor leave the server without room to work.
 const VISITS: usize = 32;
-const VISITS_OF_ONE: usize = 6;
+/// A browser opens up to 6, and a phone may have two of them.
+const VISITS_OF_ONE: usize = 12;
 const VISIT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
