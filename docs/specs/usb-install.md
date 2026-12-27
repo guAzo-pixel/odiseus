@@ -1,32 +1,61 @@
 # Installing with a USB stick
 
-- Status: draft
+- Status: draft, waiting for Marcos's approval. Nothing of it is built before that.
 - Decision: [0025](../decisions/0025-scope-v08.md)
 
 ## Goal
-Burn a small file on a stick, start an old computer with it, and be guided until the first photo is seen from
-the phone. The installer looks at the computer, explains what it finds in plain words, and recommends. No
-order is written at any moment.
+Prepare a USB stick with a program of ours, start another computer with it, old or modern, and be guided until the
+first photo is seen from the phone. The installer looks at the computer, explains what it finds in plain words,
+and recommends. No order is written at any moment.
+
+Marcos accepted the design on 2026-12-27: [the sketch](https://claude.ai/artifact/YMv7shAnDX1TSEox5Uaggu) is the
+reference for the screens and their words, in Spanish and English. Where it and a rule of this spec differ, the
+rule wins until Marcos decides (see the open questions).
 
 ## Requirements
 
 ### The stick
-- R1 One image to burn, under 1 GB, published on GitHub with its SHA-256. It carries a small system of ours,
+- R1 One image, under 1 GB, published on GitHub with its SHA-256. It carries a small system of ours,
   made with Debian, and the Odiseus of that version. Nothing on it is secret or different for each person.
 - R2 It does not carry Ubuntu: it downloads the official image of Ubuntu Server from Canonical during the
   installation. So it needs the cable and internet, as the apps already do.
-- R3 It starts on computers with UEFI, with Secure Boot on, and on older ones without UEFI.
+- R3 It starts on computers with UEFI, with Secure Boot on, and on older ones without UEFI. It is for old computers
+  and for modern ones that will only be a server. If one hides its disks (Intel's RAID mode) or its network
+  card is not known, it says so and how to solve it, and changes nothing.
+
+### The program for Windows
+It prepares the stick on the computer one already uses. It asks for two things: the language and the stick.
+- P1 For Windows 10 and 11 of 64 bits. One small file that is not installed. It asks for the administrator's
+  permission, because Windows needs it to write a whole stick.
+- P2 **It never shows the disks inside the computer, and cannot write on them.** It asks to plug the stick in, and
+  offers only what Windows gives as removable and by USB. An external hard disk is not offered either.
+- P3 It says the maker, the size and how many files the stick has, and that they will be erased, and asks. One that is too
+  small is not offered, and it says why.
+- P4 It downloads the image of its own version from GitHub and checks it against the SHA-256 the program itself
+  carries. **The stick is not touched until that is right.**
+- P5 Right before writing, it checks that the stick is still the same one: serial, size and place. If not, it stops.
+  Afterwards it reads all of it again and compares.
+- P6 The language is kept on the stick.
+- P7 At the end it asks where Odiseus will live. In another computer: which key to press, by maker. In this same
+  one: it says that this Windows will be erased with everything in it, asks for a copy first, and only then
+  restarts through Windows's own menu. It erases no disk itself: the stick asks for that, with all its rules.
+- P8 It sends nothing about the person or the computer, and leaves nothing running when it is closed.
+- P9 For now it is published without a signature, so Windows shows its warning. The page of the download explains what
+  the warning means and how to go on, gives the SHA-256, and says to download it only from there. It never asks
+  to turn off any protection of Windows. We ask for the free signature for open projects (SignPath).
+- P10 On a Mac there is no program of ours: a guide with a free one (balenaEtcher) and the same image. There the
+  language is chosen when the other computer starts.
 
 ### An installer that guides
 - R4 **Each screen has one question or one piece of news**, says why it matters, and what Odiseus recommends. No
-  technical words: "the disk is fast", not "SSD". The first question is the language, Spanish or English, and
-  everything after follows it.
+  technical words: "the disk is fast", not "SSD". It starts in the language of the stick, Spanish or English, and
+  asks only whether to go on in it.
 - R5 Before asking about disks it looks at the computer and says it: how much memory, whether the processor is
   too old for finding faces in the photos (x86-64-v2), the cable, and internet. If something stops the
   installation, it says what is missing and how to get it, and lets one look again.
 - R6 It says what the computer can do, with the rule the panel already uses
   ([what-fits](what-fits.md)): with 4 GB, Files and one of Films or Photos; with 8 GB, all three. With less than
-  4 GB it does not go on.
+  4 GB it does not go on. What to keep is chosen on the phone, at the end (R31).
 - R7 It never says what it does not know. If something cannot be read, it says "I cannot tell". It does not
   give the age of the computer, which is not reliable, nor names of files.
 
@@ -41,8 +70,8 @@ order is written at any moment.
   and suggests none. It advises against disks by USB and those that warn of failure, and says why.
 - R11 **The suggestion chooses nothing.** No disk is marked beforehand, not even when there is only one. To erase,
   one chooses the disk and then writes `ERASE` (`BORRAR` in Spanish). Any other thing goes back.
-- R12 The stick is never in the list. A disk without a serial number, or two with the same one, cannot be
-  chosen, with an explanation: they could be confused.
+- R12 The stick is never in the list. A disk without a serial number, or two with the same one, are shown but
+  cannot be chosen, with an explanation: they could be confused.
 - R13 **The disk is erased only when Ubuntu is already downloaded** and Canonical's signature is right. If internet
   fails before, or the question is left alone, nothing has changed.
 - R14 Right before erasing, serial, size and place are read again and have to be the same. The disk is followed by its
@@ -59,7 +88,11 @@ order is written at any moment.
 - R18 When it ends, it says to take the stick out and restarts. If the stick stays in, it does not install again
   by itself: it says that this disk already has Odiseus, and asks everything from the beginning.
 - R19 Starting the stick again on a server with Odiseus warns that its photos and files would be lost.
-- R20 The screens work in any size of monitor: large letters where 80 by 25 fit, small ones otherwise.
+- R20 The screens are drawn, like the panel, and work with a mouse or only with the keyboard, on any monitor and without
+  a graphics card. If the computer cannot keep up, they stay still.
+- R20b If they cannot be drawn, the same questions come in letters, 80 by 25 and 16 colours, with the same rules. That needs
+  our own console font of 256 signs, made from Terminus: the ones Debian brings lack `▀`, `▄` and `▪`, and without
+  them the QR code cannot be read.
 
 ### The first minutes
 The key of DuckDNS is worth a lot: with it, somebody at home could ask for a valid certificate of the name,
@@ -82,15 +115,20 @@ crosses the network in the clear.
 - R26 If it is cut or restarted at any moment before that, it goes on where it was, with a new code.
 - R27 If the page of the project does not open, the name and the key can be written with the keyboard of the server.
 
+- R31 On the phone, after the face or the finger, one chooses what to keep: photos, films, files. It offers only what
+  fits (R6), and it can be changed another day. Then it asks for the first photo.
+
 ### Afterwards
 - R28 The screen of the server shows its name and whether all is well, and nothing private.
-- R29 With the keyboard one can ask for a link to add a device, for whoever lost theirs. All the devices get a
-  notice that it was asked for. Whoever is in front of the computer could already take its disk out.
+- R29 With the keyboard one can ask for a link to add a device, for whoever lost theirs. It lasts 15
+  minutes and works once, as in [panel-entry](panel-entry.md). All the devices get a notice that it was asked for.
+  Whoever is in front of the computer could already take its disk out.
 - R30 An expert can open a terminal from there. The first time they choose its password, which is not
   written down anywhere.
 
 ## What the user must know
-- The disk is erased whole and cannot be recovered.
+- The disk is erased whole and cannot be recovered. So is what the stick had.
+- Windows warns about our program because it is not signed. One downloaded from another page could be a false one.
 - A disk that says it is healthy can fail all the same. Backups are still needed.
 - Until the server has a name, setting it up needs the page of the project on the internet. Whoever controlled
   that page could read the key, as whoever controlled the downloads could change Odiseus.
@@ -99,14 +137,9 @@ crosses the network in the clear.
 What decision 0025 leaves out, installing without internet, encrypting the disk, several disks, and moving an
 existing server.
 
-## Screens to draw (the designer)
-- **On the server**, in letters, 80 by 25, 16 colours: language; what your computer is like and what it can do; what is
-  missing; the disks and the suggestion; this disk has things; write `ERASE`; downloading (nothing erased yet);
-  installing (already erased); take the stick out; the first QR code; writing the name by hand; setting the
-  name; the second QR code; the resting screen and its menu; something failed, before and after erasing.
-- **On the phone first**, and on a computer. Page of the project: hello; the guide of DuckDNS; the code is not
-  complete. Page of the server: working on it; it is ready, look at the screen; the code is used or old.
-- **The guide to burn the stick**, with drawings, for Windows and Mac, and the keys to start from it.
+## Screens
+All of them are in [the sketch](https://claude.ai/artifact/YMv7shAnDX1TSEox5Uaggu), also what can fail and the ones in
+letters. The pull request that builds each part brings its source to the repository.
 
 ## Tried before writing this
 On 2026-12-26, in a simulated computer with 3.6 GB of memory and two disks, with a trial stick without Odiseus:
@@ -119,13 +152,24 @@ On 2026-12-26, in a simulated computer with 3.6 GB of memory and two disks, with
 - Our own letters and colours load. That was seen in Ubuntu's installer, not yet in this system.
 - Not tried: a real Windows, an encrypted disk, a disk that is failing, disks by USB, a real computer.
 
+On 2026-12-27, the accepted design in that same system, drawn without a graphics card:
+- With what is needed to draw, the image takes some 510 MB.
+- With two cores of a modern processor, 28 drawings a second at 1280x800 and 1920x1080, the opening included. With one, 16 to
+  22. With 60 % of one, about 10; below 9 it stays still.
+- The letters on a real console: with Debian's font the QR code cannot be read. With ours it is drawn whole.
+- Not tried: mouse and keyboard, a phone reading that code, a really old computer.
+
 ## Acceptance criteria
 In the lab, in simulated computers:
 - [ ] R1-R3 The three ways to start, and the size.
+- [ ] P1-P8 On Windows 10 and 11, with an internal disk and an external one connected: neither is offered, and both have
+  the same SHA-256 afterwards. A changed image, internet cut, the stick taken out in each step, another one in its
+  place, one too small, one that fails when read again.
 - [ ] R4-R7 4 and 8 GB, less than 4 GB, an old processor, no cable, no internet.
 - [ ] R8, R15 The other disk has the same SHA-256 before and after.
 - [ ] R9, R10 A real Windows, Linux, an encrypted disk, one by USB, one that warns of failure, two alike, and
   all with something in them: what it says of each one and what it suggests.
+- [ ] R11 Pressing Enter many times from the first screen, drawn and in letters, erases nothing.
 - [ ] R11-R14 No answer, another word, a false signature, internet cut in the download, power cut in the question,
   disk taken out after choosing it, no serial, two equal serials. In all of them no disk changes.
 - [ ] R15 Internet cut after erasing, and installing again.
@@ -133,22 +177,29 @@ In the lab, in simulated computers:
 - [ ] R21-R27 An old code, a code used twice, a text changed on the way, a restart in each step, another network,
   wrong name and key. Listening to the whole network at home, neither the key, the secret nor the link appear.
   On an iPhone and an Android, the page of the project passes to the one of the server.
-- [ ] R25 From an empty computer to the first photo without writing an order.
+- [ ] R20 Only with the keyboard and only with the mouse, and in letters. An iPhone and an Android read the codes.
+- [ ] R25, R31 From an empty computer to the first photo without writing an order.
 - [ ] R29, R30 Losing the only device, and getting back in from the screen.
-- [ ] An independent audit of the disk and of the first minutes before joining each one.
+- [ ] An independent audit of the disk, of the program for Windows and of the first minutes before joining each one.
 
 With Marcos:
-- [ ] A real computer that can be erased whole, and a person who does not know Odiseus.
+- [ ] An old computer and a modern one that can be erased whole, and a person who does not know Odiseus.
 
 ## Steps, one pull request each
 1. The stick: how it is built, and looking at the computer and its disks.
-2. The guide, the suggestion, erasing and installing.
+2. The suggestion, erasing and installing, with the screens in letters.
 3. The installed server: Odiseus, the screen and its menu.
 4. The two codes, the page of the project and the one of the server.
-5. The guide of the name, and passing to the panel.
-6. The guide to burn it, and the whole journey.
+5. The guide of the name, passing to the panel, and choosing what to keep.
+6. The drawn screens, on top of what already works in letters.
+7. The program for Windows.
+8. The page of the download, the guide for Mac, and the whole journey.
+
+## Answered by Marcos on 2026-12-27
+- R29 and R21: both are in v0.8.
 
 ## Open questions
-- R29: whoever is in front of the server can ask for a way in. Recommended: yes, with the notice.
-- R21: the guide of the name lives on a page of the project (GitHub Pages, free). Recommended: yes. The other way is
-  to write the key, 36 letters and numbers, with the keyboard of the server.
+- **R11, which protects the disks.** The rule says that no disk is marked beforehand. In the accepted sketch, the recommended one
+  appears already chosen, and its yellow button leads to the screen where `BORRAR` is written. Marcos has not
+  been asked about that difference. Whichever he chooses, nothing is erased without pressing a button and writing
+  the word, and a disk with something in it is never the one chosen beforehand.
