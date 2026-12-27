@@ -1,5 +1,17 @@
 # Roadmap
 
+## v0.8: installing with a USB stick
+Defined in [decision 0025](decisions/0025-scope-v08.md).
+
+| # | Step | Spec | State |
+| --- | --- | --- | --- |
+| 1 | The stick, and looking at the computer | [usb-install](specs/usb-install.md) | Waits for the approval of the spec |
+| 2 | The guide, the suggestion, erasing and installing | [usb-install](specs/usb-install.md) | Not started |
+| 3 | The installed server and its screen | [usb-install](specs/usb-install.md) | Not started |
+| 4 | The two codes and their pages | [usb-install](specs/usb-install.md) | Not started |
+| 5 | The guide of the name | [usb-install](specs/usb-install.md) | Not started |
+| 6 | The guide to burn it, and the whole journey | [usb-install](specs/usb-install.md) | Not started |
+
 ## v0.7: everything inside Odiseus
 Defined in [decision 0024](decisions/0024-scope-v07.md).
 
@@ -38,7 +50,6 @@ Defined in [decision 0022](decisions/0022-scope-v05.md).
 Marcos left the way to v1 to Claude's judgement on 2026-12-24. Each milestone still waits for his
 approval, and gets its own decision then.
 
-- **v0.8** Install without a terminal, from a USB stick.
 - **With v0.8, in small steps** One line for the whole panel: the same situation looks the same in every screen
   (`docs/specs/one-line.md`).
 - **After v0.8, before v0.9** The look of the player, from the player (`docs/specs/player-look.md`).
