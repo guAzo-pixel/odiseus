@@ -1,7 +1,7 @@
 // How the ship is made, and nothing else: to have another one, change this file.
 // It gives points of a surface, seven numbers each: x y z, the direction that it faces, and its ink.
 // The ship is some two units long, looks to the right (x) and floats at y = 0.
-export const inks = [[226, 226, 216], [255, 106, 77], [244, 244, 238], [47, 92, 255], [255, 255, 255], [10, 12, 20], [150, 156, 170], [255, 216, 61]];
+export const inks = [[226, 226, 216], [255, 106, 77], [244, 244, 238], [47, 92, 255], [255, 255, 255], [47, 92, 255], [150, 156, 170], [255, 216, 61]];
 const wood = 0, rail = 1, sail = 2, band = 3, eye = 4, pupil = 5, rope = 6, gold = 7;
 // The ones that never break: a ship keeps its sail.
 export const whole = [sail, band, rope];
