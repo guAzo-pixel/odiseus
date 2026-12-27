@@ -1,6 +1,6 @@
 # One line for the whole panel
 
-- Status: draft. Marcos chose the rule on 2026-12-27 and set its limit the same day: the panel must not change
+- Status: approved by Marcos on 2026-12-27, for every design from now on. Its limit: the panel must not change
   much, only be more consistent
 - Decision: [0024](../decisions/0024-scope-v07.md)
 
