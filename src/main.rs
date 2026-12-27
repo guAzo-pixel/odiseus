@@ -454,14 +454,20 @@ fn prepare(mut names: Vec<&str>) -> Result<ExitCode, String> {
     // The quickest first: there is something to use while the others come.
     names.sort_by_key(|n| (package::memory(&[n]), *n));
     names.dedup();
-    let there = installed::read(&places(&base).package_dir()).unwrap_or_default();
-    let mut all: Vec<&str> = package::OFFICIAL.to_vec();
-    all.retain(|n| names.contains(n) || there.iter().any(|(p, _)| p.name == *n));
+    // With everything that is here, also from a package of one's own.
+    let mut apps = installed::apps(&places(&base).package_dir())?;
+    for new in names.iter().filter_map(|n| package::official(n)) {
+        let new = package::check(new).map_err(|_| "a package of Odiseus is wrong")?;
+        apps.extend(new.services.into_iter().map(|s| s.app));
+    }
     let memory = preflight::memory();
-    if !preflight::fits(memory, package::memory(&all)) {
+    if !preflight::fits(
+        memory,
+        odiseus::adapters::memory(apps.iter().map(String::as_str)),
+    ) {
         return Err(format!(
-            "{} do not fit together in the {} GB of memory of this server. Nothing was changed.",
-            all.join(", "),
+            "{} and what is already here do not fit together in the {} GB of memory of this server. Nothing was changed.",
+            names.join(", "),
             preflight::sold_as(memory)
         ));
     }
