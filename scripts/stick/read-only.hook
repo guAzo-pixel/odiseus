@@ -1,0 +1,7 @@
+#!/bin/sh
+# Takes the rule to the first moments of the start, where disks are seen for the first time.
+[ "$1" = prereqs ] && exit 0
+. /usr/share/initramfs-tools/hook-functions
+copy_exec /usr/sbin/blockdev /usr/sbin
+mkdir -p "$DESTDIR/etc/udev/rules.d"
+cp /etc/udev/rules.d/00-odiseus-read-only.rules "$DESTDIR/etc/udev/rules.d/"

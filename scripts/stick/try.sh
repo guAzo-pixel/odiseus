@@ -1,0 +1,113 @@
+#!/bin/sh
+# Starts the trial image in simulated computers with different disks, and checks what it says of each one and that no
+# disk changed (spec: docs/specs/usb-install.md, R3, R5, R8 to R12).
+# Usage: sudo sh scripts/stick/try.sh <folder for the disks, some 2 GB free>
+# Needs qemu-system-x86, ovmf, ntfs-3g, cryptsetup-bin, mdadm, lvm2, gdisk and jq.
+set -eu
+image=$(realpath "$(dirname "$0")/../../dist/odiseus-usb.img")
+mkdir -p "$1"
+cd "$1"
+trap 'rm -f ./*.disk vars.fd; [ -z "${loop:-}" ] || losetup -d "$loop" 2>/dev/null || true' EXIT
+bad=0
+
+new() { rm -f "$1.disk"; truncate -s "${2:-40G}" "$1.disk"; }
+table() { new "$1"; sgdisk -n1:2048:+"$2" -t1:"$3" "$1.disk" >/dev/null; loop=$(losetup -Pf --show "$1.disk"); }
+# Of what they have and where: reading all their emptiness would take minutes.
+sum_of() { tar --create --sparse --mtime=@0 ./*.disk | sha256sum; }
+done_() { sync; losetup -d "$loop"; loop=; }
+
+new blank
+new blank2
+new small 8G
+# Some photos in the middle, and nothing that says so.
+new noise; dd if=/dev/urandom of=noise.disk bs=1M count=100 seek=9000 conv=notrunc status=none
+new hidden; dd if=/dev/urandom of=hidden.disk bs=1M count=64 conv=notrunc status=none
+new halftable; sgdisk -n1:0:0 halftable.disk >/dev/null; dd if=/dev/zero of=halftable.disk bs=512 count=34 conv=notrunc status=none
+table windows 2G 0700
+mkfs.ntfs -q -Q "${loop}p1"; mkdir -p mnt; ntfs-3g "${loop}p1" mnt; mkdir mnt/Windows; dd if=/dev/urandom of=mnt/foto.jpg bs=1M count=300 status=none; umount mnt; done_
+table linux 2G 8300; mkfs.ext4 -q "${loop}p1"; mount "${loop}p1" mnt; dd if=/dev/urandom of=mnt/foto.jpg bs=1M count=200 status=none
+# As a cut would leave it: with its journal pending.
+sync; cp --sparse=always linux.disk cut.disk; umount mnt; done_
+table locked 1G 8300; echo trial | cryptsetup luksFormat -q --pbkdf-force-iterations 1000 --pbkdf pbkdf2 "${loop}p1" -; done_
+table raid 1G fd00; mdadm --create /dev/md/odi-trial --run --level=1 --raid-devices=2 --metadata=1.2 "${loop}p1" missing >/dev/null 2>&1; mdadm --stop /dev/md/odi-trial >/dev/null 2>&1; done_
+table lvm 1G 8e00; pvcreate -q -y "${loop}p1" >/dev/null; done_
+table dynamic 1G 5808C8AA-7E8F-42E0-85D2-E1E90434CFB3; done_
+rmdir mnt
+
+# start <name> <uefi|bios> <memory> <disk:serial:bus>...
+start() {
+    name=$1 way=$2 memory=$3; shift 3
+    set -- "$@"
+    args="-device qemu-xhci,id=x -device ahci,id=h"
+    n=0
+    before=$(sum_of)
+    for d in "$@"; do
+        file=${d%%:*}; rest=${d#*:}; serial=${rest%%:*}; bus=${rest#*:}
+        args="$args -drive if=none,id=d$n,format=raw,file=$file.disk"
+        case $bus in
+        ssd) args="$args -device ide-hd,drive=d$n,bus=h.$n,serial=$serial,rotation_rate=1" ;;
+        hdd) args="$args -device ide-hd,drive=d$n,bus=h.$n,serial=$serial,rotation_rate=7200" ;;
+        nvme) args="$args -device nvme,drive=d$n,serial=$serial" ;;
+        usb) args="$args -device usb-storage,bus=x.0,drive=d$n,serial=$serial" ;;
+        esac
+        n=$((n + 1))
+    done
+    if [ "$way" = uefi ]; then
+        cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd vars.fd
+        args="$args -global driver=cfi.pflash01,property=secure,value=on"
+        args="$args -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd"
+        args="$args -drive if=pflash,format=raw,unit=1,file=vars.fd"
+    fi
+    : > "$name.log"
+    # shellcheck disable=SC2086
+    timeout 400 qemu-system-x86_64 -machine q35,smm=on -cpu max -smp 3 -m "$memory" -display none -no-reboot \
+        $args -drive if=none,id=u,format=raw,readonly=on,file="$image" \
+        -device usb-storage,bus=x.0,drive=u,bootindex=0,serial=STICK -nic user -serial "file:$name.log" &
+    pid=$!
+    while kill -0 $pid 2>/dev/null && ! grep -aq '^DONE' "$name.log"; do sleep 2; done
+    kill $pid 2>/dev/null || true
+    wait $pid 2>/dev/null || true
+    tr -d '\r' < "$name.log" | sed -n '/^BEGIN/,/^END/{//!p}' > "$name.json"
+    is "$name: nothing on the disks changed" "$before" "$(sum_of)"
+    is "$name: it started" 1 "$(grep -ac '^DONE' "$name.log")"
+    is "$name: every disk is read-only" "" "$(tr -d '\r' < "$name.log" | grep -aE '^rw .*/dev/(sd|nvme)' || true)"
+    is "$name: the stick is not in the list" 0 "$(jq '[.disks[]|select(.serial=="STICK")]|length' "$name.json")"
+}
+is() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "BAD  $1: wanted «$2», got «$3»"; bad=$((bad + 1)); fi; }
+# says <start> <serial> <what jq shows of it> <wanted>
+says() { is "$1: $2" "$4" "$(jq -c --arg s "$2" ".disks[]|select(.serial==\$s)|$3" "$1.json")"; }
+chosen() { is "$1: what comes chosen" "$2" "$(jq -r 'if .suggested==null then "none" else .disks[.suggested].serial end' "$1.json")"; }
+short='[.cannot,.blank,(.against|join("+"))]'
+
+start one uefi 3700 blank:BLANK1:ssd windows:WIN001:hdd linux:LINUX1:nvme cut:CUT001:hdd locked:LOCK01:ssd blank2:USBDISK1:usb
+chosen one BLANK1
+says one BLANK1 "$short" '[null,"proved",""]'
+says one WIN001 '[.against[0],.fast,.parts[0].kind,(.parts[0].used>300000000)]' '["has_things",false,"windows",true]'
+says one LINUX1 '[.against[0],.parts[0].kind,(.parts[0].used>200000000)]' '["has_things","linux",true]'
+says one CUT001 '[.against[0],.parts[0].kind,.parts[0].at_least]' '["has_things","linux",true]'
+says one LOCK01 '[(.against|join("+")),.parts[0].kind]' '["has_things+locked","locked"]'
+says one USBDISK1 "$short" '[null,"proved","outside"]'
+is "one: the computer" '[4,true,true,"plugged"]' "$(jq -c '.computer|[.sold_as,.finds_faces,.uefi,.cable]' one.json)"
+
+start two bios 3000 hidden:HIDE01:ssd noise:NOISE1:ssd halftable:HALF01:hdd raid:RAID01:ssd lvm:LVM001:ssd dynamic:DYN001:hdd
+chosen two none
+says two HIDE01 "$short" '[null,"cannot_tell","cannot_tell"]'
+says two NOISE1 "$short" '[null,"cannot_tell","cannot_tell"]'
+says two HALF01 '(.blank=="proved")' false
+says two RAID01 .cannot '"group"'
+says two LVM001 .cannot '"group"'
+says two DYN001 .cannot '"group"'
+is "two: started without UEFI" false "$(jq .computer.uefi two.json)"
+
+start three uefi 3700 blank:SAME01:ssd blank2:SAME01:ssd small:SMALL1:ssd
+chosen three none
+is "three: two with the same number" '["same_serial","same_serial"]' "$(jq -c '[.disks[]|select(.serial=="SAME01")|.cannot]' three.json)"
+says three SMALL1 .cannot '"too_small"'
+
+start four bios 3700 blank:BLANK1:ssd blank2:BLANK2:ssd
+chosen four none
+is "four: as good" true "$(jq .tie four.json)"
+
+grep -ah '^START' one.log
+[ $bad = 0 ] || { echo "$bad wrong"; exit 1; }
+echo "all right"

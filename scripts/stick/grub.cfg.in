@@ -1,0 +1,7 @@
+search --no-floppy --fs-uuid @UUID@ --set=root
+set timeout=0
+# Only the stick is looked at to start, and nothing on the disks is mounted, resumed or used as swap (R8).
+menuentry "Odiseus" {
+    linux /live/vmlinuz boot=live live-media=/dev/disk/by-uuid/@UUID@ nopersistence noresume raid=noautodetect systemd.gpt_auto=no systemd.swap=no quiet console=tty0
+    initrd /live/initrd
+}
