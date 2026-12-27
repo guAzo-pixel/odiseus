@@ -1,0 +1,24 @@
+# Written by Odiseus, which replaces it on every update.
+[Unit]
+Description=Odiseus on the screen of the server
+Documentation=https://github.com/guAzo-pixel/odiseus
+After=odiseus.service systemd-user-sessions.service getty-pre.target console-setup.service systemd-udev-settle.service
+# The card of the screen changes the letters when it appears.
+Wants=systemd-udev-settle.service
+Conflicts=getty@tty1.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStartPre=-/usr/bin/dmesg --console-off
+ExecStartPre=-/usr/local/lib/odiseus-font
+ExecStart=/usr/local/bin/odiseus screen
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

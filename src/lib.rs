@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod door;
 pub mod engine;
 pub mod files;
+pub mod home;
 pub mod install;
 pub mod installed;
 pub mod large;

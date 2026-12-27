@@ -41,6 +41,11 @@ const UNITS: [(&str, &str); 3] = [
     ("odiseus-care.service", include_str!("odiseus-care.service")),
     ("odiseus-care.timer", include_str!("odiseus-care.timer")),
 ];
+/// Only in a server installed with the stick, which has no other first console.
+const SCREEN: (&str, &str) = (
+    "odiseus-screen.service",
+    include_str!("odiseus-screen.service"),
+);
 /// How often the service looks if it is time for a backup.
 const FIRST_LOOK: Duration = Duration::from_secs(30);
 const BACKUP_PAUSE: Duration = Duration::from_secs(5 * 60);
@@ -955,28 +960,15 @@ pub fn install() -> Result<(), String> {
             "the service runs {PROGRAM}; install Odiseus there first"
         ));
     }
-    let dir = Path::new(UNITS_DIR);
-    let failed = |e: std::io::Error| format!("cannot write in {UNITS_DIR}: {e}; run as root");
-    fs::create_dir_all(dir).map_err(failed)?;
-    for (name, text) in UNITS {
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
-        tmp.write_all(text.as_bytes()).map_err(failed)?;
-        tmp.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o644))
-            .map_err(failed)?;
-        tmp.persist(dir.join(name)).map_err(|e| failed(e.error))?;
-    }
-    for args in [
-        &["daemon-reload"][..],
-        &["enable", "--quiet", "odiseus.service", "odiseus-care.timer"],
-        &["restart", "odiseus.service", "odiseus-care.timer"],
-    ] {
-        let out = system::run("systemctl", args, None, Duration::from_secs(60))
-            .map_err(|e| e.to_string())?;
-        if !out.ok() {
-            return Err(format!("systemctl {}: {}", args[0], out.stderr.trim()));
-        }
-    }
+    // Not a link: that is how somebody turns it off.
+    let screen =
+        fs::symlink_metadata(Path::new(UNITS_DIR).join(SCREEN.0)).is_ok_and(|m| m.is_file());
+    write_units(screen)?;
+    let on = ["odiseus.service", "odiseus-care.timer"];
+    systemctl(&["daemon-reload"])?;
+    systemctl(&[&["enable", "--quiet"][..], &on].concat())?;
+    systemctl(&[&["restart"][..], &on].concat())?;
+    // The screen changes by itself when nobody is using it.
     let deadline = Instant::now() + Duration::from_secs(10);
     while running_version(Path::new(SOCKET)).as_deref() != Some(env!("CARGO_PKG_VERSION")) {
         if Instant::now() > deadline {
@@ -985,6 +977,46 @@ pub fn install() -> Result<(), String> {
             );
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// `odiseus service prepare`: for a server that is being installed. Everything starts when it does.
+pub fn prepare() -> Result<(), String> {
+    if !Path::new(crate::home::LANGUAGE).exists() {
+        return Err("this is only for the installation with the stick".into());
+    }
+    write_units(true)?;
+    systemctl(&[
+        "enable",
+        "--quiet",
+        "odiseus.service",
+        "odiseus-care.timer",
+        SCREEN.0,
+    ])
+}
+
+fn systemctl(args: &[&str]) -> Result<(), String> {
+    let out =
+        system::run("systemctl", args, None, Duration::from_secs(60)).map_err(|e| e.to_string())?;
+    if out.ok() {
+        Ok(())
+    } else {
+        Err(format!("systemctl {}: {}", args[0], out.stderr.trim()))
+    }
+}
+
+fn write_units(screen: bool) -> Result<(), String> {
+    let dir = Path::new(UNITS_DIR);
+    let failed = |e: std::io::Error| format!("cannot write in {UNITS_DIR}: {e}; run as root");
+    fs::create_dir_all(dir).map_err(failed)?;
+    for (name, text) in UNITS.into_iter().chain(screen.then_some(SCREEN)) {
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+        tmp.write_all(text.as_bytes()).map_err(failed)?;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o644))
+            .map_err(failed)?;
+        tmp.persist(dir.join(name)).map_err(|e| failed(e.error))?;
     }
     Ok(())
 }

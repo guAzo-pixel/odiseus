@@ -442,17 +442,17 @@ const INSIDE: &str = include_str!("install-inside.sh");
 
 /// The drivers, how it starts and Odiseus, on the disk that `erase` left. It can be repeated. It says whether
 /// the computer promised to start with this disk.
-pub fn finish(chosen: &Judged, tick: &mut dyn FnMut(u8)) -> Result<bool, Trouble> {
+pub fn finish(chosen: &Judged, lang: &str, tick: &mut dyn FnMut(u8)) -> Result<bool, Trouble> {
     let disk = Target::hold(chosen).map_err(Trouble::Other)?;
     disk.writable()?;
-    let done = settle(&disk, tick);
+    let done = settle(&disk, lang, tick);
     disk.release();
     done
 }
 
-fn settle(disk: &Target, tick: &mut dyn FnMut(u8)) -> Result<bool, Trouble> {
+fn settle(disk: &Target, lang: &str, tick: &mut dyn FnMut(u8)) -> Result<bool, Trouble> {
     leave()?;
-    let done = inside(disk, tick);
+    let done = inside(disk, lang, tick);
     // Whatever happened, nothing stays open on it.
     let _ = run("sync", &[], None, LONG);
     let closed = leave();
@@ -472,7 +472,7 @@ fn settle(disk: &Target, tick: &mut dyn FnMut(u8)) -> Result<bool, Trouble> {
     Ok(first)
 }
 
-fn inside(disk: &Target, tick: &mut dyn FnMut(u8)) -> Result<(), Trouble> {
+fn inside(disk: &Target, lang: &str, tick: &mut dyn FnMut(u8)) -> Result<(), Trouble> {
     let p = disk.parts()?;
     go("mount", &[&disk.part(p.root), ON], MOMENT)?;
     if let Some(boot) = p.boot {
@@ -490,9 +490,18 @@ fn inside(disk: &Target, tick: &mut dyn FnMut(u8)) -> Result<(), Trouble> {
         )?;
     }
     fs::copy("/proc/self/exe", format!("{ON}/usr/local/bin/odiseus")).map_err(other)?;
+    // The letters of its screen, which are the ones of this one.
+    for file in [
+        "usr/share/odiseus/letters.psf",
+        "usr/local/lib/odiseus-font",
+    ] {
+        let to = Path::new(ON).join(file);
+        fs::create_dir_all(to.parent().expect("it has one")).map_err(other)?;
+        fs::copy(Path::new("/").join(file), to).map_err(other)?;
+    }
     let log = File::create(format!("{HERE}/log")).map_err(other)?;
     let mut child = Command::new("chroot")
-        .args([ON, "sh", "-c", INSIDE, "inside", &disk.path])
+        .args([ON, "sh", "-c", INSIDE, "inside", &disk.path, lang])
         .process_group(0)
         .env("LC_ALL", "C.UTF-8")
         .env(
