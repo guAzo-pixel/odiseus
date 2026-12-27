@@ -1040,6 +1040,9 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
     & :is(.home, .services, .add) > .top { min-height: calc(64vh - 50px); margin-bottom: 0; }
     & .home .three section:first-child ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(12.4rem, 1fr)); gap: 0 22px; }
     & .home .three :is(section:first-child, section:last-child) li span { display: none; }
+    /* What is being sent rises from the water (sea.js), and says how much to a screen reader. */
+    & .afloat .going progress { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+    & .afloat .files:has(.going) .figure { display: none; }
     & .devices > .top { margin-bottom: 1.6rem; }
     & .crew { gap: 3px; margin-bottom: 8px; }
     & .crew.some button { font-size: min(2.6vw, 4.6vh, 50px); }

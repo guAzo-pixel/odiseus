@@ -100,6 +100,14 @@ export function set_of(title, ...inside) {
   return e;
 }
 // A button that waits for what it does. `failed` is told what went wrong, `done` comes after, and `not_yet` stops it.
+// What is deleted sinks, and what is recovered comes out (docs/specs/one-line.md). The sea covers it.
+export const sink = (list, back = false) => {
+  if (!list.length || document.documentElement.dataset.rests === "yes" || !document.body.classList.contains("afloat")) return null;
+  const here = { transform: "none" }, under = { transform: "translateY(100vh)" };
+  for (const e of list) for (const old of e.getAnimations()) old.cancel();
+  for (const e of list) e.animate(back ? [under, here] : [here, under], { duration: 650, easing: back ? "cubic-bezier(.2,.8,.3,1)" : "cubic-bezier(.6,0,.9,.6)", fill: back ? "none" : "forwards" });
+  return new Promise((ok) => setTimeout(ok, back ? 0 : 620));
+};
 export const presser = (failed, done = () => {}, not_yet = () => false) => (label, action, name = "") => {
   const b = el("button", name, label);
   b.type = "button";

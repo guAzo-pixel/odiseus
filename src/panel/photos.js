@@ -1,6 +1,6 @@
 // The photos, inside the panel (docs/specs/photos-inside.md). With thousands of them only the ones near
 // the screen are in the page: the height of each month is known from how many it has.
-import { drops, el, presser, set_of, tool, whole } from "/shell.js";
+import { drops, el, presser, set_of, sink, tool, whole } from "/shell.js";
 import { lang, t } from "/words.js";
 
 const GAP = 6, HEAD = 56;
@@ -232,11 +232,14 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
       for (const m of months.filter((x) => touched.has(x.name))) await load(m).catch(() => {});
       throw e;
     }
+    const drawn_of = () => (large.open ? [] : ids.map((id) => tiles.get(id)).filter(Boolean));
+    if (!back) await sink(drawn_of());
     if (picked) unpick();
     await fresh();
     const m = open && months.find((x) => x.name === open.month);
     if (m) await load(m).catch(() => {});
     if (large.open && !total) { history.back(); await new Promise((ok) => large.addEventListener("close", ok, { once: true })); }
+    if (undo) sink(drawn_of(), true);
     say(el("p", "", (back ? t.bin_out : t.bin_in)(num(n), n)), back ? "" : press(t.undo, () => change(() => ids, true)));
   }
 
