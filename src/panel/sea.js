@@ -544,12 +544,12 @@ export function sea(pick = () => {}) {
     if (close("add")) {
       const x0 = left("add"), n = want.offers.length, most = small ? wide * 0.3 : Math.max(page * 0.1, Math.min(page * 0.25, base - (want.quiet ? page * 0.34 : top_end) - cell * 12));
       want.offers.forEach((s, i) => {
-        const c = place === "add" ? here(s.id) : null, k = slow(`offer ${s.id}`, s.have ? 1 : s.step ?? 0, s.have || s.step ? 0.8 : 0.31), x = x0 + (c ? c[0] : spread(n, i, 0.03, small ? 0.97 : 0.66)), w = (c ? c[1] : wide * (small ? 0.9 : 0.63) / n) * 0.5;
+        const c = place === "add" ? here(s.id) : null, k = slow(`offer ${s.id}`, s.have ? 1 : s.step ?? (s.chosen ? 0.5 : 0), s.have || s.step || s.chosen ? 0.8 : 0.31), x = x0 + (c ? c[0] : spread(n, i, 0.03, small ? 0.97 : 0.66)), w = (c ? c[1] : wide * (small ? 0.9 : 0.63) / n) * 0.5;
         const space = small ? 1e3 : line(x) - roof(x - w * 0.9, x + w * 0.9, base) - cell * 13, there = slow(`fits+ ${s.id}`, space > cell * 7 ? 1 : 0, 1.6);
         if (there < 0.03) return;
         if (s.step != null && Math.random() < 0.6) splash(x + (Math.random() - 0.5) * w * 1.4, line(x), 2, [spray, white, sun], 0.8);
         const lit = over === s.id, up = island(x, w, Math.min(most * (0.62 + 0.38 * hash(seed(s.id), 9)), space), line, s.id, { up: k * there, lit, edge: there > 0.9 && k < 0.97 ? (s.later ? "later" : "dots") : "" });
-        if (!small || k < 0.5) sign(s.id, s.name, x, line(x) - (k > 0.6 ? up + cell * 2 : cell * 1.5), there, lit ? (paper ? "#c8500f" : sun) : s.have || s.step != null ? (paper ? "#12307a" : "#f4f4ee") : paper ? "#1a3bc4" : "#8fb0ff");
+        if (!small || k < 0.5) sign(s.id, s.name, x, line(x) - (k > 0.6 ? up + cell * 2 : cell * 1.5), there, lit ? (paper ? "#c8500f" : sun) : s.have || s.step != null || s.chosen ? (paper ? "#12307a" : "#f4f4ee") : paper ? "#1a3bc4" : "#8fb0ff");
         touch.push([x - w, line(x) - most, x + w, line(x) + 40, s.later || s.step != null ? null : s.id]);
       });
     }

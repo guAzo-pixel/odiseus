@@ -2,8 +2,8 @@
 // page of the project.
 const spanish = document.documentElement.lang === 'es';
 const words = {
-  waiting: ['Mira la pantalla del servidor.', 'Apunta con la cámara del móvil al dibujo que hay en ella.',
-    'Look at the screen of the server.', 'Point the camera of your phone at the drawing on it.'],
+  waiting: ['Mira la otra pantalla.', 'Apunta con la cámara del móvil al dibujo que hay en ella.',
+    'Look at the other screen.', 'Point the camera of your phone at the drawing on it.'],
   trying: ['Estoy probando el nombre.', 'Son unos segundos.',
     'I am trying the name.', 'It takes some seconds.'],
   working: ['Ya tengo nombre.', 'Me estoy preparando. Tardo unos minutos, y al terminar habrá un dibujo nuevo en la otra pantalla.',
@@ -21,10 +21,13 @@ const words = {
   gone: ['Mira la otra pantalla.', 'Si hay un dibujo nuevo, apunta con la cámara.',
     'Look at the other screen.', 'If there is a new drawing, point the camera at it.'],
 };
+let sea;
 function say(step) {
   const [title, text] = words[step].slice(spanish ? 0 : 2);
   document.querySelector('h1').textContent = title;
   document.querySelector('p').textContent = text;
+  document.querySelector('main').dataset.ship = ['no-name', 'no-key', 'no-internet', 'failed', 'old'].includes(step) ? 'no' : '';
+  sea?.();
 }
 async function ask(path, body) {
   const answer = await fetch(path, body === undefined ? {} : { method: 'POST', body });
@@ -52,3 +55,5 @@ async function start() {
   }
 }
 start();
+// Last, and only if it arrives: without its drawing, the page works the same.
+import('./scene.js').then(({ under }) => { sea = under(document.querySelector('main')); }).catch(() => {});
