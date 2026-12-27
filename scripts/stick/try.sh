@@ -8,13 +8,33 @@ image=$(realpath "$(dirname "$0")/../../dist/odiseus-usb-trial.img")
 mkdir -p "$1"
 cd "$(mktemp -d "$1/try.XXXXXX")"
 echo "in $PWD"
-trap 'rm -f ./*.disk vars.fd orders vmlinuz initrd; [ -z "${loop:-}" ] || losetup -d "$loop" 2>/dev/null || true' EXIT
+trap 'rm -f ./*.disk vars.fd orders after.txt vmlinuz initrd; [ -z "${loop:-}" ] || losetup -d "$loop" 2>/dev/null || true' EXIT
 bad=0
 
 new() { rm -f "$1.disk"; truncate -s "${2:-40G}" "$1.disk"; }
 table() { new "$1"; sgdisk -n1:2048:+"$2" -t1:"$3" "$1.disk" >/dev/null; loop=$(losetup -Pf --show "$1.disk"); }
-# Of what they have and where: reading all their emptiness would take minutes.
-sum_of() { tar --create --sparse --mtime=@0 ./*.disk | sha256sum; }
+# One line for each disk: a sum of every block that is not zeros, and its place. How the file is kept does not count.
+sum_of() {
+    python3 - ./*.disk <<'P'
+import hashlib, os, sys
+for name in sys.argv[1:]:
+    total, at = hashlib.sha256(), 0
+    with open(name, "rb", 0) as f:
+        size = os.fstat(f.fileno()).st_size
+        while at < size:
+            try:
+                at = os.lseek(f.fileno(), at, os.SEEK_DATA) // 4096 * 4096
+                end = os.lseek(f.fileno(), at, os.SEEK_HOLE)
+            except OSError:
+                break
+            while at < end:
+                block = os.pread(f.fileno(), 4096, at)
+                if block.strip(b"\0"):
+                    total.update(at.to_bytes(8, "little") + block)
+                at += 4096
+    print(name, size, total.hexdigest())
+P
+}
 done_() { sync; losetup -d "$loop"; loop=; }
 
 new blank
@@ -86,7 +106,8 @@ start() {
     wait $pid 2>/dev/null || true
     exec 3>&-
     tr -d '\r' < "$name.log" | sed -n '/^BEGIN/,/^END/{//!p}' > "$name.json"
-    is "$name: nothing on the disks changed" "$before" "$(sum_of)"
+    sum_of > after.txt
+    is "$name: nothing on the disks changed" "" "$(echo "$before" | diff - after.txt || true)"
     is "$name: it started" 1 "$(grep -ac '^DONE' "$name.log")"
     said=$(tr -d '\r' < "$name.log")
     is "$name: every disk is seen, and read-only" "$((n + 1)) 0" \
