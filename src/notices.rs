@@ -317,7 +317,6 @@ fn tell_asked_with(
     let asked = read::<Asked>(file);
     let saved: Saved = read(&saved_file(dir))?;
     let left = match &asked {
-        Ok(a) if now.saturating_sub(a.at) > LIFE => BTreeSet::new(),
         Ok(a) => a.left.clone(),
         Err(_) => saved.devices.iter().map(Device::mark).collect(),
     };
@@ -334,6 +333,13 @@ fn tell_asked_with(
                 later.insert(device.mark());
             }
         }
+    }
+    // It was tried once more, because an old computer can have had another clock when it was asked.
+    if asked
+        .as_ref()
+        .is_ok_and(|a| now.saturating_sub(a.at) > LIFE)
+    {
+        later.clear();
     }
     // Asked again while this was sending: that one is for the next time.
     let at = asked.map(|a| a.at).unwrap_or(now);
@@ -663,8 +669,9 @@ mod tests {
         assert!(!file.exists() && sent.take().is_empty());
         // Too late to be of use.
         ask(dir).unwrap();
-        assert!(tell(&[], now() + LIFE + 60).is_ok());
-        assert!(!file.exists() && sent.take().is_empty());
+        assert!(tell(&[], now() + LIFE + 60).is_err());
+        assert!(!file.exists());
+        assert_eq!(sent.take(), ['1', '2']);
     }
 
     #[test]

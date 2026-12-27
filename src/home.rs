@@ -23,7 +23,9 @@ const MOMENT: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_secs(5);
 const DOCTOR: Duration = Duration::from_secs(30 * 60);
 /// When it was not well, or could not be known.
-const SOON: Duration = Duration::from_secs(5 * 60);
+const SOON: Duration = Duration::from_secs(10 * 60);
+/// The apps take some minutes to start with the computer.
+const START: f32 = 600.0;
 const OLD: Duration = Duration::from_secs(45 * 60);
 const STATE: &str = "/srv/odiseus/state";
 /// The installation leaves it at its end.
@@ -236,7 +238,7 @@ impl Real {
         // Apart, because it can take a minute, and the keys do not wait.
         std::thread::spawn(move || {
             loop {
-                let now = is_well(Path::new(STATE));
+                let now = is_well(Path::new(STATE)).filter(|well| *well || !is_starting());
                 if let Some(now) = now {
                     let seen = Some((now, Instant::now()));
                     *write.lock().unwrap_or_else(PoisonError::into_inner) = seen;
@@ -276,6 +278,12 @@ fn is_well(state: &Path) -> Option<bool> {
         // It could not even look.
         Err(_) => Some(false),
     }
+}
+
+fn is_starting() -> bool {
+    let up = std::fs::read_to_string("/proc/uptime").unwrap_or_default();
+    let up = up.split(' ').next().and_then(|s| s.parse::<f32>().ok());
+    up.is_some_and(|s| s < START)
 }
 
 /// Whether some real card has its cable in.
@@ -408,6 +416,10 @@ fn terminal(l: Lang) -> Result<(), String> {
     };
     let status = run("passwd", &["--status", EXPERT], None, MOMENT);
     let status = status.map(|said| said.stdout).unwrap_or_default();
+    if status.split(' ').nth(1) == Some("P") {
+        // Somebody chose it in another way.
+        let _ = std::fs::remove_file(NEVER);
+    }
     if is_first(Path::new(NEVER), &status) {
         println!(
             "{}\n",
