@@ -460,8 +460,14 @@ fn listing(l: Lang, seen: &Seen, disks: &[&Judged]) -> Page {
         l.t("He encontrado un buen sitio.", "I have found a good place.")
     } else if let Some(n) = disks.iter().position(half) {
         words.push(l.t(
-            &format!("En el **{}** me estaba instalando, y ahí no hay nada tuyo. Elígelo y empiezo otra vez.", n + 1),
-            &format!("I was moving into **{}**, and there is nothing of yours in it. Choose it and I start again.", n + 1),
+            &format!(
+                "En el **{}** me estaba instalando. Elígelo y empiezo otra vez.",
+                n + 1
+            ),
+            &format!(
+                "I was moving into **{}**. Choose it and I start again.",
+                n + 1
+            ),
         ));
         l.t(
             "La otra vez me quedé a medias.",
@@ -654,8 +660,8 @@ fn holds(l: Lang, d: &Judged) -> String {
             "**I already live here, with the photos and files** you gave me.",
         )),
         Some(Ours::Half) => all.push(l.t(
-            "Aquí me quedé a medias, y no hay nada tuyo.",
-            "I was left halfway here, and there is nothing of yours.",
+            "Aquí **me quedé a medias** la última vez.",
+            "**I was left halfway** here last time.",
         )),
         None => {}
     }
@@ -785,6 +791,13 @@ fn advice(l: Lang, d: &Judged) -> Page {
             l.t(
                 "Guardan las cosas entre varios. Si borro este, se puede perder **también lo de los otros**. Por eso no lo uso.",
                 "They keep things among them. If I erase this one, **what is on the others** can be lost too. So I don't use it.",
+            ),
+        ),
+        Some(Cannot::Unreadable) => (
+            l.t("No puedo leer bien este disco.", "I can't read this disk well."),
+            l.t(
+                "Falla al mirarlo, así que no lo uso. Si tiene algo tuyo, cópialo pronto.",
+                "It fails when I look at it, so I don't use it. If it holds something of yours, copy it soon.",
             ),
         ),
         Some(Cannot::Unsuited) => (
@@ -1043,6 +1056,8 @@ mod tests {
             size: 240_057_409_536,
             fast: true,
             blank: Blank::Proved,
+            seq: 1,
+            mark: Some("abc".into()),
             ..Disk::default()
         }
     }
@@ -1192,6 +1207,13 @@ mod tests {
         for (disks, title) in [
             (vec![group], "Este disco trabaja con otros."),
             (vec![small], "Aquí no quepo."),
+            (
+                vec![Disk {
+                    mark: None,
+                    ..disk("BROKEN")
+                }],
+                "No puedo leer bien este disco.",
+            ),
             (vec![disk("")], "Este disco no dice su número."),
             (vec![disk("SAME01"), disk("SAME01")], "No sé cuál es cuál."),
         ] {

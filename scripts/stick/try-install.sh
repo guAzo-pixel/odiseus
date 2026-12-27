@@ -80,6 +80,10 @@ say new
 STICK=no drive start "other:OTHER1:hdd new:NEWNEW1:ssd:first" "serial:END" photo:started
 sed -n '/^BEGIN/,/^END/p' serial.log
 is "it started from its own disk" "$(uuid_of new)" "$(tr -d '\r' < serial.log | sed -n '/^BEGIN/{n;p}')"
+# From outside, only the answers to its own questions of the network (DHCP, the name of the machine) and the clock.
+is "nobody can enter it" "" "$(tr -d '\r' < serial.log | sed -n '/^BEGIN/,/^END/p' | awk '($1=="tcp"||$1=="udp") && $5 !~ /^(127\.|\[::1\])/ && $5 !~ /:(68|546)$/')"
+is "no service failed" "" "$(tr -d '\r' < serial.log | sed -n '/^BEGIN/,/^END/p' | grep -E ' failed ' || true)"
+is "it puts its updates in" 1 "$(grep -c 'Unattended-Upgrade "1"' serial.log)"
 drive again "new:NEWNEW1:ssd" "see:Soy Odiseus" 'keys:\n' "see:pero justo" 'keys:\n' "see:Aquí ya vivo yo" 'keys:\n' "see:No he tocado nada"
 [ $bad = 0 ] || { echo "$bad wrong"; exit 1; }
 echo "all right"

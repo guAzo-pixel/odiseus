@@ -6,6 +6,7 @@
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -38,6 +39,8 @@ pub enum Trouble {
     False,
     /// The disks are not the ones that were chosen from.
     Changed,
+    /// Something else failed, before erasing.
+    Before(String),
     Other(String),
 }
 
@@ -103,7 +106,13 @@ impl Download {
         let asked = agent()
             .get(url)
             .set("Range", &format!("bytes={}-", self.got));
-        let answer = asked.call().map_err(cut)?;
+        let answer = match asked.call() {
+            Err(ureq::Error::Status(416, _)) => {
+                *self = Self::default();
+                return Err(Trouble::Cut("the image is another one now".into()));
+            }
+            answer => answer.map_err(cut)?,
+        };
         if self.got > 0 && answer.status() != 206 {
             // It does not know how to go on, so it starts again.
             (self.got, self.sum) = (0, Sha256::new());
@@ -148,12 +157,54 @@ fn cut(e: impl std::fmt::Display) -> Trouble {
 /// The sum of the image, from a list that Canonical signed.
 fn signed(list: &Path, signature: &Path, keys: &Path) -> Result<String, Trouble> {
     let [k, s, l] = [keys, signature, list].map(|p| p.to_string_lossy().into_owned());
+    // `gpgv` also takes a whole signed text, and then it is that one it looks at, not the list.
+    let alone = fs::read_to_string(signature).is_ok_and(|t| only_signatures(&t));
     let said = run("gpgv", &["--keyring", &k, &s, &l], None, MOMENT).map_err(other)?;
-    if !said.ok() {
+    if !alone || !said.ok() {
         return Err(Trouble::False);
     }
     let list = fs::read_to_string(list).map_err(other)?;
     sum_of(&list, IMAGE).ok_or(Trouble::False)
+}
+
+/// Whether an armored file has signatures, and nothing that is signed.
+fn only_signatures(text: &str) -> bool {
+    use base64::Engine;
+    let Some(body) = text.trim().strip_prefix("-----BEGIN PGP SIGNATURE-----") else {
+        return false;
+    };
+    let Some(body) = body.strip_suffix("-----END PGP SIGNATURE-----") else {
+        return false;
+    };
+    // After the first empty line, and without the checksum of the last one.
+    let lines = body.lines().skip(1).skip_while(|l| !l.trim().is_empty());
+    let body: String = lines
+        .map(str::trim)
+        .filter(|l| !l.starts_with('='))
+        .collect();
+    let Ok(data) = base64::engine::general_purpose::STANDARD.decode(body) else {
+        return false;
+    };
+    // Packets one after another, each with its kind and its length. 2 is a signature.
+    let mut rest = &data[..];
+    while let [head, more @ ..] = rest {
+        let (kind, size, from) = match (head & 0x40 != 0, head & 3, more) {
+            (true, _, [a @ 0..=191, ..]) => (head & 0x3f, usize::from(*a), 1),
+            (true, _, [a @ 192..=223, b, ..]) => (
+                head & 0x3f,
+                ((usize::from(*a) - 192) << 8) + usize::from(*b) + 192,
+                2,
+            ),
+            (false, 0, [a, ..]) => (head >> 2 & 0xf, usize::from(*a), 1),
+            (false, 1, [a, b, ..]) => (head >> 2 & 0xf, usize::from(*a) << 8 | usize::from(*b), 2),
+            _ => return false,
+        };
+        if kind != 2 || head & 0x80 == 0 || more.len() < from + size {
+            return false;
+        }
+        rest = &more[from + size..];
+    }
+    !data.is_empty()
 }
 
 fn sum_of(list: &str, name: &str) -> Option<String> {
@@ -193,6 +244,8 @@ fn go(program: &str, args: &[&str], limit: Duration) -> Result<String, Trouble> 
 /// The chosen disk. The kernel's name (`sda`) is never used.
 struct Target {
     path: String,
+    /// While it is open, the kernel cannot give its name to another disk.
+    _held: File,
 }
 
 /// The partitions of Ubuntu's image that have something to mount.
@@ -203,6 +256,28 @@ struct Parts {
 }
 
 impl Target {
+    fn hold(chosen: &Judged) -> Result<Self, String> {
+        use std::os::unix::fs::MetadataExt;
+        let path = format!("/dev/disk/by-diskseq/{}", chosen.disk.seq);
+        let held = File::open(&path).map_err(|e| e.to_string())?;
+        let number = held.metadata().map_err(|e| e.to_string())?.rdev();
+        let (major, minor) = (rustix::fs::major(number), rustix::fs::minor(number));
+        let now = fs::read_to_string(format!("/sys/dev/block/{major}:{minor}/diskseq"));
+        if now.is_ok_and(|n| n.trim() == chosen.disk.seq.to_string()) {
+            Ok(Self { path, _held: held })
+        } else {
+            Err("the disk is another one now".into())
+        }
+    }
+
+    /// Read-only again, like the others (R8).
+    fn release(&self) {
+        for n in 1..=16 {
+            let _ = run("blockdev", &["--setro", &self.part(n)], None, MOMENT);
+        }
+        let _ = run("blockdev", &["--setro", &self.path], None, MOMENT);
+    }
+
     fn part(&self, n: u32) -> String {
         format!("{}-part{n}", self.path)
     }
@@ -254,16 +329,34 @@ pub fn erase(
     image: &Path,
     tick: &mut dyn FnMut(u8),
 ) -> Result<(), Trouble> {
-    // Until the first `wipefs`, any failure leaves everything as it was.
-    let now = computer::look().map_err(|_| Trouble::Changed)?;
+    let before = |e: Trouble| Trouble::Before(format!("{e:?}"));
+    // Of another try, if there was one.
+    leave().map_err(before)?;
+    let disk = Target::hold(chosen).map_err(Trouble::Before)?;
+    let now = computer::look().map_err(Trouble::Before)?;
     if !still(chosen, all, &now.disks) {
         return Err(Trouble::Changed);
     }
-    let disk = Target {
-        path: format!("/dev/disk/by-diskseq/{}", chosen.disk.seq),
+    let done = match disk.writable() {
+        Ok(()) => write(&disk, image, tick),
+        Err(e) => Err(before(e)),
     };
+    if done.is_err() {
+        disk.release();
+    }
+    done
+}
+
+/// Closes what `finish` opened.
+fn leave() -> Result<(), Trouble> {
+    while run("mountpoint", &["-q", ON], None, MOMENT).is_ok_and(|o| o.ok()) {
+        go("umount", &["--recursive", ON], LONG)?;
+    }
+    Ok(())
+}
+
+fn write(disk: &Target, image: &Path, tick: &mut dyn FnMut(u8)) -> Result<(), Trouble> {
     let image = image.to_string_lossy().into_owned();
-    disk.writable().map_err(|_| Trouble::Changed)?;
     tick(5);
     go("wipefs", &["--all", "--force", &disk.path], MOMENT)?;
     let copy = [
@@ -315,8 +408,22 @@ pub fn erase(
     go("fatlabel", &["-i", &disk.part(p.efi), &new], MOMENT)?;
     // What the system remembers of these partitions is what Ubuntu would write down to start.
     let real = fs::canonicalize(&disk.path).map_err(other)?;
-    let real = real.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    go("udevadm", &["trigger", "--settle", "--action=change", "--subsystem-match=block", &format!("--parent-match=/sys/class/block/{real}")], MOMENT)?;
+    let real = real
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    go(
+        "udevadm",
+        &[
+            "trigger",
+            "--settle",
+            "--action=change",
+            "--subsystem-match=block",
+            &format!("--parent-match=/sys/class/block/{real}"),
+        ],
+        MOMENT,
+    )?;
     disk.writable()?;
     let _ = fs::remove_file(&image);
     tick(100);
@@ -326,35 +433,40 @@ pub fn erase(
 /// What is done inside the new Ubuntu. `$1` is the disk, and it says how it goes as `percent:N`.
 const INSIDE: &str = include_str!("install-inside.sh");
 
-/// The drivers, how it starts and Odiseus, on the disk that `erase` left. It can be repeated.
-pub fn finish(chosen: &Judged, tick: &mut dyn FnMut(u8)) -> Result<(), Trouble> {
-    let disk = Target {
-        path: format!("/dev/disk/by-diskseq/{}", chosen.disk.seq),
-    };
-    let done = inside(&disk, tick);
+/// The drivers, how it starts and Odiseus, on the disk that `erase` left. It can be repeated. It says whether
+/// the computer promised to start with this disk.
+pub fn finish(chosen: &Judged, tick: &mut dyn FnMut(u8)) -> Result<bool, Trouble> {
+    let disk = Target::hold(chosen).map_err(Trouble::Other)?;
+    disk.writable()?;
+    let done = settle(&disk, tick);
+    disk.release();
+    done
+}
+
+fn settle(disk: &Target, tick: &mut dyn FnMut(u8)) -> Result<bool, Trouble> {
+    leave()?;
+    let done = inside(disk, tick);
     // Whatever happened, nothing stays open on it.
     let _ = run("sync", &[], None, LONG);
-    let closed = go("umount", &["--recursive", ON], LONG);
+    let closed = leave();
     done?;
     closed?;
     let p = disk.parts()?;
     let whole = format!("{}:{WHOLE}", p.root);
     go("sgdisk", &["--change-name", &whole, &disk.path], MOMENT)?;
-    if Path::new("/sys/firmware/efi/efivars").exists() {
-        // Without it, a computer with another system in another disk could go on starting that one. Some
-        // computers do not let it be written; they start the disk anyway if it is the only one.
-        let _ = starts_first(&disk, p.efi);
-    }
+    // Without it, a computer with another system in another disk could go on starting that one. The old ones
+    // have no such list, and some do not let it be written.
+    let first = Path::new("/sys/firmware/efi/efivars").exists()
+        && starts_first(disk, p.efi)
+            .inspect_err(|e| eprintln!("{e:?}"))
+            .is_ok();
     go("sync", &[], LONG)?;
     tick(100);
-    Ok(())
+    Ok(first)
 }
 
 fn inside(disk: &Target, tick: &mut dyn FnMut(u8)) -> Result<(), Trouble> {
     let p = disk.parts()?;
-    if run("findmnt", &[ON], None, MOMENT).is_ok_and(|o| o.ok()) {
-        go("umount", &["--recursive", ON], LONG)?;
-    }
     go("mount", &[&disk.part(p.root), ON], MOMENT)?;
     if let Some(boot) = p.boot {
         go("mount", &[&disk.part(boot), &format!("{ON}/boot")], MOMENT)?;
@@ -374,6 +486,7 @@ fn inside(disk: &Target, tick: &mut dyn FnMut(u8)) -> Result<(), Trouble> {
     let log = File::create(format!("{HERE}/log")).map_err(other)?;
     let mut child = Command::new("chroot")
         .args([ON, "sh", "-c", INSIDE, "inside", &disk.path])
+        .process_group(0)
         .env("LC_ALL", "C.UTF-8")
         .env(
             "PATH",
@@ -385,8 +498,28 @@ fn inside(disk: &Target, tick: &mut dyn FnMut(u8)) -> Result<(), Trouble> {
         .spawn()
         .map_err(other)?;
     let mut last = String::new();
-    for line in BufReader::new(child.stdout.take().expect("piped")).split(b'\n') {
-        let line = String::from_utf8_lossy(&line.map_err(other)?).into_owned();
+    let (tell, told) = std::sync::mpsc::channel();
+    let out = BufReader::new(child.stdout.take().expect("piped"));
+    std::thread::spawn(move || {
+        for line in out.split(b'\n').map_while(Result::ok) {
+            let _ = tell.send(String::from_utf8_lossy(&line).into_owned());
+        }
+    });
+    loop {
+        let line = match told.recv_timeout(LONG) {
+            Ok(line) => line,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // Nothing is heard of it: it will not end by itself.
+                let _ = run(
+                    "kill",
+                    &["-KILL", &format!("-{}", child.id())],
+                    None,
+                    MOMENT,
+                );
+                break;
+            }
+        };
         if let Some(n) = percent(&line) {
             tick(n);
         } else if let Some(step) = line.strip_prefix("step:") {
@@ -421,8 +554,25 @@ fn percent(line: &str) -> Option<u8> {
 
 /// Puts the new disk the first in the list of the computer. The other entries stay.
 fn starts_first(disk: &Target, efi: u32) -> Result<(), Trouble> {
+    let here = go(
+        "lsblk",
+        &["--noheadings", "--raw", "--output", "PARTUUID"],
+        MOMENT,
+    )?;
+    let id = [
+        "--noheadings",
+        "--nodeps",
+        "--output",
+        "PARTUUID",
+        &disk.part(efi),
+    ];
+    let mine = go("lsblk", &id, MOMENT)?;
     for line in go("efibootmgr", &[], MOMENT)?.lines() {
-        if let Some(n) = old_entry(line) {
+        // Of this disk, or of one that is no longer here. Another disk with Odiseus keeps its own.
+        let stays = here
+            .lines()
+            .any(|p| !p.is_empty() && p != mine.trim() && line.contains(p));
+        if let Some(n) = old_entry(line).filter(|_| !stays) {
             go("efibootmgr", &["--bootnum", n, "--delete-bootnum"], MOMENT)?;
         }
     }
@@ -553,6 +703,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_signature_brings_no_text() {
+        let armor = |b: &[u8]| {
+            use base64::Engine;
+            let b = base64::engine::general_purpose::STANDARD.encode(b);
+            format!("-----BEGIN PGP SIGNATURE-----\n\n{b}\n=abcd\n-----END PGP SIGNATURE-----\n")
+        };
+        let good: [&[u8]; 4] = [
+            &[0x88, 2, 1, 1],
+            &[0x89, 0, 1, 7],
+            &[0xc2, 1, 7],
+            &[0x88, 1, 1, 0xc2, 1, 7],
+        ];
+        for b in good {
+            assert!(only_signatures(&armor(b)), "{b:?}");
+        }
+        // Cut, with a text after it, compressed, of another kind, or empty.
+        let bad: [&[u8]; 6] = [
+            &[0x88, 3, 1],
+            &[0x88, 1, 1, 0xcb, 1, 7],
+            &[0xa3, 1, 1],
+            &[0x90, 1, 1],
+            &[0x08, 1, 1],
+            &[],
+        ];
+        for b in bad {
+            assert!(!only_signatures(&armor(b)), "{b:?}");
+        }
+        assert!(!only_signatures(
+            "-----BEGIN PGP MESSAGE-----\n\niAEB\n-----END PGP MESSAGE-----"
+        ));
+    }
+
     /// Answers each connection with the next text, and says what was asked.
     fn server(answers: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -620,6 +803,12 @@ mod tests {
         assert!(signed(&list, &signature, ubuntu).is_ok());
         let others = Path::new("/usr/share/keyrings/ubuntu-archive-keyring.gpg");
         assert_eq!(signed(&list, &signature, others), Err(Trouble::False));
+        // The same key signs other things whole, with their text inside.
+        let whole = t.path().join("whole");
+        let from = "https://cloud-images.ubuntu.com/minimal/releases/streams/v1/index.sjson";
+        let mut body = agent().get(from).call().unwrap().into_reader();
+        std::io::copy(&mut body, &mut File::create(&whole).unwrap()).unwrap();
+        assert_eq!(signed(&list, &whole, ubuntu), Err(Trouble::False));
         let changed = fs::read_to_string(&list).unwrap().replacen('a', "b", 1);
         fs::write(&list, changed).unwrap();
         assert_eq!(signed(&list, &signature, ubuntu), Err(Trouble::False));

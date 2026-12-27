@@ -11,11 +11,11 @@ use crate::stick::{self, Lang, choose, page};
 
 type Tick<'a> = &'a mut dyn FnMut(u8);
 
-/// What is done to the computer. The tests have their own.
+/// What is done to the computer. The tests have their own. `finish` says whether it will start with the new disk.
 pub trait Work {
     fn download(&mut self, tick: Tick) -> Result<PathBuf, Trouble>;
     fn erase(&mut self, image: &Path, tick: Tick) -> Result<(), Trouble>;
-    fn finish(&mut self, tick: Tick) -> Result<(), Trouble>;
+    fn finish(&mut self, tick: Tick) -> Result<bool, Trouble>;
     fn online(&mut self) -> bool;
     fn stick_is_in(&mut self) -> bool;
     fn restart(&mut self);
@@ -47,10 +47,11 @@ impl Work for Real {
     fn erase(&mut self, image: &Path, tick: Tick) -> Result<(), Trouble> {
         install::erase(&self.chosen, &self.all, image, tick)
     }
-    fn finish(&mut self, tick: Tick) -> Result<(), Trouble> {
-        install::finish(&self.chosen, tick)?;
-        install::stay_in_memory();
-        Ok(())
+    fn finish(&mut self, tick: Tick) -> Result<bool, Trouble> {
+        install::finish(&self.chosen, tick).map(|first| {
+            install::stay_in_memory();
+            first || self.all.len() == 1
+        })
     }
     fn online(&mut self) -> bool {
         stick::online()
@@ -65,19 +66,28 @@ impl Work for Real {
 
 /// It comes back when there is something to choose again. If all goes well, the computer restarts.
 pub fn move_in(screen: &mut impl Screen, l: Lang, work: &mut impl Work) -> Result<(), Gone> {
+    let (mut failed, mut most) = (0, 0);
     let image = loop {
         let done = {
             let mut tick = progress(|n| screen.show(&fetching(l, n)), 0, 35);
-            tick(0);
-            work.download(&mut tick)
+            tick(most);
+            work.download(&mut |n| {
+                // As long as it goes on, it can be cut as many times as it wants.
+                if n > most {
+                    (failed, most) = (0, n);
+                }
+                tick(n);
+            })
         };
         match done {
             Ok(image) => break image,
-            Err(Trouble::Cut(why)) => {
+            Err(Trouble::Cut(why)) if failed < 5 => {
                 eprintln!("{why}");
                 screen.rest(&cut(l, false), Duration::from_secs(10))?;
+                failed += u8::from(work.online());
             }
             Err(Trouble::False) => {
+                (failed, most) = (0, 0);
                 let words = [
                     l.t(
                         "Lo que he descargado no lleva la firma buena, así que no lo uso.",
@@ -99,18 +109,18 @@ pub fn move_in(screen: &mut impl Screen, l: Lang, work: &mut impl Work) -> Resul
     };
     match done {
         Ok(()) => {}
-        Err(e @ Trouble::Changed) => return untouched(screen, l, &e),
+        Err(e @ (Trouble::Changed | Trouble::Before(_))) => return untouched(screen, l, &e),
         Err(e) => return half(screen, l, &e),
     }
-    let mut failed = 0;
-    loop {
+    failed = 0;
+    let first = loop {
         let done = {
             let mut tick = progress(|n| screen.show(&settling(l, n)), 55, 100);
             tick(0);
             work.finish(&mut tick)
         };
         match done {
-            Ok(()) => break,
+            Ok(first) => break first,
             Err(Trouble::Cut(why)) if failed < 3 => {
                 eprintln!("{why}");
                 // With internet, it is something else, and trying for ever would not help.
@@ -119,23 +129,30 @@ pub fn move_in(screen: &mut impl Screen, l: Lang, work: &mut impl Work) -> Resul
             }
             Err(e) => return half(screen, l, &e),
         }
-    }
-    let end = |words| {
-        let title = l.t("Ya estoy en casa.", "I am home.");
-        page(
+    };
+    let end = |words: &[String]| Page {
+        words: words.to_vec(),
+        ..page(
             l,
-            title,
-            words,
+            l.t("Ya estoy en casa.", "I am home."),
+            [],
             &[l.t("Ya lo he sacado", "I have taken it out")],
         )
     };
-    let first = end([l.t(
+    let mut words = vec![l.t(
         "Saca el USB. Me reinicio y te espero aquí.",
         "Take the stick out. I will restart and wait for you here.",
-    )]);
-    while choose(screen, &first)?.is_none() {}
+    )];
+    if !first {
+        words.push(l.t(
+            "Si al volver sale otro sistema, entra en los ajustes del ordenador (suele ser F2 o Supr) y pon mi disco el primero.",
+            "If another system comes up instead, go into the computer's settings (usually F2 or Del) and put my disk the first.",
+        ));
+    }
+    let page = end(&words);
+    while choose(screen, &page)?.is_none() {}
     if work.stick_is_in() {
-        let still = end([l.t(
+        let still = end(&[l.t(
             "Todavía veo el USB. Sácalo ahora, y pulsa otra vez.",
             "I still see the stick. Take it out now, and press again.",
         )]);
@@ -342,9 +359,9 @@ mod tests {
             let f = self.erase.pop_front();
             self.end("e", f, tick)
         }
-        fn finish(&mut self, tick: Tick) -> Result<(), Trouble> {
+        fn finish(&mut self, tick: Tick) -> Result<bool, Trouble> {
             let f = self.finish.pop_front();
-            self.end("f", f, tick)
+            self.end("f", f, tick).map(|()| false)
         }
         fn online(&mut self) -> bool {
             self.online
@@ -405,6 +422,16 @@ mod tests {
         assert_eq!(
             with(vec![], other(), vec![]),
             is("de", "Me he quedado a medias.")
+        );
+        let before = vec![Trouble::Before("x".into())];
+        assert_eq!(
+            with(vec![], before, vec![]),
+            is("de", "No he podido seguir.")
+        );
+        // The first one went on a little, so it does not count.
+        assert_eq!(
+            with(vec![cut(); 9], vec![], vec![]),
+            is("dddddd", "No he podido seguir.")
         );
         assert_eq!(
             with(vec![], vec![], other()),

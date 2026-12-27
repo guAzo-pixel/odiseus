@@ -34,11 +34,18 @@ printf 'hostonly="no"\nhostonly_cmdline="no"\n' > /etc/dracut.conf.d/90-odiseus.
 echo step:drivers
 dpkg --configure -a >&2
 $apt update >&2
-$apt install linux-image-generic
+$apt install linux-image-generic unattended-upgrades
 
 echo step:network
 # R16: nobody can enter through the network.
 $apt purge openssh-server openssh-sftp-server >&2
+# Nobody has a password, and none is empty.
+if grep -E '^[^:]*:[^!*]' /etc/shadow || grep -E '^[^:]*::' /etc/shadow; then
+    echo "somebody has a password" >&2
+    exit 1
+fi
+# The security updates of Ubuntu put themselves in.
+printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
 
 echo step:start
 # The image starts without the first drivers, which only works in simulated computers.

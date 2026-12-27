@@ -141,6 +141,8 @@ pub enum Cannot {
     Group,
     TooSmall,
     Unsuited,
+    /// Its start or its end cannot be read, so it could not be known again.
+    Unreadable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -177,6 +179,8 @@ pub fn judge(disks: Vec<Disk>, stick: Option<&str>) -> (Vec<Judged>, Option<usiz
                 Some(Cannot::TooSmall)
             } else if disk.unsuited {
                 Some(Cannot::Unsuited)
+            } else if disk.mark.is_none() || disk.seq == 0 {
+                Some(Cannot::Unreadable)
             } else {
                 None
             };
@@ -655,6 +659,8 @@ mod tests {
             size: 240_000_000_000,
             fast: true,
             blank: Blank::Proved,
+            seq: 1,
+            mark: Some("abc".into()),
             ..Disk::default()
         }
     }
