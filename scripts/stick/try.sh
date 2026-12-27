@@ -1,13 +1,14 @@
 #!/bin/sh
 # Starts the trial image in simulated computers with different disks, and checks what it says of each one and that no
 # disk changed (spec: docs/specs/usb-install.md, R3, R5, R8 to R12).
-# Usage: sudo sh scripts/stick/try.sh <folder for the disks, some 2 GB free>
+# Usage: sudo sh scripts/stick/try.sh <folder with some 3 GB free>
 # Needs qemu-system-x86, ovmf, ntfs-3g, cryptsetup-bin, mdadm, lvm2, gdisk and jq.
 set -eu
-image=$(realpath "$(dirname "$0")/../../dist/odiseus-usb.img")
+image=$(realpath "$(dirname "$0")/../../dist/odiseus-usb-trial.img")
 mkdir -p "$1"
-cd "$1"
-trap 'rm -f ./*.disk vars.fd; [ -z "${loop:-}" ] || losetup -d "$loop" 2>/dev/null || true' EXIT
+cd "$(mktemp -d "$1/try.XXXXXX")"
+echo "in $PWD"
+trap 'rm -f ./*.disk vars.fd orders vmlinuz initrd; [ -z "${loop:-}" ] || losetup -d "$loop" 2>/dev/null || true' EXIT
 bad=0
 
 new() { rm -f "$1.disk"; truncate -s "${2:-40G}" "$1.disk"; }
@@ -31,10 +32,17 @@ sync; cp --sparse=always linux.disk cut.disk; umount mnt; done_
 table locked 1G 8300; echo trial | cryptsetup luksFormat -q --pbkdf-force-iterations 1000 --pbkdf pbkdf2 "${loop}p1" -; done_
 table raid 1G fd00; mdadm --create /dev/md/odi-trial --run --level=1 --raid-devices=2 --metadata=1.2 "${loop}p1" missing >/dev/null 2>&1; mdadm --stop /dev/md/odi-trial >/dev/null 2>&1; done_
 table lvm 1G 8e00; pvcreate -q -y "${loop}p1" >/dev/null; done_
+table together 1G 8300; new other; mkfs.btrfs -q -f "${loop}p1" other.disk; done_
+# Another live system on a disk: it must not be the one that starts.
+table decoy 1G 8300; mkfs.ext4 -q "${loop}p1"; mount "${loop}p1" mnt; mkdir mnt/live; echo no > mnt/live/filesystem.squashfs; umount mnt; done_
 table dynamic 1G 5808C8AA-7E8F-42E0-85D2-E1E90434CFB3; done_
+# To start without the stick, as when it takes long to appear.
+loop=$(losetup -rPf --show "$image"); mount -o ro "${loop}p2" mnt; cp mnt/live/vmlinuz mnt/live/initrd .
+line=$(sed -n 's/^ *linux [^ ]* //p' mnt/boot/grub/grub.cfg); umount mnt; done_
 rmdir mnt
+mkfifo orders
 
-# start <name> <uefi|bios> <memory> <disk:serial:bus>...
+# start <name> <uefi|bios|late> <memory> <disk:serial:bus>...
 start() {
     name=$1 way=$2 memory=$3; shift 3
     set -- "$@"
@@ -52,25 +60,40 @@ start() {
         esac
         n=$((n + 1))
     done
+    if [ "$way" = late ]; then
+        set -- -kernel vmlinuz -initrd initrd -append "$line"
+    else
+        set --
+        args="$args -device usb-storage,bus=x.0,drive=u,bootindex=0,serial=STICK"
+    fi
     if [ "$way" = uefi ]; then
         cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd vars.fd
         args="$args -global driver=cfi.pflash01,property=secure,value=on"
         args="$args -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd"
         args="$args -drive if=pflash,format=raw,unit=1,file=vars.fd"
     fi
+    stick="usb-storage,bus=x.0,drive=u,serial=STICK"
     : > "$name.log"
     # shellcheck disable=SC2086
     timeout 400 qemu-system-x86_64 -machine q35,smm=on -cpu max -smp 3 -m "$memory" -display none -no-reboot \
-        $args -drive if=none,id=u,format=raw,readonly=on,file="$image" \
-        -device usb-storage,bus=x.0,drive=u,bootindex=0,serial=STICK -nic user -serial "file:$name.log" &
+        "$@" $args -drive if=none,id=u,format=raw,readonly=on,file="$image" \
+        -monitor stdio -nic user -serial "file:$name.log" < orders >/dev/null &
     pid=$!
+    exec 3> orders
+    [ "$way" != late ] || { sleep 40; echo "device_add $stick" >&3; }
     while kill -0 $pid 2>/dev/null && ! grep -aq '^DONE' "$name.log"; do sleep 2; done
     kill $pid 2>/dev/null || true
     wait $pid 2>/dev/null || true
+    exec 3>&-
     tr -d '\r' < "$name.log" | sed -n '/^BEGIN/,/^END/{//!p}' > "$name.json"
     is "$name: nothing on the disks changed" "$before" "$(sum_of)"
     is "$name: it started" 1 "$(grep -ac '^DONE' "$name.log")"
-    is "$name: every disk is read-only" "" "$(tr -d '\r' < "$name.log" | grep -aE '^rw .*/dev/(sd|nvme)' || true)"
+    said=$(tr -d '\r' < "$name.log")
+    is "$name: every disk is seen, and read-only" "$((n + 1)) 0" \
+        "$(echo "$said" | grep -acE '^ro .*/dev/(sd[a-z]|nvme[0-9]n1)$') $(echo "$said" | grep -acE '^rw .*/dev/(sd|nvme)')"
+    # loop0 is the system of the stick itself.
+    is "$name: only the stick is mounted" 1 "$(echo "$said" | sed -n '/^MOUNTS/,/^SWAPS/p' | grep -avE '^/dev/loop0 ' | grep -ac '^/dev/')"
+    is "$name: no swap, no groups" "" "$(echo "$said" | sed -n '/^SWAPS/,/^DONE/p' | grep -aE '^(/dev|md[0-9])' || true)"
     is "$name: the stick is not in the list" 0 "$(jq '[.disks[]|select(.serial=="STICK")]|length' "$name.json")"
 }
 is() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "BAD  $1: wanted «$2», got «$3»"; bad=$((bad + 1)); fi; }
@@ -99,6 +122,11 @@ says two LVM001 .cannot '"group"'
 says two DYN001 .cannot '"group"'
 is "two: started without UEFI" false "$(jq .computer.uefi two.json)"
 
+start late late 3700 decoy:DECOY1:ssd cut:CUT001:ssd together:TOGE01:ssd
+chosen late none
+says late DECOY1 '.against[0]' '"has_things"'
+says late TOGE01 .cannot '"group"'
+
 start three uefi 3700 blank:SAME01:ssd blank2:SAME01:ssd small:SMALL1:ssd
 chosen three none
 is "three: two with the same number" '["same_serial","same_serial"]' "$(jq -c '[.disks[]|select(.serial=="SAME01")|.cannot]' three.json)"
@@ -108,6 +136,5 @@ start four bios 3700 blank:BLANK1:ssd blank2:BLANK2:ssd
 chosen four none
 is "four: as good" true "$(jq .tie four.json)"
 
-grep -ah '^START' one.log
 [ $bad = 0 ] || { echo "$bad wrong"; exit 1; }
 echo "all right"

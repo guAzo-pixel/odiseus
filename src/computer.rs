@@ -73,8 +73,9 @@ pub struct Disk {
     /// Belongs to a group of disks, or something is using it.
     pub group: bool,
     pub blank: Blank,
-    /// SHA-256 of its start and its end, to know that it is still the same one.
-    pub mark: String,
+    /// SHA-256 of its start and its end, to know that it is still the same one. Two disks without it
+    /// are never the same.
+    pub mark: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -137,16 +138,19 @@ pub enum Against {
     Outside,
 }
 
-/// The rules R10 to R12. `stick_found` is false when it is not known which disk is the stick.
-pub fn judge(disks: Vec<Disk>, stick_found: bool) -> (Vec<Judged>, Option<usize>, bool) {
+/// The rules R10 to R12. `stick` is the serial of the stick, or `None` when it is not known which one it is.
+pub fn judge(disks: Vec<Disk>, stick: Option<&str>) -> (Vec<Judged>, Option<usize>, bool) {
     let mut times: BTreeMap<String, usize> = BTreeMap::new();
+    if let Some(s) = stick {
+        times.insert(s.to_owned(), 1);
+    }
     for d in &disks {
         *times.entry(d.serial.clone()).or_default() += 1;
     }
     let all: Vec<Judged> = disks
         .into_iter()
         .map(|disk| {
-            let cannot = if !stick_found {
+            let cannot = if stick.is_none() {
                 Some(Cannot::StickNotFound)
             } else if filler(&disk.serial) {
                 Some(Cannot::NoSerial)
@@ -214,7 +218,12 @@ pub fn look() -> Result<Seen, String> {
             disks.push(read(&d));
         }
     }
-    let (disks, suggested, tie) = judge(disks, stick.is_some());
+    let its_serial = stick.as_ref().map(|s| {
+        let listed = blocks(&listed).unwrap_or_default();
+        let serial = listed.iter().find(|b| b.kname == *s);
+        serial.map(serial_of).unwrap_or_default()
+    });
+    let (disks, suggested, tie) = judge(disks, its_serial.as_deref());
     Ok(Seen {
         computer: computer(Path::new("/")),
         disks,
@@ -281,10 +290,15 @@ fn said(r: Result<Output, crate::system::RunError>, what: &str) -> Result<String
     }
 }
 
-/// The disk this system started from.
+/// The disk this system started from: the one that is mounted has to be the one asked for at the start.
 fn stick() -> Option<String> {
+    let line = std::fs::read_to_string("/proc/cmdline").ok()?;
+    let asked = std::fs::canonicalize(asked_for(&line)?).ok()?;
     let find = ["--noheadings", "--output", "SOURCE", "/run/live/medium"];
     let part = said(run("findmnt", &find, None, LIMIT), "findmnt").ok()?;
+    if std::fs::canonicalize(part.trim()).ok()? != asked {
+        return None;
+    }
     let whole = [
         "--noheadings",
         "--nodeps",
@@ -296,44 +310,70 @@ fn stick() -> Option<String> {
     Some(disk.trim().to_owned()).filter(|d| !d.is_empty())
 }
 
+fn asked_for(cmdline: &str) -> Option<&str> {
+    let mut all = cmdline.split_whitespace();
+    all.find_map(|w| w.strip_prefix("live-media="))
+        .filter(|p| p.starts_with("/dev/disk/by-uuid/"))
+}
+
+/// What udev knows of a disk.
+struct Named(String);
+
+impl Named {
+    fn new(kname: &str) -> Self {
+        let dev = format!("/dev/{kname}");
+        let ask = ["info", "-q", "property", "-n", &dev];
+        Self(said(run("udevadm", &ask, None, LIMIT), "udevadm").unwrap_or_default())
+    }
+
+    fn of(&self, key: &str) -> String {
+        let mut lines = self.0.lines();
+        let value = lines.find_map(|l| l.strip_prefix(key)?.strip_prefix('='));
+        value.unwrap_or_default().trim().to_owned()
+    }
+}
+
+fn serial_of(b: &Block) -> String {
+    let short = Named::new(&b.kname).of("ID_SERIAL_SHORT");
+    if short.is_empty() {
+        b.serial.as_deref().unwrap_or_default().trim().to_owned()
+    } else {
+        short
+    }
+}
+
+/// In a slot that things are plugged into and taken out of, such as Thunderbolt: some part of the way to it says so.
+fn pluggable(way: &Path) -> bool {
+    way.ancestors().any(|p| {
+        std::fs::read_to_string(p.join("removable")).is_ok_and(|t| t.trim() == "removable")
+    })
+}
+
 fn read(b: &Block) -> Disk {
     let dev = format!("/dev/{}", b.kname);
-    let named = said(
-        run(
-            "udevadm",
-            &["info", "-q", "property", "-n", &dev],
-            None,
-            LIMIT,
-        ),
-        "udevadm",
-    )
-    .unwrap_or_default();
-    let of = |key: &str| {
-        named
-            .lines()
-            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    };
+    let named = Named::new(&b.kname);
+    let of = |key: &str| named.of(key);
+    let way = std::fs::canonicalize(format!("/sys/block/{}", b.kname)).unwrap_or_default();
     let text = |s: &Option<String>| s.as_deref().unwrap_or_default().trim().to_owned();
     let card = std::fs::read_to_string(format!("/sys/block/{}/device/type", b.kname))
         .is_ok_and(|t| t.trim() == "SD");
     let size = b.size.unwrap_or(0);
     let signs = signs(&dev);
     let (zeros, mark) = match File::open(&dev) {
-        Ok(f) => (only_zeros(&f, size), mark(&f, size).unwrap_or_default()),
-        Err(_) => (None, String::new()),
+        Ok(f) => (only_zeros(&f, size), mark(&f, size)),
+        Err(_) => (None, None),
     };
     Disk {
         name: b.kname.clone(),
         model: text(&b.model),
-        serial: Some(of("ID_SERIAL_SHORT"))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| text(&b.serial)),
+        serial: serial_of(b),
         size,
         place: of("ID_PATH"),
-        outside: b.rm || b.tran.as_deref() == Some("usb") || of("ID_BUS") == "usb" || card,
+        outside: b.rm
+            || b.tran.as_deref() == Some("usb")
+            || of("ID_BUS") == "usb"
+            || card
+            || pluggable(&way),
         fast: !b.rota,
         healthy: health(&dev),
         group: in_group(b),
@@ -345,23 +385,11 @@ fn read(b: &Block) -> Disk {
 
 /// Every known mark on the disk itself, or `None` if it could not be looked at.
 fn signs(dev: &str) -> Option<Vec<String>> {
-    #[derive(Deserialize)]
-    struct All {
-        #[serde(default)]
-        signatures: Vec<Sign>,
-    }
-    #[derive(Deserialize)]
-    struct Sign {
-        #[serde(rename = "type")]
-        kind: String,
-    }
-    let out = run("wipefs", &["--no-act", "--json", dev], None, LIMIT);
-    let json = said(out, "wipefs").ok()?;
-    if json.trim().is_empty() {
-        return Some(Vec::new());
-    }
-    let all: All = serde_json::from_str(&json).ok()?;
-    Some(all.signatures.into_iter().map(|s| s.kind).collect())
+    // Only the kinds: a strange name of a disk could make the answer unreadable.
+    let ask = ["--no-act", "--noheadings", "--output", "TYPE", dev];
+    let kinds = said(run("wipefs", &ask, None, LIMIT), "wipefs").ok()?;
+    let kinds = kinds.lines().map(str::trim).filter(|l| !l.is_empty());
+    Some(kinds.map(str::to_owned).collect())
 }
 
 /// R10: it has to be proved.
@@ -425,10 +453,8 @@ const GROUPS: [&str; 4] = [
 fn in_group(b: &Block) -> bool {
     let kind = b.fstype.as_deref().unwrap_or_default();
     kind.ends_with("_member")
-        || matches!(
-            kind,
-            "bcache" | "ceph_bluestore" | "drbd" | "VMFS_volume_member"
-        )
+        || matches!(kind, "bcache" | "bcachefs" | "ceph_bluestore" | "drbd")
+        || (kind == "btrfs" && !alone(Path::new(&format!("/dev/{}", b.kname))))
         || GROUPS.contains(
             &b.parttype
                 .as_deref()
@@ -438,6 +464,13 @@ fn in_group(b: &Block) -> bool {
         )
         || !matches!(b.kind.as_str(), "disk" | "part")
         || b.children.iter().any(in_group)
+}
+
+/// A btrfs that is only on this disk. If it cannot be known, it is not.
+fn alone(dev: &Path) -> bool {
+    let mut top = [0; 0x90];
+    let read = File::open(dev).and_then(|f| f.read_exact_at(&mut top, 0x10000));
+    read.is_ok() && top[0x40..0x48] == *b"_BHRfS_M" && top[0x88..0x90] == 1u64.to_le_bytes()
 }
 
 /// Parts for starting, that nobody keeps things in.
@@ -479,7 +512,8 @@ fn parts(b: &Block) -> Vec<Part> {
     found
 }
 
-/// Without `--force` it refuses one that was not closed well, and that is how it is known.
+/// Without `--force` it refuses one that was not closed well, and that is how it is known. Windows can be
+/// asleep instead of off, which is not seen from here, so its number is always "at least".
 fn ntfs(dev: &str) -> (Kind, Option<u64>, bool) {
     let ask = |args: &[&str]| said(run("ntfsinfo", args, None, LIMIT), "ntfsinfo").ok();
     let clean = ask(&["--mft", dev]);
@@ -492,7 +526,7 @@ fn ntfs(dev: &str) -> (Kind, Option<u64>, bool) {
         .lines()
         .any(|l| l.trim().eq_ignore_ascii_case("windows"));
     let kind = if windows { Kind::Windows } else { Kind::Files };
-    (kind, used, at_least && used.is_some())
+    (kind, used, used.is_some() && (at_least || windows))
 }
 
 /// The number after `key:`.
@@ -600,7 +634,7 @@ mod tests {
 
     #[test]
     fn only_a_blank_and_healthy_disk_inside_comes_chosen() {
-        let (all, chosen, _) = judge(vec![disk("AB12")], true);
+        let (all, chosen, _) = judge(vec![disk("AB12")], Some("STICK1"));
         assert_eq!((chosen, all[0].cannot), (Some(0), None));
         type Change = fn(&mut Disk);
         let bad: [(Change, Against); 5] = [
@@ -620,7 +654,7 @@ mod tests {
         for (change, why) in bad {
             let mut d = disk("AB12");
             change(&mut d);
-            let (all, chosen, tie) = judge(vec![d], true);
+            let (all, chosen, tie) = judge(vec![d], Some("STICK1"));
             assert_eq!((chosen, tie), (None, false), "{why:?}, even alone");
             assert_eq!(all[0].against, [why]);
             assert_eq!(all[0].cannot, None, "one can still choose it");
@@ -629,8 +663,8 @@ mod tests {
 
     #[test]
     fn what_could_be_confused_cannot_be_chosen() {
-        let why = |disks, stick| {
-            let (all, chosen, _) = judge(disks, stick);
+        let why = |disks, stick: bool| {
+            let (all, chosen, _) = judge(disks, stick.then_some("STICK1"));
             assert_eq!(chosen, None);
             all[0].cannot
         };
@@ -640,6 +674,8 @@ mod tests {
         }
         let two = vec![disk("AB12"), disk("AB12")];
         assert_eq!(why(two, true), Some(Cannot::SameSerial));
+        let like_the_stick = vec![disk("STICK1")];
+        assert_eq!(why(like_the_stick, true), Some(Cannot::SameSerial));
         let mut d = disk("AB12");
         d.group = true;
         assert_eq!(why(vec![d.clone()], true), Some(Cannot::Group));
@@ -652,11 +688,11 @@ mod tests {
     fn the_fast_one_wins_and_a_tie_chooses_none() {
         let mut slow = disk("SLOW1");
         slow.fast = false;
-        let (_, chosen, tie) = judge(vec![slow.clone(), disk("FAST1")], true);
+        let (_, chosen, tie) = judge(vec![slow.clone(), disk("FAST1")], Some("STICK1"));
         assert_eq!((chosen, tie), (Some(1), false));
-        let (_, chosen, tie) = judge(vec![slow, disk("FAST1"), disk("FAST2")], true);
+        let (_, chosen, tie) = judge(vec![slow, disk("FAST1"), disk("FAST2")], Some("STICK1"));
         assert_eq!((chosen, tie), (None, true));
-        assert_eq!(judge(vec![], true).1, None);
+        assert_eq!(judge(vec![], Some("STICK1")).1, None);
     }
 
     #[test]
@@ -734,6 +770,14 @@ mod tests {
         assert!(ext(&e.replace(" clean", " not clean")).1);
         assert!(ext(&e.replace("extent", "needs_recovery")).1);
         assert_eq!(healthy(r#"{"smart_status":{"passed":false}}"#), Some(false));
+        let f = tempfile::NamedTempFile::new().unwrap();
+        for (disks, is) in [(1u64, true), (2, false)] {
+            let at = |b: &[u8], n: u64| f.as_file().write_all_at(b, 0x10000 + n).unwrap();
+            at(b"_BHRfS_M", 0x40);
+            at(&disks.to_le_bytes(), 0x88);
+            assert_eq!(alone(f.path()), is);
+        }
+        assert!(!alone(Path::new("/nowhere")));
         assert_eq!(healthy(r#"{"smartctl":{}}"#), None);
     }
 
@@ -760,6 +804,15 @@ mod tests {
         assert_eq!(cable(t.path()), Cable::Unplugged);
         card("eth1", "1\n", false);
         assert_eq!(cable(t.path()), Cable::Plugged);
+        let asked = "boot=live live-media=/dev/disk/by-uuid/AB-12 quiet";
+        assert_eq!(asked_for(asked), Some("/dev/disk/by-uuid/AB-12"));
+        assert_eq!(asked_for("boot=live live-media=removable"), None);
+        let slot = t.path().join("slot/disk/block");
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(slot.join("removable"), "0\n").unwrap();
+        assert!(!pluggable(&slot));
+        std::fs::write(t.path().join("slot/removable"), "removable\n").unwrap();
+        assert!(pluggable(&slot));
         let ahci = t.path().join("ahci");
         std::fs::create_dir_all(ahci.join("0000:00:17.0")).unwrap();
         assert!(!hidden_disks(&ahci));

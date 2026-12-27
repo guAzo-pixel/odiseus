@@ -4,7 +4,7 @@ After=odiseus-stick.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'sleep 5; echo BEGIN; odiseus stick look; echo END; blockdev --report; findmnt -rno SOURCE,OPTIONS -t vfat,ext4,ntfs,fuseblk; cat /proc/swaps /proc/mdstat; echo START $$(systemd-analyze | head -1); echo DONE'
+ExecStart=/bin/sh -c 'sleep 5; echo BEGIN; odiseus stick look; echo END; blockdev --report; echo MOUNTS; findmnt -rno SOURCE,OPTIONS --real; echo SWAPS; cat /proc/swaps /proc/mdstat; echo DONE'
 StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/ttyS0

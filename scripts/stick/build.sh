@@ -1,16 +1,22 @@
 #!/bin/sh
 # Builds the image of the USB stick, dist/odiseus-usb.img (spec: docs/specs/usb-install.md, R1 to R3, R8).
 # Usage: sudo sh scripts/stick/build.sh <odiseus program> [--trial]
-# `--trial` also says by the serial port what it sees, for scripts/stick/try.sh.
-# Needs mmdebstrap, debian-archive-keyring, squashfs-tools, dosfstools, gdisk and grub-pc-bin. Writes only in dist/.
+# `--trial` makes odiseus-usb-trial.img, that also says by the serial port what it sees, for try.sh.
+# Needs mmdebstrap, debian-archive-keyring, squashfs-tools, dosfstools, gdisk, grub2-common and
+# grub-pc-bin. Writes only in dist/.
 set -eu
 umask 022
 program=$(realpath "$1")
 trial=${2:-}
+case "$trial" in
+"") name=odiseus-usb.img ;;
+--trial) name=odiseus-usb-trial.img ;;
+*) echo "what is $trial?" >&2; exit 2 ;;
+esac
 cd "$(dirname "$0")"
 here=$PWD
 mkdir -p ../../dist
-out=$(realpath ../../dist)/odiseus-usb.img
+out=$(realpath ../../dist)/$name
 work=$(mktemp -d /var/tmp/odiseus-usb.XXXXXX)
 loop=
 clean() {
@@ -27,8 +33,18 @@ packages=linux-image-amd64,live-boot,systemd-sysv,systemd-resolved,udev,kbd,zstd
 packages=$packages,ntfs-3g,e2fsprogs,iproute2,shim-signed,grub-efi-amd64-signed,grub-pc-bin
 packages=$packages,firmware-realtek,firmware-bnx2,firmware-bnx2x,firmware-misc-nonfree
 packages=$packages,firmware-intel-graphics,firmware-amd-graphics
-mmdebstrap --quiet --variant=minbase --components="main contrib non-free-firmware" \
-    --include="$packages" stable "$root" https://deb.debian.org/debian
+parts="main contrib non-free-firmware"
+mmdebstrap --quiet --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.pgp \
+    --include="$packages" stable "$root" \
+    "deb https://deb.debian.org/debian stable $parts" \
+    "deb https://deb.debian.org/debian stable-updates $parts" \
+    "deb https://deb.debian.org/debian-security stable-security $parts"
+
+# If the stick takes long to appear, live-boot looks for a system in every disk, and mounts them. Never here:
+# it waits for the stick. If Debian changes that part, the build stops.
+finder=$root/usr/lib/live/boot/9990-misc-helpers.sh
+[ "$(grep -c '# or do the scan of block devices' "$finder")" = 1 ] || { echo "live-boot has changed" >&2; exit 1; }
+sed -i 's/# or do the scan of block devices/return 1 # Odiseus: only the stick/' "$finder"
 
 install -m 755 "$program" "$root/usr/local/bin/odiseus"
 install -m 644 read-only.rules "$root/etc/udev/rules.d/00-odiseus-read-only.rules"
@@ -67,7 +83,7 @@ cp "$live"/* "$work/stick/live/"
 cp "$root/usr/lib/shim/shimx64.efi.signed" "$work/stick/EFI/BOOT/BOOTX64.EFI"
 cp "$root/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed" "$work/stick/EFI/BOOT/grubx64.efi"
 cp "$work/grub.cfg" "$work/stick/EFI/debian/grub.cfg"
-grub-install --target=i386-pc --boot-directory="$work/stick/boot" "$loop" 2>/dev/null
+grub-install --target=i386-pc --boot-directory="$work/stick/boot" "$loop"
 cp "$work/grub.cfg" "$work/stick/boot/grub/grub.cfg"
 cd "$here"
 umount "$work/stick"
