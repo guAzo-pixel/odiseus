@@ -1028,3 +1028,20 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 }
 /* What went wrong is never under the bar. */
 [role="alert"] { scroll-margin: 90px 0 120px; }
+
+/* The water has two heights in the whole panel (sea.js): one thing at a time, or many. */
+@media (min-width: 56.3125em) {
+  [data-style="modern"] {
+    & :is(.folder, .photos) { --tide: 18vh; }
+    & .foot > .water { position: fixed; height: 18vh; }
+    & .route.whole { margin-bottom: 18vh; }
+    & .afloat .photos { padding-bottom: calc(var(--tide) + 2rem); }
+    & .photos .field button { scroll-margin-bottom: calc(var(--tide) + 1rem); }
+    & :is(.home, .services, .add) > .top { min-height: calc(64vh - 50px); margin-bottom: 0; }
+    & .home .three section:first-child ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(12.4rem, 1fr)); gap: 0 22px; }
+    & .home .three :is(section:first-child, section:last-child) li span { display: none; }
+    & .devices > .top { margin-bottom: 1.6rem; }
+    & .crew { gap: 3px; margin-bottom: 8px; }
+    & .crew.some button { font-size: min(2.6vw, 4.6vh, 50px); }
+  }
+}
