@@ -1110,6 +1110,10 @@ enum Want {
         package: String,
         disk: Option<String>,
     },
+    /// What to keep, the first time.
+    Prepare {
+        packages: Vec<String>,
+    },
     Stop {
         app: String,
     },
@@ -1163,6 +1167,7 @@ impl From<Want> for Order {
                 package,
                 data_root: disk,
             },
+            Want::Prepare { packages } => Order::Prepare { packages },
             Want::Save {} => Order::Save {},
             Want::Outside { on } => Order::Outside { on },
             Want::Stop { app } => Order::Stop { app },
@@ -1223,6 +1228,19 @@ fn step(output: &str) -> Option<Value> {
             json!({ "at": at.parse::<u32>().ok()?, "of": of.parse::<u32>().ok()?, "about": about }),
         )
     })
+}
+
+fn choices_in(memory: u64) -> Vec<Vec<&'static str>> {
+    (1..1 << package::OFFICIAL.len())
+        .map(|n: usize| {
+            let there = package::OFFICIAL.iter().enumerate();
+            there
+                .filter(move |(i, _)| n >> i & 1 == 1)
+                .map(|(_, name)| *name)
+        })
+        .map(Iterator::collect::<Vec<_>>)
+        .filter(|names| crate::preflight::fits(memory, package::memory(names)))
+        .collect()
 }
 
 fn tail(output: &str) -> &str {
@@ -1293,6 +1311,7 @@ impl Panel {
             "updates": self.updates(),
             "offers": self.offers(),
             "tight": self.tight(),
+            "choices": self.choices(),
             "users": self.users(),
             "backup": self.backup()?,
             "outside": self.outside(domain, device)?,
@@ -1321,6 +1340,14 @@ impl Panel {
     fn tight(&self) -> BTreeMap<&'static str, Value> {
         let there = installed::read(&self.state.join("package")).unwrap_or_default();
         self.tight_in(crate::preflight::memory(), &there)
+    }
+
+    /// The groups of packages that this machine can have together, while it has none.
+    fn choices(&self) -> Vec<Vec<&'static str>> {
+        match installed::read(&self.state.join("package")) {
+            Ok(there) if !there.is_empty() => vec![],
+            _ => choices_in(crate::preflight::memory()),
+        }
     }
 
     fn tight_in(&self, memory: u64, there: &[installed::One]) -> BTreeMap<&'static str, Value> {
@@ -2047,6 +2074,11 @@ impl Panel {
             return Err(No::Failed(format!(
                 "{package:?} is not a package of Odiseus"
             )));
+        }
+        if let Want::Prepare { packages } = &w
+            && (packages.is_empty() || packages.len() > package::OFFICIAL.len())
+        {
+            return Err(No::Failed("that is nothing to prepare".into()));
         }
         if let Want::Plan {
             disk: Some(disk), ..
@@ -4439,12 +4471,26 @@ mod tests {
             json!({ "do": "update", "package": "../x" }),
             json!({ "do": "plan", "package": "--yes", "disk": null }),
             json!({ "do": "restart", "app": "--help" }),
+            json!({ "do": "prepare", "packages": [] }),
+            json!({ "do": "prepare", "packages": ["files", "/tmp/mine"] }),
+            json!({ "do": "prepare", "packages": ["files", "files", "files", "files"] }),
             json!({ "do": "stop", "app": "../x" }),
             json!({ "do": "install", "package": "photos", "disk": "/etc" }),
         ] {
             assert_eq!(b.send(&p, "/api/do", Some(odd)).await.0, 500);
         }
         assert!(p.jobs.list().is_empty());
+    }
+
+    #[test]
+    fn what_can_be_kept_together() {
+        // As the stick says it: with 4 GB, the files and one of the other two.
+        let small = choices_in(3900);
+        assert!(small.contains(&vec!["multimedia", "files"]));
+        assert!(small.contains(&vec!["photos", "files"]));
+        assert!(!small.contains(&vec!["multimedia", "photos"]));
+        assert!(!small.contains(&package::OFFICIAL.to_vec()));
+        assert_eq!(choices_in(7400).len(), 7);
     }
 
     #[tokio::test]

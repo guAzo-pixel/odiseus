@@ -687,6 +687,13 @@ fn check_operations(c: &mut Checker<'_>, services: &[Service], connections: &[(S
 /// The packages that Odiseus brings, in the order in which the panel offers them.
 pub const OFFICIAL: [&str; 3] = ["multimedia", "photos", "files"];
 
+/// What the apps of these official packages need together, in MB.
+pub fn memory(names: &[&str]) -> u64 {
+    let all = names.iter().filter_map(|n| check(official(n)?).ok());
+    let apps: Vec<String> = all.flat_map(|p| p.services).map(|s| s.app).collect();
+    crate::adapters::memory(apps.iter().map(String::as_str))
+}
+
 /// The `package.toml` of an official package. They travel inside the program, so that it
 /// works alone. A path is never one of them.
 pub fn official(name: &str) -> Option<&'static str> {

@@ -26,6 +26,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: sudo apt-get install -qq restic && cargo test
+      - name: Test the page of the name
+        run: node --test "pages/**/*.test.js"
       - name: Check official packages
         run: cargo run --quiet -- package check packages/multimedia
 

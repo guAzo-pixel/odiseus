@@ -27,32 +27,101 @@ export async function seal(secret, name, key) {
   return encode(new Uint8Array([...once, ...sealed]));
 }
 
+// What people write or paste: `Marea.duckdns.org` is also right.
+export const cleanName = (text) => text.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\.duckdns\.org\/?$/, '');
+export const isName = (text) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(text);
+export const isKey = (text) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(text.trim());
+
 const words = {
-  es: ['Vamos a ponerme un nombre.', 'Créalo en duckdns.org y escríbelo aquí, con su clave. Allí la llaman token.', 'Nombre', 'Clave', 'Listo',
-    'Este dibujo no me sirve.', 'Apunta otra vez con la cámara al que hay en la pantalla del servidor.'],
-  en: ['Let\'s give me a name.', 'Make it at duckdns.org and write it here, with its key. They call it token.', 'Name', 'Key', 'Done',
-    'I can\'t use this drawing.', 'Point the camera again at the one on the screen of the server.'],
+  es: {
+    hello: ['Vamos a ponerme un nombre.', ['Así me encuentras siempre, desde cualquier móvil de casa.']], begin: 'Empezar',
+    enter: ['Abre DuckDNS.', ['Es una web gratuita que guarda mi nombre.', 'Entra con tu cuenta de Google y vuelve aquí.']], open: 'Abrir DuckDNS', inside: 'Ya he entrado',
+    name: ['¿Cómo me llamo?', ['Elige un nombre corto, sin espacios.']], also: 'Escríbelo también en DuckDNS y pulsa **add domain**.', made: 'Ya está', name_: 'Nombre',
+    badName: 'Solo letras, números y guiones, sin espacios ni acentos.',
+    key: ['Pega la clave.', ['En DuckDNS la llaman **token**. Cópiala entera.']], secret: 'Es solo para mí: sale de tu móvil cifrada.', done: 'Listo', key_: 'Mantén pulsado y pega',
+    badKey: 'La clave no es esa. Suele pasar si se copia a medias: son 36 letras y números, con guiones.', back: 'Volver',
+    bad: ['Este dibujo ya no vale.', ['Dura 30 minutos y sirve una sola vez.', 'Mira la pantalla del servidor y apunta con la cámara al dibujo que hay ahora.']],
+  },
+  en: {
+    hello: ['Let\'s give me a name.', ['That is how you will always find me, from any phone at home.']], begin: 'Start',
+    enter: ['Open DuckDNS.', ['It is a free website that keeps my name.', 'Sign in with your Google account and come back here.']], open: 'Open DuckDNS', inside: 'I am in',
+    name: ['What is my name?', ['Choose a short name, without spaces.']], also: 'Write it in DuckDNS too, and press **add domain**.', made: 'That\'s it', name_: 'Name',
+    badName: 'Only letters, numbers and hyphens, without spaces or accents.',
+    key: ['Paste the key.', ['DuckDNS calls it **token**. Copy it whole.']], secret: 'It is only for me: it leaves your phone encrypted.', done: 'Done', key_: 'Hold down and paste',
+    badKey: 'That is not the key. It often happens when only part is copied: it has 36 letters and numbers, with hyphens.', back: 'Back',
+    bad: ['This drawing no longer works.', ['It lasts 30 minutes and works once.', 'Look at the screen of the server and point the camera at the drawing it has now.']],
+  },
 };
+
+const LIFE = 30 * 60 * 1000;
+// A phone can forget this page while DuckDNS is open. It is kept only in this tab, and never the key.
+function keep(what) {
+  try {
+    if (what) sessionStorage.setItem('odiseus', JSON.stringify(what));
+    else sessionStorage.removeItem('odiseus');
+  } catch { /* Without it, there is another drawing. */ }
+}
+function kept() {
+  try {
+    const what = JSON.parse(sessionStorage.getItem('odiseus'));
+    return what && Date.now() < what.end && read(`#${what.lang}/${what.address}/${what.secret}`) ? what : null;
+  } catch { return null; }
+}
 
 function start() {
   const from = read(location.hash);
   // It does not stay in the history of the browser.
   history.replaceState(null, '', location.pathname);
-  const lang = from?.lang ?? (navigator.language.startsWith('es') ? 'es' : 'en');
+  const now = from ? { ...from, step: 'hello', name: '', end: Date.now() + LIFE } : kept() ?? { step: 'bad' };
+  const lang = now.lang ?? (navigator.language.startsWith('es') ? 'es' : 'en');
+  const text = words[lang];
   document.documentElement.lang = lang;
-  const [title, text, name, key, done, bad, again] = words[lang];
-  const form = document.querySelector('form');
-  document.querySelector('h1').textContent = from ? title : bad;
-  document.querySelector('p').textContent = from ? text : again;
-  form.hidden = !from;
-  form.querySelectorAll('span').forEach((span, i) => { span.textContent = [name, key][i]; });
-  form.querySelector('button').textContent = done;
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const [first, second] = form.querySelectorAll('input');
-    const sealed = await seal(from.secret, first.value.trim().toLowerCase(), second.value.trim());
-    second.value = '';
-    location.replace(`http://${from.address}:8470/#${sealed}`);
-  });
+  const main = document.querySelector('main');
+
+  // `**` stands out. Nothing that is written here is ever read as HTML.
+  const part = (tag, said, more = {}) => {
+    const it = Object.assign(document.createElement(tag), more);
+    said.split('**').forEach((piece, i) => it.append(i % 2 ? Object.assign(document.createElement('b'), { textContent: piece }) : piece));
+    return it;
+  };
+  const button = (said, act, second) => part('button', said, { type: 'button', className: second ? 'second' : '', onclick: act });
+  const go = (step) => { now.step = step; keep(now); show(); };
+  // A form, so that the keyboard of the phone can also go on.
+  const form = (field, after, said, act) => {
+    const it = document.createElement('form');
+    const wrong = part('p', '', { className: 'wrong', role: 'alert' });
+    Object.assign(field, { autocapitalize: 'off', autocomplete: 'off', spellcheck: false });
+    it.append(field, wrong, ...after, part('button', said));
+    it.onsubmit = async (event) => { event.preventDefault(); wrong.textContent = await act(field.value) ?? ''; };
+    return it;
+  };
+  const steps = {
+    bad: () => [],
+    hello: () => [button(text.begin, () => go('enter'))],
+    enter: () => [
+      Object.assign(part('a', text.open), { href: 'https://www.duckdns.org/', target: '_blank', rel: 'noopener noreferrer', onclick: () => setTimeout(() => go('name'), 300) }),
+      button(text.inside, () => go('name'), true),
+    ],
+    name: () => [form(Object.assign(document.createElement('input'), { value: now.name, ariaLabel: text.name_, maxLength: 80 }), [part('p', text.also)], text.made, (value) => {
+      const name = cleanName(value);
+      if (!isName(name)) return text.badName;
+      now.name = name;
+      go('key');
+    }), button(text.back, () => go('enter'), true)],
+    key: () => [form(Object.assign(document.createElement('input'), { placeholder: text.key_, ariaLabel: text.key[0], maxLength: 80 }), [part('p', text.secret)], text.done, async (value) => {
+      if (!isKey(value)) return text.badKey;
+      const sealed = await seal(now.secret, now.name, value.trim());
+      keep(null);
+      location.replace(`http://${now.address}:8470/#${sealed}`);
+    }), button(text.back, () => go('name'), true)],
+  };
+  function show() {
+    if (now.end && Date.now() >= now.end) { now.step = 'bad'; keep(null); }
+    const [title, said] = text[now.step];
+    main.replaceChildren(part('h1', title, { tabIndex: -1 }), ...said.map((p) => part('p', p)), ...steps[now.step]());
+    main.querySelector('h1').focus();
+  }
+  keep(now.secret ? now : null);
+  show();
 }
 if (globalThis.document) start();

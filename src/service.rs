@@ -72,6 +72,10 @@ pub enum Order {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data_root: Option<String>,
     },
+    /// Several packages one after another, so that the page can be closed meanwhile.
+    Prepare {
+        packages: Vec<String>,
+    },
     /// What `Install` would do. The output of the job is JSON.
     Plan {
         package: String,
@@ -214,6 +218,13 @@ impl Order {
                 let mut args = vec!["install".into(), official(package)?, how.into()];
                 if let Some(disk) = data_root {
                     args.extend(["--data-root".into(), other_disk(disk)?]);
+                }
+                args
+            }
+            Order::Prepare { packages } => {
+                let mut args = vec!["prepare".to_owned()];
+                for name in packages {
+                    args.push(official(name)?);
                 }
                 args
             }
