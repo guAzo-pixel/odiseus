@@ -677,13 +677,22 @@ pub fn resolves(domain: &str, address: Ipv4Addr) -> Result<(), String> {
 
 /// Opens an app by its name, as a browser would, with its certificate.
 pub fn opens(service: &str, domain: &str) -> Result<(), String> {
+    opens_at(&format!("{service}.{domain}"))
+}
+
+/// The same, for the panel.
+pub fn panel_opens(domain: &str) -> bool {
+    opens_at(domain).is_ok()
+}
+
+fn opens_at(host: &str) -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(15))
         .redirects(0)
         // Straight to Caddy: finding the name is another question.
         .resolver(|_: &str| Ok(vec![([127, 0, 0, 1], 443).into()]))
         .build();
-    match agent.get(&format!("https://{service}.{domain}/")).call() {
+    match agent.get(&format!("https://{host}/")).call() {
         Ok(_) => Ok(()),
         // qBittorrent asks for the login so.
         Err(ureq::Error::Status(401, _)) => Ok(()),

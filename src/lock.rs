@@ -19,10 +19,13 @@ pub enum LockError {
     Io(String),
 }
 
+/// What is said when it is not free, for who waits for its turn.
+pub const BUSY: &str = "Odiseus run is in progress";
+
 impl std::fmt::Display for LockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LockError::Busy(who) => write!(f, "another Odiseus run is in progress ({who})"),
+            LockError::Busy(who) => write!(f, "another {BUSY} ({who})"),
             LockError::Io(e) => write!(f, "cannot take the run lock: {e}"),
         }
     }

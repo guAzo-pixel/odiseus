@@ -78,13 +78,16 @@ pub enum End {
 
 /// Until an expert asks for a terminal, or there is a new Odiseus.
 pub fn stay(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<End, Gone> {
+    // Of what was left halfway.
+    let mut next = Instant::now();
     loop {
-        if world.is_old() {
+        if world.is_old() && !world.step().is_busy() {
             return Ok(End::Updated);
         }
         let how = world.how();
         let end = match (&how.name, how.devices) {
-            (None, _) if how.cable || world.step().is_busy() => Some(name(screen, world, l)?),
+            _ if world.step().is_busy() => Some(name(screen, world, l, &mut next)?),
+            (None, _) if how.cable => Some(name(screen, world, l, &mut next)?),
             (Some(_), false) => Some(enter(screen, world, l)?),
             _ => None,
         };
@@ -176,43 +179,61 @@ fn drawing<const N: usize>(
 }
 
 /// R21 to R23, R26: until there is a name, or no way of having one now. `true` if an expert wants the terminal.
-fn name(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<bool, Gone> {
+fn name(
+    screen: &mut impl Screen,
+    world: &mut impl World,
+    l: Lang,
+    next: &mut Instant,
+) -> Result<bool, Gone> {
     let for_experts = l.t("Para expertos", "For experts");
     let mut shown = None;
-    let mut next = Instant::now();
+    // They want another name or key than the ones that were saved.
+    let mut other = false;
+    let mut worked = false;
     loop {
         let (how, step) = (world.how(), world.step());
-        if how.name.is_some() {
-            return Ok(false);
-        }
+        // First, because the name can be there before what opens with it.
         if step.is_busy() {
-            shown = None;
+            (shown, worked) = (None, true);
             screen.rest(&busy(l, step), MOMENT / 10)?;
             continue;
         }
-        if !how.cable || world.is_old() {
+        if how.name.is_some() || !how.cable || world.is_old() {
             return Ok(false);
         }
-        if how.half {
-            if Instant::now() >= next {
-                next = Instant::now() + AGAIN;
+        // It was saved, so there is only to go on with it.
+        if std::mem::take(&mut worked) && matches!(step, Step::Failed | Step::Waiting) {
+            other = false;
+        }
+        if how.half && !other {
+            if Instant::now() >= *next {
+                *next = Instant::now() + AGAIN;
                 world.begin(None);
                 continue;
             }
-            let words = [l.t(
-                "Ya tengo nombre, pero no he podido terminar. **Lo intento yo solo cada 20 minutos.** Mira que haya internet.",
-                "I have a name, but I could not finish. **I try again by myself every 20 minutes.** Check that there is internet.",
-            )];
-            let options = [l.t("Probar ahora", "Try now"), for_experts.clone()];
-            let ask = page(
-                l,
-                l.t("Me falta poco.", "I am nearly there."),
-                words,
-                &options,
-            );
+            let words = [if step == Step::NoKey {
+                l.t(
+                    "DuckDNS ya no acepta la clave de mi nombre. Dame otra, o ponme otro nombre.",
+                    "DuckDNS no longer takes the key of my name. Give me another one, or another name.",
+                )
+            } else {
+                l.t(
+                    "Ya tengo nombre, pero no he podido terminar. **Lo intento yo solo cada 20 minutos.** Mira que haya internet.",
+                    "I have a name, but I could not finish. **I try again by myself every 20 minutes.** Check that there is internet.",
+                )
+            }];
+            let options = [
+                l.t("Probar ahora", "Try now"),
+                l.t("Usar otro nombre o clave", "Use another name or key"),
+                for_experts.clone(),
+            ];
+            let title = l.t("Me falta poco.", "I am nearly there.");
+            let mut ask = page(l, title, words, &options);
+            ask.chosen = Some(usize::from(step == Step::NoKey));
             match screen.rest(&ask, LOOK)?.and_then(|key| picked(&ask, key)) {
-                Some(Some(0)) => next = Instant::now(),
-                Some(Some(_)) if expert(screen, l)? => return Ok(true),
+                Some(Some(0)) => *next = Instant::now(),
+                Some(Some(1)) => other = true,
+                Some(Some(_)) if terminal_now(screen, world, l)? => return Ok(true),
                 _ => {}
             }
             continue;
@@ -235,7 +256,7 @@ fn name(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<boo
             let ask = page(l, title, words, std::slice::from_ref(&for_experts));
             let key = screen.rest(&ask, LOOK)?;
             if let Some(Some(Some(_))) = key.map(|key| picked(&ask, key))
-                && expert(screen, l)?
+                && terminal_now(screen, world, l)?
             {
                 return Ok(true);
             }
@@ -267,14 +288,21 @@ fn name(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<boo
         match screen.rest(&ask, LOOK)?.and_then(|key| picked(&ask, key)) {
             Some(Some(0)) => shown = None,
             Some(Some(1)) => {
-                if let Some(asked) = write(screen, l)? {
+                let asked = write(screen, l)?;
+                // The phone can have done it meanwhile.
+                if let Some(asked) = asked.filter(|_| world.how().name.is_none()) {
                     world.begin(Some(asked));
                 }
             }
-            Some(Some(_)) if expert(screen, l)? => return Ok(true),
+            Some(Some(_)) if terminal_now(screen, world, l)? => return Ok(true),
             _ => {}
         }
     }
+}
+
+/// Not if the phone brought the name meanwhile: this program would leave the work halfway.
+fn terminal_now(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<bool, Gone> {
+    Ok(expert(screen, l)? && !world.step().is_busy())
 }
 
 fn busy(l: Lang, step: Step) -> Page {
@@ -501,6 +529,8 @@ struct Real {
     /// The number of its file: an update puts another one in its place.
     program: Option<u64>,
     naming: Naming,
+    /// Whether the panel opened by its name, once. What comes before that can be cut.
+    opened: bool,
     /// Only while there is no name.
     door: Option<welcome::Door>,
 }
@@ -530,6 +560,7 @@ impl Real {
             well,
             program: program(),
             naming: Naming::new(Arc::new(welcome::work)),
+            opened: false,
             door: None,
         }
     }
@@ -604,9 +635,16 @@ impl World for Real {
                 };
             }
         };
+        let devices = panel::has_devices(Path::new(service::PANEL_FILE), &name);
+        if !devices && !self.opened {
+            self.opened = !self.naming.step().is_busy() && names::panel_opens(&name);
+            if !self.opened {
+                return How { half: true, ..how };
+            }
+        }
         self.door = None;
         How {
-            devices: panel::has_devices(Path::new(service::PANEL_FILE), &name),
+            devices,
             name: Some(name),
             ..how
         }
@@ -931,7 +969,7 @@ mod tests {
                 unreachable!()
             }
             fn step(&self) -> Step {
-                unreachable!()
+                Step::Waiting
             }
             fn begin(&mut self, _: Option<Asked>) {
                 unreachable!()
@@ -1073,5 +1111,18 @@ mod tests {
         world.step = Some(Step::Working);
         assert!(stay(&mut hands, &mut world, Lang::Es).is_err());
         assert_eq!(world.begun.len(), 2);
+        // Another name, when its key no longer works: Enter is for that.
+        let mut hands = Hands("\n2SEA\n1\n".chars().map(Some).collect(), vec![]);
+        world.step = Some(Step::NoKey);
+        world.begun.clear();
+        let _ = stay(&mut hands, &mut world, Lang::Es);
+        assert_eq!(world.begun, ["", "sea 1"]);
+        assert!(hands.1[0].words[0].contains("clave"));
+        assert_eq!(hands.1[1].title, "La clave no es esa.");
+        // Also after it failed for something else.
+        let mut hands = Hands(vec![Some('2'), None], vec![]);
+        world.step = Some(Step::Failed);
+        let _ = stay(&mut hands, &mut world, Lang::Es);
+        assert_eq!(hands.1[1].options[0], "Hacer otro dibujo");
     }
 }

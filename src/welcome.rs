@@ -2,11 +2,14 @@
 //! screen opens a page of the project, which encrypts the name and the key with the secret of the drawing. Here
 //! there is only a page without a padlock, that takes the encrypted text, once, and says how it goes.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -16,10 +19,12 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::names::{self, Provider};
 use crate::stick::Lang;
-use crate::{service, system};
+use crate::{lock, service, system};
 
 const PORT: u16 = 8470;
 /// Of the project, with a padlock. What goes after the `#` never reaches who serves it.
@@ -28,6 +33,11 @@ const LIFE: Duration = Duration::from_secs(30 * 60);
 /// So that a text made for something else is never taken for this.
 const FOR: &[u8] = b"odiseus-name-1";
 const STATE: &str = "/srv/odiseus/state";
+/// This page takes no more visits at once, in all and from one device, and none is longer: nobody at home can keep
+/// the phone out, nor leave the server without room to work.
+const VISITS: usize = 32;
+const VISITS_OF_ONE: usize = 6;
+const VISIT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -175,12 +185,15 @@ impl Door {
             .enable_all()
             .build()
             .map_err(failed)?;
-        let app = router(naming.clone(), l, address, mask);
+        let app = router(naming.clone(), l, address);
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         std::thread::spawn(move || {
             let _ = runtime.block_on(async {
-                let listener = tokio::net::TcpListener::from_std(listener)?;
-                let app = app.into_make_service_with_connect_info::<SocketAddr>();
+                let listener = Few {
+                    tcp: TcpListener::from_std(listener)?,
+                    home: (address, mask),
+                    visits: Arc::default(),
+                };
                 // Not in good manners: a phone that keeps its connection open would keep the page there.
                 tokio::select! {
                     end = axum::serve(listener, app) => end,
@@ -206,21 +219,140 @@ impl Door {
     }
 }
 
+type Visits = Arc<Mutex<HashMap<IpAddr, usize>>>;
+
+/// R24: it does not even listen to who comes from another network.
+struct Few {
+    tcp: TcpListener,
+    home: (Ipv4Addr, u32),
+    visits: Visits,
+}
+
+impl axum::serve::Listener for Few {
+    type Io = Visit;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Visit, SocketAddr) {
+        loop {
+            let Ok((stream, from)) = self.tcp.accept().await else {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            };
+            if is_near(from.ip(), self.home)
+                && let Some(_place) = Place::take(&self.visits, from.ip())
+            {
+                let end = Box::pin(tokio::time::sleep(VISIT));
+                return (
+                    Visit {
+                        stream,
+                        end,
+                        _place,
+                    },
+                    from,
+                );
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.tcp.local_addr()
+    }
+}
+
+fn is_near(from: IpAddr, (address, mask): (Ipv4Addr, u32)) -> bool {
+    match from.to_canonical() {
+        IpAddr::V4(ip) => ip.to_bits() & mask == address.to_bits() & mask,
+        IpAddr::V6(_) => false,
+    }
+}
+
+/// It is given back when the visit ends, however it ends.
+struct Place(Visits, IpAddr);
+
+impl Place {
+    fn take(visits: &Visits, from: IpAddr) -> Option<Self> {
+        let mut now = visits.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_one = now.get(&from).copied().unwrap_or(0);
+        if of_one >= VISITS_OF_ONE || now.values().sum::<usize>() >= VISITS {
+            return None;
+        }
+        now.insert(from, of_one + 1);
+        Some(Self(Arc::clone(visits), from))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match now.get_mut(&self.1) {
+            Some(n) if *n > 1 => *n -= 1,
+            _ => {
+                now.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// A connection with an end.
+struct Visit {
+    stream: TcpStream,
+    end: Pin<Box<tokio::time::Sleep>>,
+    _place: Place,
+}
+
+impl Visit {
+    fn in_time(&mut self, cx: &mut Context<'_>) -> std::io::Result<()> {
+        match self.end.as_mut().poll(cx) {
+            Poll::Ready(()) => Err(std::io::ErrorKind::TimedOut.into()),
+            Poll::Pending => Ok(()),
+        }
+    }
+}
+
+impl AsyncRead for Visit {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        to: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        self.in_time(cx)?;
+        Pin::new(&mut self.stream).poll_read(cx, to)
+    }
+}
+
+impl AsyncWrite for Visit {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        from: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.in_time(cx)?;
+        Pin::new(&mut self.stream).poll_write(cx, from)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.in_time(cx)?;
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 #[derive(Clone)]
 struct Home {
     naming: Naming,
     page: Arc<String>,
     address: Ipv4Addr,
-    mask: u32,
 }
 
-fn router(naming: Naming, l: Lang, address: Ipv4Addr, mask: u32) -> Router {
+fn router(naming: Naming, l: Lang, address: Ipv4Addr) -> Router {
     let page = include_str!("welcome/index.html").replace("LANG", l.code());
     let home = Home {
         naming,
         page: Arc::new(page),
         address,
-        mask,
     };
     let file = |kind: &'static str, text: &'static str| {
         get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
@@ -238,24 +370,14 @@ fn router(naming: Naming, l: Lang, address: Ipv4Addr, mask: u32) -> Router {
             file("text/css", include_str!("welcome/style.css")),
         )
         .layer(DefaultBodyLimit::max(2048))
-        .layer(middleware::from_fn_with_state(home.clone(), only_home))
+        .layer(middleware::from_fn_with_state(home.clone(), only_ours))
         .with_state(home)
 }
 
-/// R24: nobody from another network, nor a page of the internet with a name that points here.
-async fn only_home(
-    State(home): State<Home>,
-    ConnectInfo(from): ConnectInfo<SocketAddr>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let near = match from.ip().to_canonical() {
-        std::net::IpAddr::V4(ip) => ip.to_bits() & home.mask == home.address.to_bits() & home.mask,
-        std::net::IpAddr::V6(_) => false,
-    };
+/// Nor a page of the internet with a name that points here.
+async fn only_ours(State(home): State<Home>, request: Request, next: Next) -> Response {
     let host = request.headers().get(header::HOST);
-    let ours = host.is_some_and(|h| *h == format!("{}:{PORT}", home.address));
-    if !near || !ours {
+    if host.is_none_or(|h| *h != format!("{}:{PORT}", home.address)) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut answer = next.run(request).await;
@@ -288,34 +410,62 @@ async fn name(State(home): State<Home>, text: String) -> Json<serde_json::Value>
 
 /// The real work: the same order an expert would write.
 pub fn work(asked: Option<Asked>, say: &dyn Fn(Step)) -> Step {
+    let saved = || names::read(STATE.as_ref()).ok().flatten();
     let (domain, key) = match asked {
         Some(asked) => match try_it(&asked) {
             Ok(domain) => (domain, asked.key.trim().to_owned()),
             Err(step) => return step,
         },
         // Its key was saved, and Enter keeps it.
-        None => match names::read(STATE.as_ref()) {
-            Ok(Some(name)) => (name.domain, String::new()),
-            _ => return Step::Failed,
+        None => match saved() {
+            Some(name) => (name.domain, String::new()),
+            None => return Step::Failed,
         },
     };
     say(Step::Working);
+    // `None` if it ended well, or what it said.
+    let order = |args: &[&str], typed: &str| {
+        let time = Duration::from_secs(3600);
+        let mut said = String::new();
+        // The one that looks if all is well, or the one of each some minutes: they end soon.
+        for _ in 0..120 {
+            said = match system::run(service::PROGRAM, args, Some(typed), time) {
+                Ok(said) if said.ok() => return None,
+                Ok(o) => format!("{}\n{}", o.stdout.trim(), o.stderr.trim()),
+                Err(e) => e.to_string(),
+            };
+            if !said.contains(lock::BUSY) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        eprintln!("the name: {said}");
+        Some(said)
+    };
+    // The second time it forgets the one before, although its key no longer works.
+    for _ in 0..2 {
+        if saved().is_some_and(|name| name.domain != domain) {
+            order(&["name", "off"], "");
+        }
+    }
     for again in 0..3 {
         if again > 0 {
             std::thread::sleep(Duration::from_secs(60));
         }
-        let args = ["name", "set", &domain];
-        let time = Duration::from_secs(3600);
-        match system::run(service::PROGRAM, &args, Some(&format!("{key}\n")), time) {
-            Ok(said) if !said.ok() => eprintln!("the name: {}", said.stderr.trim()),
-            Ok(_) => {}
-            Err(e) => eprintln!("the name: {e}"),
+        let failed = order(&["name", "set", &domain], &format!("{key}\n"));
+        let name = saved();
+        // It can also say that it failed because one of the apps does not open.
+        if name.as_ref().is_some_and(|n| n.stage == names::Stage::Open)
+            && (failed.is_none() || names::panel_opens(&domain))
+        {
+            return Step::Waiting;
         }
-        // From here on it is saved, and `None` goes on with it.
-        match names::read(STATE.as_ref()) {
-            Ok(Some(name)) if name.stage == names::Stage::Open => return Step::Waiting,
-            Ok(Some(_)) => return Step::Failed,
-            _ => {}
+        if failed.is_some_and(|said| said.contains(names::REFUSED)) {
+            return Step::NoKey;
+        }
+        // It is saved, so `None` goes on with it.
+        if name.is_some() {
+            return Step::Failed;
         }
     }
     Step::Failed
@@ -443,27 +593,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_from_home_and_only_by_its_address() {
+    async fn only_by_its_address() {
         let (naming, _) = naming(Step::Waiting);
-        let app = router(naming, Lang::Es, HOME, 0xffff_ff00);
-        let ask = async |from: &str, host: &str, path: &str| {
-            let mut request = Request::get(path)
-                .header("Host", host)
-                .body(Body::empty())
-                .unwrap();
-            let from: SocketAddr = from.parse().unwrap();
-            request.extensions_mut().insert(ConnectInfo(from));
+        let app = router(naming, Lang::Es, HOME);
+        let ask = async |host: &str, path: &str| {
+            let request = Request::get(path).header("Host", host);
+            let request = request.body(Body::empty()).unwrap();
             app.clone().oneshot(request).await.unwrap().status()
         };
-        let host = "192.168.1.50:8470";
-        assert_eq!(ask("192.168.1.7:9", host, "/how").await, 200);
-        assert_eq!(ask("192.168.1.7:9", host, "/").await, 200);
-        assert_eq!(ask("[::ffff:192.168.1.7]:9", host, "/").await, 200);
-        assert_eq!(ask("192.168.1.7:9", host, "/other").await, 404);
-        for from in ["192.168.2.7:9", "8.8.8.8:9", "[2001:db8::1]:9"] {
-            assert_eq!(ask(from, host, "/how").await, 403, "{from}");
-        }
-        assert_eq!(ask("192.168.1.7:9", "bad.example:8470", "/how").await, 403);
+        assert_eq!(ask("192.168.1.50:8470", "/how").await, 200);
+        assert_eq!(ask("192.168.1.50:8470", "/").await, 200);
+        assert_eq!(ask("192.168.1.50:8470", "/other").await, 404);
+        assert_eq!(ask("bad.example:8470", "/how").await, 403);
+    }
+
+    #[test]
+    fn only_from_home() {
+        let near = |ip: &str| is_near(ip.parse().unwrap(), (HOME, 0xffff_ff00));
+        assert!(near("192.168.1.7") && near("::ffff:192.168.1.7"));
+        assert!(!near("192.168.2.7") && !near("8.8.8.8") && !near("2001:db8::1"));
+    }
+
+    #[test]
+    fn one_device_does_not_keep_the_others_out() {
+        let visits = Visits::default();
+        let ip = |n: u8| IpAddr::from([192, 168, 1, n]);
+        let mut held: Vec<_> = (0..50)
+            .filter_map(|_| Place::take(&visits, ip(1)))
+            .collect();
+        assert_eq!(held.len(), VISITS_OF_ONE);
+        held.push(Place::take(&visits, ip(2)).unwrap());
+        held.extend((0..99).filter_map(|i| Place::take(&visits, ip(3 + i % 40))));
+        assert_eq!(held.len(), VISITS);
+        assert!(Place::take(&visits, ip(200)).is_none());
+        drop(held);
+        assert!(visits.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn who_says_nothing_leaves() {
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = tcp.local_addr().unwrap();
+        let _silent = TcpStream::connect(address).await.unwrap();
+        let home = (Ipv4Addr::LOCALHOST, 0xff00_0000);
+        let visits = Visits::default();
+        let mut few = Few { tcp, home, visits };
+        let (mut visit, _) = axum::serve::Listener::accept(&mut few).await;
+        visit.end = Box::pin(tokio::time::sleep(Duration::from_millis(20)));
+        let (mut room, mut visit) = ([0; 8], Pin::new(&mut visit));
+        let mut to = ReadBuf::new(&mut room);
+        let end = std::future::poll_fn(|cx| visit.as_mut().poll_read(cx, &mut to)).await;
+        let end = end.unwrap_err();
+        assert_eq!(end.kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[test]
