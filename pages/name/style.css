@@ -1,19 +1,25 @@
-/* The colours of the panel, in its dark mode. */
-html { color-scheme: dark; background: #0b1622; color: #eef4f8; font: 18px/1.5 system-ui, sans-serif; }
-body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
-main { box-sizing: border-box; width: min(100%, 26rem); padding: 2rem; }
-h1 { font-size: 1.7rem; line-height: 1.2; margin: 0 0 .7rem; }
-p { margin: 0; color: #b8c7d3; }
-p + p { margin-top: .6rem; }
-b { color: #eef4f8; }
+/* The phone pages of a new server: this one, and the one that the server has at home (src/welcome). */
+@font-face { font-family: "Host Grotesk"; src: url("host-grotesk.woff2") format("woff2"); font-weight: 300 800; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("jetbrains-mono.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+* { box-sizing: border-box; margin: 0; }
+html { color-scheme: dark; background: #07080c; color: #f6f6ee; font: 18px/1.42 "Host Grotesk", system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
+canvas { position: fixed; left: 0; top: 0; image-rendering: pixelated; }
+main { position: relative; display: flex; flex-direction: column; width: min(100%, 27rem); min-height: 100vh; min-height: 100dvh; margin: 0 auto;
+  padding: max(28px, env(safe-area-inset-top)) 24px max(28px, env(safe-area-inset-bottom)); }
+.name { display: block; height: 22px; align-self: flex-start; margin-bottom: 26px; }
+h1 { font-size: 2.3rem; line-height: 1; letter-spacing: -.05em; font-weight: 600; margin-bottom: .4em; text-wrap: balance; }
 h1:focus { outline: 0; }
-form { display: grid; gap: 1rem; margin-top: 1.4rem; }
-form p { margin: 0; }
-.wrong { color: #ffb3a7; }
+p { color: #b4bcd0; text-wrap: pretty; margin-bottom: .65em; }
+p b { color: #f6f6ee; font-weight: 600; }
+form { display: flex; flex-direction: column; flex: 1; }
+.field { display: flex; align-items: center; background: #1b2030; border-radius: 99px; padding: 0 20px; margin: 8px 0 14px; color: #b4bcd0; }
+.field:focus-within { box-shadow: 0 0 0 3px #ffd83d; }
+input { flex: 1; min-width: 0; width: 100%; font: inherit; font-weight: 600; color: #f6f6ee; background: none; border: 0; outline: 0; padding: 14px 0; }
+input::placeholder { color: #b4bcd0; font-weight: 400; opacity: 1; }
+.wrong { color: #ff7a5e; }
 .wrong:empty { display: none; }
-input, button, a { box-sizing: border-box; width: 100%; font: inherit; border: 0; border-radius: 999px; padding: .85rem 1.4rem; }
-input { background: #1a2a3a; color: inherit; }
-button, a { display: block; margin-top: 1.4rem; background: #ffd83d; color: #14202b; font-weight: 600; text-align: center; text-decoration: none; cursor: pointer; }
-form button { margin-top: .4rem; }
-.second { margin-top: .7rem; background: none; color: #b8c7d3; }
-:focus-visible { outline: 3px solid #7fc4ff; outline-offset: 2px; }
+.end { display: grid; gap: 8px; margin-top: auto; padding-top: 34px; }
+button, a { display: block; width: 100%; font: inherit; font-size: 1.1rem; font-weight: 600; border: 0; border-radius: 99px; padding: 14px 20px;
+  background: #ffd83d; color: #14120a; text-align: center; text-decoration: none; cursor: pointer; }
+.second { background: #1b2030; color: #f6f6ee; font-size: 1rem; font-weight: 400; padding: 12px 20px; }
+:is(button, a):focus-visible { outline: 3px solid #ffd83d; outline-offset: 3px; }

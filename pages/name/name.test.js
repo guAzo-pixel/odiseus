@@ -1,5 +1,6 @@
 // node --test "pages/**/*.test.js"
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { cleanName, isKey, isName, read, seal } from './name.js';
 
@@ -29,4 +30,11 @@ test('what people write', () => {
   for (const bad of ['', 'mi casa', 'señal', '-a', 'a-', 'a.b', 'a'.repeat(64)]) assert.ok(!isName(bad), bad);
   assert.ok(isKey(' 00000000-0000-4000-8000-00000000000A\n'));
   for (const bad of ['', '00000000-0000-4000-8000', '00000000-0000-4000-8000-00000000000A0']) assert.ok(!isKey(bad), bad);
+});
+
+test('it has the ship and the letters of the panel', () => {
+  for (const file of ['ship.js', 'host-grotesk.woff2', 'jetbrains-mono.woff2']) {
+    const [here, panel] = [`./${file}`, `../../src/panel/${file}`].map((path) => readFileSync(new URL(path, import.meta.url)));
+    assert.ok(here.equals(panel), `copy src/panel/${file} here again`);
+  }
 });

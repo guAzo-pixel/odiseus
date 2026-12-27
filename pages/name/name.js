@@ -1,6 +1,8 @@
 // Gives the server its name (docs/specs/usb-install.md, R21 to R23). The address of this page brings, after the
 // `#`, the language, the address of the server at home and the secret of its drawing. A browser never sends that
 // part. The name and the key leave this phone encrypted with that secret, and only towards that address.
+import { under } from './scene.js';
+
 const encode = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const decode = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
@@ -40,7 +42,7 @@ const words = {
     badName: 'Solo letras, números y guiones, sin espacios ni acentos.',
     key: ['Pega la clave.', ['En DuckDNS la llaman **token**. Cópiala entera.']], secret: 'Es solo para mí: sale de tu móvil cifrada.', done: 'Listo', key_: 'Mantén pulsado y pega',
     badKey: 'La clave no es esa. Suele pasar si se copia a medias: son 36 letras y números, con guiones.', back: 'Volver',
-    bad: ['Este dibujo ya no vale.', ['Dura 30 minutos y sirve una sola vez.', 'Mira la pantalla del servidor y apunta con la cámara al dibujo que hay ahora.']],
+    bad: ['Este dibujo ya no vale.', ['Dura 30 minutos y sirve una sola vez.', 'Mira la otra pantalla y apunta con la cámara al dibujo que hay ahora.']],
   },
   en: {
     hello: ['Let\'s give me a name.', ['That is how you will always find me, from any phone at home.']], begin: 'Start',
@@ -49,7 +51,7 @@ const words = {
     badName: 'Only letters, numbers and hyphens, without spaces or accents.',
     key: ['Paste the key.', ['DuckDNS calls it **token**. Copy it whole.']], secret: 'It is only for me: it leaves your phone encrypted.', done: 'Done', key_: 'Hold down and paste',
     badKey: 'That is not the key. It often happens when only part is copied: it has 36 letters and numbers, with hyphens.', back: 'Back',
-    bad: ['This drawing no longer works.', ['It lasts 30 minutes and works once.', 'Look at the screen of the server and point the camera at the drawing it has now.']],
+    bad: ['This drawing no longer works.', ['It lasts 30 minutes and works once.', 'Look at the other screen and point the camera at the drawing it has now.']],
   },
 };
 
@@ -76,7 +78,8 @@ function start() {
   const lang = now.lang ?? (navigator.language.startsWith('es') ? 'es' : 'en');
   const text = words[lang];
   document.documentElement.lang = lang;
-  const main = document.querySelector('main');
+  const main = document.querySelector('main'), logo = Object.assign(new Image(), { src: 'odiseus.svg', alt: 'Odiseus', className: 'name' });
+  let sea;
 
   // `**` stands out. Nothing that is written here is ever read as HTML.
   const part = (tag, said, more = {}) => {
@@ -85,43 +88,49 @@ function start() {
     return it;
   };
   const button = (said, act, second) => part('button', said, { type: 'button', className: second ? 'second' : '', onclick: act });
+  const end = (...buttons) => { const it = part('div', '', { className: 'end' }); it.append(...buttons); return it; };
   const go = (step) => { now.step = step; keep(now); show(); };
   // A form, so that the keyboard of the phone can also go on.
-  const form = (field, after, said, act) => {
+  const form = (field, tail, after, said, act, back) => {
     const it = document.createElement('form');
     const wrong = part('p', '', { className: 'wrong', role: 'alert' });
-    Object.assign(field, { autocapitalize: 'off', autocomplete: 'off', spellcheck: false });
-    it.append(field, wrong, ...after, part('button', said));
+    Object.assign(field, { autocapitalize: 'off', enterKeyHint: 'done', autocomplete: 'off', spellcheck: false });
+    const box = part('label', '', { className: 'field' });
+    box.append(field, tail);
+    it.append(box, wrong, ...after, end(part('button', said), button(text.back, back, true)));
     it.onsubmit = async (event) => { event.preventDefault(); wrong.textContent = await act(field.value) ?? ''; };
     return it;
   };
   const steps = {
     bad: () => [],
-    hello: () => [button(text.begin, () => go('enter'))],
-    enter: () => [
+    hello: () => [end(button(text.begin, () => go('enter')))],
+    enter: () => [end(
       Object.assign(part('a', text.open), { href: 'https://www.duckdns.org/', target: '_blank', rel: 'noopener noreferrer', onclick: () => setTimeout(() => go('name'), 300) }),
       button(text.inside, () => go('name'), true),
-    ],
-    name: () => [form(Object.assign(document.createElement('input'), { value: now.name, ariaLabel: text.name_, maxLength: 80 }), [part('p', text.also)], text.made, (value) => {
+    )],
+    name: () => [form(Object.assign(document.createElement('input'), { value: now.name, ariaLabel: text.name_, maxLength: 80 }), '.duckdns.org', [part('p', text.also)], text.made, (value) => {
       const name = cleanName(value);
       if (!isName(name)) return text.badName;
       now.name = name;
       go('key');
-    }), button(text.back, () => go('enter'), true)],
-    key: () => [form(Object.assign(document.createElement('input'), { placeholder: text.key_, ariaLabel: text.key[0], maxLength: 80 }), [part('p', text.secret)], text.done, async (value) => {
+    }, () => go('enter'))],
+    key: () => [form(Object.assign(document.createElement('input'), { placeholder: text.key_, ariaLabel: text.key[0], maxLength: 80 }), '', [part('p', text.secret)], text.done, async (value) => {
       if (!isKey(value)) return text.badKey;
       const sealed = await seal(now.secret, now.name, value.trim());
       keep(null);
       location.replace(`http://${now.address}:8470/#${sealed}`);
-    }), button(text.back, () => go('name'), true)],
+    }, () => go('name'))],
   };
   function show() {
     if (now.end && Date.now() >= now.end) { now.step = 'bad'; keep(null); }
     const [title, said] = text[now.step];
-    main.replaceChildren(part('h1', title, { tabIndex: -1 }), ...said.map((p) => part('p', p)), ...steps[now.step]());
+    main.dataset.ship = now.step === 'bad' ? 'no' : '';
+    main.replaceChildren(logo, part('h1', title, { tabIndex: -1 }), ...said.map((p) => part('p', p)), ...steps[now.step]());
+    sea?.();
     main.querySelector('h1').focus();
   }
   keep(now.secret ? now : null);
   show();
+  sea = under(main);
 }
 if (globalThis.document) start();
