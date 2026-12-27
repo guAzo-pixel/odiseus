@@ -4,7 +4,8 @@
 //! water, words above it, and whatever Odiseus talks about floating on it. `scripts/stick/font.py` makes
 //! the font with the signs used here.
 
-use std::io::{Read, Write};
+use std::io::Write;
+use std::os::fd::AsFd;
 use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -358,34 +359,49 @@ impl Screen for Console {
         if !same {
             termios::tcflush(std::io::stdin(), QueueSelector::IFlush).map_err(|_| Gone)?;
         }
-        let byte = || {
-            let mut b = [0];
-            match std::io::stdin().lock().read(&mut b) {
-                Ok(1) => Ok(b[0]),
-                _ => Err(Gone),
-            }
-        };
-        let first = byte()?;
-        let mut more = Vec::new();
-        while first == 0x1b && waiting() {
-            more.push(byte()?);
-        }
-        Ok(key(first, more.is_empty()))
+        read_key(std::io::stdin())
     }
 }
 
-/// The rest of a key that is several signs, such as an arrow, comes at once.
-fn waiting() -> bool {
-    let input = std::io::stdin();
-    let mut fds = [PollFd::new(&input, PollFlags::IN)];
+/// One key, and nothing of the next one. Never through `std::io::stdin()`, which keeps for later all that was
+/// pressed, where it cannot be dropped.
+fn read_key(input: impl AsFd) -> Result<Key, Gone> {
+    let byte = || {
+        let mut b = [0];
+        match rustix::io::read(&input, &mut b) {
+            Ok(1) => Ok(b[0]),
+            Err(rustix::io::Errno::INTR) => Ok(0),
+            _ => Err(Gone),
+        }
+    };
+    let first = byte()?;
+    if first != 0x1b || !waiting(&input) {
+        return Ok(key(first));
+    }
+    // An arrow, `Del` or `F1` are several signs that come at once: `ESC [ A`, `ESC [ 3 ~`, `ESC [ [ A`.
+    if matches!(byte()?, b'[' | b'O') {
+        let mut start = true;
+        while waiting(&input) {
+            let b = byte()?;
+            if (0x40..0x7f).contains(&b) && !(start && b == b'[') {
+                break;
+            }
+            start = false;
+        }
+    }
+    Ok(Key::Other)
+}
+
+fn waiting(input: &impl AsFd) -> bool {
+    let mut fds = [PollFd::new(input, PollFlags::IN)];
     let soon = Timespec::try_from(Duration::from_millis(30)).ok();
     poll(&mut fds, soon.as_ref()).is_ok_and(|n| n > 0)
 }
 
-fn key(first: u8, alone: bool) -> Key {
+fn key(first: u8) -> Key {
     match first {
         b'\r' | b'\n' => Key::Enter,
-        0x1b if alone => Key::Esc,
+        0x1b => Key::Esc,
         0x08 | 0x7f => Key::Back,
         b'!'..=b'~' => Key::Sign(first.to_ascii_uppercase() as char),
         _ => Key::Other,
@@ -462,10 +478,32 @@ mod tests {
 
     #[test]
     fn keys() {
-        assert_eq!(key(b'e', true), Key::Sign('E'));
-        assert_eq!(key(0x1b, true), Key::Esc);
-        assert_eq!(key(0x1b, false), Key::Other);
-        assert_eq!(key(b'\r', true), Key::Enter);
-        assert_eq!(key(0xc3, true), Key::Other);
+        use std::os::unix::net::UnixStream;
+        let (mut hands, console) = UnixStream::pair().unwrap();
+        let mut press = |signs: &str| {
+            hands.write_all(signs.as_bytes()).unwrap();
+            let mut keys = Vec::new();
+            while waiting(&console) {
+                keys.push(read_key(&console).unwrap());
+            }
+            keys
+        };
+        assert_eq!(
+            press("e1\r\x7f"),
+            [Key::Sign('E'), Key::Sign('1'), Key::Enter, Key::Back]
+        );
+        assert_eq!(press("\x1b"), [Key::Esc]);
+        // `Del`, `Home`, an arrow, `F1`, and `Alt` with a letter are one key each, and none of them is a number.
+        for one in ["\x1b[3~", "\x1b[1~", "\x1b[A", "\x1b[[A", "\x1bOP", "\x1b1"] {
+            assert_eq!(press(one), [Key::Other], "{one:?}");
+            assert_eq!(
+                press(&format!("{one}2")),
+                [Key::Other, Key::Sign('2')],
+                "{one:?}"
+            );
+        }
+        assert_eq!(press("ñ"), [Key::Other, Key::Other]);
+        drop(hands);
+        assert_eq!(read_key(&console), Err(Gone));
     }
 }

@@ -2,6 +2,7 @@
 Description=Odiseus on the screen
 After=systemd-udev-settle.service systemd-networkd.service systemd-resolved.service
 Wants=systemd-udev-settle.service
+StartLimitIntervalSec=0
 
 [Service]
 ExecStartPre=-/usr/bin/dmesg --console-off

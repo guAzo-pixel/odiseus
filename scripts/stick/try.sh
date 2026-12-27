@@ -172,7 +172,7 @@ walk() {
 enters='\n\n\n\n\n\n\n\n\n\n\n\n'
 walk to-the-word uefi 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseus" 'keys:\n' "see:pero justo" 'keys:\n' "see:buen sitio" \
     "see:En el 2 vive tu Windows" "keys:2" "see:Aquí hay cosas" 'keys:\n' "see:buen sitio" "keys:1" "see:se va a borrar" "keys:$enters" \
-    "see:se va a borrar" 'keys:borra\n' "see:se va a borrar" "keys:<" "see:buen sitio"
+    press:delete press:up press:home press:f1 "wait:2" "see:se va a borrar" 'keys:borra\n' "see:se va a borrar" "keys:<" "see:buen sitio"
 walk all-with-things bios 3700 "windows:WIN001:hdd linux:LINUX1:ssd" "see:Soy Odiseus" "keys:2" "see:just about" "keys:$enters" \
     "see:All the disks have things" "keys:$enters" "see:All the disks have things" "keys:1" "see:There are things here"
 walk little bios 1900 "blank:BLANK1:ssd" "see:Soy Odiseus" 'keys:\n' "see:tiene 2 GB y necesito 4" "keys:2" "see:A veces" 'keys:\n' "see:no quepo"

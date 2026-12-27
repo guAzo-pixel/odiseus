@@ -49,12 +49,21 @@ impl World for Real {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(8))
             .build();
+        let there = |how: &str| {
+            let url = format!("{how}://cloud-images.ubuntu.com/");
+            agent.head(&url).call().ok()
+        };
         (0..5).any(|i| {
             std::thread::sleep(Duration::from_secs(2 * i.min(1)));
-            agent
-                .head("https://cloud-images.ubuntu.com/")
-                .call()
-                .is_ok()
+            if there("https").is_some() {
+                return true;
+            }
+            // An old computer can have lost its clock, and then no certificate is good. What is downloaded
+            // is proved by its signature, not by this.
+            if let Some(date) = there("http").and_then(|a| a.header("Date").map(String::from)) {
+                let _ = crate::system::run("date", &["--set", &date], None, Duration::from_secs(5));
+            }
+            there("https").is_some()
         })
     }
 }
@@ -105,13 +114,11 @@ pub fn ask(
         let seen = match world.look() {
             Ok(seen) => seen,
             Err(why) => {
-                let words = [
-                    l.t(
-                        "Apaga el ordenador y vuelve a encenderlo. No he borrado nada.",
-                        "Turn the computer off and on again. I have erased nothing.",
-                    ),
-                    why,
-                ];
+                eprintln!("{why}");
+                let words = [l.t(
+                    "Apaga el ordenador y vuelve a encenderlo. No he borrado nada.",
+                    "Turn the computer off and on again. I have erased nothing.",
+                )];
                 let title = l.t("No puedo mirar los discos.", "I can't look at the disks.");
                 choose(
                     screen,
@@ -336,14 +343,20 @@ fn greeting(l: Lang, seen: &Seen) -> Page {
     let mut words = Vec::new();
     let title = if c.sold_as < 8 {
         words.push(l.t(
-            "Con esta memoria puedo con tus archivos y **una cosa más: tus fotos o tus películas**. Lo eliges al final, en el móvil.",
-            "With this memory I can keep your files and **one more thing: your photos or your films**. You choose at the end, on the phone.",
+            &format!("Con {} GB de memoria puedo con tus archivos y **una cosa más: tus fotos o tus películas**. Lo eliges al final, en el móvil.", c.sold_as),
+            &format!("With {} GB of memory I can keep your files and **one more thing: your photos or your films**. You choose at the end, on the phone.", c.sold_as),
         ));
         l.t("Aquí quepo, pero justo.", "I fit here, just about.")
     } else if c.finds_faces {
         words.push(l.t(
-            "Tiene **memoria de sobra** y el internet llega bien.",
-            "It has **plenty of memory** and the internet arrives well.",
+            &format!(
+                "Tiene **{} GB de memoria**, de sobra, y el internet llega bien.",
+                c.sold_as
+            ),
+            &format!(
+                "It has **{} GB of memory**, plenty, and the internet arrives well.",
+                c.sold_as
+            ),
         ));
         l.t("Me gusta este ordenador.", "I like this computer.")
     } else {
@@ -435,6 +448,12 @@ fn listing(l: Lang, seen: &Seen, disks: &[&Judged]) -> Page {
             "There is some other disk, that this computer doesn't let me see.",
         ));
     }
+    if seen.disks.len() > disks.len() {
+        words.push(l.t(
+            "Hay más de nueve discos, y los demás no salen aquí.",
+            "There are more than nine disks, and the others are not here.",
+        ));
+    }
     let first = usize::from(seen.suggested.is_some());
     if disks.len() < 5 {
         words.push(String::new());
@@ -453,7 +472,11 @@ fn listing(l: Lang, seen: &Seen, disks: &[&Judged]) -> Page {
             if i < first {
                 l.t("Quédate en el 1", "Stay in 1")
             } else {
-                name(l, d)
+                match ending(&d.disk.serial) {
+                    _ if disks.len() > 4 => format!("{}: {}", name(l, d), tag(l, d)),
+                    Some(end) => format!("{} ({end})", name(l, d)),
+                    None => name(l, d),
+                }
             }
         })
         .collect();
@@ -488,12 +511,37 @@ fn has(d: &Judged, kind: Kind) -> bool {
     d.disk.parts.iter().any(|p| p.kind == kind)
 }
 
+/// For the buttons, when there are too many disks for a line about each.
+fn tag(l: Lang, d: &Judged) -> String {
+    if d.cannot.is_some() {
+        l.t("no sirve", "no use")
+    } else if d.against.contains(&Against::Failing) {
+        l.t("falla", "failing")
+    } else if d.against.contains(&Against::HasThings) {
+        l.t("con cosas", "has things")
+    } else if d.against.contains(&Against::CannotTell) {
+        l.t("no lo sé", "can't tell")
+    } else {
+        l.t("nada visto", "nothing seen")
+    }
+}
+
 /// One line for the list.
 fn brief(l: Lang, n: usize, d: &Judged) -> String {
     if d.cannot.is_some() {
         l.t(
             &format!("El **{n}** no lo puedo usar."),
             &format!("I can't use **{n}**."),
+        )
+    } else if d.against.contains(&Against::Failing) {
+        let and = if d.disk.parts.is_empty() {
+            String::new()
+        } else {
+            l.t("tiene cosas y ", "has things and ")
+        };
+        l.t(
+            &format!("El **{n}** {and}avisa de que falla."),
+            &format!("**{n}** {and}warns of failure."),
         )
     } else if has(d, Kind::Windows) {
         l.t(
@@ -509,11 +557,6 @@ fn brief(l: Lang, n: usize, d: &Judged) -> String {
         l.t(
             &format!("En el **{n}** hay cosas guardadas."),
             &format!("**{n}** has things kept in it."),
-        )
-    } else if d.against.contains(&Against::Failing) {
-        l.t(
-            &format!("El **{n}** avisa de que se va a romper."),
-            &format!("**{n}** warns that it is going to break."),
         )
     } else if d.against.contains(&Against::CannotTell) {
         l.t(
@@ -538,28 +581,49 @@ fn brief(l: Lang, n: usize, d: &Judged) -> String {
     }
 }
 
-/// What it has, as far as can be known (R7, R9).
+/// Everything it has, as far as can be known (R7, R9).
 fn holds(l: Lang, d: &Judged) -> String {
-    if has(d, Kind::Windows) && !has(d, Kind::Locked) {
-        l.t(
+    let mut all = Vec::new();
+    if has(d, Kind::Windows) {
+        all.push(l.t(
             "Aquí están **tu Windows, tus programas y tus documentos**.",
             "**Your Windows, your programs and your documents** are here.",
-        )
-    } else if has(d, Kind::Locked) {
-        l.t(
-            "Está **cerrado con clave** y no sé qué tiene.",
-            "It is **locked with a key** and I don't know what it holds.",
-        )
-    } else if has(d, Kind::Linux) {
-        l.t(
+        ));
+    }
+    if has(d, Kind::Linux) {
+        all.push(l.t(
             "Hay **un sistema Linux o sus archivos**.",
             "There is **a Linux system or its files**.",
-        )
-    } else if !d.disk.parts.is_empty() {
-        l.t(
-            "Hay **cosas guardadas** en él.",
-            "There are **things kept** in it.",
-        )
+        ));
+    }
+    if has(d, Kind::Locked) {
+        all.push(if d.disk.parts.iter().all(|p| p.kind == Kind::Locked) {
+            l.t(
+                "Está **cerrado con clave** y no sé qué tiene.",
+                "It is **locked with a key** and I don't know what it holds.",
+            )
+        } else {
+            l.t(
+                "Una parte está **cerrada con clave** y no sé qué tiene.",
+                "A part is **locked with a key** and I don't know what it holds.",
+            )
+        });
+    }
+    if has(d, Kind::Files) || has(d, Kind::Unknown) {
+        all.push(if all.is_empty() {
+            l.t(
+                "Hay **cosas guardadas** en él.",
+                "There are **things kept** in it.",
+            )
+        } else {
+            l.t(
+                "Hay **más cosas guardadas**.",
+                "There are **more things kept**.",
+            )
+        });
+    }
+    if !all.is_empty() {
+        all.join(" ")
     } else if d.disk.blank == Blank::Proved {
         l.t("No veo nada guardado en él.", "I see nothing kept in it.")
     } else {
@@ -993,6 +1057,27 @@ mod tests {
     }
 
     #[test]
+    fn everything_a_disk_has_is_said() {
+        let mut d = with("WIN001", Kind::Windows);
+        d.parts.push(with("", Kind::Locked).parts.remove(0));
+        d.healthy = Some(false);
+        let s = seen(vec![d, disk("BLANK1")]);
+        for page in [after("\n\n2", s.clone()).1, after("\n\n22", s.clone()).1] {
+            let words = page.words.join(" ");
+            assert!(
+                words.contains("tu Windows") && words.contains("cerrada con clave"),
+                "{words}"
+            );
+            assert!(words.contains("Avisa de que falla"), "{words}");
+        }
+        let list = after("\n\n", s).1;
+        assert!(
+            list.words[2].contains("tiene cosas y avisa de que falla"),
+            "{list:?}"
+        );
+    }
+
+    #[test]
     fn what_cannot_be_chosen_never_gets_to_the_word() {
         let group = Disk {
             group: true,
@@ -1089,6 +1174,11 @@ mod tests {
             failing,
             unknown,
         ];
+        let mut worst = worst;
+        let mixed = [Kind::Windows, Kind::Linux, Kind::Locked, Kind::Files]
+            .map(|k| with("MIX001", k).parts.remove(0));
+        worst[0].parts = mixed.into();
+        worst[0].healthy = Some(false);
         let mut many = worst.clone();
         many.extend([
             outside.clone(),
@@ -1129,7 +1219,7 @@ mod tests {
                 }
                 for p in hands.seen {
                     assert!(p.rows() <= 23, "{} rows: {p:#?}", p.rows());
-                    assert!(p.options.iter().all(|o| o.chars().count() < 36), "{p:#?}");
+                    assert!(p.options.iter().all(|o| o.chars().count() < 38), "{p:#?}");
                     assert!(
                         p.title.chars().count() < 40 && p.hint.chars().count() < 74,
                         "{p:#?}"

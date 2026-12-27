@@ -2,7 +2,8 @@
 """Starts the trial image in a simulated computer, presses keys and shows what is on the screen.
 
 Usage: drive.py <image> <folder of the disks> <uefi|bios> <memory in MB> <file:SERIAL:kind>... -- <step>...
-A step is `see:words` (waits until they are on the screen), `not:words`, `keys:abc` (`\\n` is Enter, `<` Esc), `gone:SERIAL`
+A step is `see:words` (waits until they are on the screen), `not:words`, `keys:abc` (`\\n` is Enter, `<` Esc), `press:delete` (a key by
+its name), `gone:SERIAL`
 (takes that disk out), `cable:off`, `cable:on`, `wait:seconds` or `photo:name` (name.ppm). It ends with 1 if something is not seen.
 """
 import os
@@ -84,6 +85,8 @@ try:
             for c in value.replace("\\n", "\n"):
                 name = {"\n": "ret", "<": "esc", "-": "backspace", " ": "spc"}.get(c, c.lower())
                 tell(f"sendkey {name}")
+        elif what == "press":
+            tell(f"sendkey {value}")
         elif what == "gone":
             tell(f"device_del k{value}")
         elif what == "cable":
