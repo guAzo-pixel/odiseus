@@ -996,8 +996,8 @@ function home(s) {
   };
   let before = "", under = "home", deep = false;
   // The files, and the devices once there is a list of them, are over a sea of their own that the page places.
-  const at_sea = (at) => modern() && (at === "files" ? !!seen_files : at === "devices" && !!box_of("devices").querySelector(":scope > :not([hidden]) [data-sea]"));
-  const drawn_at = (at) => (at === "files" ? (seen_files ? at : "mine") : at === "devices" && at_sea(at) ? "trip" : at);
+  const at_sea = (at) => modern() && (at === "files" ? !!seen_files : at === "photos" ? !!seen_photos && matchMedia("(min-width: 56.3125em)").matches : at === "devices" && !!box_of("devices").querySelector(":scope > :not([hidden]) [data-sea]"));
+  const drawn_at = (at) => (at === "files" ? (seen_files ? at : "mine") : at === "photos" && at_sea(at) ? at : at === "devices" && at_sea(at) ? "trip" : at);
   const float = (at) => { const on = at_sea(at); document.body.classList.toggle("afloat", on); document.body.classList.toggle("sunken", on && (at === "devices" || deep)); };
   how.on_settled(() => { const at = document.body.classList.contains("over") ? under : route().at; if (at === "devices" && modern()) { float(at); drawing.at(drawn_at(at)); } });
   move = () => {
@@ -1023,10 +1023,11 @@ function home(s) {
     float(over ? under : at);
     bar.here(over ? under : at);
     // The photos are seen with nothing behind.
-    if (flat) drawing.canvas.remove?.();
+    const dry = flat && !at_sea(at);
+    if (dry) drawing.canvas.remove?.();
     else if (modern()) document.body.prepend(drawing.canvas);
     else (at === "settings" ? show_look : strip).prepend(drawing.canvas);
-    if (!flat) drawing.at(modern() ? drawn_at(over ? under : at) : "home", !!moved && modern());
+    if (!dry) drawing.at(modern() ? drawn_at(over ? under : at) : "home", !!moved && modern());
     if (binned) { grid_page.hidden = bin; bin_page.hidden = !bin; }
     if (thrown) { files_page.hidden = away; thrown_page.hidden = !away; }
     document.title = at === "home" ? named_as() : `${bin ? t.bin_title : away ? t.files_bin : t.at[at]} · Odiseus`;

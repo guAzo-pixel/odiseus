@@ -31,7 +31,9 @@ export function photos({ ask, trouble, enter, bin = false, days = () => {} }) {
   field.setAttribute("aria-label", bin ? t.bin_title : t.at.photos);
   const tools = el("div", "tools"), note = el("div", "note");
   note.setAttribute("role", "status");
-  box.append(tools, note, said, field);
+  const low = el("div", "water");
+  low.dataset.sea = "";
+  box.append(tools, note, said, field, low);
   // Each month: its name, how many, which number is its first, where it begins, and its photos when they are known.
   let months = [], total = 0, columns = 1, side = 1, at = 0, drawn = "", here = false, asking = false, clock = 0;
   // Which one is open, or has the focus: its number changes when others come or go.
