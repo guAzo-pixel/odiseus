@@ -101,6 +101,10 @@ fn main() -> ExitCode {
         Ok(Command::OutsideOff) => or_fail(outside_off()),
         Ok(Command::Serve) => or_fail(odiseus::service::serve().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Job(id)) => or_fail(run_job(id)),
+        Ok(Command::ServicePrepare) => {
+            or_fail(odiseus::service::prepare().map(|()| ExitCode::SUCCESS))
+        }
+        Ok(Command::Screen) => or_fail(odiseus::home::start().map(|()| ExitCode::SUCCESS)),
         Ok(Command::StickLook) => or_fail(stick_look()),
         Ok(Command::StickStart) => or_fail(odiseus::stick::start().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Status) => state_command(None),
@@ -174,6 +178,9 @@ enum Command<'a> {
     /// For systemd, not for people: the service, and one of its jobs.
     Serve,
     Job(u64),
+    /// Only for a server installed with the stick: its units, and what is on its screen.
+    ServicePrepare,
+    Screen,
     /// Only for the stick: what this computer and its disks are like.
     StickLook,
     StickStart,
@@ -245,6 +252,8 @@ impl<'a> Command<'a> {
             ["outside", "on"] => Ok(Self::OutsideOn),
             ["outside", "off"] => Ok(Self::OutsideOff),
             ["serve"] => Ok(Self::Serve),
+            ["service", "prepare"] => Ok(Self::ServicePrepare),
+            ["screen"] => Ok(Self::Screen),
             ["stick", "look"] => Ok(Self::StickLook),
             ["stick", "start"] => Ok(Self::StickStart),
             ["job", id] => id.parse().map(Self::Job).map_err(|_| "not a job".into()),

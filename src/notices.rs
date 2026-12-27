@@ -272,11 +272,34 @@ pub fn test(dir: &Path, id: &str) -> Result<(), String> {
     }
 }
 
+/// Tells every device now something that happened, without remembering it.
+pub fn tell(dir: &Path, what: &str) -> Result<(), String> {
+    let saved: Saved = read(&saved_file(dir))?;
+    if saved.devices.is_empty() {
+        return Ok(());
+    }
+    let pair = pair(&saved.key)?;
+    let mut failed = None;
+    for device in &saved.devices {
+        // One that is gone is forgotten by the timer.
+        if let Err(e) = send(&pair, device, what, &post) {
+            failed = Some(e);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
 /// What each notice says: in one sentence, and without names, because it is on a locked screen.
 fn words(problem: &str, spanish: bool) -> &'static str {
     match (problem, spanish) {
         ("test", false) => "Notices work on this device.",
         ("test", true) => "Los avisos funcionan en este dispositivo.",
+        ("device", false) => {
+            "Somebody asked at the server to add a device. If it was not you, look at your devices."
+        }
+        ("device", true) => {
+            "Alguien ha pedido desde el servidor añadir un dispositivo. Si no has sido tú, mira tus dispositivos."
+        }
         ("copies", false) => "The last backup failed, or it is too old.",
         ("copies", true) => "La última copia de seguridad ha fallado o es demasiado antigua.",
         ("photos", false) => "The copy of your photos and files is not right.",

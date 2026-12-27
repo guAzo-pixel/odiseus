@@ -19,6 +19,10 @@ impl Lang {
         if self == Self::Es { es } else { en }.to_owned()
     }
 
+    pub fn code(self) -> &'static str {
+        if self == Self::Es { "es" } else { "en" }
+    }
+
     pub fn from_code(code: &str) -> Self {
         if code.trim() == "en" {
             Self::En
@@ -99,7 +103,7 @@ pub fn start() -> Result<(), String> {
         let l = language(&mut screen, Lang::from_code(&code))?;
         loop {
             let (disk, seen) = ask(&mut screen, &mut Real, l)?;
-            moving::move_in(&mut screen, l, &mut moving::Real::new(disk, &seen))?;
+            moving::move_in(&mut screen, l, &mut moving::Real::new(disk, &seen, l))?;
         }
     };
     all().map_err(|_| "the screen went away".to_owned())
@@ -242,17 +246,22 @@ pub(crate) fn page<const N: usize>(
 /// The number of the option, or `None` to go back.
 pub(crate) fn choose(screen: &mut impl Screen, page: &Page) -> Result<Option<usize>, Gone> {
     loop {
-        match screen.ask(page)? {
-            Key::Enter if page.chosen.is_some() => return Ok(page.chosen),
-            Key::Esc => return Ok(None),
-            Key::Sign(c) => {
-                let n = c.to_digit(10).unwrap_or(0) as usize;
-                if (1..=page.options.len()).contains(&n) {
-                    return Ok(Some(n - 1));
-                }
-            }
-            _ => {}
+        if let Some(what) = picked(page, screen.ask(page)?) {
+            return Ok(what);
         }
+    }
+}
+
+/// What a key means on a page, if it means something: the number of an option, or `None` to go back.
+pub(crate) fn picked(page: &Page, key: Key) -> Option<Option<usize>> {
+    match key {
+        Key::Enter if page.chosen.is_some() => Some(page.chosen),
+        Key::Esc => Some(None),
+        Key::Sign(c) => {
+            let n = c.to_digit(10).unwrap_or(0) as usize;
+            (1..=page.options.len()).contains(&n).then(|| Some(n - 1))
+        }
+        _ => None,
     }
 }
 

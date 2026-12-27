@@ -56,7 +56,7 @@ After=multi-user.target systemd-networkd-wait-online.service
 Wants=systemd-networkd-wait-online.service
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'echo BEGIN; findmnt -no UUID /; cat /etc/hostname; uname -r; networkctl --no-legend; ls /sys/class/net; ss -ltunH; systemctl --failed --no-legend; df -h /; apt-config dump APT::Periodic::Unattended-Upgrade; dpkg-query -W linux-firmware openssh-server; grep -c "^[^:]*:[^!*]" /etc/shadow; odiseus --version; echo END'
+ExecStart=/bin/sh -c 'echo BEGIN; findmnt -no UUID /; cat /etc/hostname; uname -r; networkctl --no-legend; ls /sys/class/net; ss -ltunH; systemctl --failed --no-legend; systemctl is-active odiseus odiseus-screen odiseus-care.timer; df -h /; apt-config dump APT::Periodic::Unattended-Upgrade; dpkg-query -W linux-firmware openssh-server; grep -c "^[^:]*:[^!*]" /etc/shadow; odiseus --version; echo END'
 StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/ttyS0
@@ -106,6 +106,7 @@ is "it started from its own disk" "$(uuid_of new)" "$(head -1 said.txt)"
 is "the list of ports is there" yes "$(grep -q '127\.0\.0\.53' said.txt && echo yes)"
 is "nobody can enter it" "" "$(awk '($1=="tcp"||$1=="udp") && $5 !~ /^(127\.|\[::1\])/ && $5 !~ /:(68|546)$/' said.txt)"
 is "no service failed" "" "$(grep ' failed ' said.txt || true)"
+is "Odiseus and its screen are on" 3 "$(grep -cx active said.txt)"
 is "nobody has a password" 1 "$(grep -cx 0 said.txt)"
 is "it puts its updates in" 1 "$(grep -c 'Unattended-Upgrade "1"' said.txt)"
 drive again "new:NEWNEW1:ssd" "see:Soy Odiseus" 'keys:\n' "see:pero justo" 'keys:\n' "see:Aquí ya vivo yo" 'keys:\n' "see:No he tocado nada"

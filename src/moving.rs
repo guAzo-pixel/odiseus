@@ -24,16 +24,18 @@ pub trait Work {
 pub struct Real {
     chosen: Judged,
     all: Vec<Disk>,
+    lang: Lang,
     download: Download,
     /// Where the kernel has it. Asking for it needs no program.
     stick: Option<PathBuf>,
 }
 
 impl Real {
-    pub fn new(chosen: Judged, seen: &Seen) -> Self {
+    pub fn new(chosen: Judged, seen: &Seen, lang: Lang) -> Self {
         Self {
             chosen,
             all: seen.disks.iter().map(|j| j.disk.clone()).collect(),
+            lang,
             download: Download::default(),
             stick: install::where_the_stick_is(),
         }
@@ -48,7 +50,7 @@ impl Work for Real {
         install::erase(&self.chosen, &self.all, image, tick)
     }
     fn finish(&mut self, tick: Tick) -> Result<bool, Trouble> {
-        install::finish(&self.chosen, tick).map(|first| {
+        install::finish(&self.chosen, self.lang.code(), tick).map(|first| {
             install::stay_in_memory();
             first || self.all.len() == 1
         })

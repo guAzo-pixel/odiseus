@@ -51,6 +51,8 @@ pub enum Drawing {
     Disks(Vec<(String, bool)>),
     /// The one that is going to be erased, sinking.
     Sinking(String),
+    /// A QR code: its rows, and `true` where it is dark.
+    Code(Vec<Vec<bool>>),
 }
 
 impl Default for Drawing {
@@ -164,6 +166,33 @@ impl Sheet {
         }
     }
 
+    /// Two rows in each line, with its white edge, at the right and over the water.
+    fn code(&mut self, rows: &[Vec<bool>]) {
+        const EDGE: usize = 2;
+        let wide = rows.len() + 2 * EDGE;
+        let dark = |x: usize, y: usize| {
+            let at = |n: usize| n.checked_sub(EDGE);
+            let row = at(y).and_then(|y| rows.get(y));
+            row.and_then(|r| r.get(at(x)?)).is_some_and(|d| *d)
+        };
+        let high = wide.div_ceil(2);
+        for j in 0..high {
+            for i in 0..wide {
+                let sign = match (dark(i, j * 2), dark(i, j * 2 + 1)) {
+                    (true, true) => ' ',
+                    (true, false) => '▄',
+                    (false, true) => '▀',
+                    (false, false) => '█',
+                };
+                let (x, y) = (
+                    WIDE.saturating_sub(wide + 1),
+                    (HIGH - 1).saturating_sub(high),
+                );
+                self.put(x + i, y + j, (sign, WHITE, BLACK));
+            }
+        }
+    }
+
     fn disk(&mut self, x: usize, (wide, high): (usize, usize), out: f32, name: &str, bright: bool) {
         let top = WATER - (high as f32 * out).round() as usize;
         for j in 0..high {
@@ -200,6 +229,14 @@ const BOAT: [&str; 14] = [
     "...1111111111111",
 ];
 
+/// How wide the words are: a QR code needs more room than a boat.
+fn room(page: &Page) -> usize {
+    match &page.drawing {
+        Drawing::Code(rows) => WIDE.saturating_sub(rows.len() + 4 + 1 + 3 + 1).min(WORDS),
+        _ => WORDS,
+    }
+}
+
 /// Cuts at the spaces. The marks of `**` take no room, and are closed and opened again at each line.
 fn wrap(text: &str, wide: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
@@ -231,7 +268,7 @@ impl Page {
     /// The first row that is free under everything it has, to know that it fits.
     #[cfg(test)]
     pub fn rows(&self) -> usize {
-        let words: usize = self.words.iter().map(|w| wrap(w, WORDS).len()).sum();
+        let words: usize = self.words.iter().map(|w| wrap(w, room(self)).len()).sum();
         5 + words + 1 + self.options.len().max(usize::from(self.write.is_some()))
     }
 }
@@ -245,6 +282,7 @@ fn draw(page: &Page, wide: usize, high: usize) -> Sheet {
     s.water();
     match &page.drawing {
         Drawing::Boat(out) => s.boat(44, *out),
+        Drawing::Code(rows) => s.code(rows),
         Drawing::Sinking(name) => s.disk(56, (12, 9), 0.5, name, true),
         Drawing::Disks(all) => {
             let places = [(45, (8, 6)), (55, (10, 7)), (67, (12, 8))];
@@ -258,7 +296,7 @@ fn draw(page: &Page, wide: usize, high: usize) -> Sheet {
     let ink = if page.serious { LIGHT_RED } else { WHITE };
     s.write(3, 3, &page.title, ink, BLACK);
     let mut y = 5;
-    for line in page.words.iter().flat_map(|w| wrap(w, WORDS)) {
+    for line in page.words.iter().flat_map(|w| wrap(w, room(page))) {
         s.write(3, y, &line, GREY, BLACK);
         y += 1;
     }
@@ -307,6 +345,12 @@ fn orders(s: &Sheet) -> String {
     out
 }
 
+/// In the order of the console. The ones of always, but with our yellow.
+const PALETTE: [&str; 16] = [
+    "000000", "aa0000", "00aa00", "ffd83d", "0000aa", "aa00aa", "00aaaa", "aaaaaa", "555555",
+    "ff5555", "55ff55", "ffd83d", "5555ff", "ff55ff", "55ffff", "ffffff",
+];
+
 /// The console this program was started in.
 pub struct Console {
     before: Termios,
@@ -321,10 +365,12 @@ impl Console {
         let mut raw = before.clone();
         raw.make_raw();
         termios::tcsetattr(&input, OptionalActions::Flush, &raw).map_err(|e| e.to_string())?;
-        // UTF-8, our yellow, no cursor, no jump at the end of a line, and never go dark.
-        print!(
-            "\x1b%G\x1b]P3ffd83d\x1b]PBffd83d\x1b[?25l\x1b[?7l\x1b[9;0]\x1b[14;0]\x1b[40m\x1b[2J"
-        );
+        // Every colour, because Ubuntu has its own.
+        for (n, colour) in PALETTE.iter().enumerate() {
+            print!("\x1b]P{n:X}{colour}");
+        }
+        // UTF-8, no cursor, no jump at the end of a line, and never go dark.
+        print!("\x1b%G\x1b[?25l\x1b[?7l\x1b[9;0]\x1b[14;0]\x1b[40m\x1b[2J");
         Ok(Self { before, last: None })
     }
 }
