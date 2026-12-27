@@ -1,0 +1,6 @@
+/* The colours of the panel, in its dark mode. */
+html { color-scheme: dark; background: #0b1622; color: #eef4f8; font: 18px/1.5 system-ui, sans-serif; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
+main { box-sizing: border-box; width: min(100%, 26rem); padding: 2rem; }
+h1 { font-size: 1.7rem; line-height: 1.2; margin: 0 0 .7rem; }
+p { margin: 0; color: #b8c7d3; }

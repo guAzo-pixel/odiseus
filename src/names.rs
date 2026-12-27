@@ -27,7 +27,7 @@ pub const SECRETS: [&str; 3] = ["duckdns.token", "cloudflare.token", ACCOUNT];
 const RETRY_AFTER: u64 = 6 * 3600;
 /// For all the certificates of one visit.
 const PATIENCE: Duration = Duration::from_secs(600);
-const REFUSED: &str = "DuckDNS refused: the name or the token is not right";
+pub(crate) const REFUSED: &str = "DuckDNS refused: the name or the token is not right";
 const NO_ACCOUNT: &str = "accountDoesNotExist";
 
 /// Where the name is between not being there and being there. Each command repeated
@@ -235,6 +235,24 @@ pub fn home_address() -> Result<Ipv4Addr, String> {
         ));
     }
     Ok(ip)
+}
+
+/// The same address, and the mask of its network: whoever shares it is at home.
+pub fn home_network() -> Result<(Ipv4Addr, u32), String> {
+    let ip = home_address()?;
+    let args = ["-4", "-oneline", "address", "show"];
+    let out = system::run("ip", &args, None, Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    let mask = mask_of(&out.stdout, ip).ok_or("the network of this server is not known")?;
+    Ok((ip, mask))
+}
+
+fn mask_of(addresses: &str, ip: Ipv4Addr) -> Option<u32> {
+    let start = format!("{ip}/");
+    let bits = addresses
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix(&start))?;
+    let bits: u32 = bits.parse().ok().filter(|b| (1..=32).contains(b))?;
+    Some(u32::MAX << (32 - bits))
 }
 
 fn private_source(route: &str) -> Result<(Ipv4Addr, String), String> {
@@ -717,6 +735,16 @@ pub fn care(
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
+
+    #[test]
+    fn the_network_of_an_address() {
+        let said = "2: eth0    inet 192.168.1.5/24 brd 192.168.1.255 scope global eth0\n\
+                    3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0";
+        let mask = |ip: &str| mask_of(said, ip.parse().unwrap());
+        assert_eq!(mask("192.168.1.5"), Some(0xffff_ff00));
+        assert_eq!(mask("172.17.0.1"), Some(0xffff_0000));
+        assert_eq!(mask("192.168.1.50"), None);
+    }
 
     #[test]
     fn names_and_tokens_are_only_what_duckdns_gives() {

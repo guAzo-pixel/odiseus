@@ -20,6 +20,11 @@ pub struct Failed {
 }
 
 impl Failed {
+    /// DuckDNS answered that the name and the key do not go together. If not, it could not be asked.
+    pub fn is_refused(&self) -> bool {
+        self.why == crate::names::REFUSED
+    }
+
     fn untouched(why: String) -> Self {
         Failed {
             why,

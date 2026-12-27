@@ -1,5 +1,6 @@
 //! The screen of a server that was installed with the stick (spec: docs/specs/usb-install.md, R28 to R30): how it
-//! is, adding a device for whoever lost theirs, and a terminal for experts.
+//! is, adding a device for whoever lost theirs, and a terminal for experts. And before, how it gets its name and
+//! its first device (R21 to R27).
 
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
@@ -9,10 +10,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::install::{HALF, WHOLE};
-use crate::letters::{Console, Drawing, Gone, Page, Screen};
+use crate::letters::{Console, Drawing, Gone, Key, Page, Screen};
 use crate::stick::{Lang, choose, page, picked};
 use crate::system::run;
-use crate::{lock, names, notices, preflight, service};
+use crate::welcome::{self, Asked, Naming, Step};
+use crate::{lock, names, notices, panel, preflight, service};
 
 /// What the stick leaves written: the language of the person.
 pub const LANGUAGE: &str = "/var/lib/odiseus/language";
@@ -34,11 +36,19 @@ const ENDED: &str = "/var/lib/odiseus/moved-in";
 const NEVER: &str = "/var/lib/odiseus/no-password-yet";
 /// As the link itself.
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
+/// Between two tries of what failed. Those of the certificates are counted.
+const AGAIN: Duration = Duration::from_secs(20 * 60);
+/// Nobody writes any more.
+const WRITING: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct How {
     /// The whole name: `sea.duckdns.org`.
     pub name: Option<String>,
+    /// It is pointed here, but what comes after was cut or failed.
+    pub half: bool,
+    /// Somebody can already enter.
+    pub devices: bool,
     pub cable: bool,
     /// `None` until it is known.
     pub well: Option<bool>,
@@ -49,6 +59,13 @@ pub trait World {
     fn how(&mut self) -> How;
     /// The address that adds a device. All the others are told that it was asked for.
     fn link(&mut self) -> Result<String, String>;
+    /// The address where the phone gives the name.
+    fn code(&mut self, l: Lang) -> Result<String, String>;
+    /// Whether the last one still works.
+    fn has_code(&self) -> bool;
+    fn step(&self) -> Step;
+    /// With what was written here, or to go on with what was left halfway.
+    fn begin(&mut self, asked: Option<Asked>);
     /// Odiseus was updated, and this is still the one from before.
     fn is_old(&self) -> bool;
 }
@@ -66,6 +83,16 @@ pub fn stay(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result
             return Ok(End::Updated);
         }
         let how = world.how();
+        let end = match (&how.name, how.devices) {
+            (None, _) if how.cable || world.step().is_busy() => Some(name(screen, world, l)?),
+            (Some(_), false) => Some(enter(screen, world, l)?),
+            _ => None,
+        };
+        match end {
+            Some(true) => return Ok(End::Terminal),
+            Some(false) => continue,
+            None => {}
+        }
         let first = greeting(l, &how);
         let Some(key) = screen.rest(&first, LOOK)? else {
             continue;
@@ -84,7 +111,10 @@ fn greeting(l: Lang, how: &How) -> Page {
         return page(
             l,
             l.t("Ya estoy en casa.", "I am home."),
-            [l.t("Todavía no tengo nombre.", "I have no name yet.")],
+            [l.t(
+                "Pero no tengo red. Mira si el cable está bien puesto en el ordenador y en el router.",
+                "But I have no network. Look if the cable is well in, at the computer and at the router.",
+            )],
             &[expert],
         );
     };
@@ -131,6 +161,258 @@ fn greeting(l: Lang, how: &How) -> Page {
     page(l, title, [words], &[add, expert])
 }
 
+/// The page with a drawing for the phone.
+fn drawing<const N: usize>(
+    l: Lang,
+    code: &[Vec<bool>],
+    title: String,
+    words: [String; N],
+    options: &[String],
+) -> Page {
+    Page {
+        drawing: Drawing::Code(code.to_vec()),
+        ..page(l, title, words, options)
+    }
+}
+
+/// R21 to R23, R26: until there is a name, or no way of having one now. `true` if an expert wants the terminal.
+fn name(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<bool, Gone> {
+    let for_experts = l.t("Para expertos", "For experts");
+    let mut shown = None;
+    let mut next = Instant::now();
+    loop {
+        let (how, step) = (world.how(), world.step());
+        if how.name.is_some() {
+            return Ok(false);
+        }
+        if step.is_busy() {
+            shown = None;
+            screen.rest(&busy(l, step), MOMENT / 10)?;
+            continue;
+        }
+        if !how.cable || world.is_old() {
+            return Ok(false);
+        }
+        if how.half {
+            if Instant::now() >= next {
+                next = Instant::now() + AGAIN;
+                world.begin(None);
+                continue;
+            }
+            let words = [l.t(
+                "Ya tengo nombre, pero no he podido terminar. **Lo intento yo solo cada 20 minutos.** Mira que haya internet.",
+                "I have a name, but I could not finish. **I try again by myself every 20 minutes.** Check that there is internet.",
+            )];
+            let options = [l.t("Probar ahora", "Try now"), for_experts.clone()];
+            let ask = page(
+                l,
+                l.t("Me falta poco.", "I am nearly there."),
+                words,
+                &options,
+            );
+            match screen.rest(&ask, LOOK)?.and_then(|key| picked(&ask, key)) {
+                Some(Some(0)) => next = Instant::now(),
+                Some(Some(_)) if expert(screen, l)? => return Ok(true),
+                _ => {}
+            }
+            continue;
+        }
+        if shown.is_none() || !world.has_code() {
+            shown = match world.code(l).and_then(|link| code(&link)) {
+                Ok(code) => Some(code),
+                Err(why) => {
+                    eprintln!("{why}");
+                    None
+                }
+            };
+        }
+        let Some(code) = &shown else {
+            let words = [l.t(
+                "El router todavía no me deja entrar en la red. Sigo probando yo solo.",
+                "The router does not let me into the network yet. I keep trying by myself.",
+            )];
+            let title = l.t("Ya estoy en casa.", "I am home.");
+            let ask = page(l, title, words, std::slice::from_ref(&for_experts));
+            let key = screen.rest(&ask, LOOK)?;
+            if let Some(Some(Some(_))) = key.map(|key| picked(&ask, key))
+                && expert(screen, l)?
+            {
+                return Ok(true);
+            }
+            continue;
+        };
+        let title = match step {
+            Step::NoName => l.t("No encuentro ese nombre.", "I can't find that name."),
+            Step::NoKey => l.t("La clave no es esa.", "That is not the key."),
+            Step::NoInternet => l.t("No llego a internet.", "I can't reach the internet."),
+            Step::Failed => l.t("No he podido terminar.", "I could not finish."),
+            _ => l.t("Coge el móvil.", "Take your phone."),
+        };
+        let words = [
+            l.t(
+                "Apunta con la cámara a este dibujo.",
+                "Point the camera at this drawing.",
+            ),
+            l.t(
+                "Vale 30 minutos y una sola vez.",
+                "It works once, for 30 minutes.",
+            ),
+        ];
+        let options = [
+            l.t("Hacer otro dibujo", "Make another one"),
+            l.t("No me funciona", "It does not work"),
+            for_experts.clone(),
+        ];
+        let ask = drawing(l, code, title, words, &options);
+        match screen.rest(&ask, LOOK)?.and_then(|key| picked(&ask, key)) {
+            Some(Some(0)) => shown = None,
+            Some(Some(1)) => {
+                if let Some(asked) = write(screen, l)? {
+                    world.begin(Some(asked));
+                }
+            }
+            Some(Some(_)) if expert(screen, l)? => return Ok(true),
+            _ => {}
+        }
+    }
+}
+
+fn busy(l: Lang, step: Step) -> Page {
+    let (title, words) = if step == Step::Trying {
+        (
+            l.t("Estoy probando el nombre.", "I am trying the name."),
+            l.t("Son unos segundos.", "It takes some seconds."),
+        )
+    } else {
+        (
+            l.t("Ya tengo nombre.", "I have a name."),
+            l.t(
+                "Me estoy preparando. Tardo unos minutos: **no apagues el ordenador.**",
+                "I am getting ready. It takes some minutes: **don't turn the computer off.**",
+            ),
+        )
+    };
+    Page {
+        hint: l.t(
+            "No hace falta que toques nada",
+            "You don't need to touch anything",
+        ),
+        ..page(l, title, [words], &[])
+    }
+}
+
+/// R27. What is written, or `None` to go back to the phone.
+fn write(screen: &mut impl Screen, l: Lang) -> Result<Option<Asked>, Gone> {
+    let words = [l.t(
+        "Entra en **duckdns.org** con otro aparato y copia de allí las dos cosas. A la clave la llaman token.",
+        "Go to **duckdns.org** on another device and copy the two things from there. They call the key token.",
+    )];
+    let mut ask = Page {
+        fields: vec![
+            (l.t("Nombre", "Name"), String::new()),
+            (l.t("Clave", "Key"), String::new()),
+        ],
+        hint: l.t(
+            "Enter sigue, Esc vuelve atrás",
+            "Enter goes on, Esc goes back",
+        ),
+        ..page(l, l.t("Escríbelo aquí.", "Write it here."), words, &[])
+    };
+    loop {
+        // What was written does not stay on the screen for ever.
+        let Some(key) = screen.rest(&ask, WRITING)? else {
+            return Ok(None);
+        };
+        let text = &mut ask.fields[ask.field].1;
+        match key {
+            Key::Enter if text.is_empty() => {}
+            Key::Enter if ask.field == 0 => ask.field = 1,
+            Key::Enter => {
+                let [name, key] = [0, 1].map(|i| std::mem::take(&mut ask.fields[i].1));
+                return Ok(Some(Asked { name, key }));
+            }
+            Key::Esc if ask.field == 0 => return Ok(None),
+            Key::Esc => ask.field = 0,
+            Key::Back => {
+                text.pop();
+            }
+            // Neither of the two has capitals. A name can be longer than the page, but nobody writes one so.
+            Key::Sign(c) if text.len() < 36 && (c.is_ascii_alphanumeric() || "-.".contains(c)) => {
+                text.push(c.to_ascii_lowercase());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// R25: the first device. `true` if an expert wants the terminal.
+fn enter(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<bool, Gone> {
+    let options = [
+        l.t("Hacer otro dibujo", "Make another one"),
+        l.t("Para expertos", "For experts"),
+    ];
+    let mut shown: Option<(Vec<Vec<bool>>, Instant)> = None;
+    let mut wanted = true;
+    loop {
+        let how = world.how();
+        if how.name.is_none() || how.devices || world.is_old() {
+            return Ok(false);
+        }
+        if wanted {
+            shown = match world.link().and_then(|link| code(&link)) {
+                Ok(code) => Some((code, Instant::now() + LINK_LIFE)),
+                Err(why) => {
+                    eprintln!("{why}");
+                    None
+                }
+            };
+            wanted = shown.is_none();
+        }
+        let ask = match &shown {
+            Some((code, end)) if Instant::now() < *end => {
+                let words = [
+                    l.t(
+                        "Para entrar por primera vez, apunta con la cámara a este dibujo.",
+                        "To come in for the first time, point the camera at this drawing.",
+                    ),
+                    l.t(
+                        "Vale 15 minutos y una sola vez.",
+                        "It works once, for 15 minutes.",
+                    ),
+                ];
+                let title = l.t("Ya tengo nombre.", "I have a name.");
+                drawing(l, code, title, words, &options)
+            }
+            // Not a new one by itself: whoever sees it can enter.
+            Some(_) => {
+                let words = [l.t(
+                    "Han pasado los 15 minutos y no ha entrado nadie.",
+                    "The 15 minutes are over and nobody came in.",
+                )];
+                let title = l.t("Este dibujo ya no vale.", "This drawing no longer works.");
+                page(l, title, words, &options)
+            }
+            None => {
+                let words = [l.t(
+                    "Me falta un momento. Sigo probando yo solo.",
+                    "I need a moment. I keep trying by myself.",
+                )];
+                page(
+                    l,
+                    l.t("Ya tengo nombre.", "I have a name."),
+                    words,
+                    &options,
+                )
+            }
+        };
+        match screen.rest(&ask, LOOK)?.and_then(|key| picked(&ask, key)) {
+            Some(Some(0)) => wanted = true,
+            Some(Some(_)) if expert(screen, l)? => return Ok(true),
+            _ => {}
+        }
+    }
+}
+
 /// R29.
 fn add(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<(), Gone> {
     loop {
@@ -152,24 +434,18 @@ fn add(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<(), 
             l.t("Ya lo he hecho", "I have done it"),
             l.t("Hacer otro dibujo", "Make another one"),
         ];
-        let ask = Page {
-            drawing: Drawing::Code(code),
-            ..page(
-                l,
-                l.t("Coge el móvil.", "Take your phone."),
-                [
-                    l.t(
-                        "Apunta con la cámara a este dibujo.",
-                        "Point the camera at this drawing.",
-                    ),
-                    l.t(
-                        "Vale 15 minutos y una sola vez. **Quien lo use podrá verlo y cambiarlo todo.**",
-                        "It works once, for 15 minutes. **Whoever uses it can see and change everything.**",
-                    ),
-                ],
-                &options,
-            )
-        };
+        let words = [
+            l.t(
+                "Apunta con la cámara a este dibujo.",
+                "Point the camera at this drawing.",
+            ),
+            l.t(
+                "Vale 15 minutos y una sola vez. **Quien lo use podrá verlo y cambiarlo todo.**",
+                "It works once, for 15 minutes. **Whoever uses it can see and change everything.**",
+            ),
+        ];
+        let title = l.t("Coge el móvil.", "Take your phone.");
+        let ask = drawing(l, &code, title, words, &options);
         let end = Instant::now() + LINK_LIFE;
         let again = loop {
             // An old one is not left there for a phone that will not manage to enter.
@@ -224,6 +500,9 @@ struct Real {
     well: Arc<Mutex<Seen>>,
     /// The number of its file: an update puts another one in its place.
     program: Option<u64>,
+    naming: Naming,
+    /// Only while there is no name.
+    door: Option<welcome::Door>,
 }
 
 fn program() -> Option<u64> {
@@ -250,6 +529,8 @@ impl Real {
         Self {
             well,
             program: program(),
+            naming: Naming::new(Arc::new(welcome::work)),
+            door: None,
         }
     }
 }
@@ -302,15 +583,55 @@ impl World for Real {
             *self.well.lock().unwrap_or_else(PoisonError::into_inner),
             Instant::now(),
         );
-        let (name, well) = match names::read(Path::new(STATE)) {
-            Ok(name) => (name.map(|n| n.domain), well),
-            Err(_) => (Some("Odiseus".into()), Some(false)),
-        };
-        How {
-            name,
+        let how = How {
             cable: cable(),
+            devices: true,
+            half: false,
+            name: None,
             well,
+        };
+        let name = match names::read(Path::new(STATE)) {
+            Ok(None) => return how,
+            Ok(Some(name)) if name.stage == names::Stage::Getting => {
+                return How { half: true, ..how };
+            }
+            Ok(Some(name)) => name.domain,
+            Err(_) => {
+                return How {
+                    name: Some("Odiseus".into()),
+                    well: Some(false),
+                    ..how
+                };
+            }
+        };
+        self.door = None;
+        How {
+            devices: panel::has_devices(Path::new(service::PANEL_FILE), &name),
+            name: Some(name),
+            ..how
         }
+    }
+
+    fn code(&mut self, l: Lang) -> Result<String, String> {
+        if self.door.as_ref().is_none_or(welcome::Door::is_old) {
+            // First the one before leaves its place.
+            self.door = None;
+            self.door = Some(welcome::Door::open(&self.naming, l)?);
+        }
+        let door = self.door.as_ref().ok_or("it was just made")?;
+        door.code(&self.naming, l)
+    }
+
+    fn has_code(&self) -> bool {
+        self.naming.has_code() && self.door.as_ref().is_some_and(|door| !door.is_old())
+    }
+
+    fn step(&self) -> Step {
+        self.naming.step()
+    }
+
+    fn begin(&mut self, asked: Option<Asked>) {
+        self.naming.start(asked);
     }
 
     fn link(&mut self) -> Result<String, String> {
@@ -482,15 +803,42 @@ mod tests {
         }
     }
 
-    struct Fake(How, Vec<Result<String, String>>, usize);
+    #[derive(Default)]
+    struct Fake {
+        how: How,
+        links: Vec<Result<String, String>>,
+        made: usize,
+        step: Option<Step>,
+        begun: Vec<String>,
+        /// What there is after it is asked for a name.
+        then: Option<How>,
+    }
 
     impl World for Fake {
         fn how(&mut self) -> How {
-            self.0.clone()
+            self.how.clone()
         }
         fn link(&mut self) -> Result<String, String> {
-            self.2 += 1;
-            self.1.remove(0)
+            self.made += 1;
+            self.links.remove(0)
+        }
+        fn code(&mut self, _: Lang) -> Result<String, String> {
+            self.made += 1;
+            Ok(format!(
+                "https://guazo-pixel.github.io/odiseus/name/#es/192.168.100.100/{}",
+                "a".repeat(43)
+            ))
+        }
+        fn has_code(&self) -> bool {
+            true
+        }
+        fn step(&self) -> Step {
+            self.step.unwrap_or(Step::Waiting)
+        }
+        fn begin(&mut self, asked: Option<Asked>) {
+            let asked = asked.map(|a| format!("{} {}", a.name, a.key));
+            self.begun.push(asked.unwrap_or_default());
+            self.how = self.then.take().unwrap_or(self.how.clone());
         }
         fn is_old(&self) -> bool {
             false
@@ -500,6 +848,8 @@ mod tests {
     fn how(name: bool, cable: bool, well: Option<bool>) -> How {
         How {
             name: name.then(|| "marea.duckdns.org".into()),
+            devices: true,
+            half: false,
             cable,
             well,
         }
@@ -511,9 +861,13 @@ mod tests {
             keys.chars().map(|c| (c != '.').then_some(c)).collect(),
             vec![],
         );
-        let mut world = Fake(how, links, 0);
+        let mut world = Fake {
+            how,
+            links,
+            ..Fake::default()
+        };
         let done = stay(&mut hands, &mut world, Lang::Es).is_ok();
-        (hands.1, world.2, done)
+        (hands.1, world.made, done)
     }
 
     fn link() -> Result<String, String> {
@@ -568,6 +922,18 @@ mod tests {
                 How::default()
             }
             fn link(&mut self) -> Result<String, String> {
+                unreachable!()
+            }
+            fn code(&mut self, _: Lang) -> Result<String, String> {
+                unreachable!()
+            }
+            fn has_code(&self) -> bool {
+                unreachable!()
+            }
+            fn step(&self) -> Step {
+                unreachable!()
+            }
+            fn begin(&mut self, _: Option<Asked>) {
                 unreachable!()
             }
             fn is_old(&self) -> bool {
@@ -627,8 +993,8 @@ mod tests {
         );
         let (seen, ..) = after("1", well(), vec![Err("busy".into())]);
         assert_eq!(seen.last().unwrap().title, "No he podido.");
-        // Without a name there is no link to ask for.
-        assert_eq!(after("1", how(false, true, None), vec![]).1, 0);
+        // Without a network there is no link to ask for.
+        assert_eq!(after("1", how(false, false, None), vec![]).1, 0);
     }
 
     #[test]
@@ -638,6 +1004,74 @@ mod tests {
             assert!(!after(keys, well(), vec![]).2, "{keys}");
         }
         assert!(after("22", well(), vec![]).2);
-        assert!(after("12", how(false, true, None), vec![]).2);
+        assert!(after("12", how(false, false, None), vec![]).2);
+        // Nor before it has a name, or a device.
+        assert!(!after("3", how(false, true, None), vec![]).2);
+        assert!(after("32", how(false, true, None), vec![]).2);
+        let empty = || How {
+            devices: false,
+            ..well()
+        };
+        assert!(!after("2", empty(), vec![link()]).2);
+        assert!(after("22", empty(), vec![link()]).2);
+    }
+
+    #[test]
+    fn from_no_name_to_the_first_device() {
+        // It stays there without a key, and makes another one when it is asked for.
+        let (seen, made, _) = after("...", how(false, true, None), vec![]);
+        assert_eq!((seen[0].title.as_str(), made), ("Coge el móvil.", 1));
+        assert_eq!(after("1", how(false, true, None), vec![]).1, 2);
+        let first = How {
+            devices: false,
+            ..how(true, true, None)
+        };
+        let (seen, made, _) = after("..", first.clone(), vec![link()]);
+        assert_eq!((seen[0].title.as_str(), made), ("Ya tengo nombre.", 1));
+        // It is made again by itself only if it could not.
+        let (_, made, _) = after("..", first, vec![Err("busy".into()), link()]);
+        assert_eq!(made, 2);
+    }
+
+    #[test]
+    fn it_is_written_with_the_keyboard() {
+        let run = |keys: &str| {
+            let mut hands = Hands(keys.chars().map(Some).collect(), vec![]);
+            let mut world = Fake {
+                how: how(false, true, None),
+                then: Some(how(true, true, Some(true))),
+                ..Fake::default()
+            };
+            let _ = stay(&mut hands, &mut world, Lang::Es);
+            (world.begun, hands.1)
+        };
+        let (begun, seen) = run("2\nMAR?EA\n0A-1\n");
+        assert_eq!(begun, ["marea 0a-1"]);
+        assert_eq!(seen.last().unwrap().title, "Soy marea. Todo va bien.");
+        // Going back, to correct the name and to leave.
+        assert_eq!(run("2MAREA\n<S\n1\n").0, ["mareas 1"]);
+        assert!(run("2MAREA<").0.is_empty());
+    }
+
+    #[test]
+    fn what_was_left_halfway_goes_on_by_itself() {
+        let half = How {
+            half: true,
+            ..how(false, true, None)
+        };
+        let mut hands = Hands(vec![None, Some('1')], vec![]);
+        let mut world = Fake {
+            how: half,
+            ..Fake::default()
+        };
+        let _ = stay(&mut hands, &mut world, Lang::Es);
+        // Once when it starts, and again because it was asked.
+        assert_eq!(world.begun, ["", ""]);
+        assert_eq!(hands.1[0].title, "Me falta poco.");
+        // While it works, no key does anything.
+        let mut hands = Hands("123\n".chars().map(Some).collect(), vec![]);
+        world.step = Some(Step::Working);
+        assert!(stay(&mut hands, &mut world, Lang::Es).is_err());
+        assert_eq!(world.begun.len(), 2);
     }
 }
