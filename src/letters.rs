@@ -77,6 +77,8 @@ pub trait Screen {
     fn show(&mut self, page: &Page) -> Result<(), Gone>;
     /// Shows it and waits for a key. The ones pressed before a new page is seen do not count.
     fn ask(&mut self, page: &Page) -> Result<Key, Gone>;
+    /// The same, but only for some time.
+    fn rest(&mut self, page: &Page, time: Duration) -> Result<Option<Key>, Gone>;
 }
 
 type Cell = (char, u8, u8);
@@ -349,7 +351,22 @@ impl Screen for Console {
         Ok(())
     }
 
+    fn rest(&mut self, page: &Page, time: Duration) -> Result<Option<Key>, Gone> {
+        self.new_page(page)?;
+        if waiting(&std::io::stdin(), time) {
+            return read_key(std::io::stdin()).map(Some);
+        }
+        Ok(None)
+    }
+
     fn ask(&mut self, page: &Page) -> Result<Key, Gone> {
+        self.new_page(page)?;
+        read_key(std::io::stdin())
+    }
+}
+
+impl Console {
+    fn new_page(&mut self, page: &Page) -> Result<(), Gone> {
         // Writing a letter changes the page, but it is still the same question.
         let same = self
             .last
@@ -359,9 +376,12 @@ impl Screen for Console {
         if !same {
             termios::tcflush(std::io::stdin(), QueueSelector::IFlush).map_err(|_| Gone)?;
         }
-        read_key(std::io::stdin())
+        Ok(())
     }
 }
+
+/// The signs of one key come together.
+const SOON: Duration = Duration::from_millis(30);
 
 /// One key, and nothing of the next one. Never through `std::io::stdin()`, which keeps for later all that was
 /// pressed, where it cannot be dropped.
@@ -375,13 +395,13 @@ fn read_key(input: impl AsFd) -> Result<Key, Gone> {
         }
     };
     let first = byte()?;
-    if first != 0x1b || !waiting(&input) {
+    if first != 0x1b || !waiting(&input, SOON) {
         return Ok(key(first));
     }
     // An arrow, `Del` or `F1` are several signs that come at once: `ESC [ A`, `ESC [ 3 ~`, `ESC [ [ A`.
     if matches!(byte()?, b'[' | b'O') {
         let mut start = true;
-        while waiting(&input) {
+        while waiting(&input, SOON) {
             let b = byte()?;
             if (0x40..0x7f).contains(&b) && !(start && b == b'[') {
                 break;
@@ -392,10 +412,10 @@ fn read_key(input: impl AsFd) -> Result<Key, Gone> {
     Ok(Key::Other)
 }
 
-fn waiting(input: &impl AsFd) -> bool {
+fn waiting(input: &impl AsFd, time: Duration) -> bool {
     let mut fds = [PollFd::new(input, PollFlags::IN)];
-    let soon = Timespec::try_from(Duration::from_millis(30)).ok();
-    poll(&mut fds, soon.as_ref()).is_ok_and(|n| n > 0)
+    let time = Timespec::try_from(time).ok();
+    poll(&mut fds, time.as_ref()).is_ok_and(|n| n > 0)
 }
 
 fn key(first: u8) -> Key {
@@ -483,7 +503,7 @@ mod tests {
         let mut press = |signs: &str| {
             hands.write_all(signs.as_bytes()).unwrap();
             let mut keys = Vec::new();
-            while waiting(&console) {
+            while waiting(&console, SOON) {
                 keys.push(read_key(&console).unwrap());
             }
             keys

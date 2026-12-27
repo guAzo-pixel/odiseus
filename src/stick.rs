@@ -1,10 +1,11 @@
 //! The questions of the stick: from the first hello to the disk that is going to be erased
-//! (docs/specs/usb-install.md, R4 to R12). **Nothing here writes on a disk.**
+//! (docs/specs/usb-install.md, R4 to R12). **Nothing here writes on a disk**: that is `install`.
 
 use std::time::Duration;
 
-use crate::computer::{self, Against, Blank, Cable, Cannot, Judged, Kind, Seen};
+use crate::computer::{self, Against, Blank, Cable, Cannot, Judged, Kind, Ours, Seen};
 use crate::letters::{Console, Drawing, Gone, Key, Page, Screen};
+use crate::moving;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -44,28 +45,32 @@ impl World for Real {
         computer::look()
     }
 
-    /// Where Ubuntu is downloaded from. The cable can take some seconds after it is plugged in.
     fn online(&mut self) -> bool {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(8))
-            .build();
-        let there = |how: &str| {
-            let url = format!("{how}://cloud-images.ubuntu.com/");
-            agent.head(&url).call().ok()
-        };
-        (0..5).any(|i| {
-            std::thread::sleep(Duration::from_secs(2 * i.min(1)));
-            if there("https").is_some() {
-                return true;
-            }
-            // An old computer can have lost its clock, and then no certificate is good. What is downloaded
-            // is proved by its signature, not by this.
-            if let Some(date) = there("http").and_then(|a| a.header("Date").map(String::from)) {
-                let _ = crate::system::run("date", &["--set", &date], None, Duration::from_secs(5));
-            }
-            there("https").is_some()
-        })
+        online()
     }
+}
+
+/// Where Ubuntu is downloaded from. The cable can take some seconds after it is plugged in.
+pub fn online() -> bool {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(8))
+        .build();
+    let there = |how: &str| {
+        let url = format!("{how}://cloud-images.ubuntu.com/");
+        agent.head(&url).call().ok()
+    };
+    (0..5).any(|i| {
+        std::thread::sleep(Duration::from_secs(2 * i.min(1)));
+        if there("https").is_some() {
+            return true;
+        }
+        // An old computer can have lost its clock, and then no certificate is good. What is downloaded
+        // is proved by its signature, not by this.
+        if let Some(date) = there("http").and_then(|a| a.header("Date").map(String::from)) {
+            let _ = crate::system::run("date", &["--set", &date], None, Duration::from_secs(5));
+        }
+        there("https").is_some()
+    })
 }
 
 /// `odiseus stick start`, on the first console.
@@ -73,30 +78,23 @@ pub fn start() -> Result<(), String> {
     let mut screen = Console::open()?;
     // The program that prepares the stick leaves the language in it.
     let code = std::fs::read_to_string("/run/live/medium/odiseus-language").unwrap_or_default();
-    let gone = |_| "the screen went away".to_owned();
-    loop {
-        let (l, disk) = ask(&mut screen, &mut Real, Lang::from_code(&code)).map_err(gone)?;
-        // The next pull request erases and installs from here.
-        let title = l.t("Todavía no sé instalarme.", "I can't install myself yet.");
-        let words = [
-            format!("**{}**", name(l, &disk)),
-            l.t("No he borrado nada.", "I have erased nothing."),
-        ];
-        choose(
-            &mut screen,
-            &page(l, title, words, &[l.t("Volver", "Back")]),
-        )
-        .map_err(gone)?;
-    }
+    let mut all = || -> Result<(), Gone> {
+        let l = language(&mut screen, Lang::from_code(&code))?;
+        loop {
+            let (disk, seen) = ask(&mut screen, &mut Real, l)?;
+            moving::move_in(&mut screen, l, &mut moving::Real::new(disk, &seen))?;
+        }
+    };
+    all().map_err(|_| "the screen went away".to_owned())
 }
 
-/// Asks everything. It ends only with a disk whose button was pressed and whose word was written.
+/// Asks everything. It ends only with a disk whose button was pressed and whose word was written, and
+/// all that was seen then.
 pub fn ask(
     screen: &mut impl Screen,
     world: &mut impl World,
-    first: Lang,
-) -> Result<(Lang, Judged), Gone> {
-    let l = language(screen, first)?;
+    l: Lang,
+) -> Result<(Judged, Seen), Gone> {
     loop {
         screen.show(&Page {
             title: l.t("Me estoy despertando.", "I am waking up."),
@@ -137,10 +135,45 @@ pub fn ask(
         if choose(screen, &greeting(l, &seen))?.is_none() {
             continue;
         }
+        if !again(screen, l, &seen)? {
+            continue;
+        }
         if let Some(disk) = pick(screen, l, &seen)? {
-            return Ok((l, disk));
+            return Ok((disk, seen));
         }
     }
+}
+
+/// R19: when Odiseus already lives here, whether to lose what it keeps.
+fn again(screen: &mut impl Screen, l: Lang, seen: &Seen) -> Result<bool, Gone> {
+    if !seen.disks.iter().any(|d| d.disk.ours == Some(Ours::Whole)) {
+        return Ok(true);
+    }
+    let words = [l.t(
+        "Ya estoy instalado en este ordenador. Si empezamos otra vez, **se pierden las fotos y los archivos** que me diste.",
+        "I am already installed on this computer. If we start again, **the photos and files are lost** that you gave me.",
+    )];
+    let options = [
+        l.t("Dejarlo como está", "Leave it as it is"),
+        l.t("Empezar de cero", "Start from scratch"),
+    ];
+    let title = l.t("Aquí ya vivo yo.", "I already live here.");
+    if choose(screen, &page(l, title, words, &options))? == Some(1) {
+        return Ok(true);
+    }
+    let words = [
+        l.t(
+            "Saca el USB. Después apaga el ordenador y vuelve a encenderlo.",
+            "Take the stick out. Then turn the computer off and on again.",
+        ),
+        l.t(
+            "Me encontrarás como siempre, con todas tus cosas.",
+            "You will find me as always, with all your things.",
+        ),
+    ];
+    let title = l.t("No he tocado nada.", "I have touched nothing.");
+    choose(screen, &page(l, title, words, &[l.t("Volver", "Back")]))?;
+    Ok(false)
 }
 
 fn language(screen: &mut impl Screen, first: Lang) -> Result<Lang, Gone> {
@@ -163,7 +196,12 @@ fn language(screen: &mut impl Screen, first: Lang) -> Result<Lang, Gone> {
 }
 
 /// A page with buttons, the first one in yellow.
-fn page<const N: usize>(l: Lang, title: String, words: [String; N], options: &[String]) -> Page {
+pub(crate) fn page<const N: usize>(
+    l: Lang,
+    title: String,
+    words: [String; N],
+    options: &[String],
+) -> Page {
     Page {
         title,
         words: words.into(),
@@ -178,7 +216,7 @@ fn page<const N: usize>(l: Lang, title: String, words: [String; N], options: &[S
 }
 
 /// The number of the option, or `None` to go back.
-fn choose(screen: &mut impl Screen, page: &Page) -> Result<Option<usize>, Gone> {
+pub(crate) fn choose(screen: &mut impl Screen, page: &Page) -> Result<Option<usize>, Gone> {
     loop {
         match screen.ask(page)? {
             Key::Enter if page.chosen.is_some() => return Ok(page.chosen),
@@ -401,6 +439,7 @@ fn pick(screen: &mut impl Screen, l: Lang, seen: &Seen) -> Result<Option<Judged>
 
 fn listing(l: Lang, seen: &Seen, disks: &[&Judged]) -> Page {
     let mut words = Vec::new();
+    let half = |d: &&Judged| d.disk.ours == Some(Ours::Half) && d.cannot.is_none();
     let title = if seen.suggested.is_some() {
         let d = disks[0];
         let fast = if d.disk.fast {
@@ -419,6 +458,15 @@ fn listing(l: Lang, seen: &Seen, disks: &[&Judged]) -> Page {
             ),
         ));
         l.t("He encontrado un buen sitio.", "I have found a good place.")
+    } else if let Some(n) = disks.iter().position(half) {
+        words.push(l.t(
+            &format!("En el **{}** me estaba instalando, y ahí no hay nada tuyo. Elígelo y empiezo otra vez.", n + 1),
+            &format!("I was moving into **{}**, and there is nothing of yours in it. Choose it and I start again.", n + 1),
+        ));
+        l.t(
+            "La otra vez me quedé a medias.",
+            "Last time I was left halfway.",
+        )
     } else if seen.tie {
         words.push(l.t(
             "Hay más de un disco igual de bueno, y no veo nada guardado en ellos. Elige tú: el que tenga más sitio suele ser mejor.",
@@ -543,6 +591,16 @@ fn brief(l: Lang, n: usize, d: &Judged) -> String {
             &format!("El **{n}** {and}avisa de que falla."),
             &format!("**{n}** {and}warns of failure."),
         )
+    } else if d.disk.ours == Some(Ours::Whole) {
+        l.t(
+            &format!("En el **{n}** ya vivo yo."),
+            &format!("I already live in **{n}**."),
+        )
+    } else if d.disk.ours == Some(Ours::Half) {
+        l.t(
+            &format!("En el **{n}** me quedé a medias."),
+            &format!("I was left halfway in **{n}**."),
+        )
     } else if has(d, Kind::Windows) {
         l.t(
             &format!("En el **{n}** vive tu Windows."),
@@ -590,7 +648,18 @@ fn holds(l: Lang, d: &Judged) -> String {
             "**Your Windows, your programs and your documents** are here.",
         ));
     }
-    if has(d, Kind::Linux) {
+    match d.disk.ours {
+        Some(Ours::Whole) => all.push(l.t(
+            "Aquí **ya vivo yo, con las fotos y los archivos** que me diste.",
+            "**I already live here, with the photos and files** you gave me.",
+        )),
+        Some(Ours::Half) => all.push(l.t(
+            "Aquí me quedé a medias, y no hay nada tuyo.",
+            "I was left halfway here, and there is nothing of yours.",
+        )),
+        None => {}
+    }
+    if has(d, Kind::Linux) && d.disk.ours.is_none() {
         all.push(l.t(
             "Hay **un sistema Linux o sus archivos**.",
             "There is **a Linux system or its files**.",
@@ -716,6 +785,13 @@ fn advice(l: Lang, d: &Judged) -> Page {
             l.t(
                 "Guardan las cosas entre varios. Si borro este, se puede perder **también lo de los otros**. Por eso no lo uso.",
                 "They keep things among them. If I erase this one, **what is on the others** can be lost too. So I don't use it.",
+            ),
+        ),
+        Some(Cannot::Unsuited) => (
+            l.t("Este disco no me sirve.", "This disk is no use to me."),
+            l.t(
+                "Guarda las cosas de una forma con la que no sé arrancar.",
+                "It keeps things in a way that I can't start from.",
             ),
         ),
         Some(Cannot::TooSmall) => (
@@ -936,6 +1012,9 @@ mod tests {
     }
 
     impl Screen for Hands {
+        fn rest(&mut self, page: &Page, _: Duration) -> Result<Option<Key>, Gone> {
+            self.ask(page).map(Some)
+        }
         fn show(&mut self, page: &Page) -> Result<(), Gone> {
             self.seen.push(page.clone());
             Ok(())
@@ -1000,9 +1079,10 @@ mod tests {
     /// The serial of the disk that would be erased, and the last page seen.
     fn after(keys: &str, s: Seen) -> (Option<String>, Page) {
         let mut hands = Hands::new(keys);
-        let r = ask(&mut hands, &mut Still(s, true), Lang::Es);
+        let r =
+            language(&mut hands, Lang::Es).and_then(|l| ask(&mut hands, &mut Still(s, true), l));
         let last = hands.seen.pop().expect("something was shown");
-        (r.ok().map(|(_, d)| d.disk.serial), last)
+        (r.ok().map(|(d, _)| d.disk.serial), last)
     }
 
     #[test]
@@ -1054,6 +1134,28 @@ mod tests {
         let (_, page) = after("\n\n22", s());
         assert!(page.serious && page.words[1].contains("Lo perderías todo"));
         assert_eq!(after("\n\n22BORRAR\n", s()).0.as_deref(), Some("WIN001"));
+    }
+
+    #[test]
+    fn a_disk_with_odiseus_is_known() {
+        let ours = |o| Disk {
+            ours: Some(o),
+            ..with("OURS01", Kind::Linux)
+        };
+        let s = || seen(vec![ours(Ours::Whole), disk("BLANK1")]);
+        assert_eq!(after("\n\n", s()).1.title, "Aquí ya vivo yo.");
+        assert_eq!(after("\n\n\n", s()).1.title, "No he tocado nada.");
+        // Enter only goes round.
+        assert_eq!(after(&"\n".repeat(500), s()).0, None);
+        assert_eq!(after("\n\n2", s()).1.title, "He encontrado un buen sitio.");
+        let (_, page) = after("\n\n22", s());
+        assert!(page.words[1].contains("ya vivo yo"), "{page:?}");
+        let s = seen(vec![with("WIN001", Kind::Windows), ours(Ours::Half)]);
+        let list = after("\n\n", s).1;
+        assert!(
+            list.words[0].contains("En el **2**") && list.chosen.is_none(),
+            "{list:?}"
+        );
     }
 
     #[test]
@@ -1114,7 +1216,8 @@ mod tests {
             assert_eq!(after("\n\n\nBORRAR\n", s).0, None);
         }
         let mut hands = Hands::new("\n2\n");
-        let _ = ask(&mut hands, &mut Still(blank(), false), Lang::Es);
+        let l = language(&mut hands, Lang::Es).unwrap();
+        let _ = ask(&mut hands, &mut Still(blank(), false), l);
         let titles: Vec<&str> = hands.seen.iter().map(|p| p.title.as_str()).collect();
         let no = "No me llega internet.";
         assert_eq!(titles[2..], [no, "Prueba esto.", no]);
@@ -1179,6 +1282,7 @@ mod tests {
             .map(|k| with("MIX001", k).parts.remove(0));
         worst[0].parts = mixed.into();
         worst[0].healthy = Some(false);
+        worst[0].ours = Some(Ours::Whole);
         let mut many = worst.clone();
         many.extend([
             outside.clone(),
