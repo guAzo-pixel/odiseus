@@ -30,7 +30,7 @@ pub const KEY: &str = "/run/odiseus/restore.key";
 /// Caddy sees this folder. The socket in it is the panel, with its login.
 pub const PANEL_DIR: &str = "/run/odiseus-panel";
 /// The devices that can enter the panel. Not in /srv/odiseus: they are of this name.
-const PANEL_FILE: &str = "/var/lib/odiseus/panel.json";
+pub(crate) const PANEL_FILE: &str = "/var/lib/odiseus/panel.json";
 /// Only records of what was run. What Odiseus knows about the server is in /srv/odiseus.
 pub const JOBS: &str = "/var/lib/odiseus/jobs";
 /// The place for local programs' units: a file or drop-in in /etc/systemd/system wins over it, so

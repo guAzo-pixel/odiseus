@@ -85,6 +85,15 @@ struct Saved {
     codes: Vec<String>,
 }
 
+/// Whether somebody can already enter. With any doubt, yes: only the first one comes in without telling others.
+pub fn has_devices(file: &Path, domain: &str) -> bool {
+    match fs::read(file) {
+        Ok(text) => serde_json::from_slice::<Saved>(&text)
+            .map_or(true, |s| s.domain == domain && !s.devices.is_empty()),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Device {
     id: Uuid,

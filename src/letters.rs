@@ -36,6 +36,9 @@ pub struct Page {
     pub percent: Option<u8>,
     /// What has been written, and the word that is asked for.
     pub write: Option<(String, &'static str)>,
+    /// What is written with the keyboard, and the one that is being written.
+    pub fields: Vec<(String, String)>,
+    pub field: usize,
     pub options: Vec<String>,
     /// The one Enter takes.
     pub chosen: Option<usize>,
@@ -269,7 +272,10 @@ impl Page {
     #[cfg(test)]
     pub fn rows(&self) -> usize {
         let words: usize = self.words.iter().map(|w| wrap(w, room(self)).len()).sum();
-        5 + words + 1 + self.options.len().max(usize::from(self.write.is_some()))
+        5 + words
+            + 1
+            + 2 * self.fields.len()
+            + self.options.len().max(usize::from(self.write.is_some()))
     }
 }
 
@@ -312,6 +318,12 @@ fn draw(page: &Page, wide: usize, high: usize) -> Sheet {
             };
             s.write(3 + i * 4, y + 1, &format!(" {sign} "), ink, back);
         }
+    }
+    for (i, (name, text)) in page.fields.iter().enumerate() {
+        s.write(3, y + 1, name, GREY, BLACK);
+        let mark = if i == page.field { "_" } else { "" };
+        s.write(3, y + 2, &format!("{text}{mark}"), WHITE, BLACK);
+        y += 2;
     }
     for (i, option) in page.options.iter().enumerate() {
         let (ink, back) = if page.chosen == Some(i) {

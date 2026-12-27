@@ -1,0 +1,54 @@
+// Takes the encrypted text to the server, and says how it goes. It cannot read it: the secret stayed in the
+// page of the project.
+const spanish = document.documentElement.lang === 'es';
+const words = {
+  waiting: ['Mira la pantalla del servidor.', 'Apunta con la cámara del móvil al dibujo que hay en ella.',
+    'Look at the screen of the server.', 'Point the camera of your phone at the drawing on it.'],
+  trying: ['Estoy probando el nombre.', 'Son unos segundos.',
+    'I am trying the name.', 'It takes some seconds.'],
+  working: ['Ya tengo nombre.', 'Me estoy preparando. Tardo unos minutos, y al terminar habrá un dibujo nuevo en la otra pantalla.',
+    'I have a name.', 'I am getting ready. It takes some minutes, and at the end there will be a new drawing on the other screen.'],
+  'no-name': ['No encuentro ese nombre.', 'Mira que lo hayas escrito igual en los dos sitios. Hay un dibujo nuevo en la otra pantalla: apunta otra vez.',
+    'I can\'t find that name.', 'Check that you wrote it the same in both places. There is a new drawing on the other screen: point at it again.'],
+  'no-key': ['La clave no es esa.', 'Suele pasar si se copia a medias, o si el nombre es de otra persona. Hay un dibujo nuevo en la otra pantalla: apunta otra vez.',
+    'That is not the key.', 'It often happens when only part is copied, or when the name is somebody else\'s. There is a new drawing on the other screen: point at it again.'],
+  'no-internet': ['No llego a internet.', 'Mira que el router funcione. Hay un dibujo nuevo en la otra pantalla: apunta otra vez.',
+    'I can\'t reach the internet.', 'Check that the router works. There is a new drawing on the other screen: point at it again.'],
+  failed: ['No he podido terminar.', 'En la otra pantalla te digo cómo seguir.',
+    'I could not finish.', 'The other screen says how to go on.'],
+  old: ['Este dibujo ya no vale.', 'Dura 30 minutos y sirve una sola vez. Hay uno nuevo en la otra pantalla: apunta otra vez.',
+    'This drawing no longer works.', 'It lasts 30 minutes and works once. There is a new one on the other screen: point at it again.'],
+  gone: ['Mira la otra pantalla.', 'Si hay un dibujo nuevo, apunta con la cámara.',
+    'Look at the other screen.', 'If there is a new drawing, point the camera at it.'],
+};
+function say(step) {
+  const [title, text] = words[step].slice(spanish ? 0 : 2);
+  document.querySelector('h1').textContent = title;
+  document.querySelector('p').textContent = text;
+}
+async function ask(path, body) {
+  const answer = await fetch(path, body === undefined ? {} : { method: 'POST', body });
+  if (!answer.ok) throw new Error(answer.status);
+  return (await answer.json()).step;
+}
+async function start() {
+  const text = location.hash.slice(1);
+  history.replaceState(null, '', '/');
+  let step = 'waiting', failed = 0;
+  if (text) {
+    say('trying');
+    step = await ask('name', text).catch(() => 'gone');
+  }
+  say(step);
+  // What was not taken, or ended, does not change by waiting.
+  while (['waiting', 'trying', 'working'].includes(step)) {
+    await new Promise((done) => setTimeout(done, 2000));
+    const now = await ask('how').catch(() => null);
+    failed = now ? 0 : failed + 1;
+    // Its page goes away when the name works.
+    if (failed === 4) step = 'gone';
+    else if (now) step = now === 'waiting' && step !== 'waiting' ? 'gone' : now;
+    say(step);
+  }
+}
+start();

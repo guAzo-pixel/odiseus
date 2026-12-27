@@ -228,7 +228,10 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
         ));
     }
     if f.lock_busy {
-        p.push("Another Odiseus run is in progress. Wait for it to finish.".to_owned());
+        p.push(format!(
+            "Another {}. Wait for it to finish.",
+            crate::lock::BUSY
+        ));
     }
     if let (Some(now), Some(rec)) = (f.device_now, f.device_recorded)
         && now != rec
