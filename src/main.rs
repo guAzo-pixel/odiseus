@@ -25,6 +25,7 @@ usage:
   odiseus --version
   odiseus package check <package>
   odiseus install <package> [--yes] [--data-root <path>]
+  odiseus prepare <package>...
   odiseus remove <package> [--yes]
   odiseus update <service>|all <package> [--yes] [--data-root <path>] [--rollback]
   odiseus backup key
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
         }
         Ok(Command::PackageCheck(p)) => package_check(p),
         Ok(Command::Install(p, a)) => install(p, a),
+        Ok(Command::Prepare(names)) => or_fail(prepare(names)),
         Ok(Command::Remove(name, yes)) => or_fail(remove(name, yes)),
         Ok(Command::Update(service, p, a)) => or_fail(update_app(service, p, a)),
         Ok(Command::Backup(dest)) => or_fail(backup_command(dest.map(Path::new))),
@@ -140,6 +142,7 @@ enum Command<'a> {
     Version,
     PackageCheck(&'a str),
     Install(&'a str, InstallArgs),
+    Prepare(Vec<&'a str>),
     Remove(&'a str, bool),
     Update(&'a str, &'a str, InstallArgs),
     /// To this folder, or to the one of the schedule.
@@ -195,6 +198,11 @@ impl<'a> Command<'a> {
             ["package", "check", dir] => Ok(Self::PackageCheck(dir)),
             ["remove", name] if !name.starts_with('-') => Ok(Self::Remove(name, false)),
             ["remove", name, "--yes"] if !name.starts_with('-') => Ok(Self::Remove(name, true)),
+            ["prepare", names @ ..]
+                if !names.is_empty() && names.iter().all(|n| package::official(n).is_some()) =>
+            {
+                Ok(Self::Prepare(names.to_vec()))
+            }
             ["install", dir, rest @ ..] => match InstallArgs::parse(rest)? {
                 a if a.key_file.is_some() || a.without_photos => {
                     Err("--key-file and --without-copies are only for restore".into())
@@ -438,6 +446,50 @@ fn loses_attributes(folder: &Path, quiet: bool) -> bool {
         );
     }
     known.unwrap_or(false)
+}
+
+/// Installs several official packages, without questions. What is there is only repaired.
+fn prepare(mut names: Vec<&str>) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    // The quickest first: there is something to use while the others come.
+    names.sort_by_key(|n| (package::memory(&[n]), *n));
+    names.dedup();
+    // With everything that is here, also from a package of one's own.
+    let mut apps = installed::apps(&places(&base).package_dir())?;
+    for new in names.iter().filter_map(|n| package::official(n)) {
+        let new = package::check(new).map_err(|_| "a package of Odiseus is wrong")?;
+        apps.extend(new.services.into_iter().map(|s| s.app));
+    }
+    let memory = preflight::memory();
+    if !preflight::fits(
+        memory,
+        odiseus::adapters::memory(apps.iter().map(String::as_str)),
+    ) {
+        return Err(format!(
+            "{} and what is already here do not fit together in the {} GB of memory of this server. Nothing was changed.",
+            names.join(", "),
+            preflight::sold_as(memory)
+        ));
+    }
+    let mut failed = Vec::new();
+    for name in &names {
+        println!("Preparing {name}.");
+        let args = InstallArgs {
+            yes: true,
+            ..InstallArgs::default()
+        };
+        // One that fails does not leave the others out.
+        if install(name, args) != ExitCode::SUCCESS {
+            failed.push(*name);
+        }
+    }
+    if failed.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    Err(format!(
+        "not everything is ready. When the above is solved: sudo odiseus prepare {}",
+        failed.join(" ")
+    ))
 }
 
 fn install(name: &str, args: InstallArgs) -> ExitCode {
