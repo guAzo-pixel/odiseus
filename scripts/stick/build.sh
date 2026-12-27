@@ -2,8 +2,8 @@
 # Builds the image of the USB stick, dist/odiseus-usb.img (spec: docs/specs/usb-install.md, R1 to R3, R8).
 # Usage: sudo sh scripts/stick/build.sh <odiseus program> [--trial]
 # `--trial` makes odiseus-usb-trial.img, that also says by the serial port what it sees, for try.sh.
-# Needs mmdebstrap, debian-archive-keyring, squashfs-tools, dosfstools, gdisk, grub2-common and
-# grub-pc-bin. Writes only in dist/.
+# Needs mmdebstrap, debian-archive-keyring, squashfs-tools, dosfstools, gdisk, grub2-common,
+# grub-pc-bin, python3 and console-setup-linux. Writes only in dist/.
 set -eu
 umask 022
 program=$(realpath "$1")
@@ -29,7 +29,7 @@ root=$work/root
 live=$work/live
 
 # mdadm, lvm2, zfs and the like stay out on purpose: what is not here cannot put disks together.
-packages=linux-image-amd64,live-boot,systemd-sysv,systemd-resolved,udev,kbd,zstd,ca-certificates,smartmontools
+packages=linux-image-amd64,live-boot,systemd-sysv,systemd-resolved,udev,kbd,zstd,ca-certificates,smartmontools,systemd-timesyncd
 packages=$packages,ntfs-3g,e2fsprogs,iproute2,shim-signed,grub-efi-amd64-signed,grub-pc-bin
 packages=$packages,firmware-realtek,firmware-bnx2,firmware-bnx2x,firmware-misc-nonfree
 packages=$packages,firmware-intel-graphics,firmware-amd-graphics
@@ -49,6 +49,9 @@ sed -i 's/# or do the scan of block devices/return 1 # Odiseus: only the stick/'
 install -m 755 "$program" "$root/usr/local/bin/odiseus"
 install -m 644 read-only.rules "$root/etc/udev/rules.d/00-odiseus-read-only.rules"
 install -m 755 read-only.hook "$root/etc/initramfs-tools/hooks/odiseus-read-only"
+install -m 755 odiseus-font "$root/usr/local/lib/odiseus-font"
+mkdir -p "$root/usr/share/odiseus"
+python3 font.py /usr/share/consolefonts/Uni2-Terminus16.psf.gz "$root/usr/share/odiseus/letters.psf"
 install -m 644 odiseus-stick.service "$root/etc/systemd/system/odiseus-stick.service"
 if [ "$trial" = --trial ]; then
     install -m 644 odiseus-trial.service "$root/etc/systemd/system/odiseus-trial.service"

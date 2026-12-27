@@ -1,14 +1,19 @@
 [Unit]
 Description=Odiseus on the screen
-After=systemd-udev-settle.service systemd-networkd.service
+After=systemd-udev-settle.service systemd-networkd.service systemd-resolved.service
 Wants=systemd-udev-settle.service
+StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/usr/local/bin/odiseus stick look
+ExecStartPre=-/usr/bin/dmesg --console-off
+ExecStartPre=-/usr/local/lib/odiseus-font
+ExecStart=/usr/local/bin/odiseus stick start
 StandardInput=tty-force
 StandardOutput=tty
+StandardError=journal
 TTYPath=/dev/tty1
-RemainAfterExit=yes
+Restart=always
+RestartSec=1
 
 [Install]
 WantedBy=multi-user.target

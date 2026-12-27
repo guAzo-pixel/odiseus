@@ -1,0 +1,7 @@
+#!/bin/sh
+# Our font on this console: twice as big when 80 by 25 still fit, to be read from a chair.
+font=/usr/share/odiseus/letters.psf
+setfont -d "$font" 2>/dev/null
+# shellcheck disable=SC2046
+set -- $(stty size)
+[ "${1:-0}" -ge 25 ] && [ "${2:-0}" -ge 80 ] || setfont "$font"

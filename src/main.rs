@@ -102,6 +102,7 @@ fn main() -> ExitCode {
         Ok(Command::Serve) => or_fail(odiseus::service::serve().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Job(id)) => or_fail(run_job(id)),
         Ok(Command::StickLook) => or_fail(stick_look()),
+        Ok(Command::StickStart) => or_fail(odiseus::stick::start().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Status) => state_command(None),
         Ok(Command::Manual(id, enabled)) => state_command(Some((id, enabled))),
         Err(e) => {
@@ -175,6 +176,7 @@ enum Command<'a> {
     Job(u64),
     /// Only for the stick: what this computer and its disks are like.
     StickLook,
+    StickStart,
     Status,
     Manual(&'a str, bool),
 }
@@ -244,6 +246,7 @@ impl<'a> Command<'a> {
             ["outside", "off"] => Ok(Self::OutsideOff),
             ["serve"] => Ok(Self::Serve),
             ["stick", "look"] => Ok(Self::StickLook),
+            ["stick", "start"] => Ok(Self::StickStart),
             ["job", id] => id.parse().map(Self::Job).map_err(|_| "not a job".into()),
             ["status"] => Ok(Self::Status),
             ["manual", id, "on"] if !id.is_empty() => Ok(Self::Manual(id, true)),

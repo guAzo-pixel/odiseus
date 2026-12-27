@@ -4,11 +4,12 @@
 # Usage: sudo sh scripts/stick/try.sh <folder with some 3 GB free>
 # Needs qemu-system-x86, ovmf, ntfs-3g, cryptsetup-bin, mdadm, lvm2, gdisk and jq.
 set -eu
+here=$(realpath "$(dirname "$0")")
 image=$(realpath "$(dirname "$0")/../../dist/odiseus-usb-trial.img")
 mkdir -p "$1"
 cd "$(mktemp -d "$1/try.XXXXXX")"
 echo "in $PWD"
-trap 'rm -f ./*.disk vars.fd orders after.txt vmlinuz initrd; [ -z "${loop:-}" ] || losetup -d "$loop" 2>/dev/null || true' EXIT
+trap 'rm -f ./*.disk vars.fd orders before.txt after.txt vmlinuz initrd; [ -z "${loop:-}" ] || losetup -d "$loop" 2>/dev/null || true' EXIT
 bad=0
 
 new() { rm -f "$1.disk"; truncate -s "${2:-40G}" "$1.disk"; }
@@ -156,6 +157,26 @@ says three SMALL1 .cannot '"too_small"'
 start four bios 3700 blank:BLANK1:ssd blank2:BLANK2:ssd
 chosen four none
 is "four: as good" true "$(jq .tie four.json)"
+
+# The questions, on their screens. Nothing that is pressed here may change a disk.
+walk() {
+    name=$1 way=$2 memory=$3 with=$4
+    shift 4
+    sum_of > before.txt
+    # shellcheck disable=SC2086
+    python3 "$here/drive.py" "$image" "$PWD" "$way" "$memory" $with -- "$@" > "$name.txt" || true
+    is "$name: every step" "" "$(grep -A40 '^BAD' "$name.txt" || true)"
+    sum_of > after.txt
+    is "$name: nothing on the disks changed" "" "$(diff before.txt after.txt || true)"
+}
+enters='\n\n\n\n\n\n\n\n\n\n\n\n'
+walk to-the-word uefi 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseus" 'keys:\n' "see:pero justo" 'keys:\n' "see:buen sitio" \
+    "see:En el 2 vive tu Windows" "keys:2" "see:Aquí hay cosas" 'keys:\n' "see:buen sitio" "keys:1" "see:se va a borrar" "keys:$enters" \
+    press:delete press:up press:home press:f1 "wait:2" "see:se va a borrar" 'keys:borra\n' "see:se va a borrar" "keys:<" "see:buen sitio"
+walk all-with-things bios 3700 "windows:WIN001:hdd linux:LINUX1:ssd" "see:Soy Odiseus" "keys:2" "see:just about" "keys:$enters" \
+    "see:All the disks have things" "keys:$enters" "see:All the disks have things" "keys:1" "see:There are things here"
+walk little bios 1900 "blank:BLANK1:ssd" "see:Soy Odiseus" 'keys:\n' "see:tiene 2 GB y necesito 4" "keys:2" "see:A veces" 'keys:\n' "see:no quepo"
+walk no-cable uefi 3700 "blank:BLANK1:ssd" "cable:off" "see:Soy Odiseus" 'keys:\n' "see:No me llega internet" "cable:on" "wait:5" 'keys:\n' "see:pero justo"
 
 [ $bad = 0 ] || { echo "$bad wrong"; exit 1; }
 echo "all right"
