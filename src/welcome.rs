@@ -347,6 +347,8 @@ struct Home {
     address: Ipv4Addr,
 }
 
+const JS: &str = "text/javascript";
+
 fn router(naming: Naming, l: Lang, address: Ipv4Addr) -> Router {
     let page = include_str!("welcome/index.html").replace("LANG", l.code());
     let home = Home {
@@ -354,22 +356,41 @@ fn router(naming: Naming, l: Lang, address: Ipv4Addr) -> Router {
         page: Arc::new(page),
         address,
     };
-    let file = |kind: &'static str, text: &'static str| {
-        get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
-    };
-    Router::new()
+    let mut all = Router::new()
         .route("/", get(show))
         .route("/how", get(how))
-        .route("/name", post(name))
-        .route(
-            "/page.js",
-            file("text/javascript", include_str!("welcome/page.js")),
-        )
-        .route(
+        .route("/name", post(name));
+    // Its look is the one of the page of the project, which the phone has just seen.
+    let files: [(&str, &str, &[u8]); 7] = [
+        ("/page.js", JS, include_bytes!("welcome/page.js")),
+        ("/scene.js", JS, include_bytes!("../pages/name/scene.js")),
+        ("/ship.js", JS, include_bytes!("panel/ship.js")),
+        (
             "/style.css",
-            file("text/css", include_str!("welcome/style.css")),
-        )
-        .layer(DefaultBodyLimit::max(2048))
+            "text/css",
+            include_bytes!("../pages/name/style.css"),
+        ),
+        (
+            "/odiseus.svg",
+            "image/svg+xml",
+            include_bytes!("../pages/name/odiseus.svg"),
+        ),
+        (
+            "/host-grotesk.woff2",
+            "font/woff2",
+            include_bytes!("panel/host-grotesk.woff2"),
+        ),
+        (
+            "/jetbrains-mono.woff2",
+            "font/woff2",
+            include_bytes!("panel/jetbrains-mono.woff2"),
+        ),
+    ];
+    for (path, kind, bytes) in files {
+        let answer = move || async move { ([(header::CONTENT_TYPE, kind)], bytes) };
+        all = all.route(path, get(answer));
+    }
+    all.layer(DefaultBodyLimit::max(2048))
         .layer(middleware::from_fn_with_state(home.clone(), only_ours))
         .with_state(home)
 }
@@ -381,7 +402,8 @@ async fn only_ours(State(home): State<Home>, request: Request, next: Next) -> Re
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut answer = next.run(request).await;
-    let rules = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+    let rules = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
+                 img-src 'self'; connect-src 'self'; \
                  base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
     for (name, value) in [
         (header::CONTENT_SECURITY_POLICY, rules),
