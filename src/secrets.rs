@@ -225,7 +225,7 @@ impl SecretStore {
 }
 
 /// Hex string from the OS random generator.
-pub(crate) fn random_hex(bytes: usize) -> Result<String, SecretError> {
+fn random_hex(bytes: usize) -> Result<String, SecretError> {
     let mut buf = vec![0u8; bytes];
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut buf))

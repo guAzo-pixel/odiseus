@@ -25,7 +25,8 @@ impl Lang {
     }
 
     pub fn from_code(code: &str) -> Self {
-        if code.trim() == "en" {
+        // In the stick, the rest of the file only says what it is.
+        if code.split_whitespace().next() == Some("en") {
             Self::En
         } else {
             Self::Es

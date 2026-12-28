@@ -96,11 +96,16 @@ cp "$live"/* "$work/stick/live/"
 cp "$root/usr/lib/shim/shimx64.efi.signed" "$work/stick/EFI/BOOT/BOOTX64.EFI"
 cp "$root/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed" "$work/stick/EFI/BOOT/grubx64.efi"
 cp "$work/grub.cfg" "$work/stick/EFI/debian/grub.cfg"
+# One whole sector that starts with the language. The program for Windows looks for the rest of it, and changes the
+# first two letters (usb/src/record.rs).
+printf '%-512s' 'es odiseus-language-sector-9c1f7e52' > "$work/stick/odiseus-language"
 grub-install --target=i386-pc --boot-directory="$work/stick/boot" "$loop"
 cp "$work/grub.cfg" "$work/stick/boot/grub/grub.cfg"
 cd "$here"
 umount "$work/stick"
 losetup -d "$loop"
 loop=
+[ "$(grep -aobF 'es odiseus-language-sector-9c1f7e52' "$out" | awk -F: '$1 % 512 == 0' | wc -l)" = 1 ] ||
+    { echo "the image does not have its language once" >&2; exit 1; }
 [ "$(stat -c %s "$out")" -lt 1000000000 ] || { echo "the image is over 1 GB" >&2; exit 1; }
 sha256sum "$out"

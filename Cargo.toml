@@ -1,3 +1,6 @@
+[workspace]
+members = ["usb"]
+
 [package]
 name = "odiseus"
 version = "0.7.0"
