@@ -42,7 +42,7 @@ sure=wait:0
 [ "$way" = bios ] || sure="not:Si al volver sale otro"
 # install <name> <disks> <first steps> [steps once it is erased]
 install() {
-    until_it_erases "$1" "$2" "$3" "see:Me estoy instalando|${4:-wait:0}|see:Ya estoy en casa|$sure|photo:end|gone:STICK|wait:3|keys:\\n|wait:5|ended:"
+    until_it_erases "$1" "$2" "$3" "see:Me estoy instalando|${4:-wait:0}|see:Ya estoy en casa|$sure|photo:end|gone:STICK|wait:45|photo:away|keys:\\n|wait:5|ended:"
 }
 # What the installed system says of itself when it starts, by the serial port.
 say() {

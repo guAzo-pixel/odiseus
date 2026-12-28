@@ -98,8 +98,9 @@ try:
                 print(f"BAD  {step}\n{screen()}")
                 break
             if what == "see":
-                # What is pressed before it can be read does not count, and the first time there is an opening.
-                time.sleep(25 if value == "Soy Odiseus" else 2.5)
+                # What is pressed before it can be read does not count, and painting takes some 3 seconds in here. The
+                # first time there is an opening too.
+                time.sleep(25 if value == "Soy Odiseus" else 5)
         elif what == "run":
             with socket.socket(socket.AF_UNIX) as serial:
                 serial.connect("serial")
