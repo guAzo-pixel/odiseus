@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -25,6 +26,9 @@ args = ["qemu-system-x86_64", "-machine", "q35,smm=on", "-cpu", "max", "-smp", "
         "-device", "usb-tablet,bus=x.0", "-qmp", "unix:qmp,server,nowait", "-nic", "user,id=net", "-monitor", "unix:monitor,server,nowait", "-chardev", "socket,id=s,path=serial,server=on,wait=off,logfile=serial.log", "-serial", "chardev:s"]
 if os.access("/dev/kvm", os.W_OK):
     args += ["-enable-kvm"]
+else:
+    # What it remembers of the programs it translates would take 1 GB more.
+    args += ["-accel", "tcg,thread=multi,tb-size=256"]
 if way == "uefi":
     shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.ms.fd", "vars.fd")
     args += ["-global", "driver=cfi.pflash01,property=secure,value=on",
@@ -46,6 +50,8 @@ for n, disk in enumerate(disks):
 for old in ("monitor", "qmp", "serial", "serial.log"):
     if os.path.exists(old):
         os.remove(old)
+# Stopped from outside, it does not leave the computer on.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 computer = subprocess.Popen(args)
 while not os.path.exists("monitor"):
     time.sleep(0.2)

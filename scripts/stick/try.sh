@@ -180,7 +180,9 @@ walk little bios 1900 "blank:BLANK1:ssd" "see:Soy Odiseus" 'keys:\n' "see:tiene 
 walk mouse bios 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseus" "click:11,37" "see:pero justo" 'keys:\n' "see:buen sitio" \
     "keys:1" "see:se va a borrar" "keys:borr" press:ctrl-w wait:15 "see:se va a borrar" "keys:$enters" "wait:2" "see:se va a borrar" "keys:<" "see:buen sitio"
 # Pressed twice, it does not answer the question that comes after. And the browser killed, or that does not answer.
-walk twice bios 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseus" 'keys:\n' "see:pero justo" 'keys:\n' "see:buen sitio" \
+# And nothing of the stick listens to the network, except for the answers about its own address (DHCP).
+open='ss -ltunH | grep -cvE "127\.0\.0\.|:(68|546) "'
+walk twice bios 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseus" "run:(echo; echo OPEN\$($open)) > /dev/ttyS0" serial:OPEN0 'keys:\n' "see:pero justo" 'keys:\n' "see:buen sitio" \
     "keys:22" "see:Aquí hay cosas" "run:killall -9 cage" wait:10 "see:Aquí hay cosas" photo:killed 'keys:\n' "see:buen sitio"
 walk frozen bios 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseus" 'keys:\n' "see:pero justo" "run:killall -STOP cage cog WPEWebProcess" wait:60 \
     photo:frozen 'keys:\n' "see:buen sitio"

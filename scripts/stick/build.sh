@@ -66,6 +66,9 @@ if [ "$trial" = --trial ]; then
 fi
 printf '[Match]\nType=ether\n[Network]\nDHCP=yes\n' > "$root/etc/systemd/network/10-cable.network"
 echo odiseus > "$root/etc/hostname"
+# It only asks for names, and does not answer the neighbours.
+mkdir -p "$root/etc/systemd/resolved.conf.d"
+printf '[Resolve]\nLLMNR=no\nMulticastDNS=no\n' > "$root/etc/systemd/resolved.conf.d/quiet.conf"
 chroot "$root" systemctl enable -q odiseus-stick systemd-networkd systemd-resolved
 chroot "$root" systemctl mask -q getty@tty1 swap.target
 chroot "$root" passwd -q -l root
