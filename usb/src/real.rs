@@ -141,8 +141,7 @@ impl Work for Real {
             match e {
                 Busy::Another => Trouble::Another,
                 Busy::Used => Trouble::Used,
-                // Nothing has been written, and another stick may do.
-                Busy::Other(_) => Trouble::Used,
+                Busy::Other(_) => Trouble::Shut,
             }
         })?;
         let code = lang.code().as_bytes();

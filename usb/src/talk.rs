@@ -43,6 +43,8 @@ pub enum Trouble {
     /// The stick is another one, or it is not there.
     Another,
     Used,
+    /// Windows does not let it have the stick, and trying again would not help.
+    Shut,
     /// The stick fails, or does not keep what is written.
     Bad,
     /// It was told to stop: the window is closed.
@@ -437,8 +439,16 @@ fn prepare(
                 ),
                 again,
             ),
-            Err(e @ (Trouble::Another | Trouble::Bad)) => {
-                let (title, words) = if e == Trouble::Another {
+            Err(e @ (Trouble::Another | Trouble::Bad | Trouble::Shut)) => {
+                let (title, words) = if e == Trouble::Shut {
+                    (
+                        l.t("No puedo usar este USB.", "I cannot use this stick."),
+                        l.t(
+                            "Windows no me deja tenerlo para mí solo, así que no he escrito nada. Prueba con otro, o reinicia este ordenador y ábreme otra vez.",
+                            "Windows does not let me have it for myself, so I have written nothing. Try another one, or restart this computer and open me again.",
+                        ),
+                    )
+                } else if e == Trouble::Another {
                     (
                         l.t("Ese USB ya no está.", "That stick is not there."),
                         l.t(
@@ -490,7 +500,7 @@ fn where_to(
     };
     loop {
         if choose(screen, &p)? == 0 {
-            return another_computer(screen, l);
+            return start_by_key(screen, l, false);
         }
         if this_one(screen, l, work, disk)? {
             return Ok(());
@@ -512,7 +522,21 @@ const MAKERS: [(&str, &str, &str); 7] = [
     ("Toshiba", "**F12**", "**F12**"),
 ];
 
-fn another_computer(screen: &mut impl Screen, l: Lang) -> Result<(), Gone> {
+/// Nothing more to do. It stays until the window is closed.
+fn bye(screen: &mut impl Screen, l: Lang) -> Result<(), Gone> {
+    screen.show(&page(
+        l,
+        l.t("Nos vemos allí.", "See you there."),
+        &[l.t(
+            "Yo ya he terminado aquí. Puedes cerrar esta ventana.",
+            "I have finished here. You can close this window.",
+        )],
+        &[],
+    ))
+}
+
+/// `here` is this same computer, that will be off when the key has to be pressed.
+fn start_by_key(screen: &mut impl Screen, l: Lang, here: bool) -> Result<(), Gone> {
     let computer = |p: Page| Page {
         drawing: Drawing::Thing(Thing::Computer),
         ..p
@@ -523,10 +547,17 @@ fn another_computer(screen: &mut impl Screen, l: Lang) -> Result<(), Gone> {
         chosen: None,
         ..computer(page(
             l,
-            l.t(
-                "¿De qué marca es ese ordenador?",
-                "What make is that computer?",
-            ),
+            if here {
+                l.t(
+                    "¿De qué marca es este ordenador?",
+                    "What make is this computer?",
+                )
+            } else {
+                l.t(
+                    "¿De qué marca es ese ordenador?",
+                    "What make is that computer?",
+                )
+            },
             &[l.t(
                 "Cada marca se enciende con una tecla distinta. Te digo la suya.",
                 "Each make starts with a different key. I will tell you yours.",
@@ -547,14 +578,28 @@ fn another_computer(screen: &mut impl Screen, l: Lang) -> Result<(), Gone> {
             Lang::Es => format!("Enciéndelo y pulsa enseguida, muchas veces, {key}."),
             Lang::En => format!("Turn it on and press at once, many times, {key}."),
         };
-        let p = computer(page(
-            l,
-            l.t("Llévale el USB.", "Take the stick to it."),
-            &[
+        let (title, first) = if here {
+            (
+                l.t("Haz una foto a esto.", "Take a photo of this."),
+                l.t(
+                    "Apaga este ordenador, con el USB y el cable de internet puestos.",
+                    "Turn this computer off, with the stick and the internet cable in it.",
+                ),
+            )
+        } else {
+            (
+                l.t("Llévale el USB.", "Take the stick to it."),
                 l.t(
                     "Con el ordenador apagado, ponle el USB y el cable de internet.",
                     "With the computer off, put in the stick and the internet cable.",
                 ),
+            )
+        };
+        let p = computer(page(
+            l,
+            title,
+            &[
+                first,
                 &press,
                 l.t(
                     "Saldrá una lista. Elige la línea que diga USB. Allí sigo yo.",
@@ -567,7 +612,7 @@ fn another_computer(screen: &mut impl Screen, l: Lang) -> Result<(), Gone> {
             ],
         ));
         if choose(screen, &p)? == 0 {
-            return Ok(());
+            return bye(screen, l);
         }
     }
 }
@@ -635,7 +680,7 @@ fn this_one(
     }
     if !work.has_menu() {
         // An old computer has no such menu in Windows.
-        another_computer(screen, l)?;
+        start_by_key(screen, l, true)?;
         return Ok(true);
     }
     let line = match l {
@@ -680,6 +725,7 @@ fn this_one(
         &[l.t("Hecho", "Done")],
     );
     choose(screen, &p)?;
+    bye(screen, l)?;
     Ok(true)
 }
 
@@ -840,6 +886,7 @@ mod tests {
                 "El USB está listo. ¿Dónde voy a vivir?",
                 "¿De qué marca es ese ordenador?",
                 "Llévale el USB.",
+                "Nos vemos allí.",
             ]
         );
         assert!(hands.said("**Kingston**, de 16 GB") && hands.said("**24 archivos**"));

@@ -127,6 +127,10 @@ jobs:
         with:
           name: usb
           path: dist
+      - name: The image is the one the program accepts
+        env:
+          SHA256: ${{ needs.stick.outputs.sha256 }}
+        run: echo "$SHA256  dist/odiseus-usb.img" | sha256sum --check --strict
       - name: Sign where and from what it was built
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

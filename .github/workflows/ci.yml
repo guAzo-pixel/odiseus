@@ -70,6 +70,12 @@ jobs:
           ls -l "$exe"
           grep -aq 'level="requireAdministrator"' "$exe"
           ! grep -aiq 'vcruntime140' "$exe"
+      - name: Its libraries come only from Windows
+        run: |
+          $dumpbin = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $flags = & $dumpbin /loadconfig target\release\odiseus-usb.exe | Select-String "Dependent Load Flag"
+          "$flags"
+          if ("$flags" -notmatch "\b0*800\b") { exit 1 }
 
   # Where a release is built.
   release:

@@ -15,15 +15,23 @@ impl Drawn {
         Ok((Self(window), address))
     }
 
-    /// `false` when nobody comes.
-    pub fn wait(&mut self) -> bool {
+    /// `false` when nobody comes in that time.
+    pub fn wait(&mut self, time: Duration) -> bool {
+        let start = Instant::now();
         while !self.0.came() {
-            if !self.0.is_here() {
+            if start.elapsed() > time {
                 return false;
             }
             std::thread::sleep(LOOK);
         }
         true
+    }
+
+    /// Until the window is closed.
+    pub fn stay(&mut self) {
+        while self.0.is_here() {
+            std::thread::sleep(LOOK);
+        }
     }
 }
 

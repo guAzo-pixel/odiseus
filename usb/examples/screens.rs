@@ -75,8 +75,9 @@ impl Work for Pretend {
 fn main() -> Result<(), String> {
     let (mut drawn, address) = Drawn::listen(&talk::hello())?;
     println!("{address}");
-    if drawn.wait() {
+    if drawn.wait(Duration::from_secs(120)) {
         let _ = talk::talk(&mut drawn, &mut Pretend::default());
+        drawn.stay();
     }
     Ok(())
 }
