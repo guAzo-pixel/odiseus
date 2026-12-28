@@ -24,6 +24,7 @@ test('the language and the step come from the address', () => {
   assert.deepEqual(read('#en/flash', 'es-ES'), { lang: 'en', step: 'flash' });
   assert.deepEqual(read('', 'es-ES'), { lang: 'es', step: 'hello' });
   assert.deepEqual(read('#fr/constructor', 'fr'), { lang: 'en', step: 'hello' });
+  assert.deepEqual(read('#constructor/x', 'es'), { lang: 'es', step: 'hello' });
 });
 
 test('each computer gets its own way', () => {
