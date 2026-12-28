@@ -21,15 +21,43 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Format
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - name: Lint
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: sudo apt-get install -qq restic && cargo test
+        run: sudo apt-get install -qq restic && cargo test --workspace
       - name: Test the page of the name
         run: node --test "pages/**/*.test.js"
       - name: Check official packages
         run: cargo run --quiet -- package check packages/multimedia
+
+  # The program that prepares the stick. The disk it writes is a file that is only there for this.
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Lint
+        run: cargo clippy -p odiseus-usb --all-targets -- -D warnings
+      - name: Make a disk to erase
+        run: |
+          $file = "$env:RUNNER_TEMP\stick.vhd"
+          "create vdisk file=$file maximum=100 type=fixed", "select vdisk file=$file", "attach vdisk" |
+            Set-Content "$env:RUNNER_TEMP\make.txt" -Encoding ascii
+          diskpart /s "$env:RUNNER_TEMP\make.txt"
+          $disk = (Get-DiskImage -ImagePath $file | Get-Disk).Number
+          Initialize-Disk -Number $disk -PartitionStyle MBR
+          $part = New-Partition -DiskNumber $disk -UseMaximumSize -AssignDriveLetter
+          Format-Volume -Partition $part -FileSystem FAT32 -Force | Out-Null
+          $root = "$($part.DriveLetter):\"
+          New-Item -ItemType Directory "$root\folder" | Out-Null
+          "1" > "$root\one.txt"; "2" > "$root\folder\two.txt"; "3" > "$root\folder\three.txt"
+          "ODISEUS_TEST_DISK=$disk" >> $env:GITHUB_ENV
+      - name: Test
+        run: cargo test -p odiseus-usb -- --nocapture
 
   # Where a release is built.
   release:
