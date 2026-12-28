@@ -12,6 +12,8 @@ pub enum Trouble {
     Full,
     /// It is not there, or it is not what was expected.
     Gone(String),
+    /// `tick` said so.
+    Stopped,
 }
 
 /// Fills `file` up to `size`, from what it already has.
@@ -19,7 +21,7 @@ pub fn fetch(
     from: &str,
     file: &mut File,
     size: u64,
-    mut tick: impl FnMut(u8),
+    mut tick: impl FnMut(u8) -> bool,
 ) -> Result<(), Trouble> {
     let mut has = file.seek(SeekFrom::End(0)).map_err(saving)?;
     if has > size {
@@ -63,7 +65,9 @@ pub fn fetch(
         };
         file.write_all(&piece[..many]).map_err(saving)?;
         has += many as u64;
-        tick((has * 100 / size.max(1)).min(100) as u8);
+        if !tick((has * 100 / size.max(1)).min(100) as u8) {
+            return Err(Trouble::Stopped);
+        }
     }
     match has {
         h if h == size => Ok(()),
@@ -124,14 +128,18 @@ mod tests {
         let rest = b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\n\r\n56789".to_vec();
         let (from, run) = server(vec![cut, rest]);
         let mut file = a_file("cut");
-        let r = fetch(&from, &mut file, 10, |_| {});
+        let r = fetch(&from, &mut file, 10, |_| true);
         assert!(matches!(r, Err(Trouble::Cut(_))), "{r:?}");
         let mut last = 0;
-        fetch(&from, &mut file, 10, |n| last = n).unwrap();
+        fetch(&from, &mut file, 10, |n| {
+            last = n;
+            true
+        })
+        .unwrap();
         assert_eq!((all(&mut file), last), (b"0123456789".to_vec(), 100));
         assert_eq!(run.join().unwrap()[1].to_lowercase(), "range: bytes=5-");
         // It is all there: it asks nothing.
-        fetch(&from, &mut file, 10, |_| {}).unwrap();
+        fetch(&from, &mut file, 10, |_| true).unwrap();
     }
 
     #[test]
@@ -140,7 +148,7 @@ mod tests {
         let (from, _run) = server(vec![whole]);
         let mut file = a_file("whole");
         file.write_all(b"xyz").unwrap();
-        fetch(&from, &mut file, 10, |_| {}).unwrap();
+        fetch(&from, &mut file, 10, |_| true).unwrap();
         assert_eq!(all(&mut file), b"0123456789");
     }
 
@@ -150,7 +158,7 @@ mod tests {
         let big = b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n0123456789ab".to_vec();
         let (from, _run) = server(vec![no, big]);
         for name in ["no", "big"] {
-            let r = fetch(&from, &mut a_file(name), 10, |_| {});
+            let r = fetch(&from, &mut a_file(name), 10, |_| true);
             assert!(matches!(r, Err(Trouble::Gone(_))), "{name} {r:?}");
         }
     }

@@ -23,6 +23,7 @@ use crate::record::Stick;
 
 const DESCRIBE: u32 = 0x002d_1400;
 const GEOMETRY: u32 = 0x0007_00a0;
+const MEDIA: u32 = 0x002d_0800;
 const LOOK_AGAIN: u32 = 0x0007_0140;
 const PLACES: u32 = 0x0056_0000;
 const LOCK: u32 = 0x0009_0018;
@@ -67,7 +68,8 @@ fn describe(number: u32, disk: &File) -> io::Result<Disk> {
     // `STORAGE_PROPERTY_QUERY` with zeros is the description of the device, in the standard way.
     let what = ask(disk, DESCRIBE, &[0; 12], 4096)?;
     let size = ask(disk, GEOMETRY, &[], 1024)?;
-    disks::read(number, &what, &size).ok_or_else(|| io::ErrorKind::InvalidData.into())
+    let media = ask(disk, MEDIA, &[], 4)?;
+    disks::read(number, &what, &size, &media).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 /// The volumes of this computer, as `\\?\Volume{…}`, without the last bar.
@@ -106,13 +108,23 @@ fn disks_of(volume: &str) -> io::Result<Vec<u32>> {
     disks::read_extents(&places).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
-/// The volumes that have something on this disk. One that does not say where it is has no disk (a CD, an empty
-/// reader); if it had, closing the disk would fail later.
-fn volumes_on(disk: u32) -> io::Result<Vec<String>> {
-    let all = volumes()?.into_iter();
-    Ok(all
-        .filter(|v| disks_of(v).is_ok_and(|d| d.contains(&disk)))
-        .collect())
+/// The volumes that have something on this disk, and whether that is sure: one that does not say where it is could
+/// also be here, and one that is on more disks is not a stick's.
+fn volumes_on(disk: u32) -> io::Result<(Vec<String>, bool)> {
+    // It has no disk (a CD), it is empty, or it has just gone.
+    const HARMLESS: [i32; 8] = [1, 2, 3, 21, 50, 433, 1112, 1167];
+    let (mut here, mut sure) = (Vec::new(), true);
+    for volume in volumes()? {
+        match disks_of(&volume) {
+            Ok(d) if d.contains(&disk) => {
+                sure &= d.iter().all(|one| *one == disk);
+                here.push(volume);
+            }
+            Ok(_) => {}
+            Err(e) => sure &= e.raw_os_error().is_some_and(|c| HARMLESS.contains(&c)),
+        }
+    }
+    Ok((here, sure))
 }
 
 /// Where the Windows that is running is.
@@ -154,8 +166,8 @@ pub fn look(image: u64) -> Vec<(Held, Result<(), No>)> {
 /// How many files it has. `false` when there are more, or some could not be seen; `None` when it cannot be known.
 pub fn files(disk: u32) -> Option<(u64, bool)> {
     let until = Instant::now() + Duration::from_secs(5);
-    let (mut many, mut all) = (0, true);
-    let volumes = volumes_on(disk).ok()?;
+    let mut many = 0;
+    let (volumes, mut all) = volumes_on(disk).ok()?;
     if volumes.is_empty() {
         return None;
     }
@@ -216,7 +228,13 @@ fn take_if(held: &Held, good: impl Fn(&Disk) -> bool) -> Result<Taken, Busy> {
         return Err(Busy::Another);
     }
     let mut closed = Vec::new();
-    for volume in volumes_on(number).map_err(Busy::Other)? {
+    let (volumes, sure) = volumes_on(number).map_err(Busy::Other)?;
+    if !sure {
+        return Err(Busy::Other(io::Error::other(
+            "not all the volumes are known",
+        )));
+    }
+    for volume in volumes {
         let volume = open(&volume, READ_AND_WRITE, 0).map_err(Busy::Other)?;
         // The antivirus and the like let it go after a moment.
         let until = Instant::now() + Duration::from_secs(10);
@@ -304,7 +322,7 @@ mod tests {
         assert!(held.is_still_here());
 
         // A program is using a file of it.
-        let volume = volumes_on(number).unwrap().remove(0);
+        let volume = volumes_on(number).unwrap().0.remove(0);
         let used = File::open(format!(r"{volume}\one.txt")).unwrap();
         assert!(matches!(take_if(&held, safe), Err(Busy::Used)));
         drop(used);
@@ -326,11 +344,11 @@ mod tests {
             sha256: &sum,
         };
         let mut file = io::Cursor::new(all.clone());
-        let place = record::check(&mut file, known, |_| {}).unwrap();
+        let place = record::check(&mut file, known, |_| true).unwrap();
         let mut taken = take_if(&held, safe).unwrap();
         // While it is written, nobody else can write in what it had.
         assert!(File::create(format!(r"{volume}\two.txt")).is_err());
-        record::write(&mut file, known, (place, *b"en"), &mut taken, |_, _| {}).unwrap();
+        record::write(&mut file, known, (place, *b"en"), &mut taken, |_, _| true).unwrap();
         drop(taken);
 
         let mut now = open(&format!(r"\\.\PhysicalDrive{number}"), 0x8000_0000, 0).unwrap();

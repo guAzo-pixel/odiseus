@@ -28,6 +28,8 @@ pub enum Trouble {
     Stick(io::Error),
     /// The stick does not give back what was written.
     Bad,
+    /// `tick` said so.
+    Stopped,
 }
 
 /// The whole stick. Each piece is of whole sectors, and its memory is aligned.
@@ -72,11 +74,15 @@ fn percent(done: u64, all: u64) -> u8 {
     (done * 100 / all.max(1)).min(100) as u8
 }
 
+fn go_on(yes: bool) -> Result<(), Trouble> {
+    if yes { Ok(()) } else { Err(Trouble::Stopped) }
+}
+
 /// Reads the whole image and says where its language is. Only then is the stick touched (P4).
 pub fn check(
     image: &mut (impl Read + Seek),
     known: Image,
-    mut tick: impl FnMut(u8),
+    mut tick: impl FnMut(u8) -> bool,
 ) -> Result<u64, Trouble> {
     let length = image.seek(SeekFrom::End(0)).map_err(Trouble::Reading)?;
     if length != known.size || length % SECTOR as u64 != 0 || length <= PIECE as u64 {
@@ -93,7 +99,7 @@ pub fn check(
                 found.push(at + (i * SECTOR) as u64);
             }
         }
-        tick(percent(at + many as u64, length));
+        go_on(tick(percent(at + many as u64, length)))?;
     }
     match found[..] {
         [one] if hex(sum) == known.sha256 && one >= PIECE as u64 => Ok(one),
@@ -102,13 +108,13 @@ pub fn check(
 }
 
 /// Writes the image that was checked, with its language in `place`, and reads it back.
-/// `tick` gets how much is written, and then how much is read.
+/// `tick` gets how much is written, and then how much is read, and says if it goes on.
 pub fn write(
     image: &mut (impl Read + Seek),
     known: Image,
     (place, code): (u64, [u8; 2]),
     stick: &mut impl Stick,
-    mut tick: impl FnMut(u8, u8),
+    mut tick: impl FnMut(u8, u8) -> bool,
 ) -> Result<(), Trouble> {
     if stick.size() < known.size {
         return Err(Trouble::Stick(io::ErrorKind::StorageFull.into()));
@@ -137,37 +143,51 @@ pub fn write(
         {
             bytes[i..i + 2].copy_from_slice(&code);
         }
-        written.update(&*bytes);
         if at != 0 {
+            written.update(&*bytes);
             stick.write(at, bytes).map_err(Trouble::Stick)?;
         }
-        tick(percent(at + many as u64, known.size), 0);
+        go_on(tick(percent(at + many as u64, known.size), 0))?;
     }
     // Somebody could have changed it after it was checked.
     if hex(read) != known.sha256 {
         return Err(Trouble::Other);
     }
     stick.settle().map_err(Trouble::Stick)?;
-    stick
-        .write(0, beginning.bytes(PIECE))
-        .map_err(Trouble::Stick)?;
-    stick.settle().map_err(Trouble::Stick)?;
 
+    // All the rest is right before it has its beginning.
     let mut back = Sha256::new();
-    for (at, many) in pieces(known.size) {
+    for (at, many) in pieces(known.size).skip(1) {
         let bytes = piece.bytes(many);
         stick.read(at, bytes).map_err(Trouble::Stick)?;
         back.update(&*bytes);
-        tick(100, percent(at + many as u64, known.size));
+        go_on(tick(100, percent(at + many as u64, known.size)))?;
     }
     if back.finalize() != written.finalize() {
+        return Err(Trouble::Bad);
+    }
+    let last = begin(stick, beginning.bytes(PIECE), piece.bytes(PIECE));
+    if last.is_err() {
         // Nobody should start with it.
         let blank = piece.bytes(PIECE);
         blank.fill(0);
         let _ = stick.write(0, blank).and_then(|()| stick.settle());
-        return Err(Trouble::Bad);
     }
-    Ok(())
+    last
+}
+
+fn begin(stick: &mut impl Stick, beginning: &[u8], back: &mut [u8]) -> Result<(), Trouble> {
+    let mut all = || {
+        stick.write(0, beginning)?;
+        stick.settle()?;
+        stick.read(0, back)
+    };
+    all().map_err(Trouble::Stick)?;
+    if back == beginning {
+        Ok(())
+    } else {
+        Err(Trouble::Bad)
+    }
 }
 
 #[cfg(test)]
@@ -192,6 +212,8 @@ pub mod tests {
         order: Vec<u64>,
         /// The write that fails, counting from one.
         fails: usize,
+        /// The piece that cannot be read.
+        blind: Option<u64>,
         /// It keeps this byte as it was.
         dead: Option<usize>,
     }
@@ -215,6 +237,9 @@ pub mod tests {
             Ok(())
         }
         fn read(&mut self, at: u64, bytes: &mut [u8]) -> io::Result<()> {
+            if self.blind == Some(at) {
+                return Err(io::ErrorKind::Other.into());
+            }
             bytes.copy_from_slice(&self.bytes[at as usize..at as usize + bytes.len()]);
             Ok(())
         }
@@ -244,11 +269,12 @@ pub mod tests {
             sha256: &sum,
         };
         let mut file = Cursor::new(all.clone());
-        let place = check(&mut file, known, |_| {}).unwrap();
+        let place = check(&mut file, known, |_| true).unwrap();
         assert_eq!(place, PLACE as u64);
         let (mut stick, mut last) = (a_stick(), (0, 0));
         write(&mut file, known, (place, *b"en"), &mut stick, |w, r| {
-            last = (w, r)
+            last = (w, r);
+            true
         })
         .unwrap();
         assert_eq!(last, (100, 100));
@@ -266,7 +292,7 @@ pub mod tests {
         let (all, sum) = an_image(PLACE);
         let ask = |bytes: Vec<u8>, size: usize, sha256: &str| {
             let size = size as u64;
-            check(&mut Cursor::new(bytes), Image { size, sha256 }, |_| {}).is_ok()
+            check(&mut Cursor::new(bytes), Image { size, sha256 }, |_| true).is_ok()
         };
         assert!(ask(all.clone(), all.len(), &sum));
         assert!(!ask(all[..all.len() - SECTOR].to_vec(), all.len(), &sum));
@@ -297,7 +323,7 @@ pub mod tests {
             known,
             place,
             &mut stick,
-            |_, _| {},
+            |_, _| true,
         );
         assert!(matches!(r, Err(Trouble::Other)) && !it_starts(&stick));
         // It fails at any moment before the end: two blanks, three pieces, and the beginning.
@@ -308,7 +334,7 @@ pub mod tests {
                 known,
                 place,
                 &mut stick,
-                |_, _| {},
+                |_, _| true,
             );
             assert!(
                 matches!(r, Err(Trouble::Stick(_))) && !it_starts(&stick),
@@ -325,15 +351,43 @@ pub mod tests {
             known,
             place,
             &mut stick,
-            |_, _| {},
+            |_, _| true,
         );
         assert!(matches!(r, Err(Trouble::Bad)) && !it_starts(&stick));
+        // The same in its beginning, and one that cannot be read, in the middle or there.
+        let odd = [
+            Fake {
+                dead: Some(7),
+                ..a_stick()
+            },
+            Fake {
+                blind: Some(PIECE as u64),
+                ..a_stick()
+            },
+            Fake {
+                blind: Some(0),
+                ..a_stick()
+            },
+        ];
+        for mut stick in odd {
+            stick.bytes[7] = 0;
+            let mut file = Cursor::new(all.clone());
+            assert!(write(&mut file, known, place, &mut stick, |_, _| true).is_err());
+            assert!(!it_starts(&stick));
+        }
+        // The window is closed while it is written, or read back.
+        for stop in [(60, 0), (100, 60)] {
+            let mut stick = a_stick();
+            let mut file = Cursor::new(all.clone());
+            let r = write(&mut file, known, place, &mut stick, |w, r| (w, r) < stop);
+            assert!(matches!(r, Err(Trouble::Stopped)) && !it_starts(&stick));
+        }
         // One that is too small is not touched.
         let mut stick = Fake {
             bytes: vec![0xaa; PIECE * 3],
             ..Fake::default()
         };
-        assert!(write(&mut Cursor::new(all), known, place, &mut stick, |_, _| {}).is_err());
+        assert!(write(&mut Cursor::new(all), known, place, &mut stick, |_, _| true).is_err());
         assert!(stick.order.is_empty());
     }
 }

@@ -12,6 +12,8 @@ pub struct Disk {
     pub serial: String,
     pub size: u64,
     pub sector: u32,
+    /// How many times its card has been changed: a reader is the same one with another card.
+    pub media: u32,
 }
 
 /// Why one is not offered. Only of those by USB is something said.
@@ -24,9 +26,14 @@ pub enum No {
     /// This Windows lives in it.
     Windows,
     Small,
+    /// Some external disks say that they are removable.
+    Big,
     /// The image has sectors of 512, and would not start from another one.
     Sector,
 }
+
+/// No stick needs more, and from here on it is often a disk with somebody's things.
+const BIG: u64 = 300_000_000_000;
 
 /// `windows` are the disks where the running Windows is; `None` when that is not known, and then no disk is good.
 pub fn is_good(d: &Disk, windows: Option<&[u32]>, image: u64) -> Result<(), No> {
@@ -44,6 +51,9 @@ pub fn is_good(d: &Disk, windows: Option<&[u32]>, image: u64) -> Result<(), No> 
     }
     if d.size < image {
         return Err(No::Small);
+    }
+    if d.size > BIG {
+        return Err(No::Big);
     }
     Ok(())
 }
@@ -70,8 +80,8 @@ fn text(bytes: &[u8], at: usize) -> String {
     clean.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// From `STORAGE_DEVICE_DESCRIPTOR` and `DISK_GEOMETRY_EX`, as Windows fills them.
-pub fn read(n: u32, descriptor: &[u8], geometry: &[u8]) -> Option<Disk> {
+/// From `STORAGE_DEVICE_DESCRIPTOR`, `DISK_GEOMETRY_EX` and the count of changes, as Windows fills them.
+pub fn read(n: u32, descriptor: &[u8], geometry: &[u8], media: &[u8]) -> Option<Disk> {
     const USB: u32 = 7;
     let (vendor, product) = (text(descriptor, 12), text(descriptor, 16));
     Some(Disk {
@@ -82,6 +92,7 @@ pub fn read(n: u32, descriptor: &[u8], geometry: &[u8]) -> Option<Disk> {
         serial: text(descriptor, 24),
         size: long(geometry, 24)?,
         sector: number(geometry, 20)?,
+        media: number(media, 0)?,
     })
 }
 
@@ -104,6 +115,7 @@ mod tests {
             serial: "E0D55EA573".into(),
             size: 16_000_000_000,
             sector: 512,
+            media: 1,
         }
     }
 
@@ -127,6 +139,11 @@ mod tests {
             ..stick()
         };
         assert_eq!(ask(&small), Err(No::Small));
+        let big = Disk {
+            size: 500_000_000_000,
+            ..stick()
+        };
+        assert_eq!(ask(&big), Err(No::Big));
         let other = Disk {
             sector: 4096,
             ..stick()
@@ -150,10 +167,11 @@ mod tests {
         d[28..32].copy_from_slice(&7u32.to_le_bytes());
         d[40..49].copy_from_slice(b"Kingston\0");
         d[50..62].copy_from_slice(b"DT  3.0   \x01\0");
+        let one = 1u32.to_le_bytes();
         let mut g = vec![0u8; 40];
         g[20..24].copy_from_slice(&512u32.to_le_bytes());
         g[24..32].copy_from_slice(&16_000_000_000u64.to_le_bytes());
-        let seen = read(2, &d, &g).unwrap();
+        let seen = read(2, &d, &g, &one).unwrap();
         assert_eq!(
             seen,
             Disk {
@@ -163,10 +181,11 @@ mod tests {
             }
         );
         // Cut answers, and texts that point outside.
-        assert_eq!(read(2, &d[..20], &g), None);
-        assert_eq!(read(2, &d, &g[..28]), None);
+        assert_eq!(read(2, &d[..20], &g, &one), None);
+        assert_eq!(read(2, &d, &g[..28], &one), None);
+        assert_eq!(read(2, &d, &g, &[]), None);
         d[12..16].copy_from_slice(&4000u32.to_le_bytes());
-        assert_eq!(read(2, &d, &g).unwrap().name, "DT 3.0");
+        assert_eq!(read(2, &d, &g, &one).unwrap().name, "DT 3.0");
 
         let mut e = vec![0u8; 56];
         e[0] = 2;
