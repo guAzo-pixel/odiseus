@@ -76,6 +76,25 @@ jobs:
           $flags = & $dumpbin /loadconfig target\release\odiseus-usb.exe | Select-String "Dependent Load Flag"
           "$flags"
           if ("$flags" -notmatch "\b0*800\b") { exit 1 }
+      # Here it is the administrator, and there is Edge.
+      - name: Open the program, and close its window
+        run: |
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe; Start-Sleep 15 }
+          $program = Start-Process target\release\odiseus-usb.exe -PassThru
+          $of = { Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object CommandLine -match 'user-data-dir=.*odiseus-usb-' }
+          $seen = $false
+          foreach ($i in 1..40) {
+            Start-Sleep 1
+            $seen = Get-NetTCPConnection -State Established -OwningProcess $program.Id -ErrorAction SilentlyContinue
+            if ($seen) { break }
+          }
+          "window after $i s: $([bool]$seen), processes of Edge: $(@(& $of).Count)"
+          if (-not $seen -or -not (& $of)) { exit 1 }
+          Start-Sleep 5
+          & $of | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          if (-not $program.WaitForExit(60000)) { "it is still open"; exit 1 }
+          $left = Get-ChildItem "$env:LOCALAPPDATA\Temp" -Filter 'odiseus-usb-*'
+          if ($left) { "it left $left"; exit 1 }
 
   # Where a release is built.
   release:
