@@ -58,6 +58,18 @@ jobs:
           "ODISEUS_TEST_DISK=$disk" >> $env:GITHUB_ENV
       - name: Test
         run: cargo test -p odiseus-usb -- --nocapture
+      # As a release does, with an image that does not exist. It is only looked at.
+      - name: Build the program
+        shell: bash
+        env:
+          ODISEUS_IMAGE_SIZE: "512"
+          ODISEUS_IMAGE_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"
+        run: |
+          cargo build --release --locked -p odiseus-usb
+          exe=target/release/odiseus-usb.exe
+          ls -l "$exe"
+          grep -aq 'level="requireAdministrator"' "$exe"
+          ! grep -aiq 'vcruntime140' "$exe"
 
   # Where a release is built.
   release:

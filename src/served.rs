@@ -24,7 +24,7 @@ const AWAY: Duration = Duration::from_secs(30);
 pub const LOOK: Duration = Duration::from_millis(500);
 
 /// In the address, so that no other page or program can ask or press.
-fn secret() -> Result<String, String> {
+pub fn secret() -> Result<String, String> {
     use ring::rand::{SecureRandom, SystemRandom};
     let mut bytes = [0; 16];
     let done = SystemRandom::new().fill(&mut bytes);
