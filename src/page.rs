@@ -40,6 +40,8 @@ pub enum Drawing {
     /// How much of the boat is out of the water, from 0 to 1.
     Boat(f32),
     Thing(Thing),
+    /// It is asked for, and is not here yet: it stays under the water.
+    Awaited(Thing),
     /// The name of each disk, and whether it stands out from the others.
     Disks(Vec<(String, bool)>),
     /// The one that is going to be erased, sinking.

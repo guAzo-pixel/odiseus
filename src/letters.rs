@@ -231,7 +231,7 @@ fn draw(page: &Page, wide: usize, high: usize) -> Sheet {
     match &page.drawing {
         Drawing::Boat(out) => s.boat(44, *out),
         // In letters it is always the boat.
-        Drawing::Thing(Thing::Memory | Thing::Cable) => s.boat(44, 0.31),
+        Drawing::Thing(Thing::Memory | Thing::Cable) | Drawing::Awaited(_) => s.boat(44, 0.31),
         Drawing::Thing(_) => s.boat(44, 1.0),
         Drawing::Code(rows) => s.code(rows),
         Drawing::Sinking(name) => s.disk(56, (12, 9), 0.5, name, true),
@@ -517,6 +517,9 @@ mod tests {
             let name = serde_json::to_value(one).unwrap();
             assert!(things.contains(&format!("\n  {}: {{", name.as_str().unwrap())));
         }
+        let page = serde_json::to_value(Drawing::Awaited(Thing::Stick)).unwrap();
+        assert_eq!(page, serde_json::json!({ "Awaited": "Stick" }));
+        assert!(include_str!("drawn/drawn.js").contains("kind === 'Awaited'"));
     }
 
     #[test]
