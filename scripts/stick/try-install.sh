@@ -42,7 +42,7 @@ sure=wait:0
 [ "$way" = bios ] || sure="not:Si al volver sale otro"
 # install <name> <disks> <first steps> [steps once it is erased]
 install() {
-    until_it_erases "$1" "$2" "$3" "see:Me estoy instalando|${4:-wait:0}|see:Ya estoy en casa|$sure|photo:end|gone:STICK|wait:3|keys:\\n|wait:5|ended:"
+    until_it_erases "$1" "$2" "$3" "see:Me estoy instalando|${4:-wait:0}|see:Ya estoy en casa|$sure|photo:end|gone:STICK|wait:45|photo:away|keys:\\n|wait:5|ended:"
 }
 # What the installed system says of itself when it starts, by the serial port.
 say() {
@@ -104,7 +104,8 @@ cat said.txt
 is "it started from its own disk" "$(uuid_of new)" "$(head -1 said.txt)"
 # From outside, only the answers to its own questions of the network (DHCP). `53` is its own, to see that there is a list.
 is "the list of ports is there" yes "$(grep -q '127\.0\.0\.53' said.txt && echo yes)"
-is "nobody can enter it" "" "$(awk '($1=="tcp"||$1=="udp") && $5 !~ /^(127\.|\[::1\])/ && $5 !~ /:(68|546)$/' said.txt)"
+# And 8470, where the phone gives it its name: it is there only until it has one.
+is "nobody can enter it" "" "$(awk '($1=="tcp"||$1=="udp") && $5 !~ /^(127\.|\[::1\])/ && $5 !~ /:(68|546|8470)$/' said.txt)"
 is "no service failed" "" "$(grep ' failed ' said.txt || true)"
 is "Odiseus and its screen are on" 3 "$(grep -cx active said.txt)"
 is "nobody has a password" 1 "$(grep -cx 0 said.txt)"

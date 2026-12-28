@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use crate::computer::{self, Against, Blank, Cable, Cannot, Judged, Kind, Ours, Seen};
-use crate::letters::{Console, Drawing, Gone, Key, Page, Screen};
+use crate::drawn::Any;
+use crate::letters::{Drawing, Gone, Key, Page, Screen, Thing};
 use crate::moving;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,9 +97,9 @@ pub fn nothing_erased(l: Lang) -> String {
 
 /// `odiseus stick start`, on the first console.
 pub fn start() -> Result<(), String> {
-    let mut screen = Console::open()?;
     // The program that prepares the stick leaves the language in it.
     let code = std::fs::read_to_string("/run/live/medium/odiseus-language").unwrap_or_default();
+    let mut screen = Any::open(&waking(Lang::from_code(&code)))?;
     let mut all = || -> Result<(), Gone> {
         let l = language(&mut screen, Lang::from_code(&code))?;
         loop {
@@ -109,6 +110,22 @@ pub fn start() -> Result<(), String> {
     all().map_err(|_| "the screen went away".to_owned())
 }
 
+fn waking(l: Lang) -> Page {
+    Page {
+        title: l.t("Me estoy despertando.", "I am waking up."),
+        words: vec![l.t(
+            "Dame un momento. No toques nada.",
+            "Give me a moment. Don't touch anything.",
+        )],
+        hint: l.t(
+            "No hace falta que toques nada",
+            "You don't need to touch anything",
+        ),
+        drawing: Drawing::Boat(0.31),
+        ..Page::default()
+    }
+}
+
 /// Asks everything. It ends only with a disk whose button was pressed and whose word was written, and
 /// all that was seen then.
 pub fn ask(
@@ -117,19 +134,7 @@ pub fn ask(
     l: Lang,
 ) -> Result<(Judged, Seen), Gone> {
     loop {
-        screen.show(&Page {
-            title: l.t("Me estoy despertando.", "I am waking up."),
-            words: vec![l.t(
-                "Dame un momento. No toques nada.",
-                "Give me a moment. Don't touch anything.",
-            )],
-            hint: l.t(
-                "No hace falta que toques nada",
-                "You don't need to touch anything",
-            ),
-            drawing: Drawing::Boat(0.31),
-            ..Page::default()
-        })?;
+        screen.show(&waking(l))?;
         let seen = match world.look() {
             Ok(seen) => seen,
             Err(why) => {
@@ -216,8 +221,10 @@ fn language(screen: &mut impl Screen, first: Lang) -> Result<Lang, Gone> {
         [first.t("¿En qué idioma hablamos?", "Which language shall we speak?")],
         &names,
     );
+    screen.speak(first.code());
     loop {
         if let Some(i) = choose(screen, &page)? {
+            screen.speak(langs[i].code());
             return Ok(langs[i]);
         }
     }
@@ -272,7 +279,7 @@ fn problem(l: Lang, seen: &Seen, online: impl FnOnce() -> bool) -> Option<(Page,
     let again = l.t("Mirar otra vez", "Look again");
     let fix = l.t("¿Se puede arreglar?", "Can it be fixed?");
     let back = [l.t("Volver", "Back")];
-    let (mut first, help) = if c.sold_as < 4 {
+    let (drawing, first, help) = if c.sold_as < 4 {
         let words = [
             l.t(
                 &format!(
@@ -300,6 +307,7 @@ fn problem(l: Lang, seen: &Seen, online: impl FnOnce() -> bool) -> Option<(Page,
             ),
         ];
         (
+            Drawing::Thing(Thing::Memory),
             page(
                 l,
                 l.t("Aquí no quepo.", "I don't fit here."),
@@ -327,6 +335,7 @@ fn problem(l: Lang, seen: &Seen, online: impl FnOnce() -> bool) -> Option<(Page,
             ),
         ];
         (
+            Drawing::Thing(Thing::Cable),
             page(
                 l,
                 l.t("No me llega internet.", "I get no internet."),
@@ -360,6 +369,7 @@ fn problem(l: Lang, seen: &Seen, online: impl FnOnce() -> bool) -> Option<(Page,
         ];
         let fine = l.t("El cable está bien", "The cable is fine");
         (
+            Drawing::Thing(Thing::Cable),
             page(
                 l,
                 l.t("No me llega internet.", "I get no internet."),
@@ -397,14 +407,14 @@ fn problem(l: Lang, seen: &Seen, online: impl FnOnce() -> bool) -> Option<(Page,
             ),
         ];
         (
+            Drawing::Boat(0.31),
             page(l, title, [why, nothing], &[again, fix]),
             page(l, l.t("A veces sí.", "Sometimes, yes."), help, &back),
         )
     } else {
         return None;
     };
-    first.drawing = Drawing::Boat(0.31);
-    Some((first, help))
+    Some((Page { drawing, ..first }, help))
 }
 
 /// R5 and R6: what this computer can do.
@@ -441,6 +451,7 @@ fn greeting(l: Lang, seen: &Seen) -> Page {
     }
     Page {
         words,
+        drawing: Drawing::Thing(Thing::Computer),
         ..page(l, title, [], &go)
     }
 }

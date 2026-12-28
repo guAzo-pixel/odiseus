@@ -635,6 +635,7 @@ pub fn where_the_stick_is() -> Option<PathBuf> {
 pub fn stay_in_memory() {
     use rustix::mm::{MlockAllFlags, mlockall};
     let _ = mlockall(MlockAllFlags::CURRENT | MlockAllFlags::FUTURE);
+    crate::drawn::stay_in_memory();
 }
 
 pub fn restart() {

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::termios::{self, OptionalActions, QueueSelector, Termios};
+use serde::Serialize;
 
 const WIDE: usize = 80;
 const HIGH: usize = 25;
@@ -26,7 +27,7 @@ const LIGHT_RED: u8 = 12;
 const YELLOW: u8 = 14;
 const WHITE: u8 = 15;
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Page {
     pub title: String,
     /// Of something that cannot be undone.
@@ -46,10 +47,21 @@ pub struct Page {
     pub drawing: Drawing,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// What is talked about, when it is not the boat nor a disk. `src/drawn/things.js` has each one by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Thing {
+    Computer,
+    Memory,
+    /// Broken: the internet does not arrive.
+    Cable,
+    Stick,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum Drawing {
     /// How much of the boat is out of the water, from 0 to 1.
     Boat(f32),
+    Thing(Thing),
     /// The name of each disk, and whether it stands out from the others.
     Disks(Vec<(String, bool)>),
     /// The one that is going to be erased, sinking.
@@ -79,6 +91,8 @@ pub enum Key {
 pub struct Gone;
 
 pub trait Screen {
+    /// The language of what comes now, for who needs to know it.
+    fn speak(&mut self, _lang: &'static str) {}
     fn show(&mut self, page: &Page) -> Result<(), Gone>;
     /// Shows it and waits for a key. The ones pressed before a new page is seen do not count.
     fn ask(&mut self, page: &Page) -> Result<Key, Gone>;
@@ -288,6 +302,9 @@ fn draw(page: &Page, wide: usize, high: usize) -> Sheet {
     s.water();
     match &page.drawing {
         Drawing::Boat(out) => s.boat(44, *out),
+        // In letters it is always the boat.
+        Drawing::Thing(Thing::Memory | Thing::Cable) => s.boat(44, 0.31),
+        Drawing::Thing(_) => s.boat(44, 1.0),
         Drawing::Code(rows) => s.code(rows),
         Drawing::Sinking(name) => s.disk(56, (12, 9), 0.5, name, true),
         Drawing::Disks(all) => {
@@ -335,6 +352,12 @@ fn draw(page: &Page, wide: usize, high: usize) -> Sheet {
     }
     s.write(3, HIGH - 1, &format!(" {} ", page.hint), WHITE, BLACK);
     s
+}
+
+/// The signs of a page without its colours: 25 lines of 80, one after another.
+pub fn plain(page: &Page) -> String {
+    let sheet = draw(page, WIDE, HIGH);
+    sheet.cells.iter().flatten().map(|c| c.0).collect()
 }
 
 /// The orders for the console.
@@ -424,6 +447,11 @@ impl Screen for Console {
 }
 
 impl Console {
+    /// What was pressed until now does not count.
+    pub fn forget_typed(&self) {
+        let _ = termios::tcflush(std::io::stdin(), QueueSelector::IFlush);
+    }
+
     fn new_page(&mut self, page: &Page) -> Result<(), Gone> {
         // Writing a letter changes the page, but it is still the same question.
         let same = self
@@ -432,12 +460,16 @@ impl Console {
             .is_some_and(|l| l.title == page.title && l.words == page.words);
         self.show(page)?;
         if !same {
+            // Also a key that was pressed twice.
+            std::thread::sleep(READ);
             termios::tcflush(std::io::stdin(), QueueSelector::IFlush).map_err(|_| Gone)?;
         }
         Ok(())
     }
 }
 
+/// What is pressed before a new question can be read does not answer it.
+const READ: Duration = Duration::from_millis(500);
 /// The signs of one key come together.
 const SOON: Duration = Duration::from_millis(30);
 
@@ -540,6 +572,22 @@ mod tests {
                 80,
                 25,
             );
+        }
+    }
+
+    #[test]
+    fn the_drawn_page_knows_the_same_drawings() {
+        let page = serde_json::to_value(Page {
+            write: Some(("ER".into(), "ERASE")),
+            ..Page::default()
+        });
+        let page = page.unwrap();
+        assert_eq!(page["write"], serde_json::json!(["ER", "ERASE"]));
+        assert_eq!(page["drawing"], serde_json::json!({ "Boat": 1.0 }));
+        let things = include_str!("drawn/things.js");
+        for one in [Thing::Computer, Thing::Memory, Thing::Cable, Thing::Stick] {
+            let name = serde_json::to_value(one).unwrap();
+            assert!(things.contains(&format!("\n  {}: {{", name.as_str().unwrap())));
         }
     }
 

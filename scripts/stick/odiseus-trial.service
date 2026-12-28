@@ -3,7 +3,7 @@ Description=What the trial needs to know, by the serial port
 After=odiseus-stick.service
 
 [Service]
-ExecStart=/bin/sh -c 'sleep 5; echo BEGIN; odiseus stick look; echo END; blockdev --report; echo MOUNTS; findmnt -rno SOURCE,OPTIONS --real; echo SWAPS; cat /proc/swaps /proc/mdstat; echo DONE; while sleep 1; do set -- $$(stty size < /dev/tty1); iconv -f UTF-32LE -t UTF-8 /dev/vcsu1 > /run/now; cmp -s /run/now /run/before || { echo SCREEN $$2; cat /run/now; echo; echo SEEN; cp /run/now /run/before; }; done'
+ExecStart=/bin/sh -c 'while read -r order; do sh -c "$$order"; done < /dev/ttyS0 & sleep 5; echo BEGIN; odiseus stick look; echo END; blockdev --report; echo MOUNTS; findmnt -rno SOURCE,OPTIONS --real; echo SWAPS; cat /proc/swaps /proc/mdstat; echo DONE; while sleep 1; do set -- $$(stty size < /dev/tty1); if [ -e /run/odiseus-now ]; then set -- 25 80; cat /run/odiseus-now > /run/now; else iconv -f UTF-32LE -t UTF-8 /dev/vcsu1 > /run/now; fi; cmp -s /run/now /run/before || { echo SCREEN $$2; cat /run/now; echo; echo SEEN; cp /run/now /run/before; }; done'
 StandardOutput=tty
 StandardError=journal
 TTYPath=/dev/ttyS0

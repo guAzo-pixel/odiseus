@@ -111,6 +111,8 @@ It prepares the stick on the computer one already uses. It asks for two things: 
 - R20b If they cannot be drawn, the same questions come in letters, 80 by 25 and 16 colours, with the same rules. That needs
   our own console font of 256 signs, made from Terminus: the ones Debian brings lack `▀`, `▄` and `▪`, and without
   them the QR code cannot be read.
+- R20c Only the stick is drawn. The screen of the installed server stays in letters: it is always on, a browser there would
+  take memory that a computer of 4 GB needs for its apps, and Ubuntu 26.04 does not have the one the stick uses.
 
 ### The first minutes
 The key of DuckDNS is worth a lot: with it, somebody at home could ask for a valid certificate of the name,

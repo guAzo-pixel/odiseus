@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::computer::{Disk, Judged, Seen};
 use crate::install::{self, Download, Trouble};
-use crate::letters::{Drawing, Gone, Page, Screen};
+use crate::letters::{Drawing, Gone, Page, Screen, Thing};
 use crate::stick::{self, Lang, choose, page};
 
 type Tick<'a> = &'a mut dyn FnMut(u8);
@@ -157,10 +157,13 @@ pub fn move_in(screen: &mut impl Screen, l: Lang, work: &mut impl Work) -> Resul
     let page = end(&words);
     while choose(screen, &page)?.is_none() {}
     if work.stick_is_in() {
-        let still = end(&[l.t(
-            "Todavía veo el USB. Sácalo ahora, y pulsa otra vez.",
-            "I still see the stick. Take it out now, and press again.",
-        )]);
+        let still = Page {
+            drawing: Drawing::Thing(Thing::Stick),
+            ..end(&[l.t(
+                "Todavía veo el USB. Sácalo ahora, y pulsa otra vez.",
+                "I still see the stick. Take it out now, and press again.",
+            )])
+        };
         while choose(screen, &still)?.is_none() {}
     }
     work.restart();

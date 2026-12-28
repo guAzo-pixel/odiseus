@@ -35,6 +35,8 @@ packages=$packages,gpgv,qemu-utils,gdisk,fdisk,parted,dosfstools,efibootmgr
 packages=$packages,ntfs-3g,e2fsprogs,iproute2,shim-signed,grub-efi-amd64-signed,grub-pc-bin
 packages=$packages,firmware-realtek,firmware-bnx2,firmware-bnx2x,firmware-misc-nonfree
 packages=$packages,firmware-intel-graphics,firmware-amd-graphics
+# To draw (R20): a browser on the whole screen, also without a graphics card.
+packages=$packages,cage,cog,libgl1-mesa-dri,libegl1,vmtouch
 parts="main contrib non-free-firmware"
 mmdebstrap --quiet --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.pgp \
     --include="$packages" stable "$root" \
@@ -59,9 +61,14 @@ install -m 644 odiseus-stick.service "$root/etc/systemd/system/odiseus-stick.ser
 if [ "$trial" = --trial ]; then
     install -m 644 odiseus-trial.service "$root/etc/systemd/system/odiseus-trial.service"
     chroot "$root" systemctl enable -q odiseus-trial
+    mkdir -p "$root/etc/systemd/system/odiseus-stick.service.d"
+    printf '[Service]\nEnvironment=ODISEUS_TRIAL=1\n' > "$root/etc/systemd/system/odiseus-stick.service.d/trial.conf"
 fi
 printf '[Match]\nType=ether\n[Network]\nDHCP=yes\n' > "$root/etc/systemd/network/10-cable.network"
 echo odiseus > "$root/etc/hostname"
+# It only asks for names, and does not answer the neighbours.
+mkdir -p "$root/etc/systemd/resolved.conf.d"
+printf '[Resolve]\nLLMNR=no\nMulticastDNS=no\n' > "$root/etc/systemd/resolved.conf.d/quiet.conf"
 chroot "$root" systemctl enable -q odiseus-stick systemd-networkd systemd-resolved
 chroot "$root" systemctl mask -q getty@tty1 swap.target
 chroot "$root" passwd -q -l root
