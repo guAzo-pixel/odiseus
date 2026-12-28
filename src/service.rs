@@ -1040,8 +1040,15 @@ mod tests {
     /// it in a thread instead of with systemd.
     fn jobs(d: &Path, end: &str) -> Jobs {
         let program = d.join("program");
-        fs::write(&program, format!("#!/bin/sh\necho \"$@\"\n{end}\n")).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let text = format!("#!/bin/sh\necho \"$@\"\n{end}\n");
+        // A job that is starting may be reading it. And another process writes it: open for writing in this one, a
+        // program that another test starts meanwhile would keep it so, and Linux does not run a file like that.
+        if fs::read_to_string(&program).ok().as_ref() != Some(&text) {
+            let write = "printf %s \"$1\" > \"$2\" && chmod 700 \"$2\"";
+            let mut sh = Command::new("sh");
+            sh.args(["-c", write, "sh", &text]).arg(&program);
+            assert!(sh.status().unwrap().success());
+        }
         let dir = d.join("jobs");
         let jobs = dir.clone();
         Jobs::new(
@@ -1201,7 +1208,16 @@ mod tests {
         assert_eq!(j.get(7).unwrap().0.state, JobState::Interrupted);
         // It is not run twice either.
         assert!(run_job(&d.path().join("jobs"), 7, Path::new("/bin/true")).is_err());
-        assert_eq!(j.begin(Order::Doctor {}).unwrap().id, 8);
+        // A program that another test starts in this process holds the lock too, for a moment.
+        assert_eq!(wait(&j, 7).0.state, JobState::Interrupted);
+        let new = (0..500).find_map(|_| match j.begin(Order::Doctor {}) {
+            Err(Refused::Busy(7)) => {
+                std::thread::sleep(Duration::from_millis(10));
+                None
+            }
+            other => Some(other.unwrap().id),
+        });
+        assert_eq!(new, Some(8));
     }
 
     #[test]
