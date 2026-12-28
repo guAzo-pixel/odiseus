@@ -10,7 +10,7 @@ const pack = ([r, g, b]) => (0xff000000 | b << 16 | g << 8 | r) >>> 0;
 const chance = (i, j) => { const h = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return h - Math.floor(h); };
 
 // `above` is where the words end and `below` where the buttons start, both from the top of the window. When
-// something is wrong there is no ship.
+// something is wrong there is no ship. `at` is where it is, from 0 to 1 of the width.
 export function scene(canvas, measure) {
   const pen = canvas.getContext('2d', { alpha: false }), still = matchMedia('(prefers-reduced-motion: reduce)');
   const ship = points();
@@ -57,7 +57,7 @@ export function scene(canvas, measure) {
     for (let y = 0, at = (j * dots + edge) * row + i * dots + edge; y < s; y++, at += row) pixels.fill(colour, at, at + s);
   }
 
-  function place(t, size, water) {
+  function place(t, size, water, at) {
     const roll = 0.05 * Math.sin(t * 0.8 + 1), pitch = 0.03 * Math.sin(t * 0.8), turn = -0.42 + 0.03 * Math.sin(t * 0.8 + 0.5), tilt = 0.1;
     const spin = (x, y, z) => {
       const a = y * Math.cos(roll) - z * Math.sin(roll), b = y * Math.sin(roll) + z * Math.cos(roll);
@@ -67,7 +67,7 @@ export function scene(canvas, measure) {
     };
     const [x, y, z] = [spin(1, 0, 0), spin(0, 1, 0), spin(0, 0, 1)], by = (p, i, k) => p[i] * x[k] + p[i + 1] * y[k] + p[i + 2] * z[k];
     for (let i = 0; i < ship.length; i += 7) {
-      const a = Math.round(across / 2 + by(ship, i, 0) * size), b = Math.round(water - (by(ship, i, 1) + 0.17) * size);
+      const a = Math.round(across * at + by(ship, i, 0) * size), b = Math.round(water - (by(ship, i, 1) + 0.17) * size);
       if (a < 0 || a >= across || b < 0 || b >= down) continue;
       const n = b * across + a, near = by(ship, i, 2);
       if (near <= depth[n]) continue;
@@ -80,14 +80,14 @@ export function scene(canvas, measure) {
 
   function draw(t) {
     fit();
-    const { above, below, afloat } = measure(), room = (below - 44 - above) / cell;
+    const { above, below, afloat, at = 0.5 } = measure(), room = (below - 44 - above) / cell;
     // The ship needs some 1.5 times its size of height, and air. With less, only the water.
     const size = Math.min(across * 0.33, 34, (room - 3) / 1.5), sails = afloat && size >= 13;
     const wanted = Math.max(below - (sails ? 44 : 14), above + 14) / cell;
     line = line === null || still.matches ? wanted : line + (wanted - line) * 0.16;
     ink.fill(-1);
     depth.fill(-9);
-    if (sails) place(t, size, Math.round(line));
+    if (sails) place(t, size, Math.round(line), at);
     pixels.fill(pack(night));
     const row = across * dots;
     for (let i = 0; i < across; i++) {
