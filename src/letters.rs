@@ -460,12 +460,16 @@ impl Console {
             .is_some_and(|l| l.title == page.title && l.words == page.words);
         self.show(page)?;
         if !same {
+            // Also a key that was pressed twice.
+            std::thread::sleep(READ);
             termios::tcflush(std::io::stdin(), QueueSelector::IFlush).map_err(|_| Gone)?;
         }
         Ok(())
     }
 }
 
+/// What is pressed before a new question can be read does not answer it.
+const READ: Duration = Duration::from_millis(500);
 /// The signs of one key come together.
 const SOON: Duration = Duration::from_millis(30);
 

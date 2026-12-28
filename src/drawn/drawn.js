@@ -47,7 +47,7 @@ function words(page) {
       it.append(text);
       it.dataset.key = i + 1;
       // From the keyboard. The mouse is below.
-      it.onclick = (event) => { if (!event.detail) press(it.dataset.key); };
+      it.onclick = (event) => { if (!event.detail) press(it.dataset.key, event.timeStamp); };
       return it;
     }));
     all.push(box);
@@ -61,6 +61,11 @@ function code(rows) {
   svg.append(path);
   return svg;
 }
+
+// Until when nothing that is pressed counts: a key pressed twice, or pressed before a new question was painted, must
+// not answer it.
+const READ = 600;
+let unread = 0;
 
 // The tide goes out when there is much to read, and only then the words get smaller.
 function fit() {
@@ -77,12 +82,18 @@ function show(next) {
   const before = now.page, { page } = next, same = before && before.title === page.title && String(before.words) === String(page.words);
   // Where the keyboard was is kept while it is the same question.
   const at = [...main.querySelectorAll('button')].indexOf(document.activeElement);
+  // All that can fail comes before the number changes: a key never counts for words that are not on the screen.
+  const all = words(page), drawn = page.drawing.Code ? [code(page.drawing.Code)] : [];
   now = next;
+  if (!same) {
+    unread = Infinity;
+    requestAnimationFrame(() => requestAnimationFrame(() => { unread = performance.now() + READ; }));
+  }
   root.lang = next.lang;
   main.className = `${page.serious ? 'serious ' : ''}${same ? '' : 'enters'}`;
-  main.replaceChildren(...words(page));
+  main.replaceChildren(...all);
   $('.hint').textContent = page.hint;
-  $('.code').replaceChildren(...(page.drawing.Code ? [code(page.drawing.Code)] : []));
+  $('.code').replaceChildren(...drawn);
   names.replaceChildren();
   fit();
   if (same) main.querySelectorAll('button')[at]?.focus();
@@ -164,8 +175,9 @@ function begin(out = 1) {
 
 // ---- The keys. One that is held down counts once, so that no question is answered by the last one
 let sent = Promise.resolve();
-function press(key) {
+function press(key, at) {
   if (film) return begin();
+  if (at < unread) return;
   if (!now.page) return;
   // One after another, or the letters of a word could arrive in another order.
   const { n } = now;
@@ -179,7 +191,7 @@ addEventListener('pointerdown', (event) => {
   if (film) begin();
 });
 addEventListener('pointerup', (event) => {
-  if (held?.isConnected && held === under(event)) press(held.dataset.key);
+  if (held?.isConnected && held === under(event)) press(held.dataset.key, event.timeStamp);
   held = null;
 });
 addEventListener('keydown', (event) => {
@@ -193,10 +205,10 @@ addEventListener('keydown', (event) => {
     const step = /Down|Right/.test(key) ? 1 : -1, from = all.indexOf(on) < 0 ? now.page?.chosen ?? (step > 0 ? -1 : all.length) : all.indexOf(on);
     return void all[(from + step + all.length) % all.length]?.focus();
   }
-  if (key === 'Enter') press('Enter');
-  else if (key === 'Escape') press('Esc');
-  else if (key === 'Backspace') press('Back');
-  else if ([...key].length === 1) press(key.toUpperCase());
+  if (key === 'Enter') press('Enter', event.timeStamp);
+  else if (key === 'Escape') press('Esc', event.timeStamp);
+  else if (key === 'Backspace') press('Back', event.timeStamp);
+  else if ([...key].length === 1) press(key.toUpperCase(), event.timeStamp);
   else if (film) begin();
 });
 

@@ -177,8 +177,13 @@ walk all-with-things bios 3700 "windows:WIN001:hdd linux:LINUX1:ssd" "see:Soy Od
     "see:All the disks have things" "keys:$enters" "see:All the disks have things" "keys:1" "see:There are things here"
 walk little bios 1900 "blank:BLANK1:ssd" "see:Soy Odiseus" 'keys:\n' "see:tiene 2 GB y necesito 4" "keys:2" "see:A veces" 'keys:\n' "see:no quepo"
 # The mouse, once its opening ends; and what happens when the browser is closed in the middle of the last question.
-walk mouse bios 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseus" wait:25 "click:11,37" "see:pero justo" 'keys:\n' "see:buen sitio" \
+walk mouse bios 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseus" "click:11,37" "see:pero justo" 'keys:\n' "see:buen sitio" \
     "keys:1" "see:se va a borrar" "keys:borr" press:ctrl-w wait:15 "see:se va a borrar" "keys:$enters" "wait:2" "see:se va a borrar" "keys:<" "see:buen sitio"
+# Pressed twice, it does not answer the question that comes after. And the browser killed, or that does not answer.
+walk twice bios 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseus" 'keys:\n' "see:pero justo" 'keys:\n' "see:buen sitio" \
+    "keys:22" "see:Aquí hay cosas" "run:killall -9 cage" wait:10 "see:Aquí hay cosas" photo:killed 'keys:\n' "see:buen sitio"
+walk frozen bios 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseus" 'keys:\n' "see:pero justo" "run:killall -STOP cage cog WPEWebProcess" wait:60 \
+    photo:frozen 'keys:\n' "see:buen sitio"
 esc="press:esc wait:1"
 # shellcheck disable=SC2086
 walk only-letters bios 3700 "blank:BLANK1:ssd" $esc $esc $esc $esc $esc $esc press:down press:ret "see:Soy Odiseus" 'keys:\n' "see:pero justo"

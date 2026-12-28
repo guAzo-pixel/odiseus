@@ -349,6 +349,39 @@ impl Drop for Window {
     }
 }
 
+/// Everything the browser is using stays in memory: the stick is about to be taken out.
+pub fn stay_in_memory() {
+    let Ok(all) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    let mut files = std::collections::BTreeSet::new();
+    for one in all.flatten() {
+        let name = std::fs::read_to_string(one.path().join("comm")).unwrap_or_default();
+        if !["cage", "cog", "WPE"].iter().any(|n| name.starts_with(n)) {
+            continue;
+        }
+        let maps = std::fs::read_to_string(one.path().join("maps")).unwrap_or_default();
+        // Address, rights, place, device, number and, when it is of a file, its path.
+        let paths = maps.lines().filter_map(|l| l.split_whitespace().nth(5));
+        files.extend(paths.filter(|p| p.starts_with("/usr/")).map(str::to_owned));
+    }
+    if files.is_empty() {
+        return;
+    }
+    let list = Path::new(FOLDER).join("files");
+    let files: Vec<String> = files.into_iter().collect();
+    let all_of_it = ["-q", "-d", "-l", "-w", "-m", "1G", "-b"];
+    let done = std::fs::write(&list, files.join("\n"))
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            let done = Command::new("vmtouch").args(all_of_it).arg(&list).status();
+            done.map_err(|e| e.to_string())
+        });
+    if !matches!(&done, Ok(s) if s.success()) {
+        eprintln!("the drawn screens may not stay when the stick is taken out: {done:?}");
+    }
+}
+
 /// Drawn while it can be, and in letters from then on.
 pub struct Any {
     window: Option<Window>,

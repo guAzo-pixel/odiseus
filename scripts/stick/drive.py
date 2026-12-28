@@ -4,7 +4,7 @@
 Usage: drive.py <image> <folder of the disks> <uefi|bios> <memory in MB> <file:SERIAL:kind[:first]>... -- <step>...
 A step is `see:words` (waits until they are on the screen), `not:words`, `keys:abc` (`\\n` is Enter, `<` Esc), `press:delete` (a key by
 its name), `click:30,50` (hundredths of the screen), `gone:SERIAL`
-(takes that disk out), `cable:off`, `cable:on`, `wait:seconds`, `ended:`
+(takes that disk out), `run:order` (inside, only in the trial image), `cable:off`, `cable:on`, `wait:seconds`, `ended:`
 (it restarted), `serial:words` or `photo:name` (name.ppm). It ends with 1 if something is not seen.
 """
 import json
@@ -22,7 +22,7 @@ disks, steps = sys.argv[5:cut], sys.argv[cut + 1:]
 os.chdir(folder)
 args = ["qemu-system-x86_64", "-machine", "q35,smm=on", "-cpu", "max", "-smp", "3", "-m", memory, "-display", "none",
         "-device", "ich9-ahci,id=h", "-device", "qemu-xhci,id=x", "-no-reboot",
-        "-device", "usb-tablet,bus=x.0", "-qmp", "unix:qmp,server,nowait", "-nic", "user,id=net", "-monitor", "unix:monitor,server,nowait", "-serial", "file:serial.log"]
+        "-device", "usb-tablet,bus=x.0", "-qmp", "unix:qmp,server,nowait", "-nic", "user,id=net", "-monitor", "unix:monitor,server,nowait", "-chardev", "socket,id=s,path=serial,server=on,wait=off,logfile=serial.log", "-serial", "chardev:s"]
 if os.access("/dev/kvm", os.W_OK):
     args += ["-enable-kvm"]
 if way == "uefi":
@@ -43,7 +43,7 @@ for n, disk in enumerate(disks):
         "nvme": f"nvme,drive=d{n}",
         "usb": f"usb-storage,bus=x.0,drive=d{n}",
     }[kind] + f",serial={serial},id=k{serial}" + (",bootindex=0" if first else "")]
-for old in ("monitor", "qmp", "serial.log"):
+for old in ("monitor", "qmp", "serial", "serial.log"):
     if os.path.exists(old):
         os.remove(old)
 computer = subprocess.Popen(args)
@@ -97,6 +97,14 @@ try:
                 bad = 1
                 print(f"BAD  {step}\n{screen()}")
                 break
+            if what == "see":
+                # What is pressed before it can be read does not count, and the first time there is an opening.
+                time.sleep(25 if value == "Soy Odiseus" else 2.5)
+        elif what == "run":
+            with socket.socket(socket.AF_UNIX) as serial:
+                serial.connect("serial")
+                serial.sendall(value.encode() + b"\n")
+                time.sleep(1)
         elif what == "keys":
             for c in value.replace("\\n", "\n"):
                 name = {"\n": "ret", "<": "esc", "-": "backspace", " ": "spc"}.get(c, c.lower())

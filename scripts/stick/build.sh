@@ -36,7 +36,7 @@ packages=$packages,ntfs-3g,e2fsprogs,iproute2,shim-signed,grub-efi-amd64-signed,
 packages=$packages,firmware-realtek,firmware-bnx2,firmware-bnx2x,firmware-misc-nonfree
 packages=$packages,firmware-intel-graphics,firmware-amd-graphics
 # To draw (R20): a browser on the whole screen, also without a graphics card.
-packages=$packages,cage,cog,libgl1-mesa-dri,libegl1
+packages=$packages,cage,cog,libgl1-mesa-dri,libegl1,vmtouch
 parts="main contrib non-free-firmware"
 mmdebstrap --quiet --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.pgp \
     --include="$packages" stable "$root" \
