@@ -111,7 +111,10 @@ function scene({ drawing, percent }, t) {
     const places = sea.tall ? [0.2, 0.5, 0.8] : value.length < 3 ? [0.66, 0.86] : [0.62, 0.76, 0.9];
     return value.map(([name, bright], i) => ({ id: `disk ${i}`, x: value.length === 1 ? x : places[i], out: bright ? 1 : 0.45, size: 0.27 + 0.17 * Math.sqrt(gigas(name) / (most || 1)), name, bright }));
   }
-  if (kind === 'Thing') return [{ id: value, x, out: value === 'Stick' && !quiet ? 0.85 + 0.12 * Math.sin(t * 2) : 1, broken: value === 'Cable' ? 1 : 0, size: sea.tall ? 0.75 : 1 }];
+  const size = sea.tall ? 0.75 : 1, sway = quiet ? 0 : Math.sin(t * 2);
+  // Under the water until it is here, and then, while something is done to it, as far out as it is done.
+  if (kind === 'Awaited') return [{ id: value, x, out: 0.2 + 0.05 * sway, size }];
+  if (kind === 'Thing') return [{ id: value, x, out: percent != null ? 0.2 + 0.8 * percent / 100 : value === 'Stick' && !quiet ? 0.85 + 0.12 * sway : 1, slow: percent != null, broken: value === 'Cable' ? 1 : 0, size }];
   return [];
 }
 function float(t, pass) {

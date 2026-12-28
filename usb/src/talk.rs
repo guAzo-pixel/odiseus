@@ -244,12 +244,15 @@ fn plug(screen: &mut impl Screen, l: Lang, work: &mut impl Work) -> Result<Disk,
         )];
         words.extend(told.map(|no| why_not(l, no)));
         let already = [l.t("Ya está enchufado", "It is already in")];
-        let p = stick(page(
-            l,
-            l.t("Enchufa el USB.", "Plug in the stick."),
-            &words,
-            if good.is_empty() { &[] } else { &already },
-        ));
+        let p = Page {
+            drawing: Drawing::Awaited(Thing::Stick),
+            ..page(
+                l,
+                l.t("Enchufa el USB.", "Plug in the stick."),
+                &words,
+                if good.is_empty() { &[] } else { &already },
+            )
+        };
         let key = screen.rest(&p, Duration::from_secs(1))?;
         if key.and_then(|k| option(&p, k)).is_none() {
             continue;

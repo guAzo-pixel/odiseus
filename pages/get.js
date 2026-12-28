@@ -17,7 +17,7 @@ const names = ['hello', 'warning', 'open', 'help', 'sha', 'take', 'image', 'flas
 // `#es/warning`: the language and the step.
 export function read(hash, language) {
   const [lang, step] = hash.replace(/^#/, '').split('/');
-  return { lang: words[lang] ? lang : /^es\b/i.test(language) ? 'es' : 'en', step: names.includes(step) ? step : 'hello' };
+  return { lang: Object.hasOwn(words, lang) ? lang : /^es\b/i.test(language) ? 'es' : 'en', step: names.includes(step) ? step : 'hello' };
 }
 
 // `**` stands out. A step is: title, sentences, steps in order.
