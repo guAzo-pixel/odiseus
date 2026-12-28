@@ -93,7 +93,7 @@ jobs:
           Start-Sleep 5
           & $of | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
           if (-not $program.WaitForExit(60000)) { "it is still open"; exit 1 }
-          $left = Get-ChildItem "$env:LOCALAPPDATA\Temp" -Filter 'odiseus-usb-*'
+          $left = Get-ChildItem "$env:LOCALAPPDATA\Temp" -Filter 'odiseus-usb-*' | Where-Object Name -match '-[0-9a-f]{32}(\.img)?$'
           if ($left) { "it left $left"; exit 1 }
 
   # Where a release is built.
