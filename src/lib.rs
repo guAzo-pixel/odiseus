@@ -13,6 +13,7 @@ pub mod home;
 pub mod install;
 pub mod installed;
 pub mod large;
+pub mod drawn;
 pub mod letters;
 pub mod lock;
 pub mod lost;

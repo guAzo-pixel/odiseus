@@ -59,7 +59,7 @@ table decoy 1G 8300; mkfs.ext4 -q "${loop}p1"; mount "${loop}p1" mnt; mkdir mnt/
 table dynamic 1G 5808C8AA-7E8F-42E0-85D2-E1E90434CFB3; done_
 # To start without the stick, as when it takes long to appear.
 loop=$(losetup -rPf --show "$image"); mount -o ro "${loop}p2" mnt; cp mnt/live/vmlinuz mnt/live/initrd .
-line=$(sed -n 's/^ *linux [^ ]* //p' mnt/boot/grub/grub.cfg); umount mnt; done_
+line=$(sed -n 's/^ *linux [^ ]* //p' mnt/boot/grub/grub.cfg | head -1); umount mnt; done_
 rmdir mnt
 mkfifo orders
 
@@ -176,6 +176,12 @@ walk to-the-word uefi 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseu
 walk all-with-things bios 3700 "windows:WIN001:hdd linux:LINUX1:ssd" "see:Soy Odiseus" "keys:2" "see:just about" "keys:$enters" \
     "see:All the disks have things" "keys:$enters" "see:All the disks have things" "keys:1" "see:There are things here"
 walk little bios 1900 "blank:BLANK1:ssd" "see:Soy Odiseus" 'keys:\n' "see:tiene 2 GB y necesito 4" "keys:2" "see:A veces" 'keys:\n' "see:no quepo"
+# The mouse, once its opening ends; and what happens when the browser is closed in the middle of the last question.
+walk mouse bios 3700 "windows:WIN001:hdd blank:BLANK1:ssd" "see:Soy Odiseus" wait:25 "click:11,37" "see:pero justo" 'keys:\n' "see:buen sitio" \
+    "keys:1" "see:se va a borrar" "keys:borr" press:ctrl-w wait:15 "see:se va a borrar" "keys:$enters" "wait:2" "see:se va a borrar" "keys:<" "see:buen sitio"
+esc="press:esc wait:1"
+# shellcheck disable=SC2086
+walk only-letters bios 3700 "blank:BLANK1:ssd" $esc $esc $esc $esc $esc $esc press:down press:ret "see:Soy Odiseus" 'keys:\n' "see:pero justo"
 walk no-cable uefi 3700 "blank:BLANK1:ssd" "cable:off" "see:Soy Odiseus" 'keys:\n' "see:No me llega internet" "cable:on" "wait:5" 'keys:\n' "see:pero justo"
 
 [ $bad = 0 ] || { echo "$bad wrong"; exit 1; }
