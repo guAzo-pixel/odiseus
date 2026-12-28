@@ -1040,8 +1040,12 @@ mod tests {
     /// it in a thread instead of with systemd.
     fn jobs(d: &Path, end: &str) -> Jobs {
         let program = d.join("program");
-        fs::write(&program, format!("#!/bin/sh\necho \"$@\"\n{end}\n")).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let text = format!("#!/bin/sh\necho \"$@\"\n{end}\n");
+        // A job that is starting may be reading it.
+        if fs::read_to_string(&program).ok().as_ref() != Some(&text) {
+            fs::write(&program, text).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let dir = d.join("jobs");
         let jobs = dir.clone();
         Jobs::new(
