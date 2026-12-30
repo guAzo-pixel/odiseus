@@ -88,6 +88,7 @@ fn main() -> ExitCode {
         Ok(Command::NoticesTest(id)) => {
             or_fail(notices::test(Path::new(notices::DIR), id).map(|()| ExitCode::SUCCESS))
         }
+        Ok(Command::LanguageCheck) => or_fail(language_check()),
         Ok(Command::NameCare) => {
             // First, because the others can take long or fail.
             let _ = or_fail(notices_care());
@@ -176,6 +177,8 @@ enum Command<'a> {
     OutsideOff,
     /// For the timer: corrects the address, renews the certificates and minds the tunnel.
     NameCare,
+    /// Listens to the new downloads of titles that ask for a language.
+    LanguageCheck,
     /// Only for the panel.
     NoticesTest(&'a str),
     /// For systemd, not for people: the service, and one of its jobs.
@@ -256,6 +259,7 @@ impl<'a> Command<'a> {
             ["name", "set", name] if !name.starts_with('-') => Ok(Self::NameSet(name)),
             ["name", "off"] => Ok(Self::NameOff),
             ["name", "care"] => Ok(Self::NameCare),
+            ["language", "check"] => Ok(Self::LanguageCheck),
             ["notices", "test", id] => Ok(Self::NoticesTest(id)),
             ["outside", "on"] => Ok(Self::OutsideOn),
             ["outside", "off"] => Ok(Self::OutsideOff),
@@ -2712,6 +2716,57 @@ fn apply_name(base: &Layout) -> Result<ExitCode, String> {
         ..InstallArgs::default()
     };
     Ok(install(&package.to_string_lossy(), yes))
+}
+
+/// What was heard of the downloads, in the folder of state.
+const HEARD: &str = "heard.json";
+
+/// One look at what is downloading and what came in (spec: your-language, R11 to R16).
+fn language_check() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let Ok(pkg) = installed::server(&places(&base).package_dir()) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    // Something else is changing the apps: next time.
+    let Ok(_lock) = for_name(&base) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let file = base.state().join(HEARD);
+    let mut heard = match std::fs::read(&file) {
+        Ok(text) => {
+            serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", file.display()))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
+    let runner = ServerRunner {
+        package: Arc::new(pkg),
+        base: base.clone(),
+        secrets: Arc::new(secrets),
+        caddy_running: true.into(),
+        steps: None,
+        off: Default::default(),
+    };
+    let now = odiseus::system::run(
+        "date",
+        &["-u", "+%Y-%m-%dT%H:%M:%SZ"],
+        None,
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|e| e.to_string())?;
+    let looked = runner.listen(&mut heard, now.stdout.trim());
+    // Also when it failed half way: a refusal made must stay counted.
+    let text = serde_json::to_string(&heard).map_err(|e| e.to_string())?;
+    names::put(&file, text, None)?;
+    let looked = looked?;
+    for title in &looked.refused {
+        println!("Not in the language asked for, searching another: {title}");
+    }
+    match looked.problems.is_empty() {
+        true => Ok(ExitCode::SUCCESS),
+        false => Err(looked.problems.join("; ")),
+    }
 }
 
 /// Looks without the lock, which others need; takes it only to do something.

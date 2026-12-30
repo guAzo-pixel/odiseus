@@ -3,6 +3,7 @@
 //! PR A covers the host adapter, folders, env files, qBittorrent's config, starting the
 //! containers and waiting until each app answers. Connections come in PR B.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Seek, Write, read_to_string};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown};
@@ -19,6 +20,7 @@ use crate::package::Package;
 use crate::qbit;
 use crate::secrets::{O_NOFOLLOW, SecretStore};
 use crate::servarr;
+use crate::{languages, listening};
 use crate::{system, tunnel};
 use serde_json::Value;
 use serde_json::json;
@@ -1601,6 +1603,57 @@ impl ServerRunner {
             }
             Ok(Apply::Ok)
         })())
+    }
+}
+
+/// Listening to what is downloaded (spec: your-language, R11 to R16).
+impl ServerRunner {
+    /// One look at Radarr and at Sonarr. `heard` is by app, and is to be kept also when this
+    /// fails.
+    pub fn listen(
+        &self,
+        heard: &mut BTreeMap<String, listening::Heard>,
+        now: &str,
+    ) -> Result<listening::Looked, String> {
+        let (uid, gid) = odiseus_ids().ok_or("the odiseus user does not exist")?;
+        let client = self
+            .service_for_app("qbittorrent")
+            .ok_or("no qbittorrent service")?;
+        let client = qbit::Client::login(
+            &format!("http://{}:8080", self.ip(&client)?),
+            &self.admin_password(false)?,
+        )?;
+        let mut all = listening::Looked::default();
+        for (app, name) in [
+            (languages::App::Radarr, "radarr"),
+            (languages::App::Sonarr, "sonarr"),
+        ] {
+            let Some(service) = self.service_for_app(name) else {
+                continue;
+            };
+            if self.off.contains(name) {
+                continue;
+            }
+            let probe = listening::InContainer {
+                container: compose::container(&service),
+                app,
+                user: format!("{uid}:{gid}"),
+            };
+            let looked = self.arr(&service, name).and_then(|arr| {
+                let heard = heard.entry(name.to_owned()).or_default();
+                listening::look(app, &arr, &client, &probe, heard, now)
+            });
+            match looked {
+                Ok(looked) => {
+                    all.refused.extend(looked.refused);
+                    all.gave_up.extend(looked.gave_up);
+                    all.problems.extend(looked.problems);
+                }
+                // One app that does not answer does not stop the other.
+                Err(e) => all.problems.push(format!("{name}: {e}")),
+            }
+        }
+        Ok(all)
     }
 }
 
