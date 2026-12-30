@@ -78,7 +78,7 @@ impl Client {
 
 /// The videos among the files of a torrent, without its samples.
 fn videos(folder: &str, files: &Value) -> Vec<String> {
-    let found: Vec<(&str, u64)> = files
+    let mut found: Vec<(&str, u64)> = files
         .as_array()
         .into_iter()
         .flatten()
@@ -88,12 +88,12 @@ fn videos(folder: &str, files: &Value) -> Vec<String> {
             end.is_some_and(|e| VIDEO.contains(&e.as_str()))
         })
         .collect();
-    let biggest = found.iter().map(|f| f.1).max().unwrap_or_default();
+    found.sort_by_key(|f| std::cmp::Reverse(f.1));
+    let biggest = found.first().map_or(0, |f| f.1);
     found
         .into_iter()
-        .filter(|(name, size)| {
-            !name.to_ascii_lowercase().contains("sample") || *size > biggest / 10
-        })
+        // Samples and extras are small beside what they come with.
+        .filter(|(_, size)| *size >= biggest / 4)
         .map(|(name, _)| format!("{}/{name}", folder.trim_end_matches('/')))
         .collect()
 }
@@ -113,23 +113,28 @@ impl Downloads for Client {
         let files = self.get("torrents/files", ("hash", hash))?;
         Ok(Some(Torrent {
             progress,
+            listed: files.as_array().is_some_and(|f| !f.is_empty()),
             videos: videos(folder, &files),
         }))
     }
 
-    fn hold(&self, hash: &str) -> Result<(), String> {
+    fn hold(&self, hash: &str) -> Result<bool, String> {
         let Some(info) = self.info(hash)? else {
-            return Ok(());
+            return Ok(false);
         };
         // It is a switch: asked twice, it would turn off again.
         if info["f_l_piece_prio"] != true {
             self.post("torrents/toggleFirstLastPiecePrio", &[("hashes", hash)])?;
         }
+        if info["dl_limit"].as_i64().is_some_and(|l| l > 0) {
+            return Ok(false);
+        }
         let limit = HELD.to_string();
         self.post(
             "torrents/setDownloadLimit",
             &[("hashes", hash), ("limit", &limit)],
-        )
+        )?;
+        Ok(true)
     }
 
     fn release(&self, hash: &str) -> Result<(), String> {

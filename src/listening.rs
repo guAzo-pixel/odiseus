@@ -18,6 +18,8 @@ use crate::languages::{ALL, App, Language};
 
 /// Refusals of one title after which its language is not tried any more (R15).
 pub const ENOUGH: u32 = 5;
+/// Looks after which an import that cannot be read is left alone.
+const TRIES: u32 = 100;
 /// Over this, a download that would replace a file and could not be read is stopped (R14).
 const ALMOST: f64 = 0.9;
 
@@ -42,7 +44,9 @@ impl Api for crate::servarr::Arr {
 pub struct Torrent {
     /// From 0 to 1.
     pub progress: f64,
-    /// Its video files, where the containers see them.
+    /// Whether it knows its files already: a magnet link does not at first.
+    pub listed: bool,
+    /// Its video files, the biggest first, where the containers see them.
     pub videos: Vec<String>,
 }
 
@@ -50,8 +54,9 @@ pub struct Torrent {
 pub trait Downloads {
     fn torrent(&self, hash: &str) -> Result<Option<Torrent>, String>;
     /// Asks for the ends of each file first, where a video says what it has, and holds the
-    /// speed so that it is read before it finishes.
-    fn hold(&self, hash: &str) -> Result<(), String>;
+    /// speed so that it is read before it finishes. False when it already had a limit, which
+    /// stays as it is.
+    fn hold(&self, hash: &str) -> Result<bool, String>;
     /// Full speed again.
     fn release(&self, hash: &str) -> Result<(), String>;
     fn stop(&self, hash: &str) -> Result<(), String>;
@@ -83,6 +88,9 @@ impl Probe for InContainer {
             "-u",
             &self.user,
             &self.container,
+            // Inside too: stopping `docker exec` would leave a stuck one running.
+            "timeout",
+            "45",
             program,
             "-v",
             "error",
@@ -112,8 +120,12 @@ pub struct Heard {
     pub passed: BTreeSet<String>,
     /// Downloads held until their audio is read.
     pub held: BTreeSet<String>,
-    /// Imports already looked at, by id in the history.
+    /// Imports already looked at since `since`, by id in the history.
     pub imports: BTreeSet<i64>,
+    /// Looks at an import that could not be read, by id in the history.
+    pub unread: BTreeMap<i64, u32>,
+    /// Records of a download to mark as failed, until the app takes it.
+    pub failing: BTreeSet<i64>,
     /// Refusals of each title: a film or an episode, by its id.
     pub refusals: BTreeMap<i64, u32>,
 }
@@ -140,6 +152,20 @@ struct Asked {
 /// and then only a file that says nothing is taken as filmed.
 fn code_of(name: &str) -> &'static str {
     match name {
+        "Arabic" => "ara",
+        "Bulgarian" => "bul",
+        "Catalan" => "cat",
+        "Czech" => "cze",
+        "Finnish" => "fin",
+        "Greek" => "gre",
+        "Hebrew" => "heb",
+        "Hungarian" => "hun",
+        "Icelandic" => "ice",
+        "Persian" => "per",
+        "Romanian" => "rum",
+        "Thai" => "tha",
+        "Ukrainian" => "ukr",
+        "Vietnamese" => "vie",
         "English" => "eng",
         "French" => "fre",
         "Spanish" => "spa",
@@ -196,6 +222,23 @@ fn asked(app: App, record: &Value, profiles: &BTreeMap<i64, Language>) -> Option
     ))
 }
 
+/// As it was filmed, in a language that Odiseus cannot name, nothing is refused.
+fn judge(tracks: &[audio::Track], asked: &Asked) -> Verdict {
+    match asked.language {
+        Language::AsFilmed if asked.original.is_empty() => Verdict::NotSaid,
+        language => audio::verdict(tracks, language, asked.original),
+    }
+}
+
+/// The files to listen to. A film is its biggest video: what comes with it may be in any
+/// language. A series pack has one file for each episode.
+fn main_files(app: App, videos: &[String]) -> &[String] {
+    match app {
+        App::Radarr => &videos[..videos.len().min(1)],
+        App::Sonarr => videos,
+    }
+}
+
 /// The worst that the files say: `None` while some cannot be read and none is wrong.
 fn listen(probe: &dyn Probe, files: &[String], asked: &Asked) -> Option<Verdict> {
     let mut all = Some(Verdict::Confirmed);
@@ -205,7 +248,7 @@ fn listen(probe: &dyn Probe, files: &[String], asked: &Asked) -> Option<Verdict>
             Err(_) => all = None,
             // Nothing to read yet, in a file that is not whole.
             Ok(t) if t.is_empty() => all = None,
-            Ok(t) => match audio::verdict(&t, asked.language, asked.original) {
+            Ok(t) => match judge(&t, asked) {
                 Verdict::Wrong => return Some(Verdict::Wrong),
                 Verdict::Confirmed => {}
                 other => all = all.map(|_| other),
@@ -276,6 +319,7 @@ fn queue(
 
 #[allow(clippy::too_many_arguments)]
 fn download(
+    app: App,
     api: &dyn Api,
     downloads: &dyn Downloads,
     probe: &dyn Probe,
@@ -288,11 +332,15 @@ fn download(
         return Ok(());
     };
     let whole = torrent.progress >= 1.0;
-    if !whole && heard.held.insert(hash.to_owned()) {
-        downloads.hold(hash)?;
+    // Without a video there is nothing to wait for: discs and archives are heard when in.
+    let nothing = torrent.listed && torrent.videos.is_empty();
+    if !whole && !nothing && !heard.held.contains(hash) && downloads.hold(hash)? {
+        heard.held.insert(hash.to_owned());
     }
-    // A magnet link has no files until it knows them.
     if torrent.videos.is_empty() {
+        if nothing {
+            release(downloads, heard, hash)?;
+        }
         return Ok(());
     }
     let Queued {
@@ -301,7 +349,7 @@ fn download(
         ..
     } = &records[0];
     let replaces = records.iter().any(|r| r.asked.has_file);
-    match listen(probe, &torrent.videos, first) {
+    match listen(probe, main_files(app, &torrent.videos), first) {
         Some(Verdict::Wrong) => {
             let units: Vec<i64> = records.iter().map(|r| r.unit).collect();
             let mut after = heard.clone();
@@ -319,21 +367,36 @@ fn download(
             looked.gave_up.extend(said.gave_up);
             looked.refused.push(title.clone());
         }
-        // A whole file that cannot be read will not be read later either.
-        verdict if verdict.is_some() || (whole && !replaces) => {
-            if heard.held.contains(hash) {
-                downloads.release(hash)?;
-                heard.held.remove(hash);
-            }
+        Some(_) => {
+            release(downloads, heard, hash)?;
             heard.passed.insert(hash.to_owned());
         }
-        _ if replaces && torrent.progress >= ALMOST && !whole => downloads.stop(hash)?,
-        _ => {}
+        None => {
+            if replaces && torrent.progress >= ALMOST {
+                if !whole {
+                    downloads.stop(hash)?;
+                }
+                looked.problems.push(format!(
+                    "cannot read the audio of {title}, which would replace a file"
+                ));
+            } else if whole {
+                // Not passed: it is read again once in the library.
+                release(downloads, heard, hash)?;
+            }
+        }
     }
     Ok(())
 }
 
-/// The file in the library that an import left, to delete it.
+fn release(downloads: &dyn Downloads, heard: &mut Heard, hash: &str) -> Result<(), String> {
+    if heard.held.contains(hash) {
+        downloads.release(hash)?;
+        heard.held.remove(hash);
+    }
+    Ok(())
+}
+
+/// The file that an import left, if the library still has that very one.
 fn library_file(
     app: App,
     api: &dyn Api,
@@ -345,19 +408,22 @@ fn library_file(
         App::Sonarr => ("episodefile?seriesId", &record["seriesId"]),
     };
     let of = of.as_i64().ok_or("an import without its title")?;
+    // The same place may now have a file that somebody put there.
+    let id = record["data"]["fileId"].as_str();
+    let Some(id) = id.and_then(|i| i.parse::<i64>().ok()) else {
+        return Ok(None);
+    };
     let files = api.get(&format!("{list}={of}"))?;
     let files = files.as_array().ok_or("no list of files")?;
     Ok(files
         .iter()
-        .find(|f| f["path"] == path)
-        .and_then(|f| f["id"].as_i64()))
+        .any(|f| f["id"] == id && f["path"] == path)
+        .then_some(id))
 }
 
-/// Refuses an import: the download does not come again, and its file leaves the library.
-/// Only that file, and only because it was just brought from a download that says otherwise.
-fn refuse_import(app: App, api: &dyn Api, record: &Value, path: &str) -> Result<(), String> {
+/// The record of when the app asked for this download. Without one it was not the app.
+fn grabbed(app: App, api: &dyn Api, record: &Value) -> Result<Option<i64>, String> {
     let hash = record["downloadId"].as_str().ok_or("no download")?;
-    let file = library_file(app, api, record, path)?;
     let history = api.get(&format!(
         "history?page=1&pageSize=100&eventType=1&downloadId={hash}"
     ))?;
@@ -366,21 +432,91 @@ fn refuse_import(app: App, api: &dyn Api, record: &Value, path: &str) -> Result<
         App::Radarr => "movieId",
         App::Sonarr => "episodeId",
     };
-    // The file goes first: with it there, the app would not look for another one.
-    if let Some(file) = file {
-        let list = match app {
-            App::Radarr => "moviefile",
-            App::Sonarr => "episodefile",
-        };
-        api.send("DELETE", &format!("{list}/{file}"), &Value::Null)?;
-    }
-    if let Some(id) = grabbed
+    Ok(grabbed
         .iter()
         .find(|g| g[unit] == record[unit])
-        .and_then(|g| g["id"].as_i64())
-    {
-        api.send("POST", &format!("history/failed/{id}"), &Value::Null)?;
+        .and_then(|g| g["id"].as_i64()))
+}
+
+/// Marks as failed what is waiting for it: the app blocklists it and searches again.
+fn fail(api: &dyn Api, heard: &mut Heard, looked: &mut Looked) {
+    for id in heard.failing.clone() {
+        match api.send("POST", &format!("history/failed/{id}"), &Value::Null) {
+            Ok(()) => {
+                heard.failing.remove(&id);
+            }
+            Err(e) => looked.problems.push(e),
+        }
     }
+}
+
+/// One import of a title that asks for a language.
+struct Import<'a> {
+    record: &'a Value,
+    unit: i64,
+    asked: Asked,
+}
+
+/// Refuses it if its audio is wrong. An error means that it has to be looked at again.
+/// `refused` has the downloads already marked as failed in this look.
+fn import(
+    app: App,
+    api: &dyn Api,
+    probe: &dyn Probe,
+    heard: &mut Heard,
+    looked: &mut Looked,
+    one: &Import,
+    refused: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let record = one.record;
+    // A file that somebody brought by hand has no download client, though the app may give
+    // it the id of a download it is waiting for.
+    let client = record["data"]["downloadClient"].as_str();
+    let (Some(hash), Some(path), true) = (
+        record["downloadId"].as_str(),
+        record["data"]["importedPath"].as_str(),
+        client.is_some_and(|c| !c.is_empty()),
+    ) else {
+        return Ok(());
+    };
+    let hash = hash.to_ascii_lowercase();
+    if heard.passed.contains(&hash) {
+        return Ok(());
+    }
+    let Some(file) = library_file(app, api, record, path)? else {
+        return Ok(());
+    };
+    match listen(probe, &[path.to_owned()], &one.asked) {
+        Some(Verdict::Wrong) => {}
+        Some(_) => return Ok(()),
+        None => return Err(format!("cannot read the audio of {path}")),
+    }
+    let Some(grab) = grabbed(app, api, record)? else {
+        return Ok(());
+    };
+    // Enough refusals: it stays, rather than download for ever (R15).
+    if heard
+        .refusals
+        .get(&one.unit)
+        .is_some_and(|n| n + 1 >= ENOUGH)
+    {
+        count(heard, &[one.unit], looked);
+        return Ok(());
+    }
+    // The file goes first: with it there, the app would not look for another one.
+    let list = match app {
+        App::Radarr => "moviefile",
+        App::Sonarr => "episodefile",
+    };
+    api.send("DELETE", &format!("{list}/{file}"), &Value::Null)?;
+    // Marking one episode of a pack marks them all: once is enough.
+    if refused.insert(hash) {
+        heard.failing.insert(grab);
+    }
+    count(heard, &[one.unit], looked);
+    let title = record["sourceTitle"].as_str().unwrap_or(path);
+    looked.refused.push(title.to_owned());
+    fail(api, heard, looked);
     Ok(())
 }
 
@@ -392,7 +528,9 @@ fn imports(
     heard: &mut Heard,
     looked: &mut Looked,
     profiles: &BTreeMap<i64, Language>,
+    now: &str,
 ) -> Result<(), String> {
+    fail(api, heard, looked);
     let with = match app {
         App::Radarr => "includeMovie=true",
         App::Sonarr => "includeSeries=true&includeEpisode=true",
@@ -402,32 +540,41 @@ fn imports(
         "history/since?date={}&eventType=3&{with}",
         heard.since
     ))?;
+    let mut pending = false;
+    let mut seen = BTreeSet::new();
+    let mut refused = BTreeSet::new();
     for record in list.as_array().ok_or("no history")? {
-        let (Some(id), Some(hash), Some((unit, asked))) = (
-            record["id"].as_i64(),
-            record["downloadId"].as_str(),
-            asked(app, record, profiles),
-        ) else {
+        let Some(id) = record["id"].as_i64() else {
             continue;
         };
-        if heard.imports.contains(&id) || heard.passed.contains(&hash.to_ascii_lowercase()) {
+        seen.insert(id);
+        if heard.imports.contains(&id) {
             continue;
         }
-        let Some(path) = record["data"]["importedPath"].as_str() else {
-            continue;
-        };
-        // Gone, replaced or unreadable: nothing to refuse.
-        if let Some(Verdict::Wrong) = listen(probe, &[path.to_owned()], &asked) {
-            if let Err(e) = refuse_import(app, api, record, path) {
+        // Those of other profiles are done with too: a title that asks for a language later
+        // keeps what it already had (R4).
+        if let Some((unit, asked)) = asked(app, record, profiles) {
+            let one = Import {
+                record,
+                unit,
+                asked,
+            };
+            if let Err(e) = import(app, api, probe, heard, looked, &one, &mut refused) {
                 looked.problems.push(e);
-                continue;
+                let tries = heard.unread.entry(id).or_default();
+                *tries += 1;
+                if *tries < TRIES {
+                    pending = true;
+                    continue;
+                }
             }
-            count(heard, &[unit], looked);
-            looked
-                .refused
-                .push(record["sourceTitle"].as_str().unwrap_or(path).to_owned());
         }
+        heard.unread.remove(&id);
         heard.imports.insert(id);
+    }
+    if !pending {
+        now.clone_into(&mut heard.since);
+        heard.imports.retain(|id| seen.contains(id));
     }
     Ok(())
 }
@@ -451,15 +598,33 @@ pub fn look(
     if heard.since.is_empty() {
         now.clone_into(&mut heard.since);
     }
-    for (hash, records) in queue(app, api, &profiles)? {
-        if heard.passed.contains(&hash) {
-            continue;
-        }
-        if let Err(e) = download(api, downloads, probe, heard, &mut looked, &hash, &records) {
+    let queued = queue(app, api, &profiles)?;
+    // Removed, or its title asks for no language any more: full speed again.
+    for hash in heard.held.clone() {
+        if !queued.contains_key(&hash)
+            && let Err(e) = release(downloads, heard, &hash)
+        {
             looked.problems.push(e);
         }
     }
-    imports(app, api, probe, heard, &mut looked, &profiles)?;
+    for (hash, records) in queued {
+        if heard.passed.contains(&hash) {
+            continue;
+        }
+        if let Err(e) = download(
+            app,
+            api,
+            downloads,
+            probe,
+            heard,
+            &mut looked,
+            &hash,
+            &records,
+        ) {
+            looked.problems.push(e);
+        }
+    }
+    imports(app, api, probe, heard, &mut looked, &profiles, now)?;
     Ok(looked)
 }
 
@@ -499,9 +664,9 @@ mod tests {
             Ok(self.torrent.clone())
         }
 
-        fn hold(&self, _: &str) -> Result<(), String> {
+        fn hold(&self, _: &str) -> Result<bool, String> {
             self.did.borrow_mut().push("hold");
-            Ok(())
+            Ok(true)
         }
 
         fn release(&self, _: &str) -> Result<(), String> {
@@ -544,6 +709,7 @@ mod tests {
             ],
             torrent: Some(Torrent {
                 progress,
+                listed: true,
                 videos: vec!["/data/torrents/a.mkv".into()],
             }),
             files: file
@@ -624,7 +790,9 @@ mod tests {
         let mut fake = radarr(7, true, 1.0, None);
         fake.answers[1].1 = json!({ "records": [] });
         fake.answers[2].1 = json!([{ "id": 30, "movieId": 4, "downloadId": "ABC",
-            "sourceTitle": "Invented", "data": { "importedPath": "/data/media/a.mkv" },
+            "sourceTitle": "Invented", 
+            "data": { "importedPath": "/data/media/a.mkv", "fileId": "90",
+                      "downloadClient": "qBittorrent" },
             "movie": movie(7, true) }]);
         fake.answers.extend([
             (
@@ -665,5 +833,76 @@ mod tests {
         };
         once(&fake, &mut heard);
         assert!(fake.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn what_somebody_brought_or_had_before_is_never_deleted() {
+        // By hand: no download client.
+        let mut by_hand = imported("eng");
+        by_hand.answers[2].1[0]["data"]["downloadClient"] = Value::Null;
+        // Another file in the same place.
+        let mut other_file = imported("eng");
+        other_file.answers[3].1[0]["id"] = json!(91);
+        // Never asked for by the app.
+        let mut not_grabbed = imported("eng");
+        not_grabbed.answers[4].1 = json!({ "records": [] });
+        for fake in [by_hand, other_file, not_grabbed] {
+            once(&fake, &mut Heard::default());
+            assert!(fake.sent.borrow().is_empty());
+        }
+        // Imported under another profile, and moved to the language one afterwards.
+        let mut fake = imported("eng");
+        fake.answers[2].1[0]["movie"] = movie(1, true);
+        let mut heard = Heard::default();
+        once(&fake, &mut heard);
+        fake.answers[2].1[0]["movie"] = movie(7, true);
+        once(&fake, &mut heard);
+        assert!(fake.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn imports_stop_being_refused_after_enough() {
+        let fake = imported("eng");
+        let mut heard = Heard {
+            refusals: [(4, ENOUGH - 1)].into(),
+            ..Heard::default()
+        };
+        assert_eq!(once(&fake, &mut heard).gave_up, [4]);
+        assert!(fake.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_import_that_cannot_be_read_is_looked_at_again() {
+        let mut fake = imported("eng");
+        fake.files.clear();
+        let mut heard = Heard::default();
+        once(&fake, &mut heard);
+        assert!(heard.imports.is_empty());
+        fake.files.insert("/data/media/a.mkv", "eng");
+        assert_eq!(once(&fake, &mut heard).refused, ["Invented"]);
+    }
+
+    #[test]
+    fn a_hold_ends_when_the_title_asks_for_no_language_any_more() {
+        let mut fake = radarr(7, false, 0.1, None);
+        let mut heard = Heard::default();
+        once(&fake, &mut heard);
+        fake.answers[1].1 = json!({ "records": [] });
+        once(&fake, &mut heard);
+        assert_eq!(*fake.did.borrow(), ["hold", "release"]);
+    }
+
+    #[test]
+    fn as_filmed_in_an_unknown_language_refuses_nothing() {
+        let asked = Asked {
+            language: Language::AsFilmed,
+            original: code_of("Klingon"),
+            has_file: false,
+        };
+        let track = audio::Track {
+            language: "tlh".into(),
+            title: String::new(),
+        };
+        assert_eq!(judge(&[track], &asked), Verdict::NotSaid);
     }
 }
