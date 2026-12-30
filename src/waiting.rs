@@ -42,6 +42,8 @@ pub struct Wait {
     pub filmed: bool,
     /// The last search that failed: it is not tried again for an hour.
     pub failed: u64,
+    /// The file it has that is known to have come from a download, by its id.
+    pub file: i64,
 }
 
 /// What is remembered between looks, for one app.
@@ -160,7 +162,8 @@ fn names(app: App) -> (&'static str, &'static str) {
     }
 }
 
-/// Runs a command of the app and waits for it.
+/// Runs a command of the app and waits for it. One that takes too long is not a failure:
+/// the app goes on with it.
 fn command(api: &dyn Api, body: &Value) -> Result<(), String> {
     let sent = api.send("POST", "command", body)?;
     let id = sent["id"].as_i64().ok_or("the search did not start")?;
@@ -174,9 +177,7 @@ fn command(api: &dyn Api, body: &Value) -> Result<(), String> {
             other => return Err(format!("the search ended as {other:?}")),
         }
     }
-    // One that has not started yet is taken back.
-    let _ = api.send("DELETE", &format!("command/{id}"), &Value::Null);
-    Err("the search takes too long".into())
+    Ok(())
 }
 
 /// One download, for one film or episode.
@@ -260,6 +261,8 @@ struct Found {
     seasons: BTreeSet<(i64, i64)>,
     /// Episodes with a file.
     files: BTreeSet<i64>,
+    /// Files seen for the first time to have come from a download, by film or episode.
+    downloaded: BTreeMap<i64, i64>,
 }
 
 fn units(
@@ -291,14 +294,26 @@ fn units(
         };
         // A file whose points cannot be known is taken as in the language, and so is one
         // that somebody brought by hand: neither is searched for again.
-        let points = |files: &[Value], file: &Value| -> Result<i64, String> {
-            let found = files.iter().find(|f| f["id"] == *file);
-            let points = found
+        let points = |files: &[Value],
+                      unit: i64,
+                      file: &Value,
+                      seen: &mut BTreeMap<i64, i64>|
+         -> Result<i64, String> {
+            let points = files
+                .iter()
+                .find(|f| f["id"] == *file)
                 .and_then(|f| f["customFormatScore"].as_i64())
                 .unwrap_or(MIN_SCORE);
-            Ok(match points < MIN_SCORE && !downloaded(api, file)? {
-                true => MIN_SCORE,
-                false => points,
+            if points >= MIN_SCORE || waiting.titles.get(&unit).is_some_and(|w| *file == w.file) {
+                return Ok(points);
+            }
+            // Asked once: the history of a busy library forgets it later.
+            Ok(match downloaded(api, file)? {
+                true => {
+                    seen.insert(unit, file.as_i64().unwrap_or_default());
+                    points
+                }
+                false => MIN_SCORE,
             })
         };
         // Only what arrived after a search as it was filmed (R4).
@@ -309,9 +324,16 @@ fn units(
                     // What was there before is not searched again.
                     if brought(id) {
                         let files = list(api, &format!("moviefile?{of}={id}"))?;
-                        found
-                            .units
-                            .push(unit(id, 0, Some(points(&files, &title["movieFileId"])?)));
+                        found.units.push(unit(
+                            id,
+                            0,
+                            Some(points(
+                                &files,
+                                id,
+                                &title["movieFileId"],
+                                &mut found.downloaded,
+                            )?),
+                        ));
                     }
                 } else if title["isAvailable"] == json!(true) {
                     found.units.push(unit(id, 0, None));
@@ -334,7 +356,8 @@ fn units(
                                 files = Some(list(api, &format!("episodefile?{of}={id}"))?);
                             }
                             let files = files.as_deref().unwrap_or_default();
-                            let file = points(files, &episode["episodeFileId"])?;
+                            let file =
+                                points(files, e, &episode["episodeFileId"], &mut found.downloaded)?;
                             found.units.push(unit(e, season, Some(file)));
                         }
                     } else if episode["monitored"] == json!(true)
@@ -410,45 +433,46 @@ impl Work<'_, '_> {
     }
 
     /// One search with the profile changed for its length, so that what else the app does
-    /// meanwhile has as little time as can be to use it. False when somebody chose another
-    /// profile, and nothing is done.
-    fn as_filmed(&mut self, unit: &Unit, body: &Value) -> Result<bool, String> {
+    /// meanwhile has as little time as can be to use it. Nothing when somebody chose
+    /// another profile.
+    fn as_filmed(&mut self, units: &[&Unit], body: &Value) -> Result<(), String> {
         let filmed = self
             .filmed
             .ok_or("the profile to bring it as it was filmed is missing")?;
         let (path, _) = names(self.app);
-        let title = self.api.get(&format!("{path}/{}", unit.title))?;
-        if title["qualityProfileId"] != unit.profile {
-            return Ok(false);
+        let (id, profile) = (units[0].title, units[0].profile);
+        let title = self.api.get(&format!("{path}/{id}"))?;
+        if title["qualityProfileId"] != profile {
+            return Ok(());
         }
-        let profiles = (unit.profile, filmed);
-        self.waiting.swapped.insert(unit.title, profiles);
+        let profiles = (profile, filmed);
+        self.waiting.swapped.insert(id, profiles);
+        // Said before searching: the app may bring it even if this look never hears of it.
+        for unit in units {
+            if let Some(wait) = self.waiting.titles.get_mut(&unit.id) {
+                wait.filmed = true;
+            }
+        }
         (self.save)(self.waiting)?;
-        let done =
-            editor(self.app, self.api, unit.title, filmed).and_then(|()| command(self.api, body));
+        let done = editor(self.app, self.api, id, filmed).and_then(|()| command(self.api, body));
         // Back even when the search failed. If this fails too, the next look does it.
-        put_back(self.app, self.api, unit.title, profiles)?;
-        self.waiting.swapped.remove(&unit.title);
+        put_back(self.app, self.api, id, profiles)?;
+        self.waiting.swapped.remove(&id);
         (self.save)(self.waiting)?;
-        done.map(|()| true)
+        self.looked.filmed.extend(units.iter().map(|u| u.id));
+        done
     }
 
-    /// Searches one group: in its language, and if nothing comes and it is time, as filmed.
-    /// What is left out for lack of time stays due.
-    fn group(&mut self, group: &Group) -> Result<(), String> {
+    /// Searches these units: in their language, and if nothing comes and it is time, as
+    /// filmed.
+    fn search(&mut self, group: &Group, units: &[(&Unit, usize)]) -> Result<(), String> {
         // After enough refusals the language is not tried any more (R15).
-        let in_language: Vec<&Unit> = group
-            .units
+        let in_language: Vec<&Unit> = units
             .iter()
             .map(|(u, _)| *u)
             .filter(|u| !self.gave_up(u))
             .collect();
-        let mut late = BTreeSet::new();
-        for (body, units) in searches(self.app, group, &in_language) {
-            if Instant::now() >= self.until {
-                late.extend(units.iter().map(|u| u.id));
-                continue;
-            }
+        for (body, _) in searches(self.app, group, &in_language) {
             command(self.api, &body)?;
         }
         let mut coming: BTreeSet<i64> =
@@ -458,39 +482,44 @@ impl Work<'_, '_> {
                 .iter()
                 .map(|d| d.unit),
         );
-        let missing: Vec<&Unit> = group
-            .units
+        let missing: Vec<&Unit> = units
             .iter()
             .filter(|(u, step)| (*step >= FILMED_FROM || self.gave_up(u)) && u.file.is_none())
             .map(|(u, _)| *u)
-            .filter(|u| !coming.contains(&u.id) && !late.contains(&u.id))
+            .filter(|u| !coming.contains(&u.id))
             .collect();
         for (body, units) in searches(self.app, group, &missing) {
-            if Instant::now() >= self.until {
-                late.extend(units.iter().map(|u| u.id));
-                continue;
-            }
-            if !self.as_filmed(units[0], &body)? {
-                continue;
-            }
-            for unit in units {
-                if let Some(wait) = self.waiting.titles.get_mut(&unit.id) {
-                    wait.filmed = true;
-                    self.looked.filmed.push(unit.id);
-                }
-            }
-            (self.save)(self.waiting)?;
-        }
-        for (unit, step) in &group.units {
-            if let Some(wait) = self.waiting.titles.get_mut(&unit.id)
-                && !late.contains(&unit.id)
-            {
-                wait.done = *step;
-                wait.last = self.now.seconds;
-                wait.failed = 0;
-            }
+            self.as_filmed(&units, &body)?;
         }
         Ok(())
+    }
+
+    /// A whole season at once, and anything else one by one, each to its end, so that
+    /// what there is no time for stays due and what fails holds nothing else back.
+    fn group(&mut self, group: &Group) {
+        let season = self.app == App::Sonarr && group.whole && group.units.len() > 1;
+        let size = if season { group.units.len() } else { 1 };
+        for units in group.units.chunks(size) {
+            if Instant::now() >= self.until {
+                return;
+            }
+            let done = self.search(group, units);
+            for (unit, step) in units {
+                let Some(wait) = self.waiting.titles.get_mut(&unit.id) else {
+                    continue;
+                };
+                if done.is_ok() {
+                    wait.done = *step;
+                    wait.last = self.now.seconds;
+                    wait.failed = 0;
+                } else {
+                    wait.failed = self.now.seconds;
+                }
+            }
+            if let Err(e) = done {
+                self.looked.problems.push(e);
+            }
+        }
     }
 
     /// Takes away what a search as it was filmed brought for a file that is not waited
@@ -510,20 +539,21 @@ impl Work<'_, '_> {
                 command(self.api, &json!({ "name": "RefreshMonitoredDownloads" }))?;
                 std::thread::sleep(Duration::from_secs(6));
             }
-            let ids: Vec<i64> = queued(self.app, self.api)?
+            let found: Vec<Download> = queued(self.app, self.api)?
                 .into_iter()
                 .filter(|d| unwanted.contains(&d.hash))
-                .map(|d| d.queue)
                 .collect();
-            if !ids.is_empty() {
-                return self
-                    .api
-                    .send(
-                        "DELETE",
-                        "queue/bulk?removeFromClient=true&blocklist=false&skipRedownload=true",
-                        &json!({ "ids": ids }),
-                    )
-                    .map(drop);
+            let all = unwanted.iter().all(|h| found.iter().any(|d| d.hash == *h));
+            if !found.is_empty() && (all || attempt == 2) {
+                let ids: Vec<i64> = found.iter().map(|d| d.queue).collect();
+                self.api.send(
+                    "DELETE",
+                    "queue/bulk?removeFromClient=true&blocklist=false&skipRedownload=true",
+                    &json!({ "ids": ids }),
+                )?;
+                if all {
+                    return Ok(());
+                }
             }
         }
         Err("a download that would replace a good file is not in the queue yet".into())
@@ -574,6 +604,11 @@ pub fn look(
         .map(|u| u.id)
         .collect();
     waiting.titles.retain(|id, _| waits.contains(id));
+    for (unit, file) in &found.downloaded {
+        if let Some(wait) = waiting.titles.get_mut(unit) {
+            wait.file = *file;
+        }
+    }
 
     let coming: BTreeSet<i64> = queued(app, api)?
         .iter()
@@ -640,14 +675,7 @@ pub fn look(
         }
         room -= if group.whole { 1 } else { group.units.len() };
         series.extend(group.units.iter().map(|(u, _)| u.title));
-        if let Err(e) = work.group(&group) {
-            work.looked.problems.push(e);
-            for (unit, _) in &group.units {
-                if let Some(wait) = work.waiting.titles.get_mut(&unit.id) {
-                    wait.failed = now.seconds;
-                }
-            }
-        }
+        work.group(&group);
     }
     // Also after a failure: an earlier search of the group may have brought something.
     if app == App::Sonarr && !series.is_empty() {
@@ -678,6 +706,8 @@ mod tests {
         grabs: RefCell<Vec<Value>>,
         /// What a search as it was filmed leaves in the queue.
         offers: Vec<Value>,
+        /// Whether a search as it was filmed ends badly.
+        fails: bool,
         sent: RefCell<Vec<String>>,
     }
 
@@ -718,6 +748,7 @@ mod tests {
                 "episode" => json!(self.episodes),
                 "moviefile" | "episodefile" => json!(self.files),
                 "queue" => json!({ "records": *self.queue.borrow() }),
+                "command" if self.fails && self.profile() == 8 => json!({ "status": "failed" }),
                 "command" => json!({ "status": "completed" }),
                 other => return Err(other.to_owned()),
             })
@@ -766,6 +797,7 @@ mod tests {
             queue: RefCell::default(),
             grabs: RefCell::default(),
             offers: Vec::new(),
+            fails: false,
             sent: RefCell::default(),
         }
     }
@@ -927,10 +959,10 @@ mod tests {
             fake.told(),
             [
                 "EpisodeSearch",
-                "EpisodeSearch",
                 "profile 8",
                 "EpisodeSearch as filmed",
                 "profile 7",
+                "EpisodeSearch",
                 "profile 8",
                 "EpisodeSearch as filmed",
                 "profile 7"
@@ -1001,5 +1033,43 @@ mod tests {
         };
         assert_eq!(due(&wait, &now(HOUR + 60)), None);
         assert_eq!(due(&wait, &now(2 * HOUR)), Some(1));
+    }
+
+    #[test]
+    fn what_was_searched_as_filmed_is_followed_even_if_that_search_failed() {
+        let mut fake = film();
+        fake.fails = true;
+        let mut waiting = Waiting::default();
+        let heard = Heard::default();
+        at(&fake, &mut waiting, &heard, 0, 12);
+        let now = Now {
+            seconds: START + 3 * HOUR,
+            text: "",
+            hour: 12,
+        };
+        let looked = look(App::Radarr, &fake, &heard, &mut waiting, &now, &mut |_| {
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(looked.problems.len(), 1);
+        assert_eq!(fake.profile(), 7);
+        assert!(waiting.titles[&4].filmed);
+    }
+
+    #[test]
+    fn where_a_file_came_from_is_remembered_when_the_history_forgets() {
+        let mut fake = film();
+        let mut waiting = Waiting::default();
+        let heard = Heard::default();
+        at(&fake, &mut waiting, &heard, 0, 12);
+        waiting.titles.get_mut(&4).unwrap().filmed = true;
+        fake.titles.borrow_mut()[0]["hasFile"] = json!(true);
+        fake.titles.borrow_mut()[0]["movieFileId"] = json!(90);
+        fake.files = vec![json!({ "id": 90, "customFormatScore": 600 })];
+        at(&fake, &mut waiting, &heard, 8 * HOUR, 12);
+        fake.files[0]["byHand"] = json!(true);
+        fake.told();
+        at(&fake, &mut waiting, &heard, 24 * HOUR, 12);
+        assert_eq!(fake.told(), ["MoviesSearch"]);
     }
 }
