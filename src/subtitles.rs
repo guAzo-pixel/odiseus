@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::languages::{ALL, Language};
 use crate::listening;
@@ -30,7 +32,7 @@ impl Api for crate::media::Bazarr {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Kind {
     Movie,
     Series,
@@ -100,6 +102,23 @@ pub struct Account<'a> {
     pub password: &'a str,
 }
 
+/// What Odiseus already told Bazarr. What the user changes afterwards stays (R29).
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Told {
+    /// The account it last wrote, as a fingerprint.
+    pub account: Option<String>,
+    /// Titles that were given a profile, or had one. Taking it away is respected.
+    pub titles: BTreeSet<(Kind, i64)>,
+}
+
+fn fingerprint(user: &str, password: &str) -> String {
+    Sha256::digest(format!("{user}\0{password}"))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The language profiles of Bazarr for these languages, by id. Those that are missing are
 /// created, along with those the user has, which the same call would otherwise remove.
 fn profiles(
@@ -150,15 +169,18 @@ fn profiles(
     Ok(ids)
 }
 
-/// Turns OpenSubtitles.com on with the account of the home, unless the user set another one.
-fn provider(bazarr: &dyn Api, account: &Account) -> Result<(), String> {
+/// Turns OpenSubtitles.com on with the account of the home. Only the first time, and when
+/// the home changes its account: what the user set in Bazarr is not written over.
+fn provider(bazarr: &dyn Api, account: &Account, told: &mut Told) -> Result<(), String> {
     const NAME: &str = "opensubtitlescom";
+    let wanted = fingerprint(account.user, account.password);
+    if told.account.as_ref() == Some(&wanted) {
+        return Ok(());
+    }
     let settings = bazarr.get("system/settings")?;
     let current = &settings[NAME];
     let user = current["username"].as_str().unwrap_or_default();
-    if !user.is_empty() && user != account.user {
-        return Ok(());
-    }
+    let password = current["password"].as_str().unwrap_or_default();
     let mut providers: Vec<&str> = settings["general"]["enabled_providers"]
         .as_array()
         .ok_or("no list of providers")?
@@ -166,8 +188,17 @@ fn provider(bazarr: &dyn Api, account: &Account) -> Result<(), String> {
         .filter_map(Value::as_str)
         .collect();
     let on = providers.contains(&NAME);
-    if on && user == account.user && current["password"] == account.password {
-        return Ok(());
+    let untouched = match &told.account {
+        None => user.is_empty(),
+        Some(written) => on && *written == fingerprint(user, password),
+    };
+    if !untouched {
+        // Already so, by hand or by a look that could not remember it.
+        if on && user == account.user && password == account.password {
+            told.account = Some(wanted);
+            return Ok(());
+        }
+        return Err("the OpenSubtitles.com account in Bazarr was set by hand and stays".into());
     }
     if !on {
         providers.push(NAME);
@@ -178,33 +209,45 @@ fn provider(bazarr: &dyn Api, account: &Account) -> Result<(), String> {
         .collect();
     form.push(("settings-opensubtitlescom-username", account.user));
     form.push(("settings-opensubtitlescom-password", account.password));
-    bazarr.post("system/settings", &form)
+    bazarr.post("system/settings", &form)?;
+    told.account = Some(wanted);
+    Ok(())
 }
 
-/// Gives each title that has no profile in Bazarr the one of its language.
+/// Gives each title that never had a profile in Bazarr the one of its language.
 fn assign(
     bazarr: &dyn Api,
     wanted: &BTreeMap<(Kind, i64), Language>,
     ids: &BTreeMap<&'static str, i64>,
+    told: &mut Told,
 ) -> Result<(), String> {
     for (kind, list, id_of, parameter) in [
         (Kind::Movie, "movies", "radarrId", "radarrid"),
         (Kind::Series, "series", "sonarrSeriesId", "seriesid"),
     ] {
-        if !wanted.keys().any(|(k, _)| *k == kind) {
+        if !wanted
+            .keys()
+            .any(|k| k.0 == kind && !told.titles.contains(k))
+        {
             continue;
         }
         let answer = bazarr.get(&format!("{list}?length=-1"))?;
         let titles = answer["data"].as_array().ok_or("no list of titles")?;
         // What Bazarr does not know yet gets its profile in a later look.
-        for title in titles.iter().filter(|t| t["profileId"].is_null()) {
+        for title in titles {
             let Some(id) = title[id_of].as_i64() else {
                 continue;
             };
             let Some(profile) = wanted.get(&(kind, id)).and_then(|l| ids.get(code(*l)?)) else {
                 continue;
             };
-            bazarr.post(&format!("{list}?{parameter}={id}&profileid={profile}"), &[])?;
+            if told.titles.contains(&(kind, id)) {
+                continue;
+            }
+            if title["profileId"].is_null() {
+                bazarr.post(&format!("{list}?{parameter}={id}&profileid={profile}"), &[])?;
+            }
+            told.titles.insert((kind, id));
         }
     }
     Ok(())
@@ -215,6 +258,7 @@ pub fn look(
     bazarr: &dyn Api,
     wanted: &BTreeMap<(Kind, i64), Language>,
     account: Option<&Account>,
+    told: &mut Told,
 ) -> Result<(), String> {
     let names: BTreeMap<&str, &str> = wanted
         .values()
@@ -225,10 +269,10 @@ pub fn look(
     }
     let languages = names.keys().copied().collect();
     let ids = profiles(bazarr, &languages, &names)?;
-    if let Some(account) = account {
-        provider(bazarr, account)?;
-    }
-    assign(bazarr, wanted, &ids)
+    // The titles get their profile even when the account cannot be written.
+    let account = account.map_or(Ok(()), |a| provider(bazarr, a, told));
+    assign(bazarr, wanted, &ids, told)?;
+    account
 }
 
 #[cfg(test)]
@@ -294,7 +338,8 @@ mod tests {
     #[test]
     fn a_profile_and_the_account_are_added_and_what_the_user_has_stays() {
         let fake = fake();
-        look(&fake, &wanted(), Some(&ACCOUNT)).unwrap();
+        let mut told = Told::default();
+        look(&fake, &wanted(), Some(&ACCOUNT), &mut told).unwrap();
         let sent = fake.sent.borrow();
         let value = |n: usize, name: &str| -> Vec<&str> {
             sent[n]
@@ -319,18 +364,51 @@ mod tests {
     }
 
     #[test]
-    fn what_is_already_so_is_not_written_and_another_account_is_left_alone() {
+    fn what_the_user_changes_afterwards_stays() {
         let mut fake = fake();
+        let mut told = Told::default();
+        look(&fake, &wanted(), Some(&ACCOUNT), &mut told).unwrap();
+        fake.sent.borrow_mut().clear();
         fake.profiles = json!([{ "profileId": 5,
             "name": Language::SpanishSpain.profile_name() }]);
-        fake.movies = json!([]);
-        fake.settings = json!({ "general": { "enabled_providers": ["opensubtitlescom"] },
-            "opensubtitlescom": { "username": "home", "password": "invented" } });
-        look(&fake, &wanted(), Some(&ACCOUNT)).unwrap();
-        fake.settings["opensubtitlescom"]["username"] = json!("theirs");
-        look(&fake, &wanted(), Some(&ACCOUNT)).unwrap();
+        // Turned off, another password, and a title left without subtitles.
+        fake.settings = json!({ "general": { "enabled_providers": [] },
+            "opensubtitlescom": { "username": "home", "password": "theirs" } });
+        look(&fake, &wanted(), Some(&ACCOUNT), &mut told).unwrap();
         assert!(fake.sent.borrow().is_empty());
-        look(&fake, &BTreeMap::new(), Some(&ACCOUNT)).unwrap();
+        // A new account of the home does not write over that either, and says so.
+        let new = Account {
+            user: "home",
+            password: "new",
+        };
+        assert!(look(&fake, &wanted(), Some(&new), &mut told).is_err());
+        assert!(fake.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn another_account_found_the_first_time_is_left_alone() {
+        let mut fake = fake();
+        fake.settings["opensubtitlescom"]["username"] = json!("theirs");
+        assert!(look(&fake, &wanted(), Some(&ACCOUNT), &mut Told::default()).is_err());
+        let sent = fake.sent.borrow();
+        assert!(
+            !sent
+                .iter()
+                .flat_map(|s| &s.1)
+                .any(|f| f.0.starts_with("settings-"))
+        );
+    }
+
+    #[test]
+    fn without_titles_that_ask_for_a_language_nothing_is_asked_of_bazarr() {
+        let fake = fake();
+        look(
+            &fake,
+            &BTreeMap::new(),
+            Some(&ACCOUNT),
+            &mut Told::default(),
+        )
+        .unwrap();
         assert!(fake.sent.borrow().is_empty());
     }
 

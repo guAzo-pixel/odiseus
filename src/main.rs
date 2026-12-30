@@ -2725,6 +2725,9 @@ const HEARD: &str = "heard.json";
 /// What is not in its language yet, in the folder of state.
 const WAITING: &str = "waiting.json";
 
+/// What Bazarr was already told, in the folder of state.
+const TOLD: &str = "subtitles.json";
+
 /// Reads one of the files that are kept between looks; a new one is empty.
 fn kept<T: Default + serde::de::DeserializeOwned>(file: &Path) -> Result<T, String> {
     match std::fs::read(file) {
@@ -2756,6 +2759,8 @@ fn language_check() -> Result<ExitCode, String> {
     let mut heard: BTreeMap<String, odiseus::listening::Heard> = kept(&file)?;
     let waiting_file = base.state().join(WAITING);
     let mut waiting: BTreeMap<String, odiseus::waiting::Waiting> = kept(&waiting_file)?;
+    let told_file = base.state().join(TOLD);
+    let mut told: odiseus::subtitles::Told = kept(&told_file)?;
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
     let runner = ServerRunner {
         package: Arc::new(pkg),
@@ -2777,13 +2782,16 @@ fn language_check() -> Result<ExitCode, String> {
         let text = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
         names::put(&waiting_file, text, None)
     };
-    let looked = runner.listen(&mut heard, &mut waiting, &now, &mut save);
+    let looked = runner.listen(&mut heard, &mut waiting, &mut told, &now, &mut save);
+    let told = serde_json::to_string(&told).map_err(|e| e.to_string())?;
+    let told_kept = names::put(&told_file, told, None);
     let kept = serde_json::to_string(&waiting).map_err(|e| e.to_string())?;
     let waiting_kept = names::put(&waiting_file, kept, None);
     // Also when it failed half way: a refusal made must stay counted.
     let text = serde_json::to_string(&heard).map_err(|e| e.to_string())?;
     names::put(&file, text, None)?;
     waiting_kept?;
+    told_kept?;
     let looked = looked?;
     for title in &looked.refused {
         println!("Not in the language asked for, searching another: {title}");

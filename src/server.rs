@@ -1614,6 +1614,7 @@ impl ServerRunner {
         &self,
         heard: &mut BTreeMap<String, listening::Heard>,
         waiting: &mut BTreeMap<String, waiting::Waiting>,
+        told: &mut subtitles::Told,
         now: &waiting::Now,
         save: &mut dyn FnMut(&str, &waiting::Waiting) -> Result<(), String>,
     ) -> Result<listening::Looked, String> {
@@ -1686,7 +1687,7 @@ impl ServerRunner {
                 all.problems.push(format!("{name}: {e}"));
             }
         }
-        if let Err(e) = self.subtitles(&subtitled) {
+        if let Err(e) = self.subtitles(&subtitled, told) {
             all.problems.push(format!("bazarr: {e}"));
         }
         Ok(all)
@@ -1696,6 +1697,7 @@ impl ServerRunner {
     fn subtitles(
         &self,
         wanted: &BTreeMap<(subtitles::Kind, i64), languages::Language>,
+        told: &mut subtitles::Told,
     ) -> Result<(), String> {
         let Some(service) = self.service_for_app("bazarr") else {
             return Ok(());
@@ -1710,7 +1712,7 @@ impl ServerRunner {
             (Ok(user), Ok(password)) => Some(subtitles::Account { user, password }),
             _ => None,
         };
-        subtitles::look(&self.bazarr(&service)?, wanted, account.as_ref())
+        subtitles::look(&self.bazarr(&service)?, wanted, account.as_ref(), told)
     }
 }
 

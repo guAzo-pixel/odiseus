@@ -25,5 +25,5 @@ fn tell_bazarr_what_is_wanted() {
         user: "invented",
         password: "invented",
     };
-    subtitles::look(&bazarr, &wanted, Some(&account)).unwrap();
+    subtitles::look(&bazarr, &wanted, Some(&account), &mut Default::default()).unwrap();
 }
