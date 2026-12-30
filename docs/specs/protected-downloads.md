@@ -34,6 +34,13 @@ Today Films and series downloads by torrent with the connection of the home, and
 - R7 The steps are drawn one per screen, as in the assistant of the access from outside: hire it, get its file, and
   put it in the panel.
 
+### How it is shown (asked by Marcos on 2026-12-30)
+- R18 The risk is told with our ship, altered: the sail shows the address that others see, that of the home or that of the VPN, or
+  that everything is stopped.
+- R19 Each option of R4 has its strong points, its weak points and a comparison, with the date and the sources. It is short in the
+  panel and whole under "More information".
+- R20 No logo of a company is used. Their names are written with our letters.
+
 ### Connecting
 - R8 The file is taken by pasting it or choosing it. It is checked before being used: only the keys that are needed, and nothing in it
   that runs an order. It is kept with the secrets, and never goes to a log, to the browser again, or to a backup that is not encrypted.
