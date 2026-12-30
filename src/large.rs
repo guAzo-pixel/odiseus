@@ -833,7 +833,13 @@ mod tests {
             part,
             damaged: false,
         };
-        assert_eq!(progress(&state), None);
+        // A command that another test is starting holds a copy of the lock until it runs, so
+        // the lock can outlive its owner for an instant.
+        let free = |_: &u32| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            progress(&state).is_none()
+        };
+        assert!((0..500u32).any(|n| free(&n)), "the lock was never let go");
         let held = lock::acquire(&state.join("large.lock")).unwrap();
         let half = Progress {
             done: 1,
