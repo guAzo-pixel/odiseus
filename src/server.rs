@@ -20,7 +20,7 @@ use crate::package::Package;
 use crate::qbit;
 use crate::secrets::{O_NOFOLLOW, SecretStore};
 use crate::servarr;
-use crate::{languages, listening, waiting};
+use crate::{languages, listening, subtitles, waiting};
 use crate::{system, tunnel};
 use serde_json::Value;
 use serde_json::json;
@@ -1648,6 +1648,7 @@ impl ServerRunner {
             &format!("http://{}:8080", self.ip(&client)?),
             &self.admin_password(false)?,
         )?;
+        let mut subtitled = BTreeMap::new();
         for (app, name) in [
             (languages::App::Radarr, "radarr"),
             (languages::App::Sonarr, "sonarr"),
@@ -1673,6 +1674,11 @@ impl ServerRunner {
                 all.problems.extend(looked.problems);
                 let looked = waiting::look(app, &arr, heard, waiting, now, &mut save)?;
                 all.problems.extend(looked.problems);
+                let kind = match app {
+                    languages::App::Radarr => subtitles::Kind::Movie,
+                    languages::App::Sonarr => subtitles::Kind::Series,
+                };
+                subtitled.extend(subtitles::titles(kind, &arr)?);
                 Ok(())
             });
             // One app that does not answer does not stop the other.
@@ -1680,7 +1686,31 @@ impl ServerRunner {
                 all.problems.push(format!("{name}: {e}"));
             }
         }
+        if let Err(e) = self.subtitles(&subtitled) {
+            all.problems.push(format!("bazarr: {e}"));
+        }
         Ok(all)
+    }
+
+    /// Tells Bazarr which titles want subtitles, and with which account.
+    fn subtitles(
+        &self,
+        wanted: &BTreeMap<(subtitles::Kind, i64), languages::Language>,
+    ) -> Result<(), String> {
+        let Some(service) = self.service_for_app("bazarr") else {
+            return Ok(());
+        };
+        if wanted.is_empty() || self.off.contains("bazarr") {
+            return Ok(());
+        }
+        // Without an account only what comes inside the files is used (R22).
+        let user = self.secret("opensubtitles.user", false);
+        let password = self.secret("opensubtitles.password", false);
+        let account = match (&user, &password) {
+            (Ok(user), Ok(password)) => Some(subtitles::Account { user, password }),
+            _ => None,
+        };
+        subtitles::look(&self.bazarr(&service)?, wanted, account.as_ref())
     }
 }
 

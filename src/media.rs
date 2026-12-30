@@ -50,6 +50,24 @@ impl Bazarr {
         }
     }
 
+    pub fn get(&self, path: &str) -> Result<Value, String> {
+        json_of(
+            self.agent
+                .get(&format!("{}/api/{path}", self.base))
+                .set("X-API-KEY", &self.key)
+                .call(),
+        )
+    }
+
+    pub fn post(&self, path: &str, form: &[(&str, &str)]) -> Result<(), String> {
+        self.agent
+            .post(&format!("{}/api/{path}", self.base))
+            .set("X-API-KEY", &self.key)
+            .send_form(form)
+            .map_err(err)?;
+        Ok(())
+    }
+
     pub fn settings(&self) -> Result<Value, String> {
         json_of(
             self.agent
