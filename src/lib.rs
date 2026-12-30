@@ -13,6 +13,7 @@ pub mod files;
 pub mod home;
 pub mod install;
 pub mod installed;
+pub mod languages;
 pub mod large;
 pub mod letters;
 pub mod lock;
