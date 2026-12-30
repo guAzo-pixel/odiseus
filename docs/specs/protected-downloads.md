@@ -1,6 +1,6 @@
 # Protected downloads
 
-- Status: draft, waiting for Marcos, who asked on 2026-12-30 if downloading is safe
+- Status: approved by Marcos on 2026-12-30, screens to be drawn before coding
 - Decision: [0027](../decisions/0027-scope-v09.md)
 
 ## Goal
@@ -86,5 +86,5 @@ before publishing. No free plan is offered: that of Proton has no torrents.
 With Marcos:
 - [ ] With a VPN of theirs, and that the words are understood by somebody who knows nothing of this.
 
-## Open questions
-1. Do the downloads of a new home wait for the choice (R1)? Recommended: yes.
+## Decided (2026-12-30)
+- The downloads of a new home wait for the choice (R1).

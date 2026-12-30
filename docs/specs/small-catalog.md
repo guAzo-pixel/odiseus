@@ -1,6 +1,6 @@
 # A small catalog: music, audiobooks and recipes
 
-- Status: draft, waiting for Marcos. Scope approved on 2026-12-30
+- Status: approved by Marcos on 2026-12-30, screens to be drawn before coding
 - Decision: [0027](../decisions/0027-scope-v09.md)
 
 ## Goal
@@ -60,6 +60,5 @@ Besides films, photos and files, one adds single functions to the server with on
 With Marcos:
 - [ ] Music on their phone, at home and away from it.
 
-## Open questions
-1. Do the music and the audiobooks go in the second copy (R14)? Recommended: yes, because they may be one's own discs
-   and not be found again.
+## Decided (2026-12-30)
+- The music and the audiobooks go in the second copy (R14): they may be one's own discs and not be found again.

@@ -1,6 +1,6 @@
 # Removing from the panel
 
-- Status: draft, waiting for Marcos. Scope approved on 2026-12-30
+- Status: approved by Marcos on 2026-12-30, screens to be drawn before coding
 - Decision: [0027](../decisions/0027-scope-v09.md)
 
 ## Goal
