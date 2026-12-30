@@ -1,17 +1,12 @@
 // The one line of the design: what is out of the water is written with letters, and what is under it is counted
 // in squares. All of it is written in one image and put at once, because the stick draws without a graphics card.
-import { inks, points } from './ship.js';
+import { cellOf, chance, colours as inks, letter, sign, vessel } from './written.js';
 
-const signs = ['.:', ';=', '+s', 'xz', 'ZX', '%&', '#8', 'M@'];
 const night = 0xff0c0807;
 const phases = 36;
 export const within = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const mix = (a, b, k) => a + (b - a) * k;
-export const chance = (i, j = 0) => {
-  let h = Math.imul(i | 0, 374761393) ^ Math.imul(j | 0, 668265263);
-  h = Math.imul(h ^ h >>> 13, 1274126177);
-  return ((h ^ h >>> 16) >>> 0) / 4294967296;
-};
+export { chance };
 const pack = (r, g, b) => (0xff000000 | (b & 255) << 16 | (g & 255) << 8 | r & 255) >>> 0;
 const blues = [[20, 46, 152], [30, 66, 214], [63, 115, 255], [134, 189, 255], [255, 255, 255]].map((c) => pack(...c));
 // With fewer shades there are fewer letters to keep.
@@ -20,7 +15,6 @@ const shipInks = inks.map(rounded);
 
 export function water(canvas) {
   const pen = canvas.getContext('2d', { alpha: false });
-  const ship = points();
   const it = { across: 0, down: 0, cell: 0, unit: 0, tall: false, line: 0 };
   let wide = 0, high = 0, dots = 0, image, pixels, ink, light, loose, top, clock = 0, rings = [];
   let sizes = new Map(), letters = new Map(), ships = { size: 0, all: [] }, opened = { x: 0, far: 1e9, calm: 1 };
@@ -30,8 +24,9 @@ export function water(canvas) {
     if (innerWidth === wide && innerHeight === high) return false;
     [wide, high] = [innerWidth, innerHeight];
     it.tall = high > wide;
-    it.cell = Math.max(5, Math.round(Math.min(wide / (it.tall ? 70 : 190), high / (it.tall ? 125 : 106))));
-    dots = Math.round(it.cell * Math.min(2, devicePixelRatio || 1));
+    const much = Math.min(2, Math.max(1, devicePixelRatio || 1));
+    dots = cellOf(wide, much);
+    it.cell = dots / much;
     it.across = Math.ceil(wide / it.cell);
     it.down = Math.ceil(high / it.cell);
     canvas.width = it.across * dots;
@@ -49,22 +44,10 @@ export function water(canvas) {
     return true;
   };
 
-  // One letter, over its own colour turned down.
-  function letter(colour, level, other) {
-    const key = (colour & 0xffffff) * 16 + level * 2 + other;
+  function written(colour, which) {
+    const key = (colour & 0xffffff) * 32 + which;
     let kept = letters.get(key);
-    if (kept) return kept;
-    const c = [colour >> 16 & 255, colour >> 8 & 255, colour & 255], f = (level + 1) / 8;
-    const small = Object.assign(document.createElement('canvas'), { width: dots, height: dots }), g = small.getContext('2d', { willReadFrequently: true });
-    g.fillStyle = `rgb(${c.map((v) => v * (0.3 + 0.4 * f) | 0)})`;
-    g.fillRect(0, 0, dots, dots);
-    g.fillStyle = `rgb(${c.map((v) => Math.min(255, v * (0.58 + 0.6 * f)) | 0)})`;
-    g.font = `700 ${dots * 1.08}px "JetBrains Mono", monospace`;
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillText(signs[level][other], dots / 2, dots * 0.54);
-    kept = new Uint32Array(g.getImageData(0, 0, dots, dots).data.buffer);
-    letters.set(key, kept);
+    if (!kept) letters.set(key, kept = letter(dots, [colour >> 16 & 255, colour >> 8 & 255, colour & 255], which));
     return kept;
   }
   function square(i, j, size, colour) {
@@ -115,22 +98,14 @@ export function water(canvas) {
     if (ships.all[n]) return ships.all[n];
     const w = Math.ceil(2.9 * size), h = Math.ceil(1.95 * size), ox = Math.round(w * 0.48), oy = Math.round(1.52 * size);
     const depth = new Float32Array(w * h).fill(-9), colours = new Uint32Array(w * h), lights = new Float32Array(w * h);
-    const t = n / phases * Math.PI * 2, roll = 0.05 * Math.sin(t + 1), pitch = 0.03 * Math.sin(t), turn = -0.42 + 0.03 * Math.sin(t + 0.5), tilt = 0.1;
-    const spin = (x, y, z) => {
-      const a = y * Math.cos(roll) - z * Math.sin(roll), b = y * Math.sin(roll) + z * Math.cos(roll);
-      const c = x * Math.cos(pitch) - a * Math.sin(pitch), d = x * Math.sin(pitch) + a * Math.cos(pitch);
-      const e = c * Math.cos(turn) + b * Math.sin(turn), f = b * Math.cos(turn) - c * Math.sin(turn);
-      return [e, d * Math.cos(tilt) - f * Math.sin(tilt), f * Math.cos(tilt) + d * Math.sin(tilt)];
-    };
-    const [x, y, z] = [spin(1, 0, 0), spin(0, 1, 0), spin(0, 0, 1)], by = (i, k) => ship[i] * x[k] + ship[i + 1] * y[k] + ship[i + 2] * z[k];
-    for (let i = 0; i < ship.length; i += 7) {
-      const a = Math.round(ox + by(i, 0) * size), b = Math.round(oy - by(i, 1) * size), at = b * w + a, near = by(i, 2);
-      if (a < 0 || a >= w || b < 0 || b >= h || near <= depth[at]) continue;
+    const t = n / phases * Math.PI * 2;
+    vessel(size, { turn: -0.72 + 0.03 * Math.sin(t + 0.5), roll: 0.045 * Math.sin(t), pitch: -0.04 * Math.sin(t + 1), row: t / 1.35 }, (x, y, near, k, lit) => {
+      const a = Math.floor(ox + x), b = Math.floor(oy - y), at = b * w + a;
+      if (a < 0 || a >= w || b < 0 || b >= h || near <= depth[at]) return;
       depth[at] = near;
-      const face = by(i + 3, 2) < 0 ? -1 : 1;
-      colours[at] = shipInks[ship[i + 6]];
-      lights[at] = within(0.3 + 0.78 * Math.max(0, face * (-0.38 * by(i + 3, 0) + 0.5 * by(i + 3, 1) + 0.78 * by(i + 3, 2))));
-    }
+      colours[at] = shipInks[k];
+      lights[at] = lit;
+    });
     // A hole of one cell is noise.
     for (let j = 1; j < h - 1; j++) for (let i = 1; i < w - 1; i++) {
       const at = j * w + i;
@@ -186,7 +161,7 @@ export function water(canvas) {
         const at = j * it.across + i, c = ink[at];
         if (!c) continue;
         if (loose[at]) { square(i, j, light[at], pack(c >> 16, c >> 8, c)); continue; }
-        const one = letter(c, within(light[at] * 8 | 0, 0, 7), chance(i, j) > 0.5 ? 1 : 0);
+        const one = written(c, sign(light[at], i, j));
         for (let y = 0, from = 0, to = (j * dots) * row + i * dots; y < dots; y++, to += row - dots) for (let x = 0; x < dots; x++) pixels[to++] = one[from++];
       }
       const slow = Math.sin(i * 0.023 + t * 0.3) * 1.6;

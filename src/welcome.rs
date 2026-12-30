@@ -362,9 +362,14 @@ fn router(naming: Naming, l: Lang, address: Ipv4Addr) -> Router {
         .route("/how", get(how))
         .route("/name", post(name));
     // Its look is the one of the page of the project, which the phone has just seen.
-    let files: [(&str, &str, &[u8]); 7] = [
+    let files: [(&str, &str, &[u8]); 8] = [
         ("/page.js", JS, include_bytes!("welcome/page.js")),
         ("/scene.js", JS, include_bytes!("../pages/name/scene.js")),
+        (
+            "/written.js",
+            JS,
+            include_bytes!("../pages/name/written.js"),
+        ),
         ("/ship.js", JS, include_bytes!("panel/ship.js")),
         (
             "/style.css",
