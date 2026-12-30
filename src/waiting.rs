@@ -466,6 +466,13 @@ impl Work<'_, '_> {
     /// Searches these units: in their language, and if nothing comes and it is time, as
     /// filmed.
     fn search(&mut self, group: &Group, units: &[(&Unit, usize)]) -> Result<(), String> {
+        // A title that could not be put back gets no search until it is.
+        let title = units[0].0.title;
+        if let Some(profiles) = self.waiting.swapped.get(&title).copied() {
+            put_back(self.app, self.api, title, profiles)?;
+            self.waiting.swapped.remove(&title);
+            (self.save)(self.waiting)?;
+        }
         // After enough refusals the language is not tried any more (R15).
         let in_language: Vec<&Unit> = units
             .iter()
@@ -534,26 +541,31 @@ impl Work<'_, '_> {
         if unwanted.is_empty() {
             return Ok(());
         }
+        let mut left = unwanted;
         for attempt in 0..3 {
             if attempt > 0 {
-                command(self.api, &json!({ "name": "RefreshMonitoredDownloads" }))?;
+                // Only to hurry the queue: without it, it is still read again.
+                let _ = command(self.api, &json!({ "name": "RefreshMonitoredDownloads" }));
                 std::thread::sleep(Duration::from_secs(6));
             }
+            // Each one goes as soon as it shows: it could finish while the others are awaited.
             let found: Vec<Download> = queued(self.app, self.api)?
                 .into_iter()
-                .filter(|d| unwanted.contains(&d.hash))
+                .filter(|d| left.contains(&d.hash))
                 .collect();
-            let all = unwanted.iter().all(|h| found.iter().any(|d| d.hash == *h));
-            if !found.is_empty() && (all || attempt == 2) {
+            if !found.is_empty() {
                 let ids: Vec<i64> = found.iter().map(|d| d.queue).collect();
                 self.api.send(
                     "DELETE",
                     "queue/bulk?removeFromClient=true&blocklist=false&skipRedownload=true",
                     &json!({ "ids": ids }),
                 )?;
-                if all {
-                    return Ok(());
+                for download in &found {
+                    left.remove(&download.hash);
                 }
+            }
+            if left.is_empty() {
+                return Ok(());
             }
         }
         Err("a download that would replace a good file is not in the queue yet".into())
