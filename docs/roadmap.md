@@ -53,11 +53,13 @@ approval, and gets its own decision then.
 - **With v0.8, in small steps** One line for the whole panel: the same situation looks the same in every screen
   (`docs/specs/one-line.md`).
 - **After v0.8, before v0.9** The look of the player, from the player (`docs/specs/player-look.md`).
-- **v0.9** A small catalog, removing apps, marking a service as not managed, and downloading a video.
+- **v0.9** Choose and remove, defined in [decision 0027](decisions/0027-scope-v09.md): protected downloads, language of the films, removing
+  from the panel, music, audiobooks and recipes, what is not managed, and downloading a video.
 - **v1.0** Nothing new: real machines, beginners, a security review by an expert, and the rights to the
   name and look of Ulysses 31.
-- **After v1** A panel for each one of the family, with only what is theirs (Marcos, 2026-12-26). Live
-  activity, a map of the connections, an editor of the container, advanced permissions and Nono.
+- **v1.1 to v2.0** Approved by Marcos on 2026-12-30: asking and finding, leaving Google, the family, the home
+  live, your way, and changing manager. See [decision 0026](decisions/0026-the-way-to-v2.md).
+- **Nono** is a separate project with its own versions.
 
 ## v0.4: your server away from home
 Defined in [decision 0021](decisions/0021-scope-v04.md).
