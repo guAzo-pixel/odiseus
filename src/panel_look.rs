@@ -98,8 +98,14 @@ impl Panel {
             return Ok(Json(json!({"trouble": "none"})).into_response());
         };
         let password = self.app_password().map_err(No::Failed)?;
-        // One at a time: what is read is what is written over.
-        let _one = self.styling.lock().unwrap_or_else(PoisonError::into_inner);
+        // One at a time: what is read is what is written over. The others do not wait in line.
+        let _one = match self.styling.try_lock() {
+            Ok(one) => one,
+            Err(std::sync::TryLockError::Poisoned(one)) => one.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Ok(Json(json!({"trouble": "busy"})).into_response());
+            }
+        };
         let said = ask(&Player::new(port), &password).unwrap_or_else(trouble);
         Ok(Json(said).into_response())
     }
@@ -142,13 +148,13 @@ async fn settings(State(panel): Shared, headers: HeaderMap) -> Response {
         .get(header::ACCEPT_LANGUAGE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("es"));
-    // Anyone at home asks for it: only so many at once.
-    let Ok(Ok(_place)) =
-        tokio::time::timeout(PATIENCE, Arc::clone(&panel.seeing).acquire_owned()).await
-    else {
+    // Anyone at home asks for it: only so many at once, in a line of its own.
+    let Ok(place) = Arc::clone(&panel.settings).try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let made = tokio::task::spawn_blocking(move || {
+        // Taken until the work ends, also if who asked left.
+        let _place = place;
         let domain = panel.domain().ok().flatten()?;
         let button = if spanish { "Personalizar" } else { "Customize" };
         let player = Player::new(panel.player_port()?);

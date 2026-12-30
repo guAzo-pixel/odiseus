@@ -593,6 +593,18 @@ pub fn backup(
             ];
             command("cp", &args, COPY_LIMIT)?;
         }
+        // What the player had before Odiseus gave it a look, which would else be lost: its
+        // theme comes back with its data. Beside the apps, so the format stays the same.
+        let look = places.state().join("player.json");
+        if exists(&look)? {
+            let args = [
+                "-a",
+                "--",
+                &text(&look),
+                &text(&to.join("apps").join(crate::player::BACKED)),
+            ];
+            command("cp", &args, COPY_LIMIT)?;
+        }
         apps.none_ran()
     });
     say("[3/4] wake: starting the apps again");

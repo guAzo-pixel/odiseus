@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::media::JF_AUTH;
 use crate::theme::{self, Choices, Language};
 
 /// Why nothing was changed.
@@ -32,15 +31,46 @@ impl From<String> for Trouble {
     }
 }
 
+/// Its name in a backup, beside the folders of the apps.
+pub const BACKED: &str = "odiseus-player.json";
+/// Who logs in from here. Not the one of the jobs: a second login of the same would end theirs.
+const DEVICE: &str =
+    "MediaBrowser Client=\"Odiseus\", Device=\"panel\", DeviceId=\"odiseus-look\", Version=\"0.1\"";
+/// For each thing asked of Jellyfin.
+const PATIENCE: Duration = Duration::from_secs(15);
+
 /// What Odiseus remembers of what it wrote.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Kept {
-    /// The text there was before Odiseus changed it, to give it back.
+    /// The text there was before Odiseus first wrote, to give it back. It is never written
+    /// over while a theme of Odiseus is there.
     before: String,
-    /// The hash of what Odiseus wrote, or is about to write.
+    /// The hash of what Odiseus wrote and read back.
     ours: Option<String>,
+    /// The hash of what it was about to write: a cut may have left it written or not.
+    writing: Option<String>,
     /// The choices of it, to show them again.
     choices: Option<Choices>,
+    /// Texts of others that were changed with a yes, so that none is lost.
+    replaced: Vec<String>,
+}
+
+impl Kept {
+    fn wrote(&self, hash: &str) -> bool {
+        [&self.ours, &self.writing]
+            .iter()
+            .any(|h| h.as_deref() == Some(hash))
+    }
+
+    fn set_aside(&mut self, text: &str) {
+        if !text.trim().is_empty()
+            && text != self.before
+            && !self.replaced.iter().any(|r| r == text)
+        {
+            self.replaced.push(text.to_owned());
+        }
+    }
 }
 
 /// What is in Jellyfin now.
@@ -73,12 +103,18 @@ fn file(state: &Path) -> PathBuf {
     state.join("player.json")
 }
 
+/// After a restore, what is remembered is the one that came with the apps.
 fn kept(state: &Path) -> Result<Kept, String> {
-    match fs::read(file(state)) {
-        Ok(all) => serde_json::from_slice(&all).map_err(|e| format!("player.json: {e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
-        Err(e) => Err(format!("player.json: {e}")),
+    for path in [file(state), state.with_file_name("apps").join(BACKED)] {
+        match fs::read(path) {
+            Ok(all) => {
+                return serde_json::from_slice(&all).map_err(|e| format!("player.json: {e}"));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("player.json: {e}")),
+        }
     }
+    Ok(Kept::default())
 }
 
 fn keep(state: &Path, all: &Kept) -> Result<(), String> {
@@ -87,11 +123,14 @@ fn keep(state: &Path, all: &Kept) -> Result<(), String> {
 }
 
 fn there(now: &str, kept: &Kept) -> There {
-    if kept.ours.as_deref() == Some(&hash(now)) {
+    let written = kept.ours.is_some();
+    if kept.wrote(&hash(now)) {
         There::Ours
-    } else if now.trim().is_empty() || (kept.ours.is_some() && now == kept.before) {
+    } else if (kept.writing.is_some() && now == kept.before) || (!written && now.trim().is_empty())
+    {
         There::Free
     } else {
+        // Also an empty one after a theme: somebody took it out.
         There::Other {
             text: now.to_owned(),
         }
@@ -110,7 +149,7 @@ impl Player {
             base: format!("http://127.0.0.1:{port}"),
             agent: ureq::AgentBuilder::new()
                 .timeout_connect(Duration::from_secs(3))
-                .timeout(Duration::from_secs(30))
+                .timeout(PATIENCE)
                 .redirects(0)
                 .build(),
         }
@@ -119,7 +158,7 @@ impl Player {
     fn call(&self, method: &str, path: &str, token: &str) -> ureq::Request {
         self.agent
             .request(method, &format!("{}{path}", self.base))
-            .set("Authorization", &format!("{JF_AUTH}, Token=\"{token}\""))
+            .set("Authorization", &format!("{DEVICE}, Token=\"{token}\""))
     }
 
     /// Logs in, does `what`, and leaves no session behind.
@@ -131,7 +170,7 @@ impl Player {
         let login = self
             .agent
             .post(&format!("{}/Users/AuthenticateByName", self.base))
-            .set("Authorization", JF_AUTH)
+            .set("Authorization", DEVICE)
             .send_json(json!({"Username": "admin", "Pw": password}));
         let token = match login {
             Ok(r) => r.into_json::<Value>().ok().and_then(|v| {
@@ -203,13 +242,19 @@ impl Player {
                     return Err(Trouble::Other(text));
                 }
                 There::Ours => {}
-                _ => kept.before = now,
+                // Odiseus never got to write: this is what there is to give back.
+                _ if kept.ours.is_none() => kept.before = now,
+                _ => kept.set_aside(&now),
             }
-            // Before writing: after a cut, what was there is not lost.
-            kept.ours = Some(hash(&css));
+            // Before writing: after a cut, nothing is lost and both are known as its own.
+            let new = hash(&css);
+            kept.writing = Some(new.clone());
             kept.choices = Some(choices.clone());
             keep(state, &kept)?;
-            self.write(token, branding, &css)
+            self.write(token, branding, &css)?;
+            kept.ours = Some(new);
+            keep(state, &kept)?;
+            Ok(())
         })
     }
 
@@ -220,21 +265,35 @@ impl Player {
         password: &str,
         replace: Option<&str>,
     ) -> Result<(), Trouble> {
-        let kept = kept(state)?;
-        if kept.ours.is_none() {
-            return Ok(());
-        }
+        let mut kept = kept(state)?;
         self.entered(password, |token| {
             let branding = self.branding(token)?;
-            match there(&Self::css_of(&branding), &kept) {
+            let now = Self::css_of(&branding);
+            // A theme of Odiseus that it does not remember is not left there saying it went.
+            let remembers = kept.writing.is_some();
+            if !remembers && !now.starts_with(&format!("/* {}", theme::MARK)) {
+                return Ok(());
+            }
+            match there(&now, &kept) {
                 There::Other { text } if replace != Some(&hash(&text)) => {
                     return Err(Trouble::Other(text));
                 }
                 // Already as it was.
                 There::Free => {}
-                _ => self.write(token, branding, &kept.before)?,
+                found => {
+                    if found != There::Ours {
+                        kept.set_aside(&now);
+                        keep(state, &kept)?;
+                    }
+                    self.write(token, branding, &kept.before)?;
+                }
             }
-            keep(state, &Kept::default())?;
+            // Written, not removed: an older one from a restore must not come back.
+            let left = Kept {
+                replaced: std::mem::take(&mut kept.replaced),
+                ..Kept::default()
+            };
+            keep(state, &left)?;
             Ok(())
         })
     }

@@ -9,7 +9,8 @@ const T = {
     samples: "Pantallas reales de Jellyfin 12.2, con el mar en movimiento. Las películas son inventadas.",
     ready: "Conjuntos listos", name: "Nombre de tu cine", default_name: "Cine en casa.",
     save: "Guardar", as_it_came: "Como venía", building: "Preparando los dibujos…", saving_now: "Guardando…", saved: "Guardado. Recarga Jellyfin para verlo.",
-    removed: "Jellyfin vuelve a estar como estaba.", other: "Jellyfin ya tiene un aspecto que no ha puesto Odiseus, en «Código CSS personalizado». ¿Lo cambio? Lo guardo para devolvértelo con «Como venía».",
+    removed: "Jellyfin vuelve a estar como estaba.", other: "Jellyfin ya tiene un aspecto que no ha puesto Odiseus, en «Código CSS personalizado». ¿Lo cambio? Con «Como venía» volverá lo que había antes de Odiseus.",
+    other_remove: "Lo que hay ahora en Jellyfin no lo ha puesto Odiseus. ¿Lo quito y dejo lo que había antes de Odiseus? Me quedo una copia en el servidor.", busy: "Se está guardando otra vez. Prueba en un momento.",
     theirs: "Lo que hay en Jellyfin", change: "Sí, cambiarlo", leave: "No, dejarlo", password: "Jellyfin no acepta la contraseña que guarda Odiseus. No he cambiado nada.",
     away: "Jellyfin no responde. No he cambiado nada.", none: "Todavía no está instalado el reproductor.", broken: "No ha salido bien. Vuelve a intentarlo.",
     bad_name: "El nombre admite letras, números, espacios y puntuación sencilla, hasta 24.",
@@ -27,7 +28,8 @@ const T = {
     samples: "Real Jellyfin 12.2 screens (in Spanish), with the sea moving. The films are invented.",
     ready: "Ready-made sets", name: "Name of your cinema", default_name: "Home cinema.",
     save: "Save", as_it_came: "As it came", building: "Preparing the drawings…", saving_now: "Saving…", saved: "Saved. Reload Jellyfin to see it.",
-    removed: "Jellyfin is as it was.", other: "Jellyfin already has a look that Odiseus did not put there, in “Custom CSS code”. Change it? I keep it, to give it back with “As it came”.",
+    removed: "Jellyfin is as it was.", other: "Jellyfin already has a look that Odiseus did not put there, in “Custom CSS code”. Change it? “As it came” brings back what was there before Odiseus.",
+    other_remove: "What is in Jellyfin now was not put there by Odiseus. Take it out and leave what was there before Odiseus? A copy is kept on the server.", busy: "It is being saved right now. Try in a moment.",
     theirs: "What is in Jellyfin", change: "Yes, change it", leave: "No, leave it", password: "Jellyfin does not accept the password that Odiseus keeps. Nothing was changed.",
     away: "Jellyfin does not answer. Nothing was changed.", none: "The player is not installed yet.", broken: "That did not work. Try again.",
     bad_name: "The name can have letters, numbers, spaces and simple punctuation, up to 24.",
@@ -70,7 +72,7 @@ const SIZE = { pc: [1366, 768], movil: [390, 844], tele: [1920, 1080] };
 
 const o = { ...BASE };
 const v = { aparato: innerWidth < 700 ? "movil" : "pc", ruta: "inicio" };
-let css = "", n = 0, turn = 0, wait = 0, replace = null, again = null;
+let css = "", n = 0, turn = 0, wait = 0, again = null;
 
 const make = (tag, props = {}, ...children) => {
   const e = document.createElement(tag);
@@ -129,27 +131,27 @@ const paint = async () => {
 };
 const open_sample = () => { mark("aparato", v.aparato); mark("ruta", v.ruta); fit(); $("marco").src = `/look/sample/${v.aparato}-${v.ruta}.html`; };
 
-const trouble = (got) => {
-  if (got.trouble === "other") {
-    replace = got.hash; $("suyo").value = got.text; $("otro").hidden = false; say("");
-    $("otro").scrollIntoView({ block: "nearest" });
-  } else say(T[got.trouble === "failed" ? "broken" : got.trouble] ?? T.broken);
-};
-const act = async (path, body, done) => {
-  again = () => act(path, body, done);
+// A yes is for one text and one thing asked: only its own button sends it.
+const act = async (path, body, done, replace = null) => {
+  again = null;
   $("otro").hidden = true; say(T.saving_now);
   $("guardar").disabled = $("quitar").disabled = true;
   try {
     const got = await call(path, { ...body, replace });
-    replace = null;
-    if (got.trouble) trouble(got); else say(done);
+    if (got.trouble === "other") {
+      again = () => act(path, body, done, got.hash);
+      $("suyo").value = got.text;
+      $("pregunta").textContent = path.endsWith("remove") ? T.other_remove : T.other;
+      $("otro").hidden = false; say("");
+      $("otro").scrollIntoView({ block: "nearest" });
+    } else say(got.trouble ? T[got.trouble] ?? T.broken : done);
   } catch (e) { if (e.message !== "enter") say(T.broken); }
   $("guardar").disabled = $("quitar").disabled = false;
 };
 $("guardar").addEventListener("click", () => act("/api/player/save", { choices: { ...o }, lang }, T.saved));
 $("quitar").addEventListener("click", () => act("/api/player/remove", {}, T.removed));
 $("cambiar").addEventListener("click", () => again?.());
-$("dejar").addEventListener("click", () => { replace = null; $("otro").hidden = true; });
+$("dejar").addEventListener("click", () => { again = null; $("otro").hidden = true; });
 
 addEventListener("message", (e) => { if (e.source === $("marco").contentWindow && e.data?.lista) send(); });
 $("mandos").addEventListener("submit", (e) => e.preventDefault());

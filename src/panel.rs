@@ -185,6 +185,8 @@ pub struct Panel {
     chosen: Mutex<Vec<(String, Instant, Vec<String>)>>,
     /// Held while the look of the player is written.
     styling: Mutex<()>,
+    /// For the player's settings file, which anyone asks for.
+    settings: Arc<Semaphore>,
     /// The same of the files, and how each zip is called.
     packed: Mutex<Vec<(String, Instant, Packed)>>,
     tunnel: Arc<Mutex<Watched>>,
@@ -419,6 +421,7 @@ impl Panel {
             seeing: Arc::new(Semaphore::new(PHOTOS_AT_ONCE)),
             photos: Photos::default(),
             styling: Mutex::default(),
+            settings: Arc::new(Semaphore::new(4)),
             files: Files::default(),
             held: Mutex::default(),
             chosen: Mutex::default(),

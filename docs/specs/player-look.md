@@ -60,6 +60,8 @@ With Marcos:
   through the API. The button was tried by changing the answer to the browser, not yet on a server.
 - Chosen when coding: for `/web/config.json` alone, Caddy asks the panel, which gives the player's own file with the
   button added. If the panel does not answer, Caddy asks the player: it opens all the same, without the button.
+- What there was before the first theme is what "As it came" gives back, also after later changes made in Jellyfin.
+  Those are kept in the server too, and backups carry the record.
 - The button is there only with a name (step 3), because the page is in the panel.
 - The drawings of all the choices weigh about 10 MB. They do not go in the panel, which is at its limit: they
   are served apart, and only when that page is opened.

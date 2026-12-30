@@ -756,6 +756,15 @@ fn add_look_button(servers: &mut serde_json::Map<String, serde_json::Value>, svc
                         ],
                         "load_balancing": {"selection_policy": {"policy": "first"}, "retries": 1},
                         "health_checks": {"passive": {"fail_duration": "5s"}},
+                        // A panel that hangs, or an older one that says no, does not stop it.
+                        "transport": {"protocol": "http", "response_header_timeout": "3s"},
+                        "handle_response": [{
+                            "match": {"status_code": [4, 5]},
+                            "routes": [{"handle": [{
+                                "handler": "reverse_proxy",
+                                "upstreams": [{"dial": dial}]
+                            }]}]
+                        }],
                         "headers": {"request": {"delete": [crate::door::DEVICE]}}
                     }],
                     "terminal": true

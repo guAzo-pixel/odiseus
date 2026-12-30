@@ -169,12 +169,97 @@ fn a_change_made_in_the_player_is_not_written_over_without_asking() {
         Err(Trouble::Other(edited.clone()))
     );
     assert_eq!(f.css(), edited);
-    // Changed with a yes: what is given back is what was there.
+    // Changed with a yes: what is given back is still what there was before Odiseus, and the
+    // edited text is kept.
     let yes = hash_of(&edited);
     p.save(d.path(), "good", &blue(), Language::Es, Some(&yes))
         .unwrap();
     p.remove(d.path(), "good", None).unwrap();
-    assert_eq!(f.css(), edited);
+    assert_eq!(f.css(), "");
+    assert_eq!(kept(d.path()).unwrap().replaced, [edited]);
+}
+
+#[test]
+fn taking_it_out_over_a_newer_text_keeps_that_text() {
+    let d = tempfile::tempdir().unwrap();
+    let f = Fake::new("a {}");
+    let p = f.player();
+    let yes = hash_of("a {}");
+    p.save(d.path(), "good", &blue(), Language::Es, Some(&yes))
+        .unwrap();
+    f.set("b {}");
+    p.remove(d.path(), "good", Some(&hash_of("b {}"))).unwrap();
+    assert_eq!(f.css(), "a {}");
+    assert_eq!(kept(d.path()).unwrap().replaced, ["b {}"]);
+}
+
+#[test]
+fn an_emptied_field_is_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let f = Fake::new("a {}");
+    let p = f.player();
+    let yes = hash_of("a {}");
+    p.save(d.path(), "good", &blue(), Language::Es, Some(&yes))
+        .unwrap();
+    f.set("");
+    let said = p.save(d.path(), "good", &blue(), Language::Es, None);
+    assert_eq!(said, Err(Trouble::Other(String::new())));
+    p.save(d.path(), "good", &blue(), Language::Es, Some(&hash_of("")))
+        .unwrap();
+    p.remove(d.path(), "good", None).unwrap();
+    assert_eq!(f.css(), "a {}");
+}
+
+#[test]
+fn a_second_save_that_fails_keeps_the_first_theme_its_own() {
+    let d = tempfile::tempdir().unwrap();
+    let f = Fake::new("a {}");
+    let p = f.player();
+    let yes = hash_of("a {}");
+    p.save(d.path(), "good", &blue(), Language::Es, Some(&yes))
+        .unwrap();
+    *f.loses.lock().unwrap() = true;
+    assert!(
+        p.save(d.path(), "good", &Choices::default(), Language::Es, None)
+            .is_err()
+    );
+    *f.loses.lock().unwrap() = false;
+    assert_eq!(p.look(d.path(), "good").unwrap().there, There::Ours);
+    p.remove(d.path(), "good", None).unwrap();
+    assert_eq!(f.css(), "a {}");
+}
+
+#[test]
+fn after_a_restore_it_still_knows_what_there_was() {
+    let d = tempfile::tempdir().unwrap();
+    let (old, new) = (d.path().join("old/state"), d.path().join("new/state"));
+    let apps = d.path().join("new/apps");
+    for folder in [&old, &new, &apps] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let f = Fake::new("a {}");
+    let p = f.player();
+    let yes = hash_of("a {}");
+    p.save(&old, "good", &blue(), Language::Es, Some(&yes))
+        .unwrap();
+    fs::copy(file(&old), apps.join(BACKED)).unwrap();
+    assert_eq!(p.look(&new, "good").unwrap().there, There::Ours);
+    p.remove(&new, "good", None).unwrap();
+    assert_eq!(f.css(), "a {}");
+    // Once taken out, the one of the backup does not come back.
+    assert_eq!(p.look(&new, "good").unwrap().choices, Choices::default());
+}
+
+#[test]
+fn a_theme_that_is_not_remembered_is_asked_about_before_it_goes() {
+    let d = tempfile::tempdir().unwrap();
+    let f = Fake::new(&theme::css(&blue(), Language::Es).unwrap());
+    let p = f.player();
+    let asked = p.remove(d.path(), "good", None);
+    assert_eq!(asked, Err(Trouble::Other(f.css())));
+    p.remove(d.path(), "good", Some(&hash_of(&f.css())))
+        .unwrap();
+    assert_eq!(f.css(), "");
 }
 
 #[test]
