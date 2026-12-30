@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::audio::{self, Verdict};
-use crate::languages::{ALL, App, Language};
+use crate::languages::{ALL, App, Language, MIN_SCORE};
 
 /// Refusals of one title after which its language is not tried any more (R15).
 pub const ENOUGH: u32 = 5;
@@ -26,7 +26,8 @@ const ALMOST: f64 = 0.9;
 /// Radarr or Sonarr.
 pub trait Api {
     fn get(&self, path: &str) -> Result<Value, String>;
-    fn send(&self, method: &str, path: &str, body: &Value) -> Result<(), String>;
+    /// What the app answers, or null.
+    fn send(&self, method: &str, path: &str, body: &Value) -> Result<Value, String>;
 }
 
 impl Api for crate::servarr::Arr {
@@ -34,8 +35,8 @@ impl Api for crate::servarr::Arr {
         crate::servarr::Arr::get(self, path)
     }
 
-    fn send(&self, method: &str, path: &str, body: &Value) -> Result<(), String> {
-        crate::servarr::Arr::send(self, method, path, body).map(drop)
+    fn send(&self, method: &str, path: &str, body: &Value) -> Result<Value, String> {
+        crate::servarr::Arr::send(self, method, path, body)
     }
 }
 
@@ -146,6 +147,9 @@ struct Asked {
     language: Language,
     original: &'static str,
     has_file: bool,
+    /// The release never said it was in the language: it was taken to have the film as it
+    /// was filmed (R17), and that is what its audio must be.
+    filmed: bool,
 }
 
 /// The ISO 639-2 code of a language of the apps, by its English name. Empty when unknown,
@@ -218,13 +222,22 @@ fn asked(app: App, record: &Value, profiles: &BTreeMap<i64, Language>) -> Option
             language,
             original,
             has_file: unit["hasFile"] == json!(true),
+            // Without points it is held to the language.
+            filmed: language != Language::AsFilmed
+                && record["customFormatScore"]
+                    .as_i64()
+                    .is_some_and(|points| points < MIN_SCORE),
         },
     ))
 }
 
 /// As it was filmed, in a language that Odiseus cannot name, nothing is refused.
 fn judge(tracks: &[audio::Track], asked: &Asked) -> Verdict {
-    match asked.language {
+    let language = match asked.filmed {
+        true => Language::AsFilmed,
+        false => asked.language,
+    };
+    match language {
         Language::AsFilmed if asked.original.is_empty() => Verdict::NotSaid,
         language => audio::verdict(tracks, language, asked.original),
     }
@@ -354,7 +367,8 @@ fn download(
             let units: Vec<i64> = records.iter().map(|r| r.unit).collect();
             let mut after = heard.clone();
             let mut said = Looked::default();
-            let enough = count(&mut after, &units, &mut said);
+            // One brought as it was filmed says nothing of how hard the language is to find.
+            let enough = !first.filmed && count(&mut after, &units, &mut said);
             let ids: Vec<i64> = records.iter().map(|r| r.id).collect();
             api.send(
                 "DELETE",
@@ -442,7 +456,7 @@ fn grabbed(app: App, api: &dyn Api, record: &Value) -> Result<Option<i64>, Strin
 fn fail(api: &dyn Api, heard: &mut Heard, looked: &mut Looked) {
     for id in heard.failing.clone() {
         match api.send("POST", &format!("history/failed/{id}"), &Value::Null) {
-            Ok(()) => {
+            Ok(_) => {
                 heard.failing.remove(&id);
             }
             Err(e) => looked.problems.push(e),
@@ -495,10 +509,11 @@ fn import(
         return Ok(());
     };
     // Enough refusals: it stays, rather than download for ever (R15).
-    if heard
-        .refusals
-        .get(&one.unit)
-        .is_some_and(|n| n + 1 >= ENOUGH)
+    if !one.asked.filmed
+        && heard
+            .refusals
+            .get(&one.unit)
+            .is_some_and(|n| n + 1 >= ENOUGH)
     {
         count(heard, &[one.unit], looked);
         return Ok(());
@@ -513,7 +528,9 @@ fn import(
     if refused.insert(hash) {
         heard.failing.insert(grab);
     }
-    count(heard, &[one.unit], looked);
+    if !one.asked.filmed {
+        count(heard, &[one.unit], looked);
+    }
     let title = record["sourceTitle"].as_str().unwrap_or(path);
     looked.refused.push(title.to_owned());
     fail(api, heard, looked);
@@ -653,9 +670,9 @@ mod tests {
             found.map(|a| a.1.clone()).ok_or_else(|| path.to_owned())
         }
 
-        fn send(&self, method: &str, path: &str, _: &Value) -> Result<(), String> {
+        fn send(&self, method: &str, path: &str, _: &Value) -> Result<Value, String> {
             self.sent.borrow_mut().push(format!("{method} {path}"));
-            Ok(())
+            Ok(Value::Null)
         }
     }
 
@@ -895,6 +912,7 @@ mod tests {
     #[test]
     fn as_filmed_in_an_unknown_language_refuses_nothing() {
         let asked = Asked {
+            filmed: false,
             language: Language::AsFilmed,
             original: code_of("Klingon"),
             has_file: false,
@@ -904,5 +922,24 @@ mod tests {
             title: String::new(),
         };
         assert_eq!(judge(&[track], &asked), Verdict::NotSaid);
+    }
+
+    #[test]
+    fn what_was_brought_as_it_was_filmed_is_held_to_the_original_language() {
+        let brought = |file| {
+            let mut fake = radarr(7, false, 0.1, Some(file));
+            fake.answers[1].1["records"][0]["customFormatScore"] = json!(600);
+            fake
+        };
+        // The original one stays.
+        let fake = brought("eng");
+        once(&fake, &mut Heard::default());
+        assert!(fake.sent.borrow().is_empty());
+        // A third language is refused, and says nothing against the one asked for.
+        let fake = brought("ger");
+        let mut heard = Heard::default();
+        assert_eq!(once(&fake, &mut heard).refused, ["Invented"]);
+        assert!(heard.refusals.is_empty());
+        assert!(fake.sent.borrow()[0].ends_with("skipRedownload=false"));
     }
 }

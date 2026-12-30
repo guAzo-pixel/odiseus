@@ -1,5 +1,6 @@
 //! Command line entry point.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -2721,7 +2722,27 @@ fn apply_name(base: &Layout) -> Result<ExitCode, String> {
 /// What was heard of the downloads, in the folder of state.
 const HEARD: &str = "heard.json";
 
-/// One look at what is downloading and what came in (spec: your-language, R11 to R16).
+/// What is not in its language yet, in the folder of state.
+const WAITING: &str = "waiting.json";
+
+/// Reads one of the files that are kept between looks; a new one is empty.
+fn kept<T: Default + serde::de::DeserializeOwned>(file: &Path) -> Result<T, String> {
+    match std::fs::read(file) {
+        Ok(text) => serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(format!("{}: {e}", file.display())),
+    }
+}
+
+/// The output of `date` with these arguments.
+fn date(args: &[&str]) -> Result<String, String> {
+    let five = std::time::Duration::from_secs(5);
+    let out = odiseus::system::run("date", args, None, five).map_err(|e| e.to_string())?;
+    Ok(out.stdout.trim().to_owned())
+}
+
+/// One look at what is downloading and what came in, and at what is still missing in its
+/// language (spec: your-language, R11 to R20).
 fn language_check() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let Ok(pkg) = installed::server(&places(&base).package_dir()) else {
@@ -2732,13 +2753,9 @@ fn language_check() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     };
     let file = base.state().join(HEARD);
-    let mut heard = match std::fs::read(&file) {
-        Ok(text) => {
-            serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", file.display()))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
-        Err(e) => return Err(format!("{}: {e}", file.display())),
-    };
+    let mut heard: BTreeMap<String, odiseus::listening::Heard> = kept(&file)?;
+    let waiting_file = base.state().join(WAITING);
+    let mut waiting: BTreeMap<String, odiseus::waiting::Waiting> = kept(&waiting_file)?;
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
     let runner = ServerRunner {
         package: Arc::new(pkg),
@@ -2748,17 +2765,25 @@ fn language_check() -> Result<ExitCode, String> {
         steps: None,
         off: Default::default(),
     };
-    let now = odiseus::system::run(
-        "date",
-        &["-u", "+%Y-%m-%dT%H:%M:%SZ"],
-        None,
-        std::time::Duration::from_secs(5),
-    )
-    .map_err(|e| e.to_string())?;
-    let looked = runner.listen(&mut heard, now.stdout.trim());
+    let text = date(&["-u", "+%Y-%m-%dT%H:%M:%SZ"])?;
+    let now = odiseus::waiting::Now {
+        seconds: names::now(),
+        text: &text,
+        hour: date(&["+%H"])?.parse().map_err(|_| "no hour of the day")?,
+    };
+    let mut saved = waiting.clone();
+    let mut save = |app: &str, one: &odiseus::waiting::Waiting| {
+        saved.insert(app.to_owned(), one.clone());
+        let text = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
+        names::put(&waiting_file, text, None)
+    };
+    let looked = runner.listen(&mut heard, &mut waiting, &now, &mut save);
+    let kept = serde_json::to_string(&waiting).map_err(|e| e.to_string())?;
+    let waiting_kept = names::put(&waiting_file, kept, None);
     // Also when it failed half way: a refusal made must stay counted.
     let text = serde_json::to_string(&heard).map_err(|e| e.to_string())?;
     names::put(&file, text, None)?;
+    waiting_kept?;
     let looked = looked?;
     for title in &looked.refused {
         println!("Not in the language asked for, searching another: {title}");
