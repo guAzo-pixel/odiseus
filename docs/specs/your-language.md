@@ -1,6 +1,6 @@
 # Films and series in your language
 
-- Status: draft, waiting for Marcos. The three questions it had were answered on 2026-12-30.
+- Status: approved by Marcos on 2026-12-30, to be built as the first step of v0.9
 - Marcos asked for it on 2026-12-30: what the profile for Spanish from Spain does well on their own server, also
   for other common languages. The profiles come already made. Nothing to search in is ticked by default.
 
