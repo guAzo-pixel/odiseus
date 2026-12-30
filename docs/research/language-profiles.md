@@ -30,6 +30,23 @@ ODISEUS_LAB_HOST=172.17.0.1 ODISEUS_LAB_RADARR_KEY=... ODISEUS_LAB_SONARR_KEY=..
 
 The check leaves its formats, profiles and indexer in those apps.
 
+## Listening to the downloads
+Tried on 2026-12-30 with the same images of Radarr and Sonarr, qBittorrent 5.2.4 and small invented
+videos, seeded by a second qBittorrent.
+
+- A download whose audio is in another language was refused and blocklisted by both apps while it was
+  still downloading, once the ends of the file had arrived.
+- A film already imported before the first look was deleted from the library and its download marked
+  as failed. A right one stayed.
+- The `ffprobe` of each app's image reads the partial files.
+- Not by Radarr's "import using script": on an upgrade it deletes the old file before running the
+  script, so a refusal there would leave nothing (R14).
+- A download that finishes between two looks is caught only once imported. If it replaced a file, the
+  old one is already gone. Holding the speed until the audio is read makes this unlikely.
+
+`tests/listening.rs` looks every few seconds at a lab app (`ODISEUS_LAB_APP`, `_IP`, `_KEY`,
+`_QBIT`, `_QBIT_PASSWORD`, `_SECONDS`).
+
 ## Notice of the recipes used
 The French words start from the recipes of [TRaSH Guides](https://github.com/TRaSH-Guides/Guides), as they
 were on 2026-12-30 (commit `51ee0123`).
