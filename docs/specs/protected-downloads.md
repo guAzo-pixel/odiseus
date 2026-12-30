@@ -1,6 +1,6 @@
 # Protected downloads
 
-- Status: approved by Marcos on 2026-12-30, screens to be drawn before coding
+- Status: approved by Marcos on 2026-12-30, with its first two screens (the ship and the choice)
 - Decision: [0027](../decisions/0027-scope-v09.md)
 
 ## Goal
@@ -34,6 +34,19 @@ Today Films and series downloads by torrent with the connection of the home, and
 - R7 The steps are drawn one per screen, as in the assistant of the access from outside: hire it, get its file, and
   put it in the panel.
 
+### How it is shown (approved by Marcos on 2026-12-30)
+- R18 The risk is told with something that happens to our ship, one more of its states. Its design does not change: same sail, same letters,
+  nothing drawn around it. No address is written on it.
+  - **Leak**, without protection: its near side is open, it leans, and it loses letters that turn into squares of the sea.
+  - **Covered**, with a VPN: boards of the colour of that company cover the side.
+  - **Stopped**, if the VPN falls: the sail is furled and the oars are still.
+- R19 The words say the same as the ship: "You have a leak", "Who covers it?", "Leak covered". Whoever does not see the drawing misses nothing.
+- R20 Each option has its name and a drawing of ours made as the ship is: something of its country, in its colours. Proton VPN, a Swiss
+  mountain in purple; AirVPN, the tower of Pisa in light blue; Mullvad, the painted horse of Dalarna in yellow and blue. **No logo is used**,
+  and nothing that looks like one.
+- R21 The panel compares them in four lines: the price, what one has to do, if others have reviewed it, and if it downloads fast. "More information"
+  has the best and the worst of each, where it is, what it keeps, the prices, who is recommended, that nobody pays Odiseus, and the sources with their date.
+
 ### Connecting
 - R8 The file is taken by pasting it or choosing it. It is checked before being used: only the keys that are needed, and nothing in it
   that runs an order. It is kept with the secrets, and never goes to a log, to the browser again, or to a backup that is not encrypted.
@@ -60,15 +73,15 @@ Today Films and series downloads by torrent with the connection of the home, and
 
 ## The three options, checked on 2026-12-30
 
-| Company | Price | Opens a port | Sets it apart |
-| --- | --- | --- | --- |
-| [Proton VPN](https://protonvpn.com/support/port-forwarding), paid plan | From about 4.50 USD a month for a year, 10 for one month | Yes, and Gluetun does it alone | The easiest: the port sets itself |
-| [AirVPN](https://airvpn.org/faq/port_forwarding/) | From about 5 USD a month for a year, 8 for one month | Yes, chosen once on its page | Cheaper for longer times |
-| [Mullvad](https://mullvad.net/en/pricing) | 5 EUR a month, always | [No, since 2023](https://mullvad.net/en/blog/removing-the-support-for-forwarded-ports) | One month at a time, without giving an e-mail or a name |
+| Company | Country | Price | Opens a port | Reviewed by others | Sets it apart |
+| --- | --- | --- | --- | --- | --- |
+| [Proton VPN](https://protonvpn.com/support/port-forwarding), paid plan | Switzerland | About 4 USD a month for the first year, then more; 10 for one month | Yes, and Gluetun does it alone | [Each year since 2022](https://protonvpn.com/blog/no-logs-audit) | The easiest: the port sets itself |
+| [AirVPN](https://airvpn.org/faq/port_forwarding/) | Italy, and it does not admit who lives there | [7 EUR one month, 49 one year, 99 three years](https://airvpn.org/plans/) | Yes, chosen once on its page | None found | Cheaper for longer times |
+| [Mullvad](https://mullvad.net/en/pricing) | Sweden | 5 EUR a month, always | [No, since 2023](https://mullvad.net/en/blog/removing-the-support-for-forwarded-ports) | Several times | One month at a time, without giving an e-mail or a name |
 
-Recommended: Proton VPN, because it needs the fewest steps. The prices of Proton and AirVPN come from
-[two](https://gizmodo.com/best-vpn/proton-vpn/pricing) [reviews](https://www.top10vpn.com/reviews/airvpn/), not from their shops: they are checked there
-before publishing. No free plan is offered: that of Proton has no torrents.
+Recommended: Proton VPN, because it needs the fewest steps. The prices of AirVPN and Mullvad come from their own pages. That of AirVPN is the normal
+one, without the discount of Christmas that was there that day. That of Proton comes from [a review](https://cybernews.com/best-vpn/protonvpn-review/pricing/)
+of November: it is checked in its shop before publishing. No free plan is offered: that of Proton has no torrents.
 
 ## Out of scope
 - Our own VPN, paying through Odiseus, protecting the searches or the whole server, and eMule (v1.1).
@@ -88,3 +101,4 @@ With Marcos:
 
 ## Decided (2026-12-30)
 - The downloads of a new home wait for the choice (R1).
+- The ship with a leak and the three drawings, without logos (R18 to R20).
