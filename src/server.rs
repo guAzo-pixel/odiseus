@@ -20,7 +20,7 @@ use crate::package::Package;
 use crate::qbit;
 use crate::secrets::{O_NOFOLLOW, SecretStore};
 use crate::servarr;
-use crate::{languages, listening};
+use crate::{languages, listening, waiting};
 use crate::{system, tunnel};
 use serde_json::Value;
 use serde_json::json;
@@ -1613,7 +1613,9 @@ impl ServerRunner {
     pub fn listen(
         &self,
         heard: &mut BTreeMap<String, listening::Heard>,
-        now: &str,
+        waiting: &mut BTreeMap<String, waiting::Waiting>,
+        now: &waiting::Now,
+        save: &mut dyn FnMut(&str, &waiting::Waiting) -> Result<(), String>,
     ) -> Result<listening::Looked, String> {
         let (uid, gid) = odiseus_ids().ok_or("the odiseus user does not exist")?;
         let client = self
@@ -1639,18 +1641,23 @@ impl ServerRunner {
                 app,
                 user: format!("{uid}:{gid}"),
             };
+            let heard = heard.entry(name.to_owned()).or_default();
+            let waiting = waiting.entry(name.to_owned()).or_default();
+            let mut save = |w: &waiting::Waiting| save(name, w);
             let looked = self.arr(&service, name).and_then(|arr| {
-                let heard = heard.entry(name.to_owned()).or_default();
-                listening::look(app, &arr, &client, &probe, heard, now)
+                // Profiles changed for a search go back before anything reads them.
+                waiting::restore(app, &arr, waiting, &mut save)?;
+                let looked = listening::look(app, &arr, &client, &probe, heard, now.text)?;
+                all.refused.extend(looked.refused);
+                all.gave_up.extend(looked.gave_up);
+                all.problems.extend(looked.problems);
+                let looked = waiting::look(app, &arr, heard, waiting, now, &mut save)?;
+                all.problems.extend(looked.problems);
+                Ok(())
             });
-            match looked {
-                Ok(looked) => {
-                    all.refused.extend(looked.refused);
-                    all.gave_up.extend(looked.gave_up);
-                    all.problems.extend(looked.problems);
-                }
-                // One app that does not answer does not stop the other.
-                Err(e) => all.problems.push(format!("{name}: {e}")),
+            // One app that does not answer does not stop the other.
+            if let Err(e) = looked {
+                all.problems.push(format!("{name}: {e}"));
             }
         }
         Ok(all)

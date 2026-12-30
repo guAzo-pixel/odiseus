@@ -47,6 +47,23 @@ videos, seeded by a second qBittorrent.
 `tests/listening.rs` looks every few seconds at a lab app (`ODISEUS_LAB_APP`, `_IP`, `_KEY`,
 `_QBIT`, `_QBIT_PASSWORD`, `_SECONDS`).
 
+## Bringing it as it was filmed
+Tried on 2026-12-30 with the same images, a second qBittorrent as the seeder and invented videos.
+
+- Changing the title to the "as it was filmed" profile, running its search and putting the language
+  profile back is enough: the download stays, imports under the language profile with the points of
+  what it is (600), and a release in the language found later replaces it. Seen with a film, and with
+  a series that arrived as a season pack and then had one episode replaced.
+- The points of the queue and of the history are those of the profile the title has at that moment.
+  So a download under 1500 is one that never said it was in the language, and its audio is held to
+  the original one.
+- In the "as it was filmed" profile a file in another language counts as very bad. A search with that
+  profile could replace it, so only what is missing is searched for, and a whole season only when
+  none of its episodes has a file.
+
+`tests/waiting.rs` takes one look at a lab app at the hour in `ODISEUS_LAB_HOURS`, keeping what it
+remembers in `ODISEUS_LAB_STATE`.
+
 ## Notice of the recipes used
 The French words start from the recipes of [TRaSH Guides](https://github.com/TRaSH-Guides/Guides), as they
 were on 2026-12-30 (commit `51ee0123`).
