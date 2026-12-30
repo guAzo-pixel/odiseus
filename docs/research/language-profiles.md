@@ -64,6 +64,19 @@ Tried on 2026-12-30 with the same images, a second qBittorrent as the seeder and
 `tests/waiting.rs` takes one look at a lab app at the hour in `ODISEUS_LAB_HOURS`, keeping what it
 remembers in `ODISEUS_LAB_STATE`.
 
+## Subtitles
+Tried on 2026-12-30 with the pinned images of Bazarr (1.6.2) and Radarr.
+
+- A language profile with "exclude audio" on its only language asks for subtitles only where the audio
+  is another one. A file in English then lacks Spanish; one with Spanish subtitles inside does not.
+- Writing the profiles of Bazarr replaces all of them, so those of the user are sent back with ours.
+- Bazarr searches again by itself every few hours, so the day's limit of R24 needs nothing else.
+- Not tried: OpenSubtitles.com itself. The lab cannot reach it and Odiseus has no account, so a
+  wrong password, the daily limit and the other accent (R22, R24, R25) are left to a real server.
+  Bazarr has no way to test an account before there is something to search.
+
+`tests/subtitles.rs` tells a lab Bazarr what a lab Radarr wants.
+
 ## Notice of the recipes used
 The French words start from the recipes of [TRaSH Guides](https://github.com/TRaSH-Guides/Guides), as they
 were on 2026-12-30 (commit `51ee0123`).
