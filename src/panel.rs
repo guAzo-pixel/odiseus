@@ -183,6 +183,8 @@ pub struct Panel {
     held: Mutex<u64>,
     /// What somebody chose to download together: a browser only downloads an address.
     chosen: Mutex<Vec<(String, Instant, Vec<String>)>>,
+    /// Held while the look of the player is written.
+    styling: Mutex<()>,
     /// The same of the files, and how each zip is called.
     packed: Mutex<Vec<(String, Instant, Packed)>>,
     tunnel: Arc<Mutex<Watched>>,
@@ -416,6 +418,7 @@ impl Panel {
             known: Arc::new(Semaphore::new(AT_ONCE)),
             seeing: Arc::new(Semaphore::new(PHOTOS_AT_ONCE)),
             photos: Photos::default(),
+            styling: Mutex::default(),
             files: Files::default(),
             held: Mutex::default(),
             chosen: Mutex::default(),
@@ -2140,6 +2143,12 @@ fn cookie(headers: &HeaderMap) -> Option<String> {
 /// For every request: only for this name, orders only from its own page, and headers that
 /// leave other pages and other sites out.
 async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next) -> Response {
+    // Asked by the player through Caddy, with its own name: it says nothing but the button.
+    if request.uri().path() == crate::compose::PLAYER_SETTINGS {
+        return next.run(request).await;
+    }
+    // The sample of the player's look goes inside its page, with the styles it brings.
+    let sample = request.uri().path().starts_with("/look/sample/");
     // A PDF opens inside the page. The page itself goes inside nothing.
     let inside = request.uri().path().starts_with("/api/files/see/");
     let headers = request.headers();
@@ -2171,7 +2180,9 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
     for (name, value) in [
         (
             "content-security-policy",
-            if inside {
+            if sample {
+                "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+            } else if inside {
                 "default-src 'none'; frame-ancestors 'self'"
             } else {
                 "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self'; frame-ancestors 'none'"
@@ -2747,6 +2758,9 @@ fn takes_gzip(headers: &HeaderMap) -> bool {
             name.trim().eq_ignore_ascii_case("gzip") && much.parse().is_ok_and(|q: f32| q > 0.0)
         })
 }
+
+#[path = "panel_look.rs"]
+mod look_page;
 
 /// What Caddy reaches. Nothing of the root's socket is here (R8).
 pub fn router(panel: Arc<Panel>) -> Router {
@@ -3478,6 +3492,7 @@ pub fn router(panel: Arc<Panel>) -> Router {
                 },
             ),
         )
+        .merge(look_page::routes())
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(Arc::clone(&panel), guard))
         .with_state(panel)
@@ -3588,6 +3603,82 @@ mod tests {
             d.to_owned(),
             Arc::new(jobs),
         ))
+    }
+
+    #[tokio::test]
+    async fn the_look_of_the_player_is_only_for_who_is_in() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        let choices = json!({"choices": {}, "lang": "en"});
+        for (path, body) in [
+            ("/api/player", json!({})),
+            ("/api/player/preview", choices.clone()),
+            ("/api/player/save", choices.clone()),
+            ("/api/player/remove", json!({})),
+        ] {
+            assert_eq!(
+                b.send(&p, path, Some(body)).await,
+                (401, NO("enter")),
+                "{path}"
+            );
+        }
+        let link = secret(&p.link().unwrap());
+        assert_eq!(b.add(&p, Some(&link)).await.0, 200);
+        // No player installed here.
+        let (status, said) = b.send(&p, "/api/player", Some(json!({}))).await;
+        assert_eq!((status, said), (200, json!({"trouble": "none"})));
+        let (status, said) = b.send(&p, "/api/player/preview", Some(choices)).await;
+        assert_eq!(status, 200);
+        assert!(said["css"].as_str().unwrap().starts_with("/* Odiseus"));
+        let odd = json!({"choices": {"ground": "green"}, "lang": "en"});
+        let (status, _) = b.send(&p, "/api/player/preview", Some(odd)).await;
+        assert_eq!(status, 422);
+        let odd = json!({"choices": {"name": "a\"}"}, "lang": "en"});
+        let (_, said) = b.send(&p, "/api/player/preview", Some(odd)).await;
+        assert_eq!(said, json!({"trouble": "bad_name"}));
+    }
+
+    #[tokio::test]
+    async fn the_page_of_the_look_and_its_samples() {
+        use tower::ServiceExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let get = |path: &str, host: &str| {
+            let request = axum::http::Request::get(path)
+                .header("host", host)
+                .header("accept-encoding", "gzip")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            router(Arc::clone(&p)).oneshot(request)
+        };
+        for path in [
+            "/look",
+            "/look/page.js",
+            "/look/page.css",
+            "/look/frame.js",
+            "/look/logo-n.svg",
+            "/look/logo-p.svg",
+        ] {
+            assert_eq!(get(path, NAME).await.unwrap().status(), 200, "{path}");
+        }
+        for device in ["pc", "movil", "tele"] {
+            for screen in ["inicio", "peli", "pelis", "ver", "entrada"] {
+                let path = format!("/look/sample/{device}-{screen}.html");
+                let r = get(&path, NAME).await.unwrap();
+                assert_eq!(r.status(), 200, "{path}");
+                let policy = r.headers()["content-security-policy"].to_str().unwrap();
+                assert!(policy.contains("frame-ancestors 'self'"), "{path}");
+            }
+        }
+        let other = get("/look/sample/..%2F..%2Fsecrets.html", NAME)
+            .await
+            .unwrap();
+        assert_eq!(other.status(), 404);
+        assert_eq!(get("/look", "other").await.unwrap().status(), 421);
+        // The player asks with its own name. With no player there is nothing to give.
+        let r = get("/web/config.json", "jellyfin.home").await.unwrap();
+        assert_eq!(r.status(), 502);
     }
 
     fn secret(link: &str) -> String {

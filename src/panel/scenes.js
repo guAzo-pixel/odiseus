@@ -139,6 +139,7 @@ export function scenes(k) {
     else {
       box.push(buttons(wrong.some((m) => m.action.do === "repair") && button(t.repair, k.want({ do: "repair" }), "main"),
         !off && !wrong.length && !f.gone && link(own[a] ?? url, t.app_open, "main"),
+        a === "jellyfin" && !off && !f.gone && make("a", { class: "button", href: "/look" }, t.player_look),
         !f.s.busy && !f.gone && (off ? button(t.app_on, k.want({ do: "start", app: a }), "main") : button(t.app_off, () => k.ask_off(a))), button(t.close, () => k.touch(a))));
       if (turning && turning.state !== "running" && turning.state !== "done") box.push(make("p", { class: "bad" }, t.turned[turning.order.do][2](role(a))), details(t.details, make("pre", {}, turning.said)));
       const decide = wrong.filter((m) => m.action.do !== "repair");
