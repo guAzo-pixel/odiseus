@@ -120,12 +120,12 @@ With Marcos:
 ## What is known and what is not
 - Read on 2026-12-30: the real profile and its history, the code with which Radarr recognises languages, and the
   recipes of TRaSH Guides. Nothing of this spec has been tried yet.
-- Marcos's server has an older Radarr (6.4) than the package (7.0), so every rule is tested again on 7.0.
+- The profile in daily use was not made for the version of Radarr in the package, so every rule is tested again on it.
 - To choose when coding: how to look at the audio before Radarr or Sonarr take the file, and with which program.
 
 ## Open questions
 1. If a title does not exist in the chosen language, wait or bring it as it was filmed? Recommended: wait and
    say so, with the button of R18.
 2. Japanese animation: also in the chosen language? Recommended: as it was filmed, because much of it is never
-   dubbed. Seerr can give it its own profile.
+   dubbed. for series, Seerr can give it its own profile.
 3. When? It is not in v0.8. Recommended: right after the look of the player, and before v0.9.
