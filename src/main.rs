@@ -2779,10 +2779,11 @@ fn language_check() -> Result<ExitCode, String> {
     };
     let looked = runner.listen(&mut heard, &mut waiting, &now, &mut save);
     let kept = serde_json::to_string(&waiting).map_err(|e| e.to_string())?;
-    names::put(&waiting_file, kept, None)?;
+    let waiting_kept = names::put(&waiting_file, kept, None);
     // Also when it failed half way: a refusal made must stay counted.
     let text = serde_json::to_string(&heard).map_err(|e| e.to_string())?;
     names::put(&file, text, None)?;
+    waiting_kept?;
     let looked = looked?;
     for title in &looked.refused {
         println!("Not in the language asked for, searching another: {title}");

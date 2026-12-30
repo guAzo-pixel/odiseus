@@ -1618,6 +1618,29 @@ impl ServerRunner {
         save: &mut dyn FnMut(&str, &waiting::Waiting) -> Result<(), String>,
     ) -> Result<listening::Looked, String> {
         let (uid, gid) = odiseus_ids().ok_or("the odiseus user does not exist")?;
+        let mut all = listening::Looked::default();
+        // Profiles changed for a search go back before anything reads them, and even when
+        // qBittorrent does not answer.
+        for (app, name) in [
+            (languages::App::Radarr, "radarr"),
+            (languages::App::Sonarr, "sonarr"),
+        ] {
+            let Some(service) = self.service_for_app(name) else {
+                continue;
+            };
+            let waiting = waiting.entry(name.to_owned()).or_default();
+            if waiting.swapped.is_empty() {
+                continue;
+            }
+            let mut save = |w: &waiting::Waiting| save(name, w);
+            let restored = self
+                .arr(&service, name)
+                .and_then(|arr| waiting::restore(app, &arr, waiting, &mut save));
+            match restored {
+                Ok(problems) => all.problems.extend(problems),
+                Err(e) => all.problems.push(format!("{name}: {e}")),
+            }
+        }
         let client = self
             .service_for_app("qbittorrent")
             .ok_or("no qbittorrent service")?;
@@ -1625,7 +1648,6 @@ impl ServerRunner {
             &format!("http://{}:8080", self.ip(&client)?),
             &self.admin_password(false)?,
         )?;
-        let mut all = listening::Looked::default();
         for (app, name) in [
             (languages::App::Radarr, "radarr"),
             (languages::App::Sonarr, "sonarr"),
@@ -1645,8 +1667,6 @@ impl ServerRunner {
             let waiting = waiting.entry(name.to_owned()).or_default();
             let mut save = |w: &waiting::Waiting| save(name, w);
             let looked = self.arr(&service, name).and_then(|arr| {
-                // Profiles changed for a search go back before anything reads them.
-                waiting::restore(app, &arr, waiting, &mut save)?;
                 let looked = listening::look(app, &arr, &client, &probe, heard, now.text)?;
                 all.refused.extend(looked.refused);
                 all.gave_up.extend(looked.gave_up);

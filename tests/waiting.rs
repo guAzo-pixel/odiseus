@@ -36,7 +36,8 @@ fn look_at_an_hour() {
     let hours: u64 = env("ODISEUS_LAB_HOURS").parse().unwrap();
     let now = Now {
         seconds: 1_800_000_000 + hours * 3600,
-        text: "2026-12-30T00:00:00Z",
+        // What the app grabbed from here on is what this look brought.
+        text: &env("ODISEUS_LAB_NOW"),
         hour: 12,
     };
     let mut save = |_: &Waiting| Ok(());
