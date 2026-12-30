@@ -6,9 +6,15 @@
 //! recipes of TRaSH Guides (<https://github.com/TRaSH-Guides/Guides>, MIT licence,
 //! Copyright (c) 2021 TRaSH), pinned here and never downloaded while running.
 //!
-//! This module only says what the formats and the profiles are. It writes nothing.
+//! What Odiseus writes in an app it owns, and nothing else (R29, decision 0012): a format or a
+//! profile that somebody changed is left as it is until they are asked.
+
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::servarr::Arr;
 
 /// Under this, nothing counts as being in the chosen language (R5).
 pub const MIN_SCORE: i64 = 1500;
@@ -400,9 +406,203 @@ pub fn profile_body(language: Language, app: App, schema: &Value) -> Result<Valu
     Ok(profile)
 }
 
+/// What Odiseus decides of a format, whatever else the app says about it.
+fn format_content(format: &Value) -> Value {
+    let specifications: Vec<Value> = format["specifications"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| {
+            // The app lists the fields with their labels and help; only the values are ours.
+            let fields: BTreeMap<&str, &Value> = s["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| Some((f["name"].as_str()?, &f["value"])))
+                .filter(|(name, _)| *name != "exceptLanguage")
+                .collect();
+            json!([s["implementation"], s["negate"], s["required"], fields])
+        })
+        .collect();
+    json!(specifications)
+}
+
+/// What Odiseus decides of a profile.
+fn profile_content(profile: &Value) -> Value {
+    let mut scores: Vec<(&str, i64)> = profile["formatItems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| Some((f["name"].as_str()?, f["score"].as_i64()?)))
+        .filter(|(_, score)| *score != 0)
+        .collect();
+    scores.sort_unstable();
+    let mut qualities = Vec::new();
+    for item in profile["items"].as_array().into_iter().flatten() {
+        if item["allowed"] != json!(true) {
+            continue;
+        }
+        match item["items"].as_array() {
+            Some(group) if !group.is_empty() => {
+                qualities.extend(group.iter().filter_map(item_name));
+            }
+            _ => qualities.extend(item_name(item)),
+        }
+    }
+    json!([
+        scores,
+        qualities,
+        profile["upgradeAllowed"],
+        profile["minFormatScore"],
+        profile["cutoffFormatScore"],
+        profile["minUpgradeFormatScore"],
+        profile["language"]["id"],
+    ])
+}
+
+fn fingerprint(content: &Value) -> String {
+    Sha256::digest(content.to_string())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What to do with one format or profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Create,
+    Keep,
+    /// It is as Odiseus left it, and the recipe is newer.
+    Update,
+    /// Somebody else changed it: it is not written again without asking.
+    Ask,
+}
+
+fn step(current: Option<&Value>, wanted: &Value, recorded: Option<&String>) -> Step {
+    match current {
+        None => Step::Create,
+        Some(current) if current == wanted => Step::Keep,
+        Some(current) if recorded == Some(&fingerprint(current)) => Step::Update,
+        Some(_) => Step::Ask,
+    }
+}
+
+/// What Odiseus left in one app, by name, to tell its own work from a change by others.
+pub type Records = BTreeMap<String, String>;
+
+/// What writing the profile of a language did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    /// The id of the profile in the app.
+    pub profile: i64,
+    /// Names of what was left as it is, because somebody changed it.
+    pub changed_by_others: Vec<String>,
+}
+
+fn by_name<'a>(list: &'a [Value], name: &str) -> Option<&'a Value> {
+    list.iter().find(|x| x["name"] == json!(name))
+}
+
+/// Writes one format or profile, unless somebody else changed it, and gives its id.
+fn put(
+    arr: &Arr,
+    path: &str,
+    have: &[Value],
+    mut body: Value,
+    content: fn(&Value) -> Value,
+    records: &mut Records,
+    written: &mut Written,
+) -> Result<i64, String> {
+    let name = body["name"].as_str().ok_or("no name")?.to_owned();
+    let key = format!("{path}/{name}");
+    let current = by_name(have, &name);
+    let wanted = content(&body);
+    let id = current.and_then(|c| c["id"].as_i64());
+    let id = match step(current.map(content).as_ref(), &wanted, records.get(&key)) {
+        Step::Create => arr.send("POST", path, &body)?["id"].as_i64(),
+        Step::Update => {
+            body["id"] = json!(id);
+            arr.send("PUT", &format!("{path}/{}", body["id"]), &body)?;
+            id
+        }
+        Step::Keep => id,
+        Step::Ask => {
+            written.changed_by_others.push(name);
+            return id.ok_or_else(|| "the app gave no id".into());
+        }
+    };
+    records.insert(key, fingerprint(&wanted));
+    id.ok_or_else(|| "the app gave no id".into())
+}
+
+/// Creates in an app the formats and the profile of a language, or brings up to date those
+/// that are still as Odiseus left them. Those of the user are never touched.
+/// The caller keeps `records`, also when this fails half way.
+pub fn write(
+    arr: &Arr,
+    app: App,
+    language: Language,
+    records: &mut Records,
+) -> Result<Written, String> {
+    let mut written = Written::default();
+    let have = arr.list("customformat")?;
+    for format in formats(language, app) {
+        put(
+            arr,
+            "customformat",
+            &have,
+            format_body(&format),
+            format_content,
+            records,
+            &mut written,
+        )?;
+    }
+    let schema = arr.get("qualityprofile/schema")?;
+    written.profile = put(
+        arr,
+        "qualityprofile",
+        &arr.list("qualityprofile")?,
+        profile_body(language, app, &schema)?,
+        profile_content,
+        records,
+        &mut written,
+    )?;
+    Ok(written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_is_still_as_odiseus_left_it_is_written_again() {
+        let old = json!("old");
+        let new = json!("new");
+        let left = fingerprint(&old);
+        assert_eq!(step(None, &new, None), Step::Create);
+        assert_eq!(step(Some(&new), &new, None), Step::Keep);
+        assert_eq!(step(Some(&old), &new, Some(&left)), Step::Update);
+        let theirs = json!("theirs");
+        assert_eq!(step(Some(&theirs), &new, Some(&left)), Step::Ask);
+        // The same name, never written by Odiseus.
+        assert_eq!(step(Some(&theirs), &new, None), Step::Ask);
+    }
+
+    #[test]
+    fn what_the_app_adds_to_a_format_does_not_count_as_a_change() {
+        for f in formats(Language::German, App::Radarr) {
+            let sent = format_body(&f);
+            let mut answered = sent.clone();
+            answered["id"] = json!(7);
+            for spec in answered["specifications"].as_array_mut().unwrap() {
+                spec["implementationName"] = json!("Language");
+                for field in spec["fields"].as_array_mut().unwrap() {
+                    field["label"] = json!("Value");
+                }
+            }
+            assert_eq!(format_content(&answered), format_content(&sent));
+        }
+    }
 
     #[test]
     fn ids_go_both_ways() {
