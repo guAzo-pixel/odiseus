@@ -228,7 +228,7 @@ mod real {
     //! The same table, answered by the apps.
 
     use super::*;
-    use odiseus::languages::{ALL, format_body, profile_body};
+    use odiseus::languages::{ALL, MIN_SCORE, Records, write};
     use odiseus::servarr::Arr;
     use serde_json::{Value, json};
     use std::io::{BufRead, BufReader, Write};
@@ -294,38 +294,36 @@ mod real {
             .and_then(|x| x["id"].as_i64())
     }
 
-    /// Creates or writes again the formats and the profile of a language; gives its id.
-    fn set_up(arr: &Arr, app: App, language: Language) -> i64 {
-        let have = arr.list("customformat").unwrap();
-        for format in formats(language, app) {
-            let mut body = format_body(&format);
-            match named(&have, format.name) {
-                Some(id) => {
-                    body["id"] = json!(id);
-                    arr.send("PUT", &format!("customformat/{id}"), &body)
-                        .unwrap();
-                }
-                None => {
-                    arr.send("POST", "customformat", &body).unwrap();
-                }
-            }
-        }
-        let schema = arr.get("qualityprofile/schema").unwrap();
-        let mut body = profile_body(language, app, &schema).unwrap();
-        match named(
-            &arr.list("qualityprofile").unwrap(),
-            language.profile_name(),
-        ) {
-            Some(id) => {
-                body["id"] = json!(id);
-                arr.send("PUT", &format!("qualityprofile/{id}"), &body)
-                    .unwrap();
-                id
-            }
-            None => arr.send("POST", "qualityprofile", &body).unwrap()["id"]
-                .as_i64()
-                .unwrap(),
-        }
+    /// Writes the formats and the profile of a language; gives the id of the profile.
+    fn set_up(arr: &Arr, app: App, language: Language, records: &mut Records) -> i64 {
+        let written = write(arr, app, language, records).unwrap();
+        assert_eq!(
+            written.changed_by_others,
+            Vec::<String>::new(),
+            "use new apps"
+        );
+        written.profile
+    }
+
+    /// Writing again changes nothing, and what somebody changed is left as it is (R29).
+    fn respects_others(arr: &Arr, app: App, records: &mut Records) {
+        let language = Language::SpanishSpain;
+        let before = arr.list("qualityprofile").unwrap();
+        let first = write(arr, app, language, records).unwrap();
+        assert_eq!(first.changed_by_others, Vec::<String>::new());
+        assert_eq!(arr.list("qualityprofile").unwrap(), before);
+
+        let mut profile = arr
+            .get(&format!("qualityprofile/{}", first.profile))
+            .unwrap();
+        profile["minFormatScore"] = json!(2000);
+        let path = format!("qualityprofile/{}", first.profile);
+        arr.send("PUT", &path, &profile).unwrap();
+        let again = write(arr, app, language, records).unwrap();
+        assert_eq!(again.changed_by_others, [language.profile_name()]);
+        assert_eq!(arr.get(&path).unwrap()["minFormatScore"], json!(2000));
+        profile["minFormatScore"] = json!(MIN_SCORE);
+        arr.send("PUT", &path, &profile).unwrap();
     }
 
     fn add_indexer(arr: &Arr, url: &str) {
@@ -374,8 +372,9 @@ mod real {
                     "series"
                 })
                 .unwrap();
+            let mut records = Records::new();
             for language in ALL {
-                let profile = set_up(&arr, app, language);
+                let profile = set_up(&arr, app, language, &mut records);
                 for original in [EN, FR, ES, DE, IT] {
                     let cases: Vec<&Case> = TABLE
                         .iter()
@@ -461,6 +460,7 @@ mod real {
                     }
                 }
             }
+            respects_others(&arr, app, &mut records);
         }
         assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     }
