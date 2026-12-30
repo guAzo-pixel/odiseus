@@ -85,7 +85,7 @@ impl Drop for Waits {
 }
 
 fn router(link: Link, secret: &str) -> Router {
-    let files: [(&str, &str, &[u8]); 10] = [
+    let files: [(&str, &str, &[u8]); 11] = [
         (
             "",
             "text/html; charset=utf-8",
@@ -105,6 +105,11 @@ fn router(link: Link, secret: &str) -> Router {
             "water.js",
             "text/javascript",
             include_bytes!("drawn/water.js"),
+        ),
+        (
+            "written.js",
+            "text/javascript",
+            include_bytes!("../pages/name/written.js"),
         ),
         (
             "ship.js",
@@ -353,6 +358,7 @@ mod tests {
             "drawn.js",
             "things.js",
             "water.js",
+            "written.js",
             "ship.js",
             "style.css",
             "odiseus.svg",

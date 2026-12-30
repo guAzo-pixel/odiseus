@@ -1,27 +1,25 @@
 // The sea at the foot of the page, and the ship when there is room for it: what is out of the water is written
 // with letters, the water is counted in squares. The words of the page are never over the water.
-import { inks, points } from './ship.js';
+import { cellOf, chance, colours, letter, sign, vessel } from './written.js';
 
-const signs = ['.:', ';=', '+s', 'xz', 'ZX', '%&', '#8', 'M@'];
 const blues = [[20, 46, 152], [30, 66, 214], [63, 115, 255], [134, 189, 255], [255, 255, 255]];
 const night = [7, 8, 12];
 const within = (v, a, b) => Math.min(b, Math.max(a, v));
 const pack = ([r, g, b]) => (0xff000000 | b << 16 | g << 8 | r) >>> 0;
-const chance = (i, j) => { const h = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return h - Math.floor(h); };
 
 // `above` is where the words end and `below` where the buttons start, both from the top of the window. When
 // something is wrong there is no ship. `at` is where it is, from 0 to 1 of the width.
 export function scene(canvas, measure) {
   const pen = canvas.getContext('2d', { alpha: false }), still = matchMedia('(prefers-reduced-motion: reduce)');
-  const ship = points();
   let wide = 0, high = 0, cell = 0, dots = 0, across = 0, down = 0, image, pixels, ink, light, depth, letters, line = null, last = 0;
 
   function fit() {
     if (innerWidth === wide && innerHeight === high) return;
     wide = innerWidth;
     high = innerHeight;
-    cell = Math.max(5, Math.round(Math.min(wide / 70, high / 110)));
-    dots = Math.round(cell * Math.min(2, devicePixelRatio || 1));
+    const much = Math.min(2, Math.max(1, devicePixelRatio || 1));
+    dots = cellOf(wide, much);
+    cell = dots / much;
     across = Math.ceil(wide / cell);
     down = Math.ceil(high / cell);
     canvas.width = across * dots;
@@ -35,21 +33,9 @@ export function scene(canvas, measure) {
     letters = new Map();
   }
 
-  // One letter, over its own colour turned down: without it the ship falls apart.
-  function letter(k, level, other) {
-    const key = k * 16 + level * 2 + other;
-    if (!letters.has(key)) {
-      const small = Object.assign(document.createElement('canvas'), { width: dots, height: dots }), g = small.getContext('2d');
-      const f = (level + 1) / 8, paint = (much) => `rgb(${inks[k].map((v) => Math.min(255, v * much) | 0)})`;
-      g.fillStyle = paint(0.3 + 0.4 * f);
-      g.fillRect(0, 0, dots, dots);
-      g.fillStyle = paint(0.58 + 0.6 * f);
-      g.font = `700 ${dots * 1.08}px "JetBrains Mono", monospace`;
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.fillText(signs[level][other], dots / 2, dots * 0.54);
-      letters.set(key, new Uint32Array(g.getImageData(0, 0, dots, dots).data.buffer));
-    }
+  function written(k, which) {
+    const key = k * 32 + which;
+    if (!letters.has(key)) letters.set(key, letter(dots, colours[k], which));
     return letters.get(key);
   }
   function square(i, j, size, colour) {
@@ -58,31 +44,21 @@ export function scene(canvas, measure) {
   }
 
   function place(t, size, water, at) {
-    const roll = 0.05 * Math.sin(t * 0.8 + 1), pitch = 0.03 * Math.sin(t * 0.8), turn = -0.42 + 0.03 * Math.sin(t * 0.8 + 0.5), tilt = 0.1;
-    const spin = (x, y, z) => {
-      const a = y * Math.cos(roll) - z * Math.sin(roll), b = y * Math.sin(roll) + z * Math.cos(roll);
-      const c = x * Math.cos(pitch) - a * Math.sin(pitch), d = x * Math.sin(pitch) + a * Math.cos(pitch);
-      const e = c * Math.cos(turn) + b * Math.sin(turn), f = b * Math.cos(turn) - c * Math.sin(turn);
-      return [e, d * Math.cos(tilt) - f * Math.sin(tilt), f * Math.cos(tilt) + d * Math.sin(tilt)];
-    };
-    const [x, y, z] = [spin(1, 0, 0), spin(0, 1, 0), spin(0, 0, 1)], by = (p, i, k) => p[i] * x[k] + p[i + 1] * y[k] + p[i + 2] * z[k];
-    for (let i = 0; i < ship.length; i += 7) {
-      const a = Math.round(across * at + by(ship, i, 0) * size), b = Math.round(water - (by(ship, i, 1) + 0.17) * size);
-      if (a < 0 || a >= across || b < 0 || b >= down) continue;
-      const n = b * across + a, near = by(ship, i, 2);
-      if (near <= depth[n]) continue;
-      const face = by(ship, i + 3, 2) < 0 ? -1 : 1;
+    const now = { turn: -0.72 + Math.sin(t * 0.23) * 0.08, roll: Math.sin(t * 0.8) * 0.045, pitch: -Math.sin(t * 0.62 + 1) * 0.04, row: t };
+    vessel(size, now, (x, y, near, k, lit) => {
+      const a = Math.floor(across * at + x), b = Math.floor(water - size * 0.15 - y), n = b * across + a;
+      if (a < 0 || a >= across || b < 0 || b >= down || near <= depth[n]) return;
       depth[n] = near;
-      ink[n] = ship[i + 6];
-      light[n] = within(0.3 + 0.78 * Math.max(0, face * (-0.38 * by(ship, i + 3, 0) + 0.5 * by(ship, i + 3, 1) + 0.78 * by(ship, i + 3, 2))), 0, 1);
-    }
+      ink[n] = k;
+      light[n] = lit;
+    });
   }
 
   function draw(t) {
     fit();
     const { above, below, afloat, at = 0.5 } = measure(), room = (below - 44 - above) / cell;
     // The ship needs some 1.5 times its size of height, and air. With less, only the water.
-    const size = Math.min(across * 0.33, 34, (room - 3) / 1.5), sails = afloat && size >= 13;
+    const size = Math.min(across * (wide < 760 ? 0.31 : 0.2), (room - 3) / 1.5), sails = afloat && size >= 13;
     const wanted = Math.max(below - (sails ? 44 : 14), above + 14) / cell;
     line = line === null || still.matches ? wanted : line + (wanted - line) * 0.16;
     ink.fill(-1);
@@ -95,7 +71,7 @@ export function scene(canvas, measure) {
       for (let j = 0; j < Math.min(down, top); j++) {
         const n = j * across + i;
         if (ink[n] < 0) continue;
-        const one = letter(ink[n], within(light[n] * 8 | 0, 0, 7), chance(i, j) > 0.5 ? 1 : 0);
+        const one = written(ink[n], sign(light[n], i, j));
         for (let y = 0; y < dots; y++) pixels.set(one.subarray(y * dots, (y + 1) * dots), (j * dots + y) * row + i * dots);
       }
       for (let j = Math.max(0, top); j < down; j++) {
@@ -107,7 +83,7 @@ export function scene(canvas, measure) {
         // The ship, again, in the water.
         const from = top - 1 - Math.round(r * 1.12), sway = within(i + Math.round(1.3 * Math.sin(j * 0.8 + t * 1.6)), 0, across - 1), seen = from >= 0 ? ink[from * across + sway] : -1;
         if (seen >= 0 && chance(i, j) * 0.7 + 0.5 * (1 - high) < 0.6 + 0.3 * Math.sin(j * 1.3 + t * 1.4)) {
-          colour = inks[seen].map((v, k) => (v * 0.6 + [33, 72, 220][k] * 0.4) | 0);
+          colour = colours[seen].map((v, k) => (v * 0.6 + [33, 72, 220][k] * 0.4) | 0);
           much = 0.24 + 0.5 * high;
         }
         square(i, j, much, pack(colour));

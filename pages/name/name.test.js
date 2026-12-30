@@ -39,6 +39,16 @@ test('it has the ship and the letters of the panel', () => {
   }
 });
 
+test('its letters are the ones of the panel', () => {
+  const [here, panel] = ['./written.js', '../../src/panel/sea.js'].map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'));
+  // Which letters, in which cells, with which light, and their size.
+  for (const same of [/const letters = .*/, /const dots = .*/, /const dither = .*/, /nz \* 0\.84\)/, /7\.6 \+ \(dither\(i, j\) - 0\.5\) \* 0\.7, 0, 7\)/,
+    /0\.84 \+ 0\.16 \* f/, /0\.46 \+ 0\.12 \* f/, /5\.5/, /wid(?:e|th) \/ 176, 6\.5, 10\)/, /\(i, j \+ \(l << 4\)\) \* 3\)/]) {
+    const [one, other] = [here, panel].map((text) => text.match(same)?.[0].replace('width', 'wide'));
+    assert.ok(one && one === other, `${same}: write in written.js what src/panel/sea.js has`);
+  }
+});
+
 test('the drawing never stops the page', () => {
   for (const file of ['./name.js', '../../src/welcome/page.js']) {
     const text = readFileSync(new URL(file, import.meta.url), 'utf8');
