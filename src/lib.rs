@@ -9,6 +9,7 @@ pub mod compose;
 pub mod computer;
 pub mod doctor;
 pub mod door;
+pub mod downloads;
 pub mod drawn;
 pub mod engine;
 pub mod files;

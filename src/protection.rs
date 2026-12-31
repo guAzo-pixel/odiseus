@@ -247,6 +247,8 @@ pub struct Vpn {
     /// The address of `host` when it was last looked up.
     pub ip: Ipv4Addr,
     pub port: u16,
+    /// Changes with anything in the file that Gluetun reads, so its container is made again.
+    pub stamp: u64,
     /// A port that was opened on the page of the company (AirVPN).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_port: Option<u16>,
@@ -277,6 +279,10 @@ impl Choice {
         }
     }
 
+    pub fn save(&self, state: &Path) -> Result<(), String> {
+        write_json(&state.join(FILE), self)
+    }
+
     pub fn gate(&self) -> Gate {
         match self {
             Choice::Unasked | Choice::Open => Gate::Open,
@@ -284,6 +290,7 @@ impl Choice {
             Choice::Vpn(v) => Gate::Vpn {
                 forwards: v.company == Company::Proton,
                 open_port: v.open_port,
+                stamp: v.stamp,
             },
         }
     }
@@ -301,6 +308,7 @@ pub enum Gate {
         /// The company tells which port it opened, and Gluetun asks for it.
         forwards: bool,
         open_port: Option<u16>,
+        stamp: u64,
     },
 }
 
@@ -328,6 +336,27 @@ pub fn rules(vpn: &Vpn) -> String {
     vpn.addresses.iter().map(drop).collect()
 }
 
+/// A number that changes with the text of the file of Gluetun. The keys in it are too long to be
+/// found from it.
+pub fn stamp(conf: &str) -> u64 {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(conf.as_bytes());
+    u64::from_be_bytes(digest[..8].try_into().expect("32 bytes"))
+}
+
+/// Writes one of the files of state at once.
+pub fn write_json<T: Serialize>(file: &Path, what: &T) -> Result<(), String> {
+    use std::io::Write as _;
+    let said = |e: std::io::Error| format!("{}: {e}", file.display());
+    let folder = file.parent().ok_or("a file without a folder")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(folder).map_err(said)?;
+    let text = serde_json::to_string(what).map_err(|e| e.to_string())?;
+    tmp.write_all(text.as_bytes()).map_err(said)?;
+    tmp.as_file().sync_all().map_err(said)?;
+    tmp.persist(file).map_err(|e| said(e.error))?;
+    Ok(())
+}
+
 /// The firewall of a server that waits: the way out goes away, and what is left is dropped.
 const HOLD: &str = "trap 'exit 0' TERM; ip route del default; \
 iptables -P OUTPUT DROP && iptables -A OUTPUT -o lo -j ACCEPT && \
@@ -337,13 +366,14 @@ ip -6 route del default 2>/dev/null; ip6tables -P OUTPUT DROP 2>/dev/null; sleep
 /// The `vpn` service of `compose.yaml`, without its label. `alias`: the name by which the other
 /// apps reach the downloads. `conf`: the file of [`conf`].
 pub fn block(gate: Gate, alias: &str, secrets: &Path, tz: &str) -> Option<String> {
-    let (forwards, open_port, held) = match gate {
+    let (forwards, open_port, stamp, held) = match gate {
         Gate::Open => return None,
-        Gate::Held => (false, None, true),
+        Gate::Held => (false, None, 0, true),
         Gate::Vpn {
             forwards,
             open_port,
-        } => (forwards, open_port, false),
+            stamp,
+        } => (forwards, open_port, stamp, false),
     };
     let q = |s: &str| serde_json::Value::from(s).to_string();
     let mut y = String::new();
@@ -385,6 +415,7 @@ pub fn block(gate: Gate, alias: &str, secrets: &Path, tz: &str) -> Option<String
         // gives up the port.
         ("PUID", "0".into()),
         ("PGID", "0".into()),
+        ("ODISEUS_CHOICE", format!("{stamp:016x}")),
     ];
     if forwards {
         env.push(("VPN_PORT_FORWARDING", "on".into()));
@@ -556,6 +587,7 @@ mod tests {
             host: "a.example.org".into(),
             ip: Ipv4Addr::new(203, 0, 113, 9),
             port: w.port,
+            stamp: 1,
             open_port: None,
         };
         let text = conf(&vpn, &w.private_key, None);
@@ -573,6 +605,7 @@ mod tests {
     fn an_override_that_takes_the_downloads_out_is_refused() {
         let gate = Gate::Vpn {
             forwards: false,
+            stamp: 1,
             open_port: None,
         };
         let good = serde_json::json!({"services": {
@@ -611,6 +644,7 @@ mod tests {
             host: w.host,
             ip: Ipv4Addr::new(203, 0, 113, 9),
             port: w.port,
+            stamp: 1,
             open_port: None,
         };
         assert_eq!(

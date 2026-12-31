@@ -152,7 +152,7 @@ pub fn address(name: &str) -> Option<String> {
 
 /// Takes away a container of the downloads that has a network of its own. An error of Docker is
 /// not "there is none".
-fn stop_if_open(name: &str) -> Result<(), String> {
+pub fn stop_if_open(name: &str) -> Result<(), String> {
     let exact = format!("name=^{name}$");
     let args = ["ps", "-a", "-q", "--filter", &exact];
     if crate::update::command("docker", &args, secs(15))?
@@ -168,6 +168,25 @@ fn stop_if_open(name: &str) -> Result<(), String> {
         crate::update::command("docker", &["rm", name], secs(60))?;
     }
     Ok(())
+}
+
+/// Stops and takes away a container, if there is one.
+pub fn remove_container(name: &str) -> Result<(), String> {
+    let exact = format!("name=^{name}$");
+    let args = ["ps", "-a", "-q", "--filter", &exact];
+    if !crate::update::command("docker", &args, secs(15))?
+        .trim()
+        .is_empty()
+    {
+        crate::update::command("docker", &["stop", "-t", "60", name], secs(120))?;
+        crate::update::command("docker", &["rm", "-f", name], secs(60))?;
+    }
+    Ok(())
+}
+
+/// Takes away the VPN's container, if there is one.
+pub fn remove_gate() -> Result<(), String> {
+    remove_container(&compose::container(protection::SERVICE))
 }
 
 /// Is it running with folders that it must not see? Its container is older than them.
@@ -668,7 +687,9 @@ impl ServerRunner {
 
     /// Are the settings that Docker Compose will use still those that protect the downloads?
     pub(crate) fn check_gate(&self, l: &Layout, service: &str) -> Result<(), String> {
-        let o = self.compose(l, &["config", "--format", "json"], secs(60))?;
+        // Without reading the env files: during a first install some are not made yet.
+        let args = ["config", "--format", "json", "--no-env-resolution"];
+        let o = self.compose(l, &args, secs(60))?;
         if !o.ok() {
             return Err("Docker Compose does not accept compose.yaml with your override".into());
         }
@@ -718,6 +739,11 @@ impl ServerRunner {
         let args = ["up", "-d", "--no-deps", "--quiet-pull", service];
         let o = self.compose(l, &args, secs(900))?;
         if o.ok() {
+            // With the downloads open again, the VPN's container has nothing to do, and its name
+            // for them would take some of their visitors.
+            if app.is_some_and(|s| s.app == "qbittorrent") && l.downloads == Gate::Open {
+                remove_gate()?;
+            }
             return Ok(Apply::Ok);
         }
         // Not the app's own log: it can hold passwords Odiseus does not know, and this text

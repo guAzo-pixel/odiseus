@@ -70,6 +70,24 @@ impl Client {
         Ok(())
     }
 
+    /// The port on which others reach the downloads, and whether it asks the router to open it.
+    pub fn listening(&self) -> Result<(u16, bool), String> {
+        let now = self.get("app/preferences", ("", ""))?;
+        let port = now["listen_port"]
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok());
+        match (port, now["upnp"].as_bool()) {
+            (Some(port), Some(upnp)) => Ok((port, upnp)),
+            _ => Err("qBittorrent did not say its port".into()),
+        }
+    }
+
+    pub fn listen_on(&self, port: u16, ask_router: bool) -> Result<(), String> {
+        let wanted =
+            serde_json::json!({"listen_port": port, "random_port": false, "upnp": ask_router});
+        self.post("app/setPreferences", &[("json", &wanted.to_string())])
+    }
+
     fn info(&self, hash: &str) -> Result<Option<Value>, String> {
         let list = self.get("torrents/info", ("hashes", hash))?;
         Ok(list.as_array().and_then(|l| l.first().cloned()))
