@@ -1,0 +1,45 @@
+@font-face{font-family:"Host Grotesk";src:url(/host-grotesk.woff2) format("woff2");font-weight:300 800;font-display:swap}
+:root{--f:#07080c;--c:#11131b;--o:#1c2030;--l:#2a3042;--t:#f4f4ee;--s:#aeb6ca;--p:#ffd83d;--pt:#07080c;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--f);color:var(--t);font:16px/1.5 "Host Grotesk",system-ui,sans-serif;overflow-x:clip;transition:background .25s}
+main{display:grid;grid-template-columns:minmax(0,350px) minmax(0,1fr);gap:0 44px;max-width:1500px;margin:auto;padding:28px 28px 0}
+header img{display:block;height:41px;width:190px;object-fit:contain;object-position:left}
+header{background:repeating-linear-gradient(90deg,var(--l) 0,var(--l) 2px,transparent 2px,transparent 8px) 0 54px/100% 2px no-repeat;margin-bottom:22px}
+h1{font-size:clamp(34px,4.2vw,52px);line-height:1;letter-spacing:-.05em;font-weight:600;margin:34px 0 0;text-wrap:balance}
+h2{font-size:28px;letter-spacing:-.035em;line-height:1.1;font-weight:600;margin:0 0 14px}
+fieldset{border:0;margin:0 0 17px;padding:0}
+legend,.et{padding:0;color:var(--s);font-size:14px;margin-bottom:5px;display:block}
+.op{display:flex;flex-wrap:wrap;gap:6px}
+.op label{position:relative;cursor:pointer}
+.op input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+.op span{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 13px;border-radius:9px;background:var(--c);border:1px solid var(--l)}
+.op i{width:16px;height:16px;flex:none;display:block;box-shadow:0 0 0 1px var(--l)}
+.op input:checked+span{background:var(--t);color:var(--f);border-color:var(--t)}
+.op input:focus-visible+span,button:focus-visible,input[type=text]:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--p);outline-offset:2px}
+input[type=text]{width:100%;height:46px;font:inherit;padding:0 13px;border-radius:9px;border:1px solid var(--l);background:var(--c);color:var(--t)}
+button{font:inherit;cursor:pointer}button:disabled{opacity:.55;cursor:default}
+.copiar{width:100%;min-height:56px;border:0;border-radius:9px;background:var(--p);color:var(--pt);font-size:19px;font-weight:600;letter-spacing:-.01em}
+.nota{color:var(--s);font-size:14px;margin:8px 0 0}.nota:empty{display:none}
+.vista{position:sticky;top:20px;align-self:start}
+.barra{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 24px;margin-bottom:14px}
+.barra .op{gap:0 18px}
+.barra .op span{background:none;border:0;border-radius:0;padding:0 1px;color:var(--s);border-bottom:2px solid transparent}
+.barra .op input:checked+span{background:none;color:var(--t);border-bottom-color:var(--p)}
+#caja{position:relative;overflow:hidden;border-radius:12px;margin:auto;box-shadow:0 0 0 1px var(--l);background:var(--f)}
+#caja iframe{border:0;position:absolute;left:0;top:0;transform-origin:0 0}
+#pie{color:var(--s);font-size:14px;margin:10px 0 0;text-align:center}
+.abajo{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:44px;padding:52px 0 60px}
+ol{margin:0;padding-left:1.3em}li{margin-bottom:9px;padding-left:4px}
+dl{margin:0}dt{font-weight:600;font-size:19px;letter-spacing:-.02em}dd{margin:1px 0 15px;color:var(--s)}
+textarea{width:100%;height:130px;margin-top:12px;font:13px/1.4 monospace;background:var(--c);color:var(--t);border:1px solid var(--l);border-radius:9px;padding:10px}
+a{color:inherit}
+.fijo{position:sticky;bottom:0;background:var(--f);padding:12px 0;z-index:2;transition:background .25s}
+@media(max-width:860px){main{display:block;padding:20px 16px 0}.vista{position:static;margin-bottom:26px}.mandos{padding-bottom:20px}.abajo{grid-template-columns:minmax(0,1fr);padding-top:36px}main{display:flex;flex-direction:column}header{order:0}.vista{order:1}.mandos{order:2}.abajo{order:3}}
+@media(min-width:861px){header{grid-column:1/-1}}
+@media(prefers-reduced-motion:reduce){body{transition:none}}
+.quitar{width:100%;min-height:46px;margin-top:8px;border-radius:9px;background:none;color:var(--t);border:1px solid var(--l)}
+.otro{border:1px solid var(--p);border-radius:9px;padding:14px;margin:0 0 17px}
+.otro p{margin:0 0 10px}.otro .op{gap:8px}.otro button{min-height:44px;padding:0 14px;border-radius:9px;border:1px solid var(--l);background:var(--c);color:var(--t)}
+.entrar{grid-column:1/-1;padding:20px 0 60px;max-width:36em}
+.entrar a{display:inline-flex;align-items:center;min-height:48px;padding:0 20px;border-radius:9px;background:var(--p);color:var(--pt);font-weight:600;text-decoration:none}
+[hidden]{display:none!important}

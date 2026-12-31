@@ -18,7 +18,7 @@ use odiseus::update::{self, Host, ServerHost};
 use odiseus::vault::Back;
 use odiseus::{
     adapters, choice, installed, large, leftovers, lock, lost, names, notices, package, plan,
-    preflight, removed, saving, secrets::SecretStore, service, state::State, tunnel,
+    player, preflight, removed, saving, secrets::SecretStore, service, state::State, tunnel,
 };
 
 const USAGE: &str =
@@ -1982,6 +1982,11 @@ fn make_backup(
         hidden: base.hidden.clone(),
         removed: removed::read(&base.state())?,
         language: state.setting(choice::SETTING).map_err(|e| e.to_string())?,
+        look: match std::fs::read_to_string(player::OWN) {
+            Ok(look) => Some(look),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{}: {e}", player::OWN)),
+        },
         downloads: kept_choice(&downloads_choice(&base)?)?,
         created: date.stdout.trim().to_owned(),
         uid,
@@ -2321,6 +2326,11 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
                 .set_setting(choice::SETTING, language)
                 .map_err(|e| e.to_string())?;
         }
+        // The record of the player's look follows the data of the player that came.
+        player::bring(
+            &places.root.join("apps").join(player::BACKED),
+            std::path::Path::new(player::OWN),
+        )?;
         // What `install` knows of an installed server, so that whatever runs next goes on with
         // this folder and these versions.
         keep_data_root(&base, facts.device_now)?;
