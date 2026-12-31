@@ -17,7 +17,7 @@ use odiseus::update::{self, Host, ServerHost};
 use odiseus::vault::Back;
 use odiseus::{
     adapters, choice, installed, large, lock, lost, names, notices, package, plan, preflight,
-    saving, secrets::SecretStore, state::State, tunnel,
+    removed, saving, secrets::SecretStore, service, state::State, tunnel,
 };
 
 const USAGE: &str =
@@ -27,7 +27,7 @@ usage:
   odiseus package check <package>
   odiseus install <package> [--yes] [--data-root <path>]
   odiseus prepare <package>...
-  odiseus remove <package> [--yes]
+  odiseus remove <package> [--yes | --plan]
   odiseus update <service>|all <package> [--yes] [--data-root <path>] [--rollback]
   odiseus backup key
   odiseus backup <folder>|now
@@ -60,6 +60,7 @@ fn main() -> ExitCode {
         Ok(Command::Install(p, a)) => install(p, a),
         Ok(Command::Prepare(names)) => or_fail(prepare(names)),
         Ok(Command::Remove(name, yes)) => or_fail(remove(name, yes)),
+        Ok(Command::RemovePlan(name)) => or_fail(remove_plan(name)),
         Ok(Command::Update(service, p, a)) => or_fail(update_app(service, p, a)),
         Ok(Command::Backup(dest)) => or_fail(backup_command(dest.map(Path::new))),
         Ok(Command::BackupUseKey(recipient)) => or_fail(backup_use_key(recipient)),
@@ -151,6 +152,7 @@ enum Command<'a> {
     Install(&'a str, InstallArgs),
     Prepare(Vec<&'a str>),
     Remove(&'a str, bool),
+    RemovePlan(&'a str),
     Update(&'a str, &'a str, InstallArgs),
     /// To this folder, or to the one of the schedule.
     Backup(Option<&'a str>),
@@ -213,6 +215,7 @@ impl<'a> Command<'a> {
             ["package", "check", dir] => Ok(Self::PackageCheck(dir)),
             ["remove", name] if !name.starts_with('-') => Ok(Self::Remove(name, false)),
             ["remove", name, "--yes"] if !name.starts_with('-') => Ok(Self::Remove(name, true)),
+            ["remove", name, "--plan"] if !name.starts_with('-') => Ok(Self::RemovePlan(name)),
             ["prepare", names @ ..]
                 if !names.is_empty() && names.iter().all(|n| package::official(n).is_some()) =>
             {
@@ -549,7 +552,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     // Preflight: reads only (installer R1, R2).
     let device_file = base.state().join("data-root-device");
     let device_before = std::fs::read(&device_file).ok();
-    let first_apps = !pkg.services.is_empty() && no_apps_yet(&base);
+    let first_apps = !pkg.services.is_empty() && no_data_yet(&base);
     let recorded = std::fs::read_to_string(&device_file)
         .ok()
         .filter(|_| !first_apps)
@@ -687,7 +690,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         .and_then(|()| {
             // Another install may have ended while the person was being asked.
             let same = to_install(name, &base)?.0 == all
-                && first_apps == (!pkg.services.is_empty() && no_apps_yet(&base))
+                && first_apps == (!pkg.services.is_empty() && no_data_yet(&base))
                 && device_before == std::fs::read(&device_file).ok()
                 && layout(args.data_root.as_ref())?.0.data_root == base.data_root;
             match same {
@@ -708,11 +711,22 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             None => Ok(()),
         })
         .and_then(|()| match &new {
-            Some(new) => installed::save(&places.package_dir(), new),
+            // Whatever it adds, nobody opens from outside until it is chosen (remove, R8).
+            Some(new) => {
+                let added = new.0.services.iter().map(|s| s.name.as_str());
+                let added: Vec<&str> = added.filter(|app| !is_there(app)).collect();
+                service::forget_outside(&added)?;
+                installed::save(&places.package_dir(), new)
+            }
             None => Ok(()),
         })
         .and_then(|()| finish_removal(&base, &mut state))
-        .and_then(|()| note_packages(&mut state, &all));
+        .and_then(|()| note_packages(&mut state, &all))
+        // What is here again is not of something removed.
+        .and_then(|()| {
+            let here: Vec<&str> = all.iter().map(|(p, _)| p.name.as_str()).collect();
+            removed::forget(&base.state(), &here)
+        });
     if let Err(e) = ready {
         eprintln!("{e}");
         return ExitCode::from(1);
@@ -867,32 +881,31 @@ fn is_about(edited: &str, app: &str) -> bool {
     })
 }
 
-/// Takes a package away, but for the apps that another one uses. Its data stays (spec:
-/// several-packages, R6). Repeating it carries on.
-fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
-    let (base, _) = layout(None)?;
-    let places = places(&base);
-    let dir = places.package_dir();
-    let going = base.state().join(REMOVING);
-    let db = base.state().join("odiseus.db");
-    if !db.exists() {
-        return Err("nothing is installed, or this needs sudo".into());
+/// What removing a package would take away and what would stay.
+struct Removal {
+    gone: package::Package,
+    rest: package::Package,
+}
+
+impl Removal {
+    fn look(base: &Layout, name: &str) -> Result<Removal, String> {
+        let (gone, rest) = installed::without(there(base)?, name)?;
+        Ok(Removal { gone, rest })
     }
-    let look = || -> Result<_, String> { installed::without(there(&base)?, name) };
-    // Installed again after a removal that was cut, it is there and nothing is half done.
-    let is_there = |name: &str| Ok::<_, String>(there(&base)?.iter().any(|(p, _)| p.name == name));
-    let half = removing(&base);
-    if half.is_some_and(|p| p.name == name) && !is_there(name)? {
-        println!("Going on with what was left of removing `{name}`.");
-    } else {
-        let (gone, rest) = look()?;
-        let mine = apps_of(&gone, &[&rest]);
-        let shared: Vec<&str> = gone
-            .services
-            .iter()
-            .map(|s| s.name.as_str())
-            .filter(|n| !mine.contains(n))
-            .collect();
+
+    /// The apps that are taken away, and the ones that stay because another package uses them.
+    fn apps(&self) -> (Vec<&str>, Vec<&str>) {
+        let mine = apps_of(&self.gone, &[&self.rest]);
+        let shared = self.gone.services.iter().map(|s| s.name.as_str());
+        let shared = shared.filter(|n| !mine.contains(n)).collect();
+        (mine, shared)
+    }
+
+    /// What stops it before anything changes (spec: remove, R7).
+    fn check(&self, base: &Layout) -> Result<(), String> {
+        if large::progress(&base.state()).is_some() {
+            return Err("your files are being copied to the other disk. Wait until it ends, or stop it: sudo odiseus photos stop".into());
+        }
         let edited = match std::fs::read_to_string(base.override_file()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!(
@@ -902,14 +915,69 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
             }
             text => text.unwrap_or_default(),
         };
-        for app in &mine {
-            if is_about(&edited, app) {
-                return Err(format!(
-                    "your {} has settings for `{app}`. Take them out first, or Docker would refuse all the apps. Nothing was changed.",
-                    base.override_file().display()
-                ));
-            }
+        match self.apps().0.iter().find(|app| is_about(&edited, app)) {
+            Some(app) => Err(format!(
+                "your {} has settings for `{app}`. Take them out first, or Docker would refuse all the apps. Nothing was changed.",
+                base.override_file().display()
+            )),
+            None => Ok(()),
         }
+    }
+}
+
+/// What removing would do, as data for the panel. It changes nothing (spec: remove, R2).
+fn remove_plan(name: &str) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let removal = Removal::look(&base, name)?;
+    let (mine, shared) = removal.apps();
+    let mut problem = removal.check(&base).err();
+    let db = base.state().join("odiseus.db");
+    if problem.is_none() && db.exists() {
+        let run_lock = passing_lock(&base)?;
+        let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+        let unfinished = state.unfinished_update().map_err(|e| e.to_string())?;
+        problem = unfinished.map(|u| update::unfinished_message(&u));
+    }
+    let data = removed::places(&base, &removal.gone, &removal.rest);
+    let stays: Vec<String> = there(&base)?
+        .into_iter()
+        .map(|(p, _)| p.name)
+        .filter(|n| n != name && n != installed::BASE)
+        .collect();
+    let plan = serde_json::json!({
+        "package": name,
+        "goes": mine,
+        "shared": shared,
+        "stays": stays,
+        "bytes": removed::size(&data),
+        "folder": base.data_root,
+        "problem": problem,
+    });
+    println!("{plan}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Takes a package away, but for the apps that another one uses. Its data stays (spec:
+/// several-packages, R6, and remove). Repeating it carries on.
+fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let places = places(&base);
+    let dir = places.package_dir();
+    let going = base.state().join(REMOVING);
+    let db = base.state().join("odiseus.db");
+    if !db.exists() {
+        return Err("nothing is installed, or this needs sudo".into());
+    }
+    // Installed again after a removal that was cut, it is there and nothing is half done.
+    let is_there = |name: &str| Ok::<_, String>(there(&base)?.iter().any(|(p, _)| p.name == name));
+    let half = removing(&base);
+    if half.is_some_and(|p| p.name == name) && !is_there(name)? {
+        println!("Going on with what was left of removing `{name}`.");
+    } else {
+        let removal = Removal::look(&base, name)?;
+        removal.check(&base)?;
+        let (gone, rest) = (&removal.gone, &removal.rest);
+        let (mine, shared) = removal.apps();
         println!("Odiseus will remove `{name}`:");
         if !mine.is_empty() {
             println!("  - take away {}", mine.join(", "));
@@ -959,8 +1027,15 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
                 dir.display()
             ));
         }
-        if look()? != (gone.clone(), rest.clone()) {
+        let now = Removal::look(&base, name)?;
+        if (&now.gone, &now.rest) != (gone, rest) {
             return Err("this server changed meanwhile. Run the same command again".into());
+        }
+        now.check(&base)?;
+        // Without any package left, the server still has its name and its way in (R5). It is
+        // written first, and does not count while there is another one.
+        if rest.services.is_empty() {
+            backup::save_package(&dir, package::EMPTY)?;
         }
         // Its photos and files stay, and are still out of reach of the other apps.
         keep_hidden(&base, &kept)?;
@@ -1030,6 +1105,18 @@ fn finish_removal(base: &Layout, state: &mut State) -> Result<(), String> {
     }
     // Unless it is being installed again already.
     if !there.iter().any(|(p, _)| p.name == gone.name) {
+        // Nobody opens from outside what is not here, also if it is added again (R8).
+        let rest: Vec<_> = there.iter().map(|(p, _)| p).collect();
+        service::forget_outside(&apps_of(&gone, &rest))?;
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let one = removed::Removed {
+            name: gone.name.clone(),
+            since,
+            package: text,
+        };
+        removed::add(&base.state(), one)?;
         state
             .remove_package(&gone.name)
             .map_err(|e| e.to_string())?;
@@ -1066,12 +1153,17 @@ fn no_apps_yet(base: &Layout) -> bool {
     installed::server(&places(base).package_dir()).is_ok_and(|p| p.services.is_empty())
 }
 
+/// There is no data yet: no apps, and nothing that was removed left any behind.
+fn no_data_yet(base: &Layout) -> bool {
+    no_apps_yet(base) && removed::read(&base.state()).is_ok_and(|r| r.is_empty())
+}
+
 /// The folders of this server. The data folder is the one given, or the one it was
 /// installed with; the second value says that it is not the default.
 fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
     let mut base = Layout::standard(0, 0, &timezone());
     // Without apps there is no data yet, so its folder can still be chosen.
-    let installed = base.state().join("data-root-device").exists() && !no_apps_yet(&base);
+    let installed = base.state().join("data-root-device").exists() && !no_data_yet(&base);
     let recorded = match std::fs::read_to_string(base.state().join("data-root")) {
         Ok(p) if installed => Some(PathBuf::from(p)),
         _ => None,
@@ -4087,6 +4179,34 @@ mod tests {
         std::fs::remove_file(base.state().join(REMOVING)).unwrap();
         settle_package(&base, Some(&run_lock)).unwrap();
         assert_eq!(names(), ["multimedia", "other"]);
+    }
+
+    #[test]
+    fn what_stays_and_where_the_data_is_after_removing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut base = Layout::standard(0, 0, "Etc/UTC");
+        base.root = d.path().to_owned();
+        std::fs::create_dir(base.state()).unwrap();
+        let dir = places(&base).package_dir();
+        let text = package::official("multimedia").unwrap();
+        installed::save(&dir, &(package::check(text).unwrap(), text.to_owned())).unwrap();
+
+        // The last one: what is left is the server without apps.
+        let removal = Removal::look(&base, "multimedia").unwrap();
+        let (goes, shared) = removal.apps();
+        assert_eq!((goes.len(), shared.len()), (7, 0));
+        backup::save_package(&dir, package::EMPTY).unwrap();
+        installed::take_out(&dir, "multimedia", &base.state().join(REMOVING)).unwrap();
+        assert!(no_apps_yet(&base));
+        // With data left behind, its folder is still the one of this server.
+        assert!(no_data_yet(&base));
+        let one = removed::Removed {
+            name: "multimedia".into(),
+            since: 1,
+            package: text.to_owned(),
+        };
+        removed::add(&base.state(), one).unwrap();
+        assert!(!no_data_yet(&base));
     }
 
     #[test]

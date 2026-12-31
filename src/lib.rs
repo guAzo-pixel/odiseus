@@ -32,6 +32,7 @@ pub mod photos;
 pub mod plan;
 pub mod preflight;
 pub mod qbit;
+pub mod removed;
 pub mod saving;
 pub mod secrets;
 pub mod servarr;
