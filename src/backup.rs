@@ -1627,6 +1627,8 @@ mod tests {
                     deleting: Vec::new(),
                     copy: false,
                     copied: None,
+                    copied_in: None,
+                    failed: false,
                 }]
             },
         ] {

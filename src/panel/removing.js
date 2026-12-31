@@ -158,7 +158,8 @@ export function removing(k) {
     if (running) return { running, parts: [make("p", { class: "load" }, w.copy_doing), make("progress"), make("p", { class: "fine" }, t.close_ok)] };
     if (one.copy && b.photos?.soon) return { running: true, parts: [make("p", { class: "load" }, w.copy_soon)] };
     const job = s.work?.order.do === "copydata" && s.work.order.package === p && s.work.state !== "done" && s.work.recent ? s.work.said : "";
-    const why = job || (one.copy ? b.problem || b.photos?.problem : "");
+    // Asked for and neither made nor under way: it may still be pending, and then it says why.
+    const why = job || (one.failed || one.copy ? b.problem || b.photos?.problem || (one.failed ? w.copy_failed : "") : "");
     const again = s.busy ? null : buttons(button(w.copy_first, k.want_sure({ do: "copy", package: p }), "main"));
     return { offered: !s.busy, parts: [why ? make("p", { class: "bad", role: "alert" }, w.copy_failed) : null,
       why ? make("details", {}, make("summary", {}, t.details), make("pre", {}, why)) : null, again].filter(Boolean) };

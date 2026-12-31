@@ -1398,11 +1398,7 @@ impl Panel {
                 .and_then(|t| package::check(&t).ok())
                 .map(|p| p.name),
             // None: the list cannot be read, which is not the same as nothing.
-            "removed": removed::read(&self.state).ok().map(|all| {
-                all.iter()
-                    .map(|r| json!({ "package": r.name, "since": r.since, "copy": r.copy, "copied": r.copied }))
-                    .collect::<Vec<_>>()
-            }),
+            "removed": self.removed(),
             "updates": self.updates(),
             "offers": self.offers(),
             "tight": self.tight(),
@@ -1672,7 +1668,8 @@ impl Panel {
     /// The second copy of the photos. Nothing if no app keeps any.
     fn photos(&self, plan: &saving::Plan, running: Option<crate::vault::Progress>) -> Value {
         let installed = installed::server(&self.state.join("package"));
-        if !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
+        let asked = removed::read(&self.state).is_ok_and(|all| all.iter().any(|r| r.copy));
+        if !asked && !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
             return Value::Null;
         }
         let large = plan.large.clone().unwrap_or_default();
@@ -1688,6 +1685,19 @@ impl Panel {
             "running": running,
             "soon": soon
         })
+    }
+
+    /// What was taken away and still has data. Nothing if the list cannot be read.
+    fn removed(&self) -> Option<Vec<Value>> {
+        let plan = saving::read(&self.state).ok().flatten();
+        let id = plan.and_then(|p| p.large).map(|l| l.id);
+        let all = removed::read(&self.state).ok()?;
+        let one = |r: &removed::Removed| {
+            // A copy on other disks than the ones of now is not one to count on.
+            let copied = r.copied.filter(|_| r.copied_in == id);
+            json!({ "package": r.name, "since": r.since, "copy": r.copy, "copied": copied, "failed": r.failed })
+        };
+        Some(all.iter().map(one).collect())
     }
 
     /// `/srv/odiseus`.

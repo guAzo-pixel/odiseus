@@ -1274,12 +1274,60 @@ fn copies_asked(base: &Layout) -> Result<Vec<(String, Vec<PathBuf>)>, String> {
     for one in removed::read(&base.state())? {
         if one.copy && one.copied.is_none() {
             let folders = kept_of_removed(base, &one)?;
-            if !folders.is_empty() {
+            if !folders.is_empty() && folders.iter().all(|f| f.is_dir()) {
                 asked.push((one.name, folders));
             }
         }
     }
     Ok(asked)
+}
+
+/// Writes down how the copy of what was removed ended. It is a copy only if it has the files and
+/// the backup of the apps that goes with them. One that failed is not tried again on its own: it
+/// could leave no room for the copies of what is installed.
+fn settle_copies(
+    base: &Layout,
+    asked: &[(String, Vec<PathBuf>)],
+    copied: bool,
+    backup: Option<&str>,
+) -> Result<(), String> {
+    let state = base.state();
+    // An update or an install may be running after hours of copying.
+    let mut tries = 0;
+    let _lock = loop {
+        match lock::acquire(&state.join("lock")) {
+            Ok(l) => break l,
+            Err(_) if tries < 4320 => std::thread::sleep(std::time::Duration::from_secs(5)),
+            Err(e) => return Err(e.to_string()),
+        }
+        tries += 1;
+    };
+    let mut held = None;
+    saving::change(&state, |plan| {
+        let Some(plan) = plan else { return Ok(()) };
+        let large = plan.large.clone().unwrap_or_default();
+        let paired = backup.filter(|b| copied && large.pair.as_deref() == Some(*b));
+        if let Some(backup) = paired {
+            for (name, _) in asked {
+                plan.held.insert(name.clone(), backup.to_owned());
+            }
+            held = Some(large.id);
+        }
+        Ok(())
+    })?;
+    for (name, _) in asked {
+        removed::change(&state, name, |mut r| {
+            // Not if it was deleted meanwhile.
+            if r.copy {
+                match &held {
+                    Some(id) => (r.copied, r.copied_in) = (Some(names::now()), Some(id.clone())),
+                    None => (r.copy, r.failed) = (false, true),
+                }
+            }
+            Some(r)
+        })?;
+    }
+    Ok(())
 }
 
 /// `odiseus data copy`: a backup that takes the photos or files of a removed package too, to
@@ -1309,13 +1357,10 @@ fn data_copy(name: &str) -> Result<ExitCode, String> {
                 "`{name}` has no photos or files that a backup can take"
             ));
         }
-        // What was never copied needs all of its room. Of the rest only what is new goes.
-        let known = plan.large.as_ref();
-        let new: Vec<PathBuf> = folders
-            .into_iter()
-            .filter(|f| !known.is_some_and(|l| l.sources.contains_key(f)))
-            .collect();
-        let needed = removed::size(&new);
+        // Unless these copies have them already, they need all of their room.
+        let id = plan.large.as_ref().map(|l| &l.id);
+        let there = one.copied.is_some() && one.copied_in.as_ref() == id;
+        let needed = if there { 0 } else { removed::size(&folders) };
         let free = preflight::free_bytes(&to);
         if needed > free {
             return Err(format!(
@@ -1326,7 +1371,7 @@ fn data_copy(name: &str) -> Result<ExitCode, String> {
             ));
         }
         removed::change(&state, name, |mut r| {
-            (r.copy, r.copied) = (true, None);
+            (r.copy, r.copied, r.copied_in, r.failed) = (true, None, None, false);
             Some(r)
         })?;
     }
@@ -1507,6 +1552,8 @@ fn finish_removal(base: &Layout, state: &mut State) -> Result<(), String> {
             deleting: Vec::new(),
             copy: false,
             copied: None,
+            copied_in: None,
+            failed: false,
         };
         removed::add(&base.state(), one)?;
         state
@@ -1856,6 +1903,7 @@ fn photos_copy() -> Result<ExitCode, String> {
     let asked = copies_asked(&base)?;
     folders.extend(asked.iter().flat_map(|(_, f)| f.clone()));
     if folders.is_empty() {
+        large::nothing_to_copy(&base)?;
         println!("The installed apps have no folder that needs this copy.");
         return Ok(ExitCode::SUCCESS);
     }
@@ -1865,17 +1913,13 @@ fn photos_copy() -> Result<ExitCode, String> {
     let ready = data_disk_is_there(&base).and_then(|()| {
         update::check_own_folders(&runner(&base, pkg, Arc::clone(&secrets)), &there)
     });
-    large::copy(&base, &secrets, &folders, ready, names::now)?;
+    // The backup of the apps that asked for this copy, if it was made.
+    let owed = saving::read(&base.state())?.and_then(|p| p.large?.owed?.backup);
+    let result = large::copy(&base, &secrets, &folders, ready, names::now);
     if !asked.is_empty() {
-        let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-        for (name, _) in &asked {
-            removed::change(&base.state(), name, |mut r| {
-                // Not if it was asked for again meanwhile, or deleted.
-                r.copied = r.copy.then(names::now);
-                Some(r)
-            })?;
-        }
+        settle_copies(&base, &asked, result.is_ok(), owed.as_deref())?;
     }
+    result?;
     println!("Done: what was new in your photos and files is copied.");
     Ok(ExitCode::SUCCESS)
 }
@@ -2130,7 +2174,7 @@ fn make_backup(
             }
         }
     }
-    if !large::folders(&base, &pkg).is_empty()
+    if (!large::folders(&base, &pkg).is_empty() || copies_asked(&base).is_ok_and(|a| !a.is_empty()))
         && let Some(plan) = saving::read(&base.state())?
         && let Err(e) = large::prepare(&secrets, &plan)
     {
@@ -2353,6 +2397,10 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         installed::together(&all)
     };
     if !args.without_photos && !large::folders(&base, &with_removed).is_empty() {
+        // What was removed never stops a restore: nothing installed needs it.
+        let mut extra = large::folders(&base, &with_removed);
+        let used = large::folders(&base, &found.package);
+        extra.retain(|f| !used.contains(f));
         let moved = large::Moved {
             file,
             old_root: Path::new(old_data),
@@ -2360,7 +2408,8 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             new_user: ids,
         };
         let key = key.as_deref().unwrap_or_default();
-        if let Err(e) = large::bring_all(&base, &with_removed, &moved, key, &|s| println!("{s}")) {
+        let say = &|s: &str| println!("{s}");
+        if let Err(e) = large::bring_all(&base, &with_removed, &extra, &moved, key, say) {
             backup::discard(&places);
             return Err(e);
         }
@@ -2445,6 +2494,11 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             // What was half deleted was on the other server.
             let mut one = one.clone();
             one.deleting.clear();
+            // Nor were these disks: the next backup copies again what came.
+            (one.copied, one.copied_in, one.failed) = (None, None, false);
+            one.copy &= kept_of_removed(&base, &one)?
+                .iter()
+                .all(|f| std::fs::read_dir(f).is_ok_and(|mut d| d.next().is_some()));
             removed::add(&base.state(), one)?;
         }
         note_packages(&mut state, &found.packages)?;
@@ -5062,6 +5116,8 @@ mod tests {
             deleting: Vec::new(),
             copy: false,
             copied: None,
+            copied_in: None,
+            failed: false,
         };
         removed::add(&base.state(), one).unwrap();
         assert!(copies_asked(&base).unwrap().is_empty());
@@ -5073,11 +5129,20 @@ mod tests {
             .unwrap();
         };
         set(true, None);
+        // Not without its folder: there is nothing to copy.
+        assert!(copies_asked(&base).unwrap().is_empty());
+        std::fs::create_dir_all(base.data_root.join("photos")).unwrap();
         let asked = copies_asked(&base).unwrap();
         // Its photos, and nothing of the package that stays.
         assert_eq!(asked[0].1, [base.data_root.join("photos")]);
         set(true, Some(9));
         assert!(copies_asked(&base).unwrap().is_empty());
+        // Copied, but no backup of the apps went with it: it is not a copy, and it is told.
+        set(true, None);
+        let asked = copies_asked(&base).unwrap();
+        settle_copies(&base, &asked, true, None).unwrap();
+        let one = &removed::read(&base.state()).unwrap()[0];
+        assert!(!one.copy && one.failed && one.copied.is_none());
     }
 
     #[test]
@@ -5106,6 +5171,8 @@ mod tests {
             deleting: Vec::new(),
             copy: false,
             copied: None,
+            copied_in: None,
+            failed: false,
         };
         removed::add(&base.state(), one).unwrap();
         std::fs::remove_file(base.state().join(REMOVING)).unwrap();

@@ -80,6 +80,10 @@ pub struct Plan {
     /// Oldest first. Only these are ever deleted.
     #[serde(default)]
     pub made: Vec<Made>,
+    /// By removed package, the backup that goes with the copy of its photos or files. It is not
+    /// deleted: after they are, it is the one that brings them back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub held: BTreeMap<String, String>,
     /// The copies of the large folders, if this server has any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub large: Option<crate::large::Large>,
@@ -334,7 +338,9 @@ pub fn ended(
         let pair = plan.large.as_ref().and_then(|l| l.pair.clone());
         let is_pair = |m: &Made| {
             let name = m.file.file_name().map(|n| n.to_string_lossy());
-            pair.is_some() && name.as_deref() == pair.as_deref()
+            let held = |n: &str| plan.held.values().any(|h| h == n);
+            name.as_deref()
+                .is_some_and(|n| pair.as_deref() == Some(n) || held(n))
         };
         let extra = |made: &[Made]| {
             let of = |clean, kept| {

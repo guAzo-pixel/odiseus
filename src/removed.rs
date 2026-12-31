@@ -31,6 +31,12 @@ pub struct Removed {
     /// When that copy ended well. Until then every copy of the large folders takes them too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied: Option<u64>,
+    /// The id of the copies that `copied` is about: another disk does not have them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_in: Option<String>,
+    /// The last copy that was asked for did not end well.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 /// An error if it cannot be read: taking it for empty would forget whose data is there.
@@ -149,6 +155,8 @@ mod tests {
             deleting: Vec::new(),
             copy: false,
             copied: None,
+            copied_in: None,
+            failed: false,
         }
     }
 
