@@ -7,10 +7,9 @@ import { lang, t } from "/words.js";
 export const films = ["seerr", "radarr", "sonarr", "prowlarr", "qbittorrent", "bazarr", "jellyfin"];
 // The two that Odiseus shows by itself.
 export const own = { immich: "photos", opencloud: "files" };
-export const packages = { multimedia: "cinema", photos: "immich", files: "opencloud" };
+export const packages = { multimedia: "cinema", photos: "immich", files: "opencloud", music: "navidrome", audiobooks: "audiobookshelf", recipes: "mealie" };
 // In the order in which they are asked the first time.
 export const firsts = ["photos", "multimedia", "files"];
-const later = ["music", "books"];
 
 export const purpose = (app) => t.roles[app] ?? `${app.charAt(0).toUpperCase()}${app.slice(1)}`;
 // Whoever comes with an address of mail is called by its first part.
@@ -98,7 +97,7 @@ export function scenes(k) {
 
     // All that is wrong, when it is more than what the heading says.
     if (bad.length > 1 || (first && !["repair", "words"].includes(first.action.do))) foot.push(make("ul", { class: "matters" }, ...bad.map(k.matter)));
-    const open = ["jellyfin", "seerr", "immich", "opencloud"].filter((a) => k.apps.has(a)).map((a) => {
+    const open = ["jellyfin", "seerr", "immich", "opencloud", "navidrome", "audiobookshelf", "mealie"].filter((a) => k.apps.has(a)).map((a) => {
       const state = f.state(a);
       return row(role(a), t.opens[a], state === "wrong" ? make("i", {}, t.not_answering) : state === "off" ? make("i", {}, t.isle_off) : link(own[a] ?? k.apps.get(a), t.app_open));
     });
@@ -195,14 +194,14 @@ export function scenes(k) {
   function add(f) {
     if (f.keep || f.preparing) return first(f);
     const { s, plan } = f, here = k.apps.size > 0, going_on = s.busy && s.work?.order.do === "install" ? s.work : null;
-    const cat = k.classic ? sheet(null, [...Object.keys(packages).map((name) => {
+    const cat = k.classic ? sheet(null, Object.keys(packages).map((name) => {
       const tight = s.tight?.[name], mine = going_on?.order.package === name;
       return [t.packages[name].short, t.packages[name].what, undefined, mine ? mark("waiting", t.adding_now) : !f.offers.includes(name) ? mark("right", t.is_in) : tight ? mark("off", t.tight_short(tight)) : s.busy ? null : button(t.at.add, k.plan(name))];
-    }), ...later.map((name) => [...t.later[name], undefined, mark("off", t.later_on)])]) : make("ul", { class: "offers" }, ...Object.keys(packages).map((name) => {
+    })) : make("ul", { class: "offers" }, ...Object.keys(packages).map((name) => {
       const have = !f.offers.includes(name), tight = s.tight?.[name], mine = going_on?.order.package === name;
       return make("li", { "data-id": name, class: tight ? "no" : "" }, make("b", {}, t.packages[name].short), make("span", {}, t.packages[name].what),
         mine ? make("i", { class: "load" }, t.adding_now) : have ? link(name === "multimedia" ? "services/films" : "mine", t.have) : tight ? make("i", {}, t.tight_short(tight)) : s.busy ? null : button(t.at.add, k.plan(name)));
-    }), ...later.map((name) => make("li", { "data-id": name, class: "no" }, make("b", {}, t.later[name][0]), make("span", {}, t.later[name][1]), make("i", {}, t.later_on))));
+    }));
     if (going_on) return { top: [...title(t.adding(t.packages[going_on.order.package].short), t.close_ok), ...going(going_on.step ? at_step({ ...going_on.step, about: "" }) : t.adding_now, going_on.step)], foot: [cat] };
     if (plan) {
       const about = t.packages[plan.package], mine = plan.apps.filter((a) => !t.parts[a]), tight = plan.free < plan.needed, stop = plan.problems.length > 0, first = !here;
@@ -247,7 +246,7 @@ export function scenes(k) {
       const leave = button(t.back, () => k.boat(null));
       if (p.mine) return { quiet: true, top: [...title(`${d.name}.`, `${t.boat_mine} ${d.blocked ? t.boat_is_out : t.boat_lose}`), buttons(block, leave)], foot };
       return { quiet: true, top: [...title(t.boat_what(!p.login ? d.name : p.named === false ? small_first(t.a_device(d.name)) : nick(p.login)), p.login && p.named === false ? `${t.whose_all}${asks(one) ? ` ${t.whose_sure}` : ""}` : t.boat_what_why(p.login ?? t.who_nobody)),
-        make("div", { class: "marks" }, ...[...k.apps.keys()].filter((a) => ["jellyfin", "seerr", "immich", "opencloud"].includes(a) || f.picks.has(a)).map((a) => make("label", {}, make("input", { type: "checkbox", checked: f.picks.has(a), onchange: (e) => (e.target.checked ? f.picks.add(a) : f.picks.delete(a)) }), role(a)))),
+        make("div", { class: "marks" }, ...[...k.apps.keys()].filter((a) => ["jellyfin", "seerr", "immich", "opencloud", "navidrome", "audiobookshelf", "mealie"].includes(a) || f.picks.has(a)).map((a) => make("label", {}, make("input", { type: "checkbox", checked: f.picks.has(a), onchange: (e) => (e.target.checked ? f.picks.add(a) : f.picks.delete(a)) }), role(a)))),
         buttons(button(asks(one) ? t.boat_let : t.who_save, async () => { const some = [...f.picks]; await k.tell({ what: "person", person: p.id, apps: some }, some.length ? t.boat_opens_now(p.login && p.named !== false ? nick(p.login) : d.name, all_of(some.map(role))) : ""); k.boat(null); }, "main"), block, leave)], foot };
     }
     if (sub === "visits") return { quiet: true, top: [...title(t.visits_title, t.visits_why), k.visits, buttons(link("devices", t.back))], foot };

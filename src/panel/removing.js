@@ -3,7 +3,7 @@ import { lang, t } from "/words.js";
 import { all_of, packages } from "/scenes.js";
 
 // The order in which their islands stand.
-const order = ["multimedia", "photos", "files"];
+const order = ["multimedia", "photos", "files", "music", "audiobooks", "recipes"];
 
 export function removing(k) {
   const { make, button } = k, w = t.rm;
@@ -139,7 +139,8 @@ export function removing(k) {
   const chooses = (p) => p === "multimedia";
   // What is said to be deleted.
   const what = (p, chosen) => {
-    if (chosen.every((x) => x.kind === "settings")) return w.will_settings;
+    // Recipes are inside what it keeps of its own, so they are named.
+    if (chosen.every((x) => x.kind === "settings") && p !== "recipes") return w.will_settings;
     if (!chooses(p)) return w.will[1][p];
     const films = chosen.some((x) => x.kind === "movie" || x.kind === "series"), settings = chosen.some((x) => x.kind === "settings");
     return films ? (settings ? w.will_all : w.will[1].multimedia) : settings ? w.will_rest : w.will_downloads;
@@ -207,7 +208,10 @@ export function removing(k) {
     if (!p) {
       const all = kind === "data" ? removed : installed(s);
       const places = [[], [[0.74, 0.5, 0.3]], [[0.63, 0.3, 0.24], [0.87, 0.72, 0.2]], [[0.565, 0.17, 0.19], [0.735, 0.5, 0.23], [0.905, 0.84, 0.17]]];
-      return all.map((of, i) => isle(of, ...places[all.length][i]));
+      // More than three share the same stretch of water, each one smaller.
+      const many = all.length > 3;
+      const at = (i) => places[all.length]?.[i] ?? [0.5 + 0.41 * i / (all.length - 1), 0.08 + 0.84 * i / (all.length - 1), 0.4 / (all.length - 1)];
+      return all.map((of, i) => isle(of, ...at(i), many ? { high: 0.6, thin: 0.9 / all.length } : {}));
     }
     let gone = 0;
     if (kind === "wipe") {
@@ -218,7 +222,16 @@ export function removing(k) {
     // The one that is spoken of stands in the middle.
     const others = order.filter((o) => o !== p && (installed(s).includes(o) || removed.includes(o)));
     const sides = [[0.565, 0.17, 0.19], [0.905, 0.84, 0.17]];
-    return [...others.map((o, i) => isle(o, ...sides[i])), isle(p, 0.735, 0.5, 0.23, { lit: kind === "quit", gone })];
+    // With more than two, half of them at each side of it.
+    const half = Math.ceil(others.length / 2);
+    const at = (i) => {
+      if (others.length <= 2) return sides[i];
+      const before = i < half, many = before ? half : others.length - half, n = before ? i : i - half;
+      const x = (before ? 0.5 : 0.855) + (before ? 0.11 : 0.075) * (many > 1 ? n / (many - 1) : 0.5);
+      return [x, (before ? 0.08 : 0.76) + 0.16 * (many > 1 ? n / (many - 1) : 0.5), 0.15 / many];
+    };
+    // It goes first: a small screen draws only so many.
+    return [isle(p, 0.735, 0.5, 0.23, { lit: kind === "quit", gone }), ...others.map((o, i) => isle(o, ...at(i), others.length > 2 ? { high: 0.6, thin: 0.16 } : {}))];
   }
 
   return { owns, at, scene, islands };

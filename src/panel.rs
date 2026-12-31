@@ -1305,14 +1305,13 @@ fn step(output: &str) -> Option<Value> {
     })
 }
 
-/// The official packages that the pages of the panel can draw. The small catalog has no screens
-/// yet (small-catalog, R1), and nobody is offered what they cannot see.
-const DRAWN: [&str; 3] = ["multimedia", "photos", "files"];
+/// What is asked about the first time, when the server is empty. The others are added one by one.
+const FIRST: [&str; 3] = ["multimedia", "photos", "files"];
 
 fn choices_in(memory: u64) -> Vec<Vec<&'static str>> {
-    (1..1 << DRAWN.len())
+    (1..1 << FIRST.len())
         .map(|n: usize| {
-            let there = DRAWN.iter().enumerate();
+            let there = FIRST.iter().enumerate();
             there
                 .filter(move |(i, _)| n >> i & 1 == 1)
                 .map(|(_, name)| *name)
@@ -1407,8 +1406,7 @@ impl Panel {
                 .map(|p| p.name),
             // None: the list cannot be read, which is not the same as nothing.
             "removed": removed::read(&self.state).ok().map(|all| {
-                let drawn = all.iter().filter(|r| DRAWN.contains(&r.name.as_str()));
-                drawn.map(|r| json!({ "package": r.name, "since": r.since })).collect::<Vec<_>>()
+                all.iter().map(|r| json!({ "package": r.name, "since": r.since })).collect::<Vec<_>>()
             }),
             "updates": self.updates(),
             "offers": self.offers(),
@@ -1577,7 +1575,7 @@ impl Panel {
     /// The official packages that are not here yet, to be offered.
     fn offers(&self) -> Vec<&'static str> {
         let there = installed::read(&self.state.join("package")).unwrap_or_default();
-        let mut all = DRAWN.to_vec();
+        let mut all = package::OFFICIAL.to_vec();
         all.retain(|name| !there.iter().any(|(p, _)| p.name == *name));
         all
     }
@@ -5090,7 +5088,7 @@ mod tests {
         assert!(small.contains(&vec!["multimedia", "files"]));
         assert!(small.contains(&vec!["photos", "files"]));
         assert!(!small.contains(&vec!["multimedia", "photos"]));
-        assert!(!small.contains(&DRAWN.to_vec()));
+        assert!(!small.contains(&FIRST.to_vec()));
         assert_eq!(choices_in(7400).len(), 7);
 
         // Only while there are no apps: its name alone leaves a package without any.
@@ -5131,12 +5129,15 @@ mod tests {
     fn it_offers_what_is_not_there_and_updates_what_is() {
         let d = tempfile::tempdir().unwrap();
         let p = panel(d.path());
-        assert_eq!(p.offers(), DRAWN);
+        assert_eq!(p.offers(), package::OFFICIAL);
         let films = package::official("multimedia").unwrap();
         let films = package::check(films).unwrap();
         let dir = d.path().join("package");
         crate::backup::save_package(&dir, package::official("photos").unwrap()).unwrap();
-        assert_eq!(p.offers(), ["multimedia", "files"]);
+        assert_eq!(
+            p.offers(),
+            ["multimedia", "files", "music", "audiobooks", "recipes"]
+        );
         let there = installed::read(&dir).unwrap();
         let tight = p.tight_in(3900, &there);
         let films_need = json!({ "has": 4, "needs": 8, "with": true });
