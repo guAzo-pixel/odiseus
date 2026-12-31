@@ -290,6 +290,8 @@ enum No {
     Name,
     Taken,
     Inside,
+    /// Why the file of a VPN is not used.
+    Vpn(crate::protection::Refused),
     /// Something broke; the reason is in the log.
     Failed(String),
 }
@@ -325,6 +327,18 @@ impl IntoResponse for No {
             No::Name => (StatusCode::UNPROCESSABLE_ENTITY, "name"),
             No::Taken => (StatusCode::CONFLICT, "taken"),
             No::Inside => (StatusCode::CONFLICT, "inside"),
+            No::Vpn(why) => {
+                use crate::protection::Refused;
+                let why = match why {
+                    Refused::NotOne => "vpn_not_one",
+                    Refused::Orders => "vpn_orders",
+                    Refused::Incomplete(_) => "vpn_incomplete",
+                    Refused::Wrong(_) => "vpn_wrong",
+                    Refused::ManyServers => "vpn_servers",
+                    Refused::NoIpv4 => "vpn_ipv4",
+                };
+                (StatusCode::UNPROCESSABLE_ENTITY, why)
+            }
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
                 (StatusCode::INTERNAL_SERVER_ERROR, "failed")
@@ -1166,6 +1180,10 @@ enum Want {
     },
     /// A backup now, where the schedule says.
     Save {},
+    /// The downloads without a VPN, stopped, or looked at now.
+    Unprotected {},
+    StopDownloads {},
+    CheckDownloads {},
     /// The access from outside home.
     Outside {
         on: bool,
@@ -1214,6 +1232,9 @@ impl From<Want> for Order {
             },
             Want::Title { app, id, search } => Order::LanguageTitle { app, id, search },
             Want::Save {} => Order::Save {},
+            Want::Unprotected {} => Order::Unprotected {},
+            Want::StopDownloads {} => Order::StopDownloads {},
+            Want::CheckDownloads {} => Order::CheckDownloads {},
             Want::Outside { on } => Order::Outside { on },
             Want::Stop { app } => Order::Stop { app },
             Want::Start { app } => Order::Start { app },
@@ -1381,6 +1402,7 @@ impl Panel {
             "choices": self.choices(),
             "users": self.users(),
             "language": self.language(),
+            "downloads": self.downloads(),
             "backup": self.backup()?,
             "outside": self.outside(domain, device)?,
             "notices": notices::list(self.folder()).unwrap_or_default()
@@ -1396,6 +1418,103 @@ impl Panel {
             said.and_then(|text| serde_json::from_slice(&text).ok())
                 .unwrap_or_else(|| json!(crate::shown::Shown::default()))
         })
+    }
+
+    /// How the downloads are protected, where there are downloads. Nothing of the keys, and
+    /// nothing of the file of the VPN.
+    fn downloads(&self) -> Option<Value> {
+        let there = installed::read(&self.state.join("package")).unwrap_or_default();
+        let has = there
+            .iter()
+            .any(|(p, _)| p.services.iter().any(|s| s.app == "qbittorrent"));
+        has.then(|| {
+            use crate::protection::Choice;
+            let health = crate::downloads::Health::read(&self.state);
+            let fresh = !health.is_old(crate::names::now());
+            let (choice, company) = match Choice::read(&self.state) {
+                Ok(Choice::Unasked) => ("unasked", None),
+                Ok(Choice::Open) => ("open", None),
+                Ok(Choice::Vpn(v)) => ("vpn", Some(v.company)),
+                // One that cannot be read keeps the downloads stopped.
+                Ok(Choice::Held) | Err(_) => ("held", None),
+            };
+            json!({
+                "choice": choice,
+                "company": company,
+                "protected": choice == "vpn" && fresh && health.protected(),
+                "problem": health.problem.filter(|_| fresh || choice == "held"),
+                "since": health.since,
+                "outside": health.outside,
+                "home": health.home,
+                "port": health.port,
+            })
+        })
+    }
+
+    /// Leaves the file of a VPN for the job that reads it. It is checked before, so that what is
+    /// wrong with it is said at once.
+    fn protect(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        v: VpnFile,
+        file: &Path,
+        at: Instant,
+    ) -> Result<(), No> {
+        let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
+        // Who changes the VPN that is in place chooses where the downloads go.
+        self.confirm_if_protected(domain, token, at)?;
+        if v.config.len() > 16 * 1024 {
+            return Err(No::Vpn(crate::protection::Refused::NotOne));
+        }
+        crate::protection::read(&v.config).map_err(No::Vpn)?;
+        let order = Order::Protect {
+            company: v.company,
+            port: v.port,
+        };
+        order.args().map_err(No::Failed)?;
+        // One at a time: the file of a job that runs is not replaced.
+        let _one = self.bringing.lock().unwrap_or_else(PoisonError::into_inner);
+        let jobs = self.jobs.list();
+        if jobs.iter().any(|j| j.state == JobState::Running) {
+            return Err(No::Busy);
+        }
+        crate::names::put(file, v.config, None).map_err(No::Failed)?;
+        log(&format!("{who:?} gave the file of a VPN"));
+        self.jobs.begin(order).map(drop).map_err(|e| {
+            let _ = fs::remove_file(file);
+            match e {
+                Refused::Busy(_) => No::Busy,
+                Refused::Invalid(e) | Refused::Failed(e) => No::Failed(e),
+            }
+        })
+    }
+
+    /// Taking the protection off, or changing it, asks for the passkey (protected-downloads,
+    /// R14).
+    fn confirm_if_protected(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        at: Instant,
+    ) -> Result<(), No> {
+        use crate::protection::{Choice, FILE, PRIVATE_KEY};
+        // As the engine reads it: keys without a choice are of one that was lost. And one that
+        // cannot be read may be a VPN.
+        let lost = !self.state.join(FILE).exists()
+            && self
+                .state
+                .with_file_name("secrets")
+                .join(PRIVATE_KEY)
+                .exists();
+        let open = matches!(
+            Choice::read(&self.state),
+            Ok(Choice::Unasked | Choice::Open | Choice::Held)
+        );
+        if lost || !open {
+            Self::recent(&self.live_of(domain), token, at)?;
+        }
+        Ok(())
     }
 
     /// Leaves the account of OpenSubtitles.com for the job that keeps it.
@@ -2184,6 +2303,9 @@ impl Panel {
         ) {
             Self::recent(&self.live_of(domain), token, at)?;
         }
+        if matches!(w, Want::Unprotected {} | Want::StopDownloads {}) {
+            self.confirm_if_protected(domain, token, at)?;
+        }
         // Only what the page offers.
         if let Want::Plan { package, .. }
         | Want::Install { package, .. }
@@ -2557,6 +2679,15 @@ struct Account {
     password: String,
 }
 
+/// Not `Debug`: it has the keys of the VPN.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VpnFile {
+    config: String,
+    company: String,
+    port: Option<u16>,
+}
+
 #[derive(Deserialize)]
 struct NewDevice {
     name: String,
@@ -2878,6 +3009,21 @@ fn squeezed(all: &[u8]) -> Bytes {
         .into()
 }
 
+/// A file of code or of style without its indentation, its empty lines and the lines that are
+/// only a comment, so that it weighs less as it travels (panel-design, R26). No text of the panel
+/// goes over several lines, which a test keeps.
+fn lean(text: &str) -> String {
+    let whole = |l: &str| l.starts_with("//") || (l.starts_with("/*") && l.ends_with("*/"));
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines().map(str::trim) {
+        if !line.is_empty() && !whole(line) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn takes_gzip(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::ACCEPT_ENCODING)
@@ -2898,17 +3044,22 @@ mod look_page;
 /// What Caddy reaches. Nothing of the root's socket is here (R8).
 pub fn router(panel: Arc<Panel>) -> Router {
     let file = |kind: &'static str, text: &'static str| {
-        let small: Arc<OnceLock<Bytes>> = Arc::default();
+        let small: Arc<OnceLock<(Bytes, Bytes)>> = Arc::default();
         get(move |headers: HeaderMap| async move {
             let said = [
                 (header::CONTENT_TYPE, kind),
                 (header::VARY, "Accept-Encoding"),
             ];
+            let (text, small) = small.get_or_init(|| {
+                let code = kind.starts_with("text/javascript") || kind.starts_with("text/css");
+                let text = if code { lean(text) } else { text.to_owned() };
+                let small = squeezed(text.as_bytes());
+                (text.into(), small)
+            });
             if !takes_gzip(&headers) {
-                return (said, text).into_response();
+                return (said, text.clone()).into_response();
             }
-            let small = small.get_or_init(|| squeezed(text.as_bytes())).clone();
-            (said, [(header::CONTENT_ENCODING, "gzip")], small).into_response()
+            (said, [(header::CONTENT_ENCODING, "gzip")], small.clone()).into_response()
         })
     };
     let picture = |all: &'static [u8]| {
@@ -2952,6 +3103,20 @@ pub fn router(panel: Arc<Panel>) -> Router {
             file(
                 "text/javascript; charset=utf-8",
                 include_str!("panel/ship.js"),
+            ),
+        )
+        .route(
+            "/vpn.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/vpn.js"),
+            ),
+        )
+        .route(
+            "/downloads.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/downloads.js"),
             ),
         )
         .route(
@@ -3221,6 +3386,17 @@ pub fn router(panel: Arc<Panel>) -> Router {
                     apart(p, v, move |p, d, t| {
                         let file = Path::new(crate::service::ACCOUNT);
                         p.account(d, t, a, file, Instant::now()).map(|()| done())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/downloads",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(f): Json<VpnFile>| {
+                    apart(p, v, move |p, d, t| {
+                        let file = Path::new(crate::service::DOWNLOADS);
+                        p.protect(d, t, f, file, Instant::now()).map(|()| done())
                     })
                 },
             ),
@@ -3858,6 +4034,86 @@ mod tests {
     }
 
     const NO: fn(&str) -> Value = |why| json!({ "error": why });
+
+    #[tokio::test]
+    async fn the_downloads_are_told_without_keys_and_taking_the_vpn_off_asks_who_it_is() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        assert_eq!(p.downloads(), None);
+        std::fs::create_dir_all(d.path().join("package")).unwrap();
+        let media = package::official("multimedia").unwrap();
+        std::fs::write(d.path().join("package/multimedia.toml"), media).unwrap();
+        assert_eq!(p.downloads().unwrap()["choice"], "unasked");
+        let vpn = json!({ "mode": "vpn", "company": "proton", "public_key": "PUBLIC", "addresses": ["10.2.0.2/32"],
+            "host": "vpn.example", "ip": "198.51.100.7", "port": 51820, "stamp": 0 });
+        std::fs::write(d.path().join(crate::protection::FILE), vpn.to_string()).unwrap();
+        let told = p.downloads().unwrap();
+        assert_eq!(
+            (&told["choice"], &told["company"]),
+            (&json!("vpn"), &json!("proton"))
+        );
+        // Not checked yet, so it is not said to be protected.
+        assert_eq!(told["protected"], false);
+        assert!(!told.to_string().contains("PUBLIC"));
+
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        age(&p, RECENT);
+        for what in ["stopdownloads", "unprotected"] {
+            let got = b.send(&p, "/api/do", Some(json!({ "do": what }))).await;
+            assert_eq!(got, (403, NO("again")), "{what}");
+        }
+        let file = json!({ "config": "[Interface]", "company": "other", "port": null });
+        let got = b.send(&p, "/api/downloads", Some(file)).await;
+        assert_eq!(got, (403, NO("again")));
+        // What is wrong with a file is said, with nothing of the file.
+        std::fs::remove_file(d.path().join(crate::protection::FILE)).unwrap();
+        let file = json!({ "config": "PrivateKey = x\nPostUp = rm", "company": "other" });
+        let got = b.send(&p, "/api/downloads", Some(file)).await;
+        assert_eq!(got.0, 422);
+        assert!(
+            got.1["error"].as_str().unwrap().starts_with("vpn_"),
+            "{}",
+            got.1
+        );
+        // Looking again changes nothing, and asks nothing.
+        let got = b
+            .send(&p, "/api/do", Some(json!({ "do": "checkdownloads" })))
+            .await;
+        assert_ne!(got.0, 403, "{}", got.1);
+    }
+
+    #[test]
+    fn the_orders_of_the_downloads_are_the_commands_of_a_terminal() {
+        let args = |want: Value| {
+            Order::from(serde_json::from_value::<Want>(want).unwrap())
+                .args()
+                .unwrap()
+                .join(" ")
+        };
+        assert_eq!(args(json!({ "do": "stopdownloads" })), "downloads stop");
+        assert_eq!(
+            args(json!({ "do": "unprotected" })),
+            "downloads unprotected"
+        );
+        assert_eq!(args(json!({ "do": "checkdownloads" })), "downloads check");
+        let protect = |company: &str| {
+            Order::Protect {
+                company: company.into(),
+                port: Some(4000),
+            }
+            .args()
+        };
+        assert_eq!(
+            protect("airvpn").unwrap().join(" "),
+            "downloads protect /run/odiseus/vpn.conf --company airvpn --port 4000"
+        );
+        assert!(protect("--yes").is_err());
+        // The file of a VPN is not one of the things that can be asked for in an order.
+        assert!(
+            serde_json::from_value::<Want>(json!({ "do": "protect", "company": "other" })).is_err()
+        );
+    }
 
     #[test]
     fn the_language_is_asked_and_told_as_the_page_says_it() {
@@ -4508,7 +4764,8 @@ mod tests {
             let all = to_bytes(r.into_body(), usize::MAX).await.unwrap();
             (how, all)
         };
-        let whole = include_str!("panel/app.js").as_bytes();
+        let whole = lean(include_str!("panel/app.js")).into_bytes();
+        let whole = whole.as_slice();
         for takes in ["gzip", "br, GZIP;q=0.5", "deflate, gzip, zstd"] {
             let (how, all) = ask("/app.js", Some(takes)).await;
             assert_eq!(how.unwrap(), "gzip", "{takes}");
@@ -4544,9 +4801,11 @@ mod tests {
             }
             // As it travels: a letter or a picture is small already and goes as it is.
             let whole = fs::read(file.path()).unwrap();
-            let as_it_is = name.ends_with(".woff2") || name.ends_with(".png");
-            all += if as_it_is {
+            let code = name.ends_with(".js") || name.ends_with(".css");
+            all += if name.ends_with(".woff2") || name.ends_with(".png") {
                 whole.len()
+            } else if code {
+                squeezed(lean(std::str::from_utf8(&whole).unwrap()).as_bytes()).len()
             } else {
                 squeezed(&whole).len()
             };
@@ -4560,6 +4819,10 @@ mod tests {
                     "eval(",
                 ] {
                     assert!(!code.contains(bad), "{name}: {bad}");
+                }
+                // A text over several lines would lose its spaces in `lean`.
+                for line in lean(&code).lines() {
+                    assert!(line.matches('`').count() % 2 == 0, "{name}: {line}");
                 }
             }
         }

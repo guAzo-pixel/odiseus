@@ -29,6 +29,8 @@ pub const SOCKET: &str = "/run/odiseus/odiseus.sock";
 pub const KEY: &str = "/run/odiseus/restore.key";
 /// The account of OpenSubtitles.com that the panel was given: in memory, for root, until it is read.
 pub const ACCOUNT: &str = "/run/odiseus/account.json";
+/// The file of a VPN that the panel was given: in memory, for root, until it is read.
+pub const DOWNLOADS: &str = "/run/odiseus/vpn.conf";
 /// Caddy sees this folder. The socket in it is the panel, with its login.
 pub const PANEL_DIR: &str = "/run/odiseus-panel";
 /// The devices that can enter the panel. Not in /srv/odiseus: they are of this name.
@@ -155,6 +157,19 @@ pub enum Order {
     },
     /// The account of OpenSubtitles.com that waits in `ACCOUNT`.
     LanguageAccount {},
+    /// Puts the downloads behind the VPN whose file waits in `DOWNLOADS`.
+    Protect {
+        company: String,
+        /// The open port that the company gave, where it is chosen on its page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+    },
+    /// The downloads go on without a VPN.
+    Unprotected {},
+    /// The downloads stop until it is chosen again how.
+    StopDownloads {},
+    /// Looks now where the downloads go out.
+    CheckDownloads {},
     /// To the folder of the schedule.
     Save {},
     /// Starts the apps that a cut backup left stopped.
@@ -345,6 +360,20 @@ impl Order {
                 let how = if *search { "search" } else { "leave" };
                 vec!["language".into(), how.into(), app.clone(), id.to_string()]
             }
+            Order::Protect { company, port } => {
+                if !["proton", "airvpn", "mullvad", "other"].contains(&company.as_str()) {
+                    return Err("that is not a company of VPN".into());
+                }
+                let args = ["downloads", "protect", DOWNLOADS, "--company", company];
+                let mut args = args.map(str::to_owned).to_vec();
+                if let Some(port) = port {
+                    args.extend(["--port".into(), port.to_string()]);
+                }
+                args
+            }
+            Order::Unprotected {} => vec!["downloads".into(), "unprotected".into()],
+            Order::StopDownloads {} => vec!["downloads".into(), "stop".into()],
+            Order::CheckDownloads {} => vec!["downloads".into(), "check".into()],
             Order::LanguageAccount {} => {
                 let args = ["language", "account", "--from", ACCOUNT];
                 args.map(str::to_owned).to_vec()
@@ -862,7 +891,9 @@ pub fn serve() -> Result<(), String> {
         let folder = Path::new(KEY).parent().expect("it is in a folder");
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             if entry.file_name().to_string_lossy().starts_with(".tmp")
-                || entry.path() == Path::new(KEY)
+                || [KEY, DOWNLOADS, ACCOUNT]
+                    .iter()
+                    .any(|f| entry.path() == Path::new(f))
             {
                 let _ = fs::remove_file(entry.path());
             }

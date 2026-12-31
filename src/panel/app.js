@@ -6,7 +6,8 @@ import { photos as gallery } from "/photos.js";
 import { sending } from "/send.js";
 import { languages, pending, screens } from "/language.js";
 import { removing } from "/removing.js";
-import { films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
+import { broken, downloads, screens as down_screens, state as ship_state } from "/downloads.js";
+import { ago, films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
 import { acts, brand, menu, route, shut, tool } from "/shell.js";
 import { grounds, hulls, sea, tones } from "/sea.js";
 import { allowed, change, chosen, code as lookCode, decode, follow, less, longest, look, parts as homeParts, read as readLook, sets, suits } from "/look.js";
@@ -600,7 +601,7 @@ function status(apps, bar, codes, secret) {
     if (night) night = Math.max(0, nights.findIndex((n) => n.at === night_at));
     return {
       preparing, at_now, choosing, keep: choosing ? group_of(s) : null, s, bad, waits, gone, turned, turning, group, uses, sub, packs, offers, adding_now, o, b, boats, boat, picks, night, nights, picked, asks_off, states, cinema, back_failed: back_failed(s), first: bad[0], doing: doing(s), report: r, saving: saving(s),
-      owner, sign: s.language && at === "services" && screens.includes(sub) ? tongue.sign(s, sub) : null, opening: opening(s), state: (a) => states.get(a), name_of: nameOf, plan: asked && s.plan?.package === asked ? s.plan : null,
+      owner, down: !!s.downloads && at === "services" && down_screens.includes(sub), sign: s.language && at === "services" && screens.includes(sub) ? tongue.sign(s, sub) : null, opening: opening(s), state: (a) => states.get(a), name_of: nameOf, plan: asked && s.plan?.package === asked ? s.plan : null,
       islands: group ? cinema.map((a) => isle(a, role(a), [a])) : [...(cinema.length > 1 ? [isle("cinema", t.films, cinema)] : cinema.map((a) => isle(a, role(a), [a]))), ...rest.map((a) => isle(a, role(a), [a]))],
       failed: s.look_failed != null ? t.look_failed : work && !back_failed(s) ? (bad.length || !r ? t.work_failed : t.work_failed_fine) : "",
       // As in the terminal, with its own titles.
@@ -613,6 +614,11 @@ function status(apps, bar, codes, secret) {
     const must = [
       // Nothing of films changes until this is answered, and what is not in the language is seen here.
       s.language && !s.language.language && !s.busy ? [t.tongue.ask, t.tongue.ask_why, go("services/language", t.tongue.choose)] : null,
+      // The same choice as a notice until it is answered (protected-downloads, R3), and a VPN that fell.
+      s.downloads?.choice === "unasked" ? [t.down.leak.join(" "), t.down.leak_why, go("services/downloads", t.down.cover)] : null,
+      s.downloads?.choice === "held" ? (s.downloads.problem === "homeaddress" ? [t.down.stopped.join(" "), t.down.home_why, go("services/downloads", t.down.cover)] : [t.down.first.join(" "), t.down.first_why, go("services/downloads", t.down.cover)]) : null,
+      s.downloads?.choice === "vpn" && !s.downloads.protected && !s.downloads.problem && !s.busy && f.state("qbittorrent") !== "off" ? [t.down.checking, t.down.checking_why, go("services/downloads", t.down.try_now)] : null,
+      broken(s.downloads) ? [t.down.stopped.join(" "), t.down.problems[s.downloads.problem]?.(t.down.names[s.downloads.company] ?? t.down.a_vpn) ?? "", go("services/downloads", t.down.try_now)] : null,
       s.language?.nowhere ? [t.tongue.nowhere, t.tongue.nowhere_why, apps.has("prowlarr") ? make("a", { class: "button", href: apps.get("prowlarr"), target: "_blank", rel: "noreferrer" }, t.tongue.nowhere_go) : null] : null,
       s.language?.language && pending(s).length ? [t.tongue.count(pending(s).length), t.tongue.count_why, go("services/other", t.tongue.see)] : null,
       ...f.waits.slice(f.bad.length || !f.report ? 0 : 1).map((p) => [t.waits(who(p)), t.waits_why, button(t.wants_in_go, () => k.person(p))]),
@@ -672,6 +678,8 @@ function status(apps, bar, codes, secret) {
   k.tongue = tongue;
   const removal = removing(k);
   k.removing = removal;
+  k.downloads = downloads(k);
+  k.ago = ago;
   const say_all = scenes(k), trip = away(k);
   const visits = make("ul", { class: "list" });
   const look_visits = async () => {
@@ -688,9 +696,12 @@ function status(apps, bar, codes, secret) {
     if (!f) return drawing.tell({ hurt: 0, known: false });
     const { s, report: r, bad, b } = f, { at, sub } = route(), mending = s.busy && s.work?.order.do === "repair" && s.work.step, adding = f.adding_now;
     const own = look.server.trim(), taken = at === "services" ? removal.islands({ ...f, sub }) : null;
+    // On its pages the ship is beside the words, and the islands are not there.
+    const boat = f.down && k.downloads.boat(sub);
     drawing.tell({
+      downloads: ship_state(s.downloads, f.down ? sub : "", f.down && ["hire", "key", "give"].includes(sub) ? k.downloads.hiring() : null), boat: !!boat,
       hurt: mending ? 1 - (mending.at - 1) / mending.of : !bad.length ? 0 : ["save", "copies", "kept", "update"].includes(bad[0].kind) ? 0.6 : 1, known: !gone && (!!mending || !!r),
-      islands: taken ?? f.islands, group: !taken && f.group, picked: taken ? null : picked,
+      islands: f.down ? [] : taken ?? f.islands, group: !taken && f.group, picked: taken ? null : picked,
       offers: f.keep || f.preparing ? firsts.map((id) => ({ id, name: t.firsts[id][0], tight: f.keep && !s.choices.some((c) => c.includes(id)), chosen: (f.keep ?? f.preparing.order.packages).includes(id), have: !!f.preparing && !s.offers.includes(id), step: f.at_now === id && s.offers.includes(id) ? (f.preparing.step.at - 0.5) / f.preparing.step.of : null })) : [...Object.keys(packages).map((id) => ({ id, name: t.packages[id].short, have: !f.offers.includes(id), tight: !!s.tight?.[id], step: adding?.order.package === id ? (adding.step ? (adding.step.at - 0.5) / adding.step.of : 0.02) : null })), ...Object.keys(t.later).map((id) => ({ id, name: t.later[id][0], later: true }))],
       tunnel: ["ready", "offline"].includes(f.o?.stage), nights: f.nights.map((n, i) => (i && i < 6 && new Date(n.at * 1000).toDateString() !== new Date(f.nights[i - 1].at * 1000).toDateString() ? when(n.at).split(",")[0] : when(n.at))), night, copying: f.saving || !!b?.photos?.running, photos: apps.has("immich"), empty: !apps.size,
       quiet: at === "mine" ? !!sub : !!views[at]?.quiet,
