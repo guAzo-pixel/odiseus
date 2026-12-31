@@ -1098,7 +1098,9 @@ async function start() {
   }
   try {
     const s = await call("/api/look");
-    if (s.entered) home(s);
+    // Somebody came from the look of the player, and had to enter first.
+    if (s.entered && location.hash === "#look") location.replace("/look");
+    else if (s.entered) home(s);
     else if (s.ready) enterPage();
     else show(make("section", {}, make("h1", {}, t.not_ready), make("p", { class: "first" }, t.not_ready_why), command()));
   } catch (e) {

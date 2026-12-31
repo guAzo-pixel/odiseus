@@ -529,6 +529,8 @@ pub struct About {
     pub hidden: Vec<String>,
     pub removed: Vec<Removed>,
     pub language: Option<String>,
+    /// What Odiseus remembers of the look of the player, as its file says it.
+    pub look: Option<String>,
     pub downloads: Option<String>,
 }
 
@@ -615,6 +617,15 @@ pub fn backup(
                 &text(&to.join(name)),
             ];
             command("cp", &args, COPY_LIMIT)?;
+        }
+        // What the player had before Odiseus gave it a look, which would else be lost: its
+        // theme comes back with its data. Beside the apps, so the format stays the same.
+        let beside = to.join("apps").join(crate::player::BACKED);
+        match &about.look {
+            Some(look) => crate::names::put(&beside, look, None)?,
+            // One that a restore left there.
+            None if exists(&beside)? => fs::remove_file(&beside).map_err(|e| e.to_string())?,
+            None => {}
         }
         apps.none_ran()
     });
@@ -1187,6 +1198,7 @@ mod tests {
             hidden: vec![],
             removed: vec![],
             language: None,
+            look: None,
             downloads: None,
         }
     }
