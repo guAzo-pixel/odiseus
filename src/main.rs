@@ -653,6 +653,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         let apps: Vec<&str> = asked.services.iter().map(|s| s.name.as_str()).collect();
         let plan = serde_json::json!({
             "apps": apps,
+            "memory": odiseus::adapters::memory_alone(asked.services.iter().map(|s| s.app.as_str())),
             "folder": base.data_root,
             "free": facts.free_bytes,
             "needed": facts.min_free(),

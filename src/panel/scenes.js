@@ -147,6 +147,9 @@ export function scenes(k) {
       if (decide.length) box.push(make("ul", { class: "matters" }, ...decide.map(k.matter)));
       box.push(make("p", { class: "soft" }, needs.length || needed.length ? [needs.length && t.works_with(all_of(needs)), needed.length && t.needed_by(all_of(needed), needed.length)].filter(Boolean).join(" ") : t.works_alone));
       if (own[a]) box.push(buttons(link("mine/phone", t.to_phone)));
+      // What it is for comes first, and then what it is called in the shop (small-catalog, R2).
+      else if (k.stores[a]) box.push(details(t.to_phone, make("p", {}, t.phone_app[a]),
+        buttons(...k.stores[a].map(([name, to]) => site(to, name)), button(t.copy_url, async (b) => { await navigator.clipboard.writeText(url); b.textContent = t.copied_url; }))));
       box.push(details(t.experts, make("p", { class: "soft" }, t.experts_why(k.capital(a)), " ", make("a", { href: url }, url))));
     }
     return make("div", { class: "card solid" }, ...box.filter(Boolean));
@@ -209,7 +212,7 @@ export function scenes(k) {
         ...plan.disks.map((d) => make("option", { value: d.path, selected: d.path === plan.folder }, `${d.path} (${k.size(d.free)} ${t.will_free})`)));
       if (first && plan.disks.some((d) => d.path === plan.folder)) pick.options[0].textContent = t.own_disk;
       return { quiet: true, top: [...title(`${about.short}.`, t.plan_why),
-        rows(row(t.plan_put(all_of(mine.map(role))), mine.length > 1 ? t.plan_many(mine.length) : here ? t.plan_one : ""), row(t.plan_time, plan.docker ? (here ? t.plan_keeps : "") : t.will_docker), first && plan.disks.length ? null : row(`${about.where} ${plan.folder}`, `${k.size(plan.free)} ${t.will_free}. ${first ? t.where_fixed : ""}`)),
+        rows(row(t.plan_put(all_of(mine.map(role))), mine.length > 1 ? t.plan_many(mine.length) : here ? t.plan_one : ""), row(t.plan_time, plan.docker ? (here ? t.plan_keeps : "") : t.will_docker), plan.memory ? row(t.plan_memory(plan.memory >= 1000 ? `${(plan.memory / 1000).toLocaleString(lang, { maximumFractionDigits: 1 })} GB` : `${plan.memory} MB`), t.plan_memory_why) : null, first && plan.disks.length ? null : row(`${about.where} ${plan.folder}`, `${k.size(plan.free)} ${t.will_free}. ${first ? t.where_fixed : ""}`)),
         first && plan.disks.length ? make("label", { class: "field-of" }, about.ask, pick, make("small", { class: "soft" }, t.where_fixed)) : null,
         tight ? make("p", { class: "bad" }, t.no_space(k.size(plan.free), k.size(plan.needed))) : stop ? make("p", { class: "bad" }, t.prevented) : null,
         stop && !tight ? make("ul", { class: "said" }, ...plan.problems.map((x) => make("li", {}, x))) : null,

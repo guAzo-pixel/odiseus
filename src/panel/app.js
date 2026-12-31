@@ -944,6 +944,8 @@ function notices(list) {
 const stores = {
   immich: [["iPhone", "https://apps.apple.com/app/id1613945652"], ["Android", "https://play.google.com/store/apps/details?id=app.alextran.immich"]],
   opencloud: [["iPhone", "https://apps.apple.com/app/id6743121005"], ["Android", "https://play.google.com/store/apps/details?id=eu.opencloud.android"]],
+  navidrome: [["iPhone", "https://apps.apple.com/app/id1530145038"], ["Android", "https://play.google.com/store/apps/details?id=org.moire.ultrasonic"]],
+  audiobookshelf: [["iPhone", "https://apps.apple.com/app/id6475201956"], ["Android", "https://play.google.com/store/apps/details?id=com.audiobookshelf.app"]],
   computer: [["Windows", "https://apps.microsoft.com/detail/9pbx43hcmldq"], ["Mac, Linux", "https://opencloud.eu/en/product/download-apps"]],
 };
 
