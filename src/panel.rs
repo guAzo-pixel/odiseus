@@ -1360,6 +1360,11 @@ impl Panel {
             "plan": plan,
             "removal": removal,
             "leftovers": leftovers,
+            // What a removal that has not ended is of, whatever was done since.
+            "removing": std::fs::read_to_string(self.state.join("removing.toml"))
+                .ok()
+                .and_then(|t| package::check(&t).ok())
+                .map(|p| p.name),
             // None: the list cannot be read, which is not the same as nothing.
             "removed": removed::read(&self.state).ok().map(|all| {
                 all.iter().map(|r| json!({ "package": r.name, "since": r.since })).collect::<Vec<_>>()

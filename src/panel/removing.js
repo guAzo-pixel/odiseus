@@ -65,9 +65,16 @@ export function removing(k) {
     return d.toDateString() === new Date().toDateString() ? w.since_today : w.since(d.toLocaleDateString(lang, { day: "numeric", month: "long" }));
   };
 
-  const half = (s, p) => !s.busy && s.work?.order.do === "remove" && s.work.order.package === p && s.work.state !== "done" && !(s.removed ?? []).some((x) => x.package === p);
-  const unfinished = (s, p) => ({ top: [heading(w.half), first(w.half_why), make("details", {}, make("summary", {}, t.details), make("pre", {}, s.work.said)),
-    buttons(button(w.finish_remove, k.want_sure({ do: "remove", package: p }), "main"), back())], foot: [] });
+  // Told by the file of the removal, not by the last thing that was done.
+  const half = (s, p) => s.removing === p && !installed(s).includes(p);
+  function unfinished(s, p) {
+    const run = working(s, "remove");
+    if (run) return { top: [two(w.quit[p]), ...run], foot: [] };
+    const said = s.work?.order.do === "remove" && s.work.order.package === p ? s.work.said : "";
+    return { top: [heading(w.half), first(w.half_why), said ? make("details", {}, make("summary", {}, t.details), make("pre", {}, said)) : null,
+      s.busy ? make("p", { class: "fine" }, t.e_busy) : null,
+      buttons(s.busy ? null : button(w.finish_remove, k.want_sure({ do: "remove", package: p }), "main"), back())], foot: [] };
+  }
   const kept = (s, p) => (s.removed ?? []).some((x) => x.package === p);
 
   // Which one to remove.
@@ -150,9 +157,11 @@ export function removing(k) {
     list(s);
     const one = left(s, p);
     if (!one) return { top: [heading(w.forever.join(" ")), ...looking(s)], foot: [] };
-    const items = one.items, several = chooses(p), chosen = several ? items.filter((x) => ticks.has(x.id)) : items;
-    // What was cut is only finished if it is named again.
-    const cut = one.deleting ?? [], size = k.size(Math.min(one.bytes, chosen.reduce((n, x) => n + x.bytes, 0)));
+    const items = one.items, several = chooses(p), cut = one.deleting ?? [];
+    const chosen = several ? items.filter((x) => ticks.has(x.id) || cut.includes(x.id)) : items;
+    // Of what was being deleted, what is gone already is named again to end it.
+    const ended = cut.filter((id) => !items.some((x) => x.id === id));
+    const size = k.size(Math.min(one.bytes, chosen.reduce((n, x) => n + x.bytes, 0)));
     const rest = installed(s).map(name);
     const foot = facts([w.lost_title, w.lost[p]], [w.untouched_title, rest.length ? `${all_of(rest)}.` : w.stays_server], [w.copies_title, w.copies[p]]);
     if (!items.length && !cut.length) return { top: [heading(w.nothing_left), buttons(link("services/data", w.see_data, "main"))], foot: [] };
@@ -160,15 +169,15 @@ export function removing(k) {
     if (confirming && !chosen.length && !cut.length) confirming = false;
     if (several && !confirming && items.length) {
       const tick = (x) => make("li", {}, make("label", {},
-        make("input", { type: "checkbox", checked: ticks.has(x.id), onchange: (e) => { if (e.target.checked) ticks.add(x.id); else ticks.delete(x.id); k.again(); } }),
-        make("b", {}, label(x)), make("span", {}, k.size(x.bytes))));
+        make("input", { type: "checkbox", checked: ticks.has(x.id) || cut.includes(x.id), disabled: cut.includes(x.id), onchange: (e) => { if (e.target.checked) ticks.add(x.id); else ticks.delete(x.id); k.again(); } }),
+        make("b", {}, label(x), cut.includes(x.id) ? make("small", {}, w.was_going) : null), make("span", {}, k.size(x.bytes))));
       const next = button(chosen.length ? w.delete_size(size) : cut.length ? w.finish : w.delete, () => { confirming = true; word.value = ""; k.again(); }, "main");
       next.disabled = !chosen.length && !cut.length;
       return { top: [heading(w.which_delete), first(w.none_ticked), ...said, make("ul", { class: "ticks" }, ...items.map(tick)), buttons(next, link("services/data", w.delete_none)), make("p", { class: "fine" }, w.before(w.word))].filter(Boolean), foot };
     }
     // The order is made with the touch, and from then on nothing stays ticked or written.
     armed = button(!chosen.length ? w.finish : several ? w.delete_now(size) : w.delete_of[p], k.want_sure(() => {
-      const order = { do: "delete", package: p, items: [...new Set([...chosen.map((x) => x.id), ...cut])], word: w.word };
+      const order = { do: "delete", package: p, items: [...chosen.map((x) => x.id), ...ended], word: w.word };
       clear();
       armed.disabled = true;
       return order;

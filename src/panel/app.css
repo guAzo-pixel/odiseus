@@ -1091,3 +1091,4 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 .ticks span { color: var(--soft); white-space: nowrap; }
 .half > .word { display: block; max-width: 20rem; }
 .half button:disabled { opacity: .45; cursor: default; }
+.ticks small { display: block; color: var(--soft); font-weight: 400; }
