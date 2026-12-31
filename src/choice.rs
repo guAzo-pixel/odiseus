@@ -23,6 +23,8 @@ pub struct Choice {
     pub subtitles: String,
     /// What Odiseus left in each app, to tell its work from a change by others (R29).
     pub records: BTreeMap<String, Records>,
+    /// The profile that Odiseus last made Seerr ask with, by kind of server.
+    pub asked: BTreeMap<String, i64>,
     /// Names of what was left as it is, because somebody changed it.
     pub changed_by_others: Vec<String>,
 }
@@ -72,14 +74,17 @@ impl Seerr for crate::media::Seerr {
 }
 
 /// Makes Seerr ask with this profile what is asked for from now on. `kind` is `radarr` or
-/// `sonarr`, and `name` how Odiseus called that server there. The rest of it stays.
+/// `sonarr`, and `name` how Odiseus called that server there. The rest of it stays, and so
+/// does a profile that somebody chose after Odiseus did (decision 0012): those are returned.
+/// `asked` is what Odiseus chose before, and is to be kept.
 pub fn default_profile(
     seerr: &dyn Seerr,
     kind: &str,
     name: &str,
     id: i64,
     profile: &str,
-) -> Result<(), String> {
+    asked: &mut BTreeMap<String, i64>,
+) -> Result<Vec<String>, String> {
     let all = seerr.get(&format!("settings/{kind}"))?;
     let mut server = all
         .as_array()
@@ -90,14 +95,31 @@ pub fn default_profile(
     let fields = server.as_object_mut().ok_or("not a server")?;
     // It is in the address, and Seerr refuses it in the body.
     fields.remove("id");
-    fields.insert("activeProfileId".into(), json!(id));
-    fields.insert("activeProfileName".into(), json!(profile));
     // Japanese animation follows the same rule (R17).
-    if kind == "sonarr" {
-        fields.insert("activeAnimeProfileId".into(), json!(id));
-        fields.insert("activeAnimeProfileName".into(), json!(profile));
+    let slots: &[(&str, &str, &str)] = match kind {
+        "sonarr" => &[
+            ("", "activeProfileId", "activeProfileName"),
+            (" anime", "activeAnimeProfileId", "activeAnimeProfileName"),
+        ],
+        _ => &[("", "activeProfileId", "activeProfileName")],
+    };
+    let mut kept = Vec::new();
+    for (what, of_id, of_name) in slots {
+        let key = format!("{kind}{what}");
+        let current = fields.get(*of_id).and_then(Value::as_i64);
+        if asked
+            .get(&key)
+            .is_some_and(|ours| current != Some(*ours) && current != Some(id))
+        {
+            kept.push(format!("Seerr: the profile it asks {key} with"));
+            continue;
+        }
+        fields.insert((*of_id).into(), json!(id));
+        fields.insert((*of_name).into(), json!(profile));
+        asked.insert(key, id);
     }
-    seerr.put(&format!("settings/{kind}/{at}"), server)
+    seerr.put(&format!("settings/{kind}/{at}"), server)?;
+    Ok(kept)
 }
 
 #[cfg(test)]
@@ -123,7 +145,9 @@ mod tests {
     #[test]
     fn only_the_profile_of_the_server_of_odiseus_changes() {
         let fake = Fake(RefCell::default());
-        default_profile(&fake, "sonarr", "sonarr", 7, "Odiseus: German").unwrap();
+        let mut asked = BTreeMap::new();
+        let mut set = |kind, name, id| default_profile(&fake, kind, name, id, "x", &mut asked);
+        assert!(set("sonarr", "sonarr", 7).unwrap().is_empty());
         let sent = fake.0.borrow();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, "settings/sonarr/3");
@@ -131,7 +155,11 @@ mod tests {
         assert_eq!(sent[0].1["activeAnimeProfileId"], 7);
         assert_eq!(sent[0].1["activeDirectory"], "/data/media/tv");
         assert!(sent[0].1.get("id").is_none());
-        assert!(default_profile(&fake, "radarr", "radarr", 7, "x").is_err());
+        drop(sent);
+        // Seerr now says another one than the 7 that Odiseus left: it stays.
+        assert_eq!(set("sonarr", "sonarr", 8).unwrap().len(), 2);
+        assert_eq!(fake.0.borrow()[1].1["activeProfileId"], 1);
+        assert!(set("radarr", "radarr", 7).is_err());
     }
 
     #[test]

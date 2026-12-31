@@ -1763,8 +1763,16 @@ impl ServerRunner {
             return Err("Seerr refused the Jellyfin admin login".into());
         }
         for (name, service, profile) in profiles {
-            choice::default_profile(&seerr, name, &service, profile, language.profile_name())
-                .map_err(|e| format!("seerr: {e}"))?;
+            let kept = choice::default_profile(
+                &seerr,
+                name,
+                &service,
+                profile,
+                language.profile_name(),
+                &mut choice.asked,
+            )
+            .map_err(|e| format!("seerr: {e}"))?;
+            choice.changed_by_others.extend(kept);
         }
         Ok(())
     }

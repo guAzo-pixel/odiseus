@@ -29,6 +29,8 @@ pub const RESTORE_PLACING: &str = "restore-placing";
 const FORMAT: u32 = 1;
 /// The one with `hidden`: an older Odiseus must say that it does not know it.
 const FORMAT_HIDDEN: u32 = 2;
+/// The one with `language`, for the same reason.
+const FORMAT_LANGUAGE: u32 = 3;
 /// Name of the file while it is being written.
 const PARTIAL: (&str, &str) = (".odiseus-backup-", ".partial");
 const PARTS: [&str; 3] = ["package", "apps", "secrets"];
@@ -53,6 +55,9 @@ pub struct Manifest {
     /// backup has none, and its digest must still be right.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<String>,
+    /// The language chosen for films and series, as the state keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     /// Digest of this manifest (with this field empty) and of everything in `PARTS`.
     pub digest: String,
 }
@@ -507,6 +512,7 @@ pub struct About {
     pub made: Vec<Made>,
     pub data_root: String,
     pub hidden: Vec<String>,
+    pub language: Option<String>,
 }
 
 /// Writes `<dest>/odiseus-backup-<created>.tar.age`, for the key of `recipient`, and returns
@@ -609,9 +615,10 @@ pub fn backup(
         tidy(&to.join(part), true)?;
     }
     let mut manifest = Manifest {
-        format: match about.hidden.is_empty() {
-            true => FORMAT,
-            false => FORMAT_HIDDEN,
+        format: match (&about.language, about.hidden.is_empty()) {
+            (Some(_), _) => FORMAT_LANGUAGE,
+            (None, false) => FORMAT_HIDDEN,
+            (None, true) => FORMAT,
         },
         odiseus: env!("CARGO_PKG_VERSION").into(),
         created: about.created,
@@ -622,6 +629,7 @@ pub fn backup(
         made: about.made,
         data_root: about.data_root,
         hidden: about.hidden,
+        language: about.language,
         digest: String::new(),
     };
     manifest.digest = digest(to, &manifest)?;
@@ -912,9 +920,10 @@ fn verify(file: &Path, to: &Path, key: Option<&str>) -> Result<Unpacked, String>
         .map_err(|_| not_ours("it has no manifest".into()))?;
     let format: serde_json::Value =
         serde_json::from_str(&json).map_err(|e| not_ours(e.to_string()))?;
-    if format["format"] != FORMAT && format["format"] != FORMAT_HIDDEN {
+    let known = [FORMAT, FORMAT_HIDDEN, FORMAT_LANGUAGE];
+    if !known.iter().any(|f| format["format"] == *f) {
         return Err(format!(
-            "this backup has format {}, and this Odiseus knows up to {FORMAT_HIDDEN}. Use a newer Odiseus",
+            "this backup has format {}, and this Odiseus knows up to {FORMAT_LANGUAGE}. Use a newer Odiseus",
             format["format"]
         ));
     }
@@ -1147,6 +1156,7 @@ mod tests {
             made: Vec::new(),
             data_root: "/srv/odiseus/data".into(),
             hidden: vec![],
+            language: None,
         }
     }
 
@@ -1550,17 +1560,20 @@ mod tests {
             made: vec![],
             data_root: "/d".into(),
             hidden: vec![],
+            language: None,
             digest: String::new(),
         };
         let mut seen = vec![digest(d.path(), &manifest).unwrap()];
         // As the backups that were made before there was such a list.
         let json = serde_json::to_string(&manifest).unwrap();
         assert!(!json.contains("hidden"));
+        assert!(!json.contains("language"));
         assert_eq!(serde_json::from_str::<Manifest>(&json).unwrap(), manifest);
         for change in [
             |m: &mut Manifest| m.manual[0] = "Radarr.login".into(),
             |m: &mut Manifest| m.uid = 2,
             |m: &mut Manifest| m.hidden = vec!["photos".into()],
+            |m: &mut Manifest| m.language = Some("{}".into()),
         ] {
             let mut m = manifest.clone();
             change(&mut m);

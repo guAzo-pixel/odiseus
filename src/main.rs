@@ -1566,6 +1566,7 @@ fn make_backup(
         made,
         data_root: base.data_root.display().to_string(),
         hidden: base.hidden.clone(),
+        language: state.setting(choice::SETTING).map_err(|e| e.to_string())?,
         created: date.stdout.trim().to_owned(),
         uid,
         gid,
@@ -1896,6 +1897,11 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         // After all of those, which may be among them.
         for id in &manual {
             state.set_manual(id, true).map_err(|e| e.to_string())?;
+        }
+        if let Some(language) = &found.manifest.language {
+            state
+                .set_setting(choice::SETTING, language)
+                .map_err(|e| e.to_string())?;
         }
         // What `install` knows of an installed server, so that whatever runs next goes on with
         // this folder and these versions.
@@ -2441,6 +2447,15 @@ fn for_name(base: &Layout) -> Result<lock::RunLock, String> {
     lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())
 }
 
+/// As `for_name`, for a look that others wait for instead of failing, and that never waits.
+fn passing_lock(base: &Layout) -> Result<lock::RunLock, String> {
+    if !base.state().join(preflight::INSTALLED).exists() {
+        return Err("there are no apps yet".into());
+    }
+    places(base).check_no_cut_restore()?;
+    lock::passing(&base.state().join("lock")).map_err(|e| e.to_string())
+}
+
 /// An update that was cut has to end with the files it began with, and Caddy must be ours.
 fn can_change_name(base: &Layout, run_lock: &lock::RunLock) -> Result<(), String> {
     let state =
@@ -2765,9 +2780,6 @@ fn chosen(base: &Layout, lock: &lock::RunLock) -> Result<(State, choice::Choice)
     Ok((state, choice))
 }
 
-/// How long `language set` waits for who is using the apps, such as a search of the timer.
-const SET_PATIENCE: std::time::Duration = std::time::Duration::from_secs(7 * 60);
-
 /// Takes the language of the home for films and series (spec: your-language, R1 to R4).
 fn language_set(language: &str, subtitles: Option<&str>) -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
@@ -2775,17 +2787,11 @@ fn language_set(language: &str, subtitles: Option<&str>) -> Result<ExitCode, Str
     choice::Choice::default().answer(language, subtitles)?;
     let pkg = installed::server(&places(&base).package_dir())
         .map_err(|_| "install films and series first: sudo odiseus install multimedia")?;
-    let until = std::time::Instant::now() + SET_PATIENCE;
-    let lock = loop {
-        match for_name(&base) {
-            Ok(lock) => break lock,
-            Err(_) if std::time::Instant::now() < until => {
-                std::thread::sleep(std::time::Duration::from_secs(5));
-            }
-            Err(e) => return Err(e),
-        }
-    };
+    let lock = for_name(&base)?;
     let (mut state, mut choice) = chosen(&base, &lock)?;
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        return Err(update::unfinished_message(&u));
+    }
     choice.answer(language, subtitles)?;
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
     let runner = runner(&base, pkg, Arc::new(secrets));
@@ -2817,10 +2823,19 @@ fn language_check() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     };
     // Something else is changing the apps: next time.
-    let Ok(lock) = for_name(&base) else {
+    let Ok(lock) = passing_lock(&base) else {
         return Ok(ExitCode::SUCCESS);
     };
-    let home = chosen(&base, &lock)?.1.subtitles();
+    let (state, choice) = chosen(&base, &lock)?;
+    // Its apps may be of the version before, or half of it.
+    if state
+        .unfinished_update()
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let home = choice.subtitles();
     let file = base.state().join(HEARD);
     let mut heard: BTreeMap<String, odiseus::listening::Heard> = kept(&file)?;
     let waiting_file = base.state().join(WAITING);
@@ -2865,7 +2880,7 @@ fn language_check() -> Result<ExitCode, String> {
 fn language_care() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let chosen = {
-        let Ok(lock) = for_name(&base) else {
+        let Ok(lock) = passing_lock(&base) else {
             return Ok(ExitCode::SUCCESS);
         };
         chosen(&base, &lock)?.1.language()
