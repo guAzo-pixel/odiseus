@@ -50,7 +50,7 @@ usage:
   odiseus outside on|off
   odiseus downloads
   odiseus downloads protect <wireguard file> [--company proton|airvpn|mullvad|other] [--port <n>]
-  odiseus downloads unprotected|stop
+  odiseus downloads unprotected|stop|check
   odiseus panel link
   odiseus service install";
 
@@ -122,6 +122,7 @@ fn main() -> ExitCode {
             or_fail(downloads_protect(Path::new(file), company, port))
         }
         Ok(Command::DownloadsOpen(open)) => or_fail(downloads_open(open)),
+        Ok(Command::DownloadsCheck) => or_fail(downloads_care().and_then(|_| downloads_status())),
         Ok(Command::OutsideOff) => or_fail(outside_off()),
         Ok(Command::Serve) => or_fail(odiseus::service::serve().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Job(id)) => or_fail(run_job(id)),
@@ -207,6 +208,7 @@ enum Command<'a> {
     DownloadsProtect(&'a str, protection::Company, Option<u16>),
     /// Without protection (`true`), or stopped until it is chosen again.
     DownloadsOpen(bool),
+    DownloadsCheck,
     /// Listens to the new downloads of titles that ask for a language.
     LanguageCheck,
     /// The app, the id and whether to search now or to leave it as it was filmed.
@@ -316,6 +318,7 @@ impl<'a> Command<'a> {
             }
             ["downloads", "unprotected"] => Ok(Self::DownloadsOpen(true)),
             ["downloads", "stop"] => Ok(Self::DownloadsOpen(false)),
+            ["downloads", "check"] => Ok(Self::DownloadsCheck),
             ["language", "check"] => Ok(Self::LanguageCheck),
             ["language", "leave", app, id] => Ok(Self::LanguageTitle(app, id, false)),
             ["language", "search", app, id] => Ok(Self::LanguageTitle(app, id, true)),
@@ -3540,8 +3543,13 @@ fn downloads_protect(
     company: protection::Company,
     open_port: Option<u16>,
 ) -> Result<ExitCode, String> {
-    let text = std::fs::read_to_string(file)
-        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let text =
+        std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+    // The one of the panel waited only to be read.
+    if file == Path::new(service::DOWNLOADS) {
+        let _ = std::fs::remove_file(file);
+    }
+    let text = text?;
     let w = protection::read(&text).map_err(|e| e.to_string())?;
     let mut vpn = protection::Vpn {
         company,

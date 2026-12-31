@@ -1081,3 +1081,45 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 .facts p { margin: 0; color: var(--soft); }
 @media (max-width: 759px) { .facts { grid-template-columns: 1fr; gap: 1rem; } }
 [data-style] .top > .half > :is(.buttons, .fine) { margin-top: 14px; }
+
+/* Protected downloads. The choice and its comparison take the whole width. */
+[data-style] .top > .downs > * + * { margin-top: 14px; }
+.crumb { display: flex; flex-wrap: wrap; gap: 4px 26px; color: var(--soft); }
+.crumb > :first-child { color: var(--ink); }
+[data-style] .downs h1.s { width: auto; font-size: min(4.6vw, 8.4vh, 64px); }
+.pick { display: grid; grid-template-columns: minmax(7rem, 148px) repeat(3, minmax(0, 1fr)); column-gap: 30px; }
+.pick > * { padding: 5px 0; }
+.pick .l, .pick p { color: var(--soft); margin: 0; }
+.pick h2 { margin: 0; font-size: 1.6rem; }
+.pick .v:not(:nth-child(-n + 4)), .pick .l:not(.none) { border-top: 1px solid var(--line); }
+.pick [data-c] { cursor: pointer; }
+.pick .no { color: var(--bad, #ff8a75); }
+.pick .more { grid-column: 1 / -1; }
+.thing { display: block; width: 100%; }
+.thing.of-pick { height: clamp(90px, 18vh, 170px); }
+.thing.of-table { width: 130px; height: 130px; }
+.compare { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.compare :is(th, td) { text-align: left; vertical-align: top; padding: 11px 24px 11px 0; font-weight: 400; }
+.compare tbody th { color: var(--soft); width: 180px; }
+.compare tr + tr > *, .compare tbody tr:first-child > * { border-top: 1px solid var(--line); }
+.compare thead th { font-size: 1.5rem; font-weight: 600; }
+.compare thead td { width: 180px; }
+.compare small { display: block; color: var(--soft); }
+.drop-here { display: grid; justify-items: center; gap: 4px; max-width: 32rem; padding: 20px; border: 2px dashed var(--line); border-radius: calc(var(--round, 0px) * .8 + 4px); cursor: pointer; text-align: center; }
+.drop-here:focus-within { border-color: var(--main); }
+.drop-here span { color: var(--soft); }
+.unseen { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.downs textarea, .half textarea { width: 100%; max-width: 32rem; font: inherit; }
+.facts .num { display: block; font-size: 1.3rem; color: var(--ink); overflow-wrap: anywhere; }
+@media (max-width: 759px) {
+  .pick { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; font-size: .95rem; }
+  .pick h2 { font-size: 1.1rem; }
+  [data-style] .downs h1.s { font-size: 40px; }
+  .pick .l { grid-column: 1 / -1; }
+  .pick .l.none, .pick p, .pick .go { display: none; }
+  .pick .go.on { display: block; grid-column: 1 / -1; }
+  .pick .v:not(.on) { color: var(--soft); }
+  .compare, .compare tbody, .compare tr, .compare tbody th, .compare td { display: block; width: auto; }
+  .compare thead { display: none; }
+  .compare td::before { content: attr(data-of) ": "; font-weight: 600; }
+}
