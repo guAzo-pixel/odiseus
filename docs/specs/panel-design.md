@@ -116,7 +116,7 @@ there. Everything the panel does today stays, in two styles, on a phone and on a
   and the few letters of JetBrains Mono that the ship is made of. The security policy
   of the page gains `font-src 'self'` and nothing else: no style or script written inside the page. What
   the prototype does with inline styles is done in another way.
-- R26: All the files of the panel together weigh less than 200 KB as they travel, compressed (before, 520 KB
+- R26: All the files of the panel together weigh less than 230 KB (200 KB until the functions of v0.9) as they travel, compressed (before, 520 KB
   without compressing). Only these fixed files are compressed, never an answer with data or with a session.
 - R27: Text that comes from outside (names of files, people, devices, apps) is written as text, never as
   page code, as now. The prototype writes page code; the panel does not copy that part.

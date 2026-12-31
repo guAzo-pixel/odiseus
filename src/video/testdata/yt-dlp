@@ -1,0 +1,3 @@
+#!/usr/bin/env python3
+# A program of our own, for the tests.
+print("2030.01.02.000000")
