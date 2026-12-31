@@ -1149,6 +1149,10 @@ enum Want {
     },
     /// What there is left of what was removed.
     DataList {},
+    /// A backup with its photos or files too, before deleting them.
+    Copy {
+        package: String,
+    },
     /// Deletes it for ever. `word` is what the person wrote to say so.
     Delete {
         package: String,
@@ -1231,6 +1235,7 @@ impl From<Want> for Order {
             Want::Remove { package } => Order::Remove { package },
             Want::DataList {} => Order::DataList {},
             Want::Delete { package, items, .. } => Order::DeleteData { package, items },
+            Want::Copy { package } => Order::CopyData { package },
             Want::Prepare { packages } => Order::Prepare { packages },
             Want::Language {
                 language,
@@ -1406,10 +1411,7 @@ impl Panel {
                 .and_then(|t| package::check(&t).ok())
                 .map(|p| p.name),
             // None: the list cannot be read, which is not the same as nothing.
-            "removed": removed::read(&self.state).ok().map(|all| {
-                let drawn = all.iter().filter(|r| DRAWN.contains(&r.name.as_str()));
-                drawn.map(|r| json!({ "package": r.name, "since": r.since })).collect::<Vec<_>>()
-            }),
+            "removed": self.removed(),
             "updates": self.updates(),
             "offers": self.offers(),
             "tight": self.tight(),
@@ -1679,7 +1681,9 @@ impl Panel {
     /// The second copy of the photos. Nothing if no app keeps any.
     fn photos(&self, plan: &saving::Plan, running: Option<crate::vault::Progress>) -> Value {
         let installed = installed::server(&self.state.join("package"));
-        if !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
+        let asked =
+            removed::read(&self.state).is_ok_and(|all| all.iter().any(|r| r.copy || r.failed));
+        if !asked && !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
             return Value::Null;
         }
         let large = plan.large.clone().unwrap_or_default();
@@ -1695,6 +1699,20 @@ impl Panel {
             "running": running,
             "soon": soon
         })
+    }
+
+    /// What was taken away and still has data. Nothing if the list cannot be read.
+    fn removed(&self) -> Option<Vec<Value>> {
+        let plan = saving::read(&self.state).ok().flatten();
+        let id = plan.and_then(|p| p.large).map(|l| l.id);
+        let all = removed::read(&self.state).ok()?;
+        let one = |r: &removed::Removed| {
+            // A copy on other disks than the ones of now is not one to count on.
+            let copied = r.copied.filter(|_| r.copied_in == id);
+            json!({ "package": r.name, "since": r.since, "copy": r.copy, "copied": copied, "failed": r.failed })
+        };
+        let drawn = all.iter().filter(|r| DRAWN.contains(&r.name.as_str()));
+        Some(drawn.map(one).collect())
     }
 
     /// `/srv/odiseus`.
@@ -2349,7 +2367,8 @@ impl Panel {
         | Want::Install { package, .. }
         | Want::Update { package }
         | Want::Remove { package }
-        | Want::RemovePlan { package } = &w
+        | Want::RemovePlan { package }
+        | Want::Copy { package } = &w
             && !package::OFFICIAL.contains(&package.as_str())
         {
             return Err(No::Failed(format!(

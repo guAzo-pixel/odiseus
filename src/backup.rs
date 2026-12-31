@@ -1628,6 +1628,10 @@ mod tests {
                     since: 1,
                     package: String::new(),
                     deleting: Vec::new(),
+                    copy: false,
+                    copied: None,
+                    copied_in: None,
+                    failed: false,
                 }]
             },
         ] {
