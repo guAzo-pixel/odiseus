@@ -177,6 +177,9 @@ pub enum Order {
     StopDownloads {},
     /// Looks now where the downloads go out.
     CheckDownloads {},
+    /// Adds the function of downloading a video, or takes it away.
+    VideoAdd {},
+    VideoRemove {},
     /// To the folder of the schedule.
     Save {},
     /// Starts the apps that a cut backup left stopped.
@@ -395,6 +398,8 @@ impl Order {
             Order::Unprotected {} => vec!["downloads".into(), "unprotected".into()],
             Order::StopDownloads {} => vec!["downloads".into(), "stop".into()],
             Order::CheckDownloads {} => vec!["downloads".into(), "check".into()],
+            Order::VideoAdd {} => vec!["video".into(), "add".into()],
+            Order::VideoRemove {} => vec!["video".into(), "remove".into()],
             Order::LanguageAccount {} => {
                 let args = ["language", "account", "--from", ACCOUNT];
                 args.map(str::to_owned).to_vec()
@@ -929,6 +934,7 @@ pub fn serve() -> Result<(), String> {
         loop {
             look_at_backups(&nights, &place, now(), clock_is_right, &mut resumes);
             look_at_photos(&place, now(), &mut photos, || crate::large::start(PROGRAM));
+            crate::video::care(&crate::compose::Layout::standard(0, 0, "Etc/UTC"), PROGRAM);
             if !nights.list().iter().any(|j| j.state == JobState::Running) {
                 crate::lost::tidy(Path::new(crate::lost::DIR));
             }

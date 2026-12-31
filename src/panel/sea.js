@@ -58,6 +58,8 @@ const signs = {
   music: "...######|...#....#|...#....#|...#....#|.###..###|####.####|.##...##.",
   audiobooks: "..#####..|.#.....#.|#.......#|##.###.##|##.###.##|##.###.##|...###...",
   recipes: "...###...|#########|.#######.|##.....##|##.....##|.#.....#.|.#######.",
+  video: ".##..##..|####.###.|.##..##..|######..#|######.##|######.##|######..#",
+  none: ".",
 };
 // The language that is being chosen for the films.
 Object.assign(signs, {
@@ -82,7 +84,9 @@ const rocks = {
   jellyfin: ["#2a1550", "#4d2a8c", "#7d4fd0", "#a987f0"], immich: ["#4a150f", "#8f2a18", "#d8492c", "#ff7d4f"], opencloud: ["#062f2c", "#0d5a50", "#1f9480", "#5cc9ad"],
   seerr: ["#3d1038", "#74245f", "#b8468f", "#e883bb"], sonarr: ["#0b2f42", "#155a78", "#2b8fb5", "#74c4dd"], radarr: ["#45290a", "#80500f", "#bd7f1f", "#e8ad4a"],
   prowlarr: ["#4a1d0a", "#8c3d12", "#cf6a24", "#f79a55"], qbittorrent: ["#1c2350", "#35438c", "#5a6cc8", "#98a6ee"], bazarr: ["#2b3410", "#53651f", "#879c3a", "#bccb74"],
+  video: ["#3d1038", "#74245f", "#b8468f", "#e883bb"],
 };
+rocks.clip = rocks.video;
 rocks.cinema = rocks.multimedia = rocks.jellyfin;
 rocks.photos = rocks.immich;
 rocks.files = rocks.opencloud;
@@ -93,7 +97,7 @@ const greys = ["#2a3048", "#454d6b", "#68718f", "#8a93ae", "#b3bacd", "#dfe2ea"]
 // In the other seas each one takes a part of the color of their land, so that they go together.
 const blend = (a, b, k) => { const to = rgb(b); return `#${rgb(a).map((v, i) => Math.round(mixed(v, to[i], k)).toString(16).padStart(2, "0")).join("")}`; };
 // How high the island of each one is.
-const heights = { cinema: 1, jellyfin: 0.88, qbittorrent: 0.66, immich: 0.6, radarr: 0.42, opencloud: 0.4, sonarr: 0.38, seerr: 0.25, prowlarr: 0.2, bazarr: 0.18, navidrome: 0.5, audiobookshelf: 0.34, mealie: 0.22 };
+const heights = { cinema: 1, jellyfin: 0.88, qbittorrent: 0.66, immich: 0.6, radarr: 0.42, opencloud: 0.4, sonarr: 0.38, seerr: 0.25, prowlarr: 0.2, bazarr: 0.18, navidrome: 0.5, audiobookshelf: 0.34, mealie: 0.22, video: 0.45 };
 
 // Eight by six cells of an invented picture.
 const pictures = [

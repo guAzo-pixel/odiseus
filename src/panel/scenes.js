@@ -168,14 +168,15 @@ export function scenes(k) {
     if (f.sign) return k.tongue.scene(f);
     if (f.down) return k.downloads.scene(f);
     if (f.sub === "others") return k.theirs.scene();
-    if (!k.apps.size) return { top: [...title(t.isles_none, t.isles_none_why), buttons(link("add", t.at.add, "main"), taken(s), k.theirs.link())], foot: [] };
+    if (f.sub === "video") return k.videos.scene();
+    if (!k.apps.size) return { top: [...title(t.isles_none, t.isles_none_why), buttons(link("add", t.at.add, "main"), taken(s), k.theirs.link(), s.video?.added && k.videos.link())], foot: [] };
     const foot = [k.classic ? table(f) : islands(f)];
     if (f.sub === "password") return { top: [...title(t.pass_title, t.pass_why), k.secret.box, buttons(k.secret.show, link("services", t.back))], foot };
     if (f.picked && !k.classic) return { top: [card(f)], foot };
     if (f.group && !k.classic) return { top: [...title(t.films_in, t.films_in_why), buttons(...tongue_links(f), link("services", t.films_out))], foot };
     const top = k.classic ? [make("div", { class: "head" }, make("h1", {}, t.at.services), link("add", t.at.add, f.picked ? "" : "main"))] : [...title(t.isles, t.isles_why)];
     if (s.downloads) top.push(make("p", { class: s.downloads.protected ? "soft" : "bad" }, make("a", { href: "#services/downloads" }, t.downloads_now(s.downloads))));
-    top.push(buttons(k.classic && seek(), button(t.pass_all, k.password), ...(k.classic ? tongue_links(f) : []), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name))), s.busy ? null : link("services/quit", t.rm.quit_some), taken(s), k.theirs.link()));
+    top.push(buttons(k.classic && seek(), button(t.pass_all, k.password), ...(k.classic ? tongue_links(f) : []), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name))), s.busy ? null : link("services/quit", t.rm.quit_some), taken(s), k.theirs.link(), s.video?.added && k.videos.link()));
     if (s.busy) top.push(...going(f.doing.step ? `${f.doing.name} ${at_step(f.doing.step)}` : f.doing.name, f.doing.step));
     if (f.report?.manual.length && !s.busy) top.push(details(t.yours, make("p", { class: "soft" }, t.yours_why), rows(...f.report.manual.map((id) => row(id, "", button(t.release, k.want({ do: "release", id })))))));
     return { top, foot };
@@ -211,11 +212,11 @@ export function scenes(k) {
     const cat = k.classic ? sheet(null, Object.keys(packages).map((name) => {
       const tight = s.tight?.[name], mine = going_on?.order.package === name;
       return [t.packages[name].short, t.packages[name].what, undefined, mine ? mark("waiting", t.adding_now) : !f.offers.includes(name) ? mark("right", t.is_in) : tight ? mark("off", t.tight_short(tight)) : s.busy ? null : button(t.at.add, k.plan(name))];
-    })) : make("ul", { class: "offers" }, ...Object.keys(packages).map((name) => {
+    }).concat([[t.video.title, t.video.island, undefined, s.video?.added ? mark("right", t.is_in) : link("services/video", t.at.add)]])) : make("ul", { class: "offers" }, ...Object.keys(packages).map((name) => {
       const have = !f.offers.includes(name), tight = s.tight?.[name], mine = going_on?.order.package === name;
       return make("li", { "data-id": name, class: tight ? "no" : "" }, make("b", {}, t.packages[name].short), make("span", {}, t.packages[name].what),
         mine ? make("i", { class: "load" }, t.adding_now) : have ? link(name === "multimedia" ? "services/films" : name === "photos" || name === "files" ? "mine" : "services", t.have) : tight ? make("i", {}, t.tight_short(tight)) : s.busy ? null : button(t.at.add, k.plan(name)));
-    }));
+    }), make("li", { "data-id": "video" }, make("b", {}, t.video.title), make("span", {}, t.video.island), link("services/video", s.video?.added ? t.have : t.at.add)));
     if (going_on) return { top: [...title(t.adding(t.packages[going_on.order.package].short), t.close_ok), ...going(going_on.step ? at_step({ ...going_on.step, about: "" }) : t.adding_now, going_on.step)], foot: [cat] };
     if (plan) {
       const about = t.packages[plan.package], mine = plan.apps.filter((a) => !t.parts[a]), tight = plan.free < plan.needed, stop = plan.problems.length > 0, first = !here;

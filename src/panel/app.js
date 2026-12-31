@@ -7,6 +7,7 @@ import { sending } from "/send.js";
 import { languages, pending, screens } from "/language.js";
 import { others, screen as theirs_screen } from "/others.js";
 import { removing } from "/removing.js";
+import { video, screen as video_screen } from "/video.js";
 import { broken, downloads, screens as down_screens, state as ship_state } from "/downloads.js";
 import { ago, films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
 import { acts, brand, menu, route, shut, tool } from "/shell.js";
@@ -679,6 +680,9 @@ function status(apps, bar, codes, secret) {
   k.tongue = tongue;
   const theirs = others(k);
   k.theirs = theirs;
+  const videos = video(k);
+  k.videos = videos;
+  k.busy = () => !!last?.busy;
   const removal = removing(k);
   k.removing = removal;
   k.downloads = downloads(k);
@@ -698,14 +702,14 @@ function status(apps, bar, codes, secret) {
     const f = facts;
     if (!f) return drawing.tell({ hurt: 0, known: false });
     const { s, report: r, bad, b } = f, { at, sub } = route(), mending = s.busy && s.work?.order.do === "repair" && s.work.step, adding = f.adding_now;
-    const own = look.server.trim(), foreign = at === "services" && sub === theirs_screen ? theirs.islands() : null, taken = at === "services" ? removal.islands({ ...f, sub }) : null;
+    const own = look.server.trim(), foreign = at === "services" && sub === theirs_screen ? theirs.islands() : at === "services" && sub === video_screen ? videos.islands() : null, taken = at === "services" ? removal.islands({ ...f, sub }) : null;
     // On its pages the ship is beside the words, and the islands are not there.
     const boat = f.down && k.downloads.boat(sub);
     drawing.tell({
       downloads: ship_state(s.downloads, f.down ? sub : "", f.down && ["hire", "key", "give"].includes(sub) ? k.downloads.hiring() : null), boat: !!boat,
       hurt: mending ? 1 - (mending.at - 1) / mending.of : !bad.length ? 0 : ["save", "copies", "kept", "update"].includes(bad[0].kind) ? 0.6 : 1, known: !gone && (!!mending || !!r),
       islands: f.down ? [] : foreign ?? taken ?? f.islands, group: !foreign && !taken && f.group, picked: foreign || taken ? null : picked,
-      offers: f.keep || f.preparing ? firsts.map((id) => ({ id, name: t.firsts[id][0], tight: f.keep && !s.choices.some((c) => c.includes(id)), chosen: (f.keep ?? f.preparing.order.packages).includes(id), have: !!f.preparing && !s.offers.includes(id), step: f.at_now === id && s.offers.includes(id) ? (f.preparing.step.at - 0.5) / f.preparing.step.of : null })) : [...Object.keys(packages).map((id) => ({ id, name: t.packages[id].short, have: !f.offers.includes(id), tight: !!s.tight?.[id], step: adding?.order.package === id ? (adding.step ? (adding.step.at - 0.5) / adding.step.of : 0.02) : null }))],
+      offers: f.keep || f.preparing ? firsts.map((id) => ({ id, name: t.firsts[id][0], tight: f.keep && !s.choices.some((c) => c.includes(id)), chosen: (f.keep ?? f.preparing.order.packages).includes(id), have: !!f.preparing && !s.offers.includes(id), step: f.at_now === id && s.offers.includes(id) ? (f.preparing.step.at - 0.5) / f.preparing.step.of : null })) : [...Object.keys(packages).map((id) => ({ id, name: t.packages[id].short, have: !f.offers.includes(id), tight: !!s.tight?.[id], step: adding?.order.package === id ? (adding.step ? (adding.step.at - 0.5) / adding.step.of : 0.02) : null })), { id: "video", name: t.video.title, have: !!s.video?.added }],
       tunnel: ["ready", "offline"].includes(f.o?.stage), nights: f.nights.map((n, i) => (i && i < 6 && new Date(n.at * 1000).toDateString() !== new Date(f.nights[i - 1].at * 1000).toDateString() ? when(n.at).split(",")[0] : when(n.at))), night, copying: f.saving || !!b?.photos?.running, photos: apps.has("immich"), empty: !apps.size,
       quiet: at === "mine" ? !!sub : !!views[at]?.quiet,
       guides: { ...t.guides, add: f.keep || f.preparing ? t.guides.keep : t.guides.add, home: t.guides.home(own || t.guide_own), hurt: mending ? t.guides.mending : t.guides.hurt },
@@ -726,6 +730,7 @@ function status(apps, bar, codes, secret) {
     if (f.sign && apps.has("jellyfin")) f.islands = [{ id: "jellyfin", name: role("jellyfin"), sign: f.sign, x: 0.74, uses: [] }];
     tongue.after(s);
     if (route().at === "services") theirs.ask();
+    if (here() === `services/${video_screen}`) videos.ask();
     lost.hidden = !b?.photos?.last;
     // Removed: what there is to delete of it and how to have it back, on the page without it.
     if (!s.busy && s.work?.order.do === "remove" && s.work.state === "done" && seen) {
@@ -1049,7 +1054,7 @@ function home(s) {
   for (const style of ["classic", "modern"]) acts[style] = () => { change({ style }); home(s); };
   touched = (place, id) => {
     if (place === "services") how.k.touch(id);
-    else if (place === "add") { if (Object.hasOwn(packages, id)) box_of("add").querySelector(`.foot [data-id="${id}"] :is(a, button)`)?.click(); }
+    else if (place === "add") { if (Object.hasOwn(packages, id) || id === "video") box_of("add").querySelector(`.foot [data-id="${id}"] :is(a, button)`)?.click(); }
     else if (place === "mine") location.hash = "mine/recover";
     else if (place === "backups") how.k.night(+id.split(" ")[1]);
     else if (place === "devices") location.hash = "devices/away";
