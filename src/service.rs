@@ -27,6 +27,8 @@ pub const PROGRAM: &str = "/usr/local/bin/odiseus";
 pub const SOCKET: &str = "/run/odiseus/odiseus.sock";
 /// The key of a backup that the panel asked to bring back: in memory, for root, until it is read.
 pub const KEY: &str = "/run/odiseus/restore.key";
+/// The account of OpenSubtitles.com that the panel was given: in memory, for root, until it is read.
+pub const ACCOUNT: &str = "/run/odiseus/account.json";
 /// Caddy sees this folder. The socket in it is the panel, with its login.
 pub const PANEL_DIR: &str = "/run/odiseus-panel";
 /// The devices that can enter the panel. Not in /srv/odiseus: they are of this name.
@@ -113,6 +115,21 @@ pub enum Order {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data_root: Option<String>,
     },
+    /// The language of films and series.
+    Language {
+        language: String,
+        /// Of the subtitles, for who watches things as they were filmed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtitles: Option<String>,
+    },
+    /// Of one film or series: search it now, or leave it as it was filmed.
+    LanguageTitle {
+        app: String,
+        id: i64,
+        search: bool,
+    },
+    /// The account of OpenSubtitles.com that waits in `ACCOUNT`.
+    LanguageAccount {},
     /// To the folder of the schedule.
     Save {},
     /// Starts the apps that a cut backup left stopped.
@@ -261,6 +278,31 @@ impl Order {
                 let mut args = args.map(str::to_owned).to_vec();
                 args.extend(["--data-root".into(), disk]);
                 args
+            }
+            Order::Language {
+                language,
+                subtitles,
+            } => {
+                let known = |id: &String| match crate::languages::ALL.iter().any(|l| l.id() == id) {
+                    true => Ok(id.clone()),
+                    false => Err("that is not a language that is offered".to_owned()),
+                };
+                let mut args = vec!["language".into(), "set".into(), known(language)?];
+                if let Some(subtitles) = subtitles {
+                    args.extend(["--subtitles".into(), known(subtitles)?]);
+                }
+                args
+            }
+            Order::LanguageTitle { app, id, search } => {
+                if !matches!(app.as_str(), "radarr" | "sonarr") || *id < 1 {
+                    return Err("that is not a film or series".into());
+                }
+                let how = if *search { "search" } else { "leave" };
+                vec!["language".into(), how.into(), app.clone(), id.to_string()]
+            }
+            Order::LanguageAccount {} => {
+                let args = ["language", "account", "--from", ACCOUNT];
+                args.map(str::to_owned).to_vec()
             }
             Order::Save {} => vec!["backup".into(), "now".into()],
             Order::Resume {} => vec!["backup".into(), "resume".into()],
@@ -1102,6 +1144,32 @@ mod tests {
         assert_eq!(look(152, true, Ok(2)), 2);
         assert_eq!(look(199, true, Ok(0)), 2);
         assert_eq!(look(200, true, Ok(0)), 3);
+    }
+
+    #[test]
+    fn the_language_orders_take_only_what_is_offered() {
+        let language = |language: &str, subtitles: Option<&str>| Order::Language {
+            language: language.into(),
+            subtitles: subtitles.map(str::to_owned),
+        };
+        let line = |order: Order| order.args().map(|a| a.join(" "));
+        assert_eq!(line(language("es-ES", None)).unwrap(), "language set es-ES");
+        let filmed = line(language("original", Some("es-ES")));
+        assert_eq!(filmed.unwrap(), "language set original --subtitles es-ES");
+        assert!(line(language("--help", None)).is_err());
+        assert!(line(language("original", Some("klingon"))).is_err());
+        let title = |app: &str, id| Order::LanguageTitle {
+            app: app.into(),
+            id,
+            search: false,
+        };
+        assert_eq!(line(title("radarr", 4)).unwrap(), "language leave radarr 4");
+        assert!(line(title("bazarr", 4)).is_err() && line(title("radarr", -1)).is_err());
+        let account = line(Order::LanguageAccount {});
+        assert_eq!(
+            account.unwrap(),
+            format!("language account --from {ACCOUNT}")
+        );
     }
 
     #[test]

@@ -1131,6 +1131,17 @@ enum Want {
     Rollback {
         app: String,
     },
+    /// The language of films and series.
+    Language {
+        language: String,
+        subtitles: Option<String>,
+    },
+    /// Of one title that is not in the language: search it now, or leave it.
+    Title {
+        app: String,
+        id: i64,
+        search: bool,
+    },
     /// A backup now, where the schedule says.
     Save {},
     /// The access from outside home.
@@ -1168,6 +1179,14 @@ impl From<Want> for Order {
                 data_root: disk,
             },
             Want::Prepare { packages } => Order::Prepare { packages },
+            Want::Language {
+                language,
+                subtitles,
+            } => Order::Language {
+                language,
+                subtitles,
+            },
+            Want::Title { app, id, search } => Order::LanguageTitle { app, id, search },
             Want::Save {} => Order::Save {},
             Want::Outside { on } => Order::Outside { on },
             Want::Stop { app } => Order::Stop { app },
@@ -1313,10 +1332,57 @@ impl Panel {
             "tight": self.tight(),
             "choices": self.choices(),
             "users": self.users(),
+            "language": self.language(),
             "backup": self.backup()?,
             "outside": self.outside(domain, device)?,
             "notices": notices::list(self.folder()).unwrap_or_default()
         }))
+    }
+
+    /// What is said of the language of films and series, where there are films and series.
+    fn language(&self) -> Option<Value> {
+        let there = installed::read(&self.state.join("package")).unwrap_or_default();
+        there.iter().any(|(p, _)| p.name == "multimedia").then(|| {
+            // Nobody has answered while there is no such file.
+            let said = fs::read(self.state.join(crate::shown::FILE)).ok();
+            said.and_then(|text| serde_json::from_slice(&text).ok())
+                .unwrap_or_else(|| json!(crate::shown::Shown::default()))
+        })
+    }
+
+    /// Leaves the account of OpenSubtitles.com for the job that keeps it.
+    fn account(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        a: Account,
+        file: &Path,
+        at: Instant,
+    ) -> Result<(), No> {
+        let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
+        let short = |text: &str| !text.trim().is_empty() && text.len() <= 200;
+        if !short(&a.user) || !short(&a.password) {
+            return Err(No::Failed("that is not an account".into()));
+        }
+        // One at a time: the account of a job that runs is not replaced.
+        let _one = self.bringing.lock().unwrap_or_else(PoisonError::into_inner);
+        let jobs = self.jobs.list();
+        if jobs.iter().any(|j| j.state == JobState::Running) {
+            return Err(No::Busy);
+        }
+        let text = json!({ "user": a.user.trim(), "password": a.password }).to_string();
+        crate::names::put(file, text, None).map_err(No::Failed)?;
+        log(&format!("{who:?} gave the account for the subtitles"));
+        self.jobs
+            .begin(Order::LanguageAccount {})
+            .map(drop)
+            .map_err(|e| {
+                let _ = fs::remove_file(file);
+                match e {
+                    Refused::Busy(_) => No::Busy,
+                    Refused::Invalid(e) | Refused::Failed(e) => No::Failed(e),
+                }
+            })
     }
 
     /// Which apps have a step that needs each app: what one is told before turning it off.
@@ -2413,6 +2479,14 @@ struct Bring {
     key: String,
 }
 
+/// Not `Debug`: it has a password.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Account {
+    user: String,
+    password: String,
+}
+
 #[derive(Deserialize)]
 struct NewDevice {
     name: String,
@@ -2822,6 +2896,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/language.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/language.js"),
+            ),
+        )
+        .route(
             "/scenes.js",
             file(
                 "text/javascript; charset=utf-8",
@@ -3049,6 +3130,17 @@ pub fn router(panel: Arc<Panel>) -> Router {
                     apart(p, v, move |p, d, t| {
                         let key = Path::new(crate::service::KEY);
                         p.bring(d, t, b, key, Instant::now()).map(|()| done())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/language/account",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(a): Json<Account>| {
+                    apart(p, v, move |p, d, t| {
+                        let file = Path::new(crate::service::ACCOUNT);
+                        p.account(d, t, a, file, Instant::now()).map(|()| done())
                     })
                 },
             ),
@@ -3609,6 +3701,19 @@ mod tests {
     }
 
     const NO: fn(&str) -> Value = |why| json!({ "error": why });
+
+    #[test]
+    fn the_language_is_asked_and_told_as_the_page_says_it() {
+        let order = |want: Value| Order::from(serde_json::from_value::<Want>(want).unwrap());
+        let chosen = order(json!({ "do": "language", "language": "es-ES" }));
+        assert_eq!(chosen.args().unwrap().join(" "), "language set es-ES");
+        let left = order(json!({ "do": "title", "app": "sonarr", "id": 3, "search": false }));
+        assert_eq!(left.args().unwrap().join(" "), "language leave sonarr 3");
+        // A password is not one of the things that can be asked for in an order.
+        assert!(serde_json::from_value::<Want>(json!({ "do": "languageaccount" })).is_err());
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(panel(d.path()).language(), None);
+    }
 
     #[tokio::test]
     async fn a_link_adds_the_first_device_and_then_it_enters() {
