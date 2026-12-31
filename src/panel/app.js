@@ -612,6 +612,7 @@ function status(apps, bar, codes, secret) {
     const must = [
       // Nothing of films changes until this is answered, and what is not in the language is seen here.
       s.language && !s.language.language && !s.busy ? [t.tongue.ask, t.tongue.ask_why, go("services/language", t.tongue.choose)] : null,
+      s.language?.nowhere ? [t.tongue.nowhere, t.tongue.nowhere_why, go("services/other", t.tongue.see)] : null,
       s.language?.language && pending(s).length ? [t.tongue.count(pending(s).length), t.tongue.count_why, go("services/other", t.tongue.see)] : null,
       ...f.waits.slice(f.bad.length || !f.report ? 0 : 1).map((p) => [t.waits(who(p)), t.waits_why, button(t.wants_in_go, () => k.person(p))]),
       apps.size && b && !b.key ? [t.copy_none, t.no_copies_why, go("backups", t.copy_begin)] : null,

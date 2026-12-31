@@ -1616,6 +1616,9 @@ pub struct Memory {
     pub told: subtitles::Told,
     /// What the panel says of each title, by app. An app that fails keeps what it had.
     pub shown: BTreeMap<String, Vec<shown::Title>>,
+    /// As `shown::Shown`: both keep what they had when an app does not answer.
+    pub nowhere: bool,
+    pub out_of_subtitles: bool,
 }
 
 /// Listening to what is downloaded (spec: your-language, R11 to R16).
@@ -1635,6 +1638,8 @@ impl ServerRunner {
             waiting,
             told,
             shown,
+            nowhere,
+            out_of_subtitles,
         } = memory;
         // Profiles changed for a search go back before anything reads them, and even when
         // qBittorrent does not answer.
@@ -1721,6 +1726,14 @@ impl ServerRunner {
         for titles in shown.values_mut() {
             shown::finish(titles, &without);
         }
+        match self.nowhere_to_search() {
+            Ok(none) => *nowhere = none,
+            Err(e) => all.problems.push(e),
+        }
+        match self.out_of_subtitles() {
+            Ok(out) => *out_of_subtitles = out,
+            Err(e) => all.problems.push(format!("bazarr: {e}")),
+        }
         Ok(all)
     }
 
@@ -1751,6 +1764,34 @@ impl ServerRunner {
                 shown::without_subtitles(&self.bazarr(&service)?)
             }
             _ => Ok(BTreeSet::new()),
+        }
+    }
+
+    /// Whether neither Radarr nor Sonarr has a site to search in (R31).
+    pub fn nowhere_to_search(&self) -> Result<bool, String> {
+        for name in ["radarr", "sonarr"] {
+            let Some(service) = self.service_for_app(name) else {
+                continue;
+            };
+            if self.off.contains(name) {
+                continue;
+            }
+            let none = self
+                .arr(&service, name)
+                .and_then(|arr| shown::nowhere(&arr));
+            if !none.map_err(|e| format!("{name}: {e}"))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn out_of_subtitles(&self) -> Result<bool, String> {
+        match self.service_for_app("bazarr") {
+            Some(service) if !self.off.contains("bazarr") => {
+                subtitles::out_for_today(&self.bazarr(&service)?)
+            }
+            _ => Ok(false),
         }
     }
 

@@ -144,7 +144,7 @@ const words = {
     yours: "Left to you", yours_why: "Odiseus does not check or repair these parts.",
     tongue: {
       question: "In which language do you watch them?", with_subtitles: "with subtitles", from_now: "It is for what you ask for from now on. What you already have does not change.",
-      names: { "es-ES": "Spanish from Spain", it: "Italiano", "fr-FR": "Français", en: "English", de: "Deutsch", original: "As it was filmed" }, take: (n) => `Choose ${n}`,
+      names: { "es-ES": "Spanish from Spain", it: "Italiano", "fr-FR": "Français", en: "English", de: "Deutsch", original: "As it was filmed" }, take: (n) => `Choose ${n}`, fresh: "new", fresh_why: "“New”: nobody who speaks it has used it yet.", nowhere: "Nothing can be found yet.", nowhere_why: "I have no site to search in. I add none by myself: which ones is your choice.", nowhere_go: "Choose where to search", out: "Today's subtitles have run out. I go on by myself tomorrow.",
       in: { "es-ES": "Spanish", it: "Italian", "fr-FR": "French", en: "English", de: "German" }, accent: { "es-ES": "Spain", "fr-FR": "France" },
       from: {}, unknown_from: "its own language",
       missing: ["What if it does", "not exist?"], missing_why: ["I bring it ", (into) => `as it was filmed, with subtitles in ${into}.`, " I tell you, and I go on looking."], prepare: "Get the subtitles ready", later: "Later",
@@ -477,7 +477,7 @@ const words = {
     yours: "A tu cargo", yours_why: "Odiseus no comprueba ni repara estas partes.",
     tongue: {
       question: "¿En qué idioma las ves?", with_subtitles: "con subtítulos", from_now: "Vale para lo que pidas desde ahora. Lo que ya tienes no cambia.",
-      names: { "es-ES": "Español de España", it: "Italiano", "fr-FR": "Français", en: "English", de: "Deutsch", original: "Como se rodó" }, take: (n) => `Elegir ${n}`,
+      names: { "es-ES": "Español de España", it: "Italiano", "fr-FR": "Français", en: "English", de: "Deutsch", original: "Como se rodó" }, take: (n) => `Elegir ${n}`, fresh: "nuevo", fresh_why: "«Nuevo»: todavía no lo ha usado nadie que hable ese idioma.", nowhere: "Todavía no puedo encontrar nada.", nowhere_why: "No tengo ningún sitio donde buscar. Yo no pongo ninguno: cuáles usar lo eliges tú.", nowhere_go: "Elegir dónde buscar", out: "Se han acabado los subtítulos de hoy. Mañana sigo yo.",
       in: { "es-ES": "español", it: "italiano", "fr-FR": "francés", en: "inglés", de: "alemán" }, accent: { "es-ES": "España", "fr-FR": "Francia" },
       from: { English: "inglés", Spanish: "español", French: "francés", German: "alemán", Italian: "italiano", Japanese: "japonés", Korean: "coreano", Chinese: "chino", Portuguese: "portugués", Russian: "ruso", Danish: "danés", Swedish: "sueco", Norwegian: "noruego", Dutch: "neerlandés", Hindi: "hindi", Polish: "polaco", Turkish: "turco" }, unknown_from: "su idioma original",
       missing: ["¿Y si no", "existe?"], missing_why: ["Te la traigo ", (into) => `como se rodó, con subtítulos en ${into}.`, " Te lo digo, y la sigo buscando."], prepare: "Preparar los subtítulos", later: "Más tarde",
