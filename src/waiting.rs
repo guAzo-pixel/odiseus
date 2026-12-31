@@ -44,6 +44,19 @@ pub struct Wait {
     pub failed: u64,
     /// The file it has that is known to have come from a download, by its id.
     pub file: i64,
+    /// The film or series it belongs to.
+    pub title: i64,
+    /// Somebody asked to search now (R27).
+    pub asked: bool,
+    /// It has a file, which is then not in the language.
+    pub has_file: bool,
+}
+
+impl Wait {
+    /// When it is searched for next, in seconds since 1970. `None` once it is each night.
+    pub fn next(&self) -> Option<u64> {
+        AT.get(self.done).map(|h| self.since + h * HOUR)
+    }
 }
 
 /// What is remembered between looks, for one app.
@@ -93,11 +106,14 @@ fn list(api: &dyn Api, path: &str) -> Result<Vec<Value>, String> {
 
 /// The steps of the calendar that are due, counting those already done.
 fn due(wait: &Wait, now: &Now) -> Option<usize> {
+    let age = now.seconds.saturating_sub(wait.since);
+    let count = AT.iter().filter(|h| age >= **h * HOUR).count();
+    if wait.asked {
+        return Some(count.max(wait.done));
+    }
     if wait.failed > 0 && now.seconds < wait.failed + HOUR {
         return None;
     }
-    let age = now.seconds.saturating_sub(wait.since);
-    let count = AT.iter().filter(|h| age >= **h * HOUR).count();
     if count > wait.done {
         return Some(count);
     }
@@ -516,10 +532,12 @@ impl Work<'_, '_> {
                     continue;
                 };
                 if done.is_ok() {
+                    wait.asked = false;
                     wait.done = *step;
                     wait.last = self.now.seconds;
                     wait.failed = 0;
                 } else {
+                    wait.asked = false;
                     wait.failed = self.now.seconds;
                 }
             }
@@ -633,6 +651,8 @@ pub fn look(
             since: now.seconds,
             ..Wait::default()
         });
+        wait.title = unit.title;
+        wait.has_file = unit.file.is_some();
         if waiting.left.contains(&unit.id) || coming.contains(&unit.id) {
             continue;
         }
