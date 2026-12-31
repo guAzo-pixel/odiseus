@@ -2496,6 +2496,19 @@ impl Panel {
         Ok(json!({ "songs": songs }))
     }
 
+    /// Only to know if the server answers, without looking through the whole library.
+    fn has_library(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        app: &str,
+        at: Instant,
+    ) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        self.library(app)?;
+        Ok(json!({}))
+    }
+
     /// One file more for a library (R9, R10).
     fn add_to_library(
         &self,
@@ -3929,6 +3942,17 @@ pub fn router(panel: Arc<Panel>) -> Router {
                 |State(p): Shared, Extension(v): Who, UrlPath(app): UrlPath<String>| {
                     apart(p, v, move |p, d, t| {
                         p.in_library(d, t, &app, Instant::now())
+                            .map(|v| Json(v).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/library/{app}/here",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(app): UrlPath<String>| {
+                    apart(p, v, move |p, d, t| {
+                        p.has_library(d, t, &app, Instant::now())
                             .map(|v| Json(v).into_response())
                     })
                 },

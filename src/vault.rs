@@ -346,7 +346,9 @@ impl Vault {
         }
         self.check_place()?;
         self.unlock()?;
-        let mut args = vec!["--host", HOST, "--tag", PARTIAL];
+        // A song or a book that is on its way in is not one yet.
+        let coming = format!("{}*", crate::library::COMING);
+        let mut args = vec!["--host", HOST, "--tag", PARTIAL, "--exclude", &coming];
         let tag = backup.map(after);
         if let Some(tag) = &tag {
             args.extend(["--tag", tag]);

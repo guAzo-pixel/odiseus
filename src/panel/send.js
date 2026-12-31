@@ -79,7 +79,7 @@ for (const app of ["navidrome", "audiobookshelf"]) kinds[app] = {
   app, good: () => true, address: () => `/api/library/${app}/add`, stamp: () => [], unsummed: true,
   name: (one) => [...(one.dirs ?? []), one.file.name].join("/"),
   // Only to know if the server answers.
-  have: async (ask) => { await ask(`/api/library/${app}`); return "no"; },
+  have: async (ask) => { await ask(`/api/library/${app}/here`); return "no"; },
 };
 // The folders of what is sent are made on the way, each one once.
 async function place(one, ask, made) {

@@ -3,7 +3,7 @@
 //! The panel writes in no data folder. Each file goes through a process of its own, run by the
 //! `odiseus` user, that can only write in the folder of that library.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::secrets::O_NOFOLLOW;
 
+const O_NONBLOCK: i32 = 0o4000;
+
 /// The ones that are filled from the panel: the app, and the role of its folder.
 pub const LIBRARIES: [(&str, &str); 2] = [
     ("navidrome", "media.music"),
@@ -21,7 +23,7 @@ pub const LIBRARIES: [(&str, &str); 2] = [
 ];
 
 /// What a file that is on its way is called. The apps do not read hidden files.
-const COMING: &str = ".odiseus-coming-";
+pub const COMING: &str = ".odiseus-coming-";
 /// Folders inside folders.
 const DEEP: usize = 8;
 
@@ -63,7 +65,7 @@ fn taken(name: &str, head: &[u8]) -> bool {
         "aac" => starts(b"ID3") || frame,
         "flac" => starts(b"fLaC") || starts(b"ID3"),
         "ogg" | "oga" | "opus" => starts(b"OggS"),
-        "m4a" | "m4b" | "mp4" => at(4, b"ftyp"),
+        "m4a" | "m4b" => at(4, b"ftyp"),
         "wav" => starts(b"RIFF") && at(8, b"WAVE"),
         "aif" | "aiff" => starts(b"FORM") && at(8, b"AIF"),
         "wma" => starts(&[0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11]),
@@ -105,7 +107,12 @@ fn same(a: &Path, b: &Path) -> io::Result<bool> {
     if !other.is_file() || fs::symlink_metadata(a)?.len() != other.len() {
         return Ok(false);
     }
-    let (mut x, mut y) = (File::open(a)?, File::open(b)?);
+    // Never wait for what was put there meanwhile.
+    let open = |p: &Path| {
+        let flags = O_NOFOLLOW | O_NONBLOCK;
+        OpenOptions::new().read(true).custom_flags(flags).open(p)
+    };
+    let (mut x, mut y) = (open(a)?, open(b)?);
     let (mut p, mut q) = (vec![0; 1 << 16], vec![0; 1 << 16]);
     loop {
         let n = x.read(&mut p)?;
@@ -178,8 +185,8 @@ pub fn take(
             Err(e) => return Err(e),
         }
     }
-    clean(&dir);
-    let coming: PathBuf = dir.join(format!("{COMING}{}", std::process::id()));
+    clean(library);
+    let coming: PathBuf = library.join(format!("{COMING}{}", std::process::id()));
     let done = write_and_place(&coming, &dir, name, size, &head[..read], from);
     let _ = fs::remove_file(&coming);
     done
@@ -249,6 +256,8 @@ pub fn send(library: &Path, path: &str, size: u64, mut from: impl Read) -> Resul
     let user = crate::server::USER;
     let mut child = Command::new("systemd-run")
         .args(["--quiet", "--pipe", "--wait", "--collect"])
+        // A `$` in a name is part of the name.
+        .arg("--expand-environment=no")
         .arg("--description=Odiseus puts a file in a library")
         .arg(format!("--uid={user}"))
         .arg(format!("--gid={user}"))
@@ -297,8 +306,8 @@ pub fn sounds(library: &Path) -> u64 {
             } else if kind.is_file()
                 && name.rsplit_once('.').is_some_and(|(_, end)| {
                     [
-                        "mp3", "aac", "flac", "ogg", "oga", "opus", "m4a", "m4b", "mp4", "wav",
-                        "aif", "aiff", "wma", "ape", "wv", "dsf",
+                        "mp3", "aac", "flac", "ogg", "oga", "opus", "m4a", "m4b", "wav", "aif",
+                        "aiff", "wma", "ape", "wv", "dsf",
                     ]
                     .contains(&end)
                 })
@@ -390,10 +399,13 @@ mod tests {
         let song = [SONG, &vec![7; 3 << 20]].concat();
         let size = song.len() as u64;
         let put = |path: &str, size, bytes: &[u8]| send(&dir, path, size, bytes).unwrap().took;
-        assert_eq!(put("A disc/-one \"two\".mp3", size, &song), Took::New);
-        assert_eq!(put("A disc/-one \"two\".mp3", size, &song), Took::Same);
+        for path in ["A disc/-one \"two\".mp3", "$ong ${HOME} $$ %h.mp3"] {
+            assert_eq!(put(path, size, &song), Took::New);
+            assert_eq!(put(path, size, &song), Took::Same);
+            assert!(dir.join(path).is_file(), "{path}");
+        }
         assert_eq!(put("cut.mp3", size + 1, &song), Took::Cut);
         assert_eq!(put("run.mp3", size, &vec![0; song.len()]), Took::Kind);
-        assert_eq!(sounds(&dir), 1);
+        assert_eq!(sounds(&dir), 2);
     }
 }
