@@ -74,6 +74,13 @@ const kinds = {
     have: async (ask, one, sum, size) => ((await ask("/api/files/have", { folder: one.to, name: one.file.name, size, sum })).name == null ? "no" : "yes"),
   },
 };
+// Music and audiobooks go with their folders, and the server says what is there already.
+for (const app of ["navidrome", "audiobookshelf"]) kinds[app] = {
+  app, good: () => true, address: () => `/api/library/${app}/add`, stamp: () => [], unsummed: true,
+  name: (one) => [...(one.dirs ?? []), one.file.name].join("/"),
+  // Only to know if the server answers.
+  have: async (ask) => { await ask(`/api/library/${app}/here`); return "no"; },
+};
 // The folders of what is sent are made on the way, each one once.
 async function place(one, ask, made) {
   let to = one.into;
@@ -94,7 +101,7 @@ function send(one, w, l, sum) {
     const r = new XMLHttpRequest();
     w.now = r;
     r.open("POST", l.kind.address(one));
-    r.setRequestHeader("X-Name", encodeURIComponent(file.name));
+    r.setRequestHeader("X-Name", encodeURIComponent(l.kind.name?.(one) ?? file.name));
     for (const [name, value] of l.kind.stamp(file, sum)) r.setRequestHeader(name, value);
     r.setRequestHeader("Content-Type", "application/octet-stream");
     r.responseType = "json";
@@ -122,9 +129,9 @@ async function run(files, ask, l, lost = []) {
     for (let tries = 0; ; tries++) {
       try {
         if (!l.kind.good(file) || (app === "photos" && !file.size)) throw new Error("kind");
-        s ??= await sum(file, () => w.stop).catch(() => { throw new Error(app === "files" ? "read" : "kind"); });
+        s ??= l.kind.unsummed ? "" : await sum(file, () => w.stop).catch(() => { throw new Error(app === "files" ? "read" : "kind"); });
         if (w.stop) break;
-        if (one.dirs) await place(one, ask, made);
+        if (one.dirs && app === "files") await place(one, ask, made);
         const there = await have(ask, one, s, file.size);
         if (w.stop) break;
         if (there === "bin") w.bin++;
@@ -132,7 +139,7 @@ async function run(files, ask, l, lost = []) {
         else {
           sent = true;
           const got = await send(one, w, l, s);
-          if (app === "files" && got?.name && got.name !== file.name) w.other.push(got.name);
+          if ((app === "files" || l.kind.name) && got?.name && got.name !== file.name) w.other.push(got.name);
           if (app === "files" || got?.new) w.fresh++; else w.same++;
           if (got?.new && got.id) w.ids.push(got.id);
         }
@@ -187,28 +194,41 @@ addEventListener("beforeunload", (e) => { if (Object.values(lines).some((l) => l
 // `ask` is how the page calls the server, `changed` what to do when there are new ones, `enter` without a
 // session, `here` says if they are what is seen, `into` in which folder the files go and `see` shows
 // the new photos of a month.
-export function sending({ ask, changed, enter, here, into, see }) {
-  const what = into ? "files" : "photos", l = line_of(what), say = into ? { ...t, ...t.send_files, send_why: { ...t.send_why, ...t.send_files.send_why } } : t;
+export function sending({ ask, changed, enter, here, into, see, library }) {
+  const what = library ?? (into ? "files" : "photos"), l = line_of(what), its = library ? t.lib.send : into ? t.send_files : null, say = its ? { ...t, ...its, send_why: { ...t.send_why, ...its.send_why } } : t;
+  // Those that take folders.
+  const tree = !!(into || library);
   const box = el("div", "send"), pick = el("input"), said = el("div"), end = el("div", "end");
   // Here from the beginning, or what is written in it would not be read aloud.
   end.setAttribute("role", "status");
   pick.type = "file";
   pick.multiple = true;
   // With these names an iPhone gives the original.
-  if (!into) pick.accept = "image/*,video/*,.heic,.heif,.mov";
+  if (!tree) pick.accept = "image/*,video/*,.heic,.heif,.mov";
+  if (library) pick.accept = "audio/*,image/*,.flac,.m4a,.m4b,.opus,.m3u,.m3u8,.pls,.cue";
   pick.hidden = true;
   const free = () => !l.work || l.work.over;
   const start = (files, lost = []) => { if (files.length + lost.length && free()) run(files, ask, l, lost); };
   // Each file with the folder where it goes, and those that have to be made on the way.
-  const as_one = (file, dirs = file.webkitRelativePath?.split("/").slice(0, -1) ?? []) => (into ? { file, dirs, into: into() } : { file });
+  const as_one = (file, dirs = file.webkitRelativePath?.split("/").slice(0, -1) ?? []) => (into ? { file, dirs, into: into() } : tree ? { file, dirs } : { file });
   pick.addEventListener("change", () => { start([...pick.files].map((f) => as_one(f))); pick.value = ""; });
-  const choose = press(say.send, () => { pick.webkitdirectory = false; pick.click(); }, "main");
+  const chosen = library && t.lib[library === "navidrome" ? "songs" : "books"];
+  const choose = press(chosen ? chosen.choose : say.send, () => { pick.webkitdirectory = false; pick.click(); }, "main");
   // Whoever draws the page puts them where they go.
   choose.title = say.send_drop;
   box.buttons = [choose];
   box.busy = () => !!l.work;
-  if (into && "webkitdirectory" in pick) { const whole = press(t.send_folder, () => { pick.webkitdirectory = true; pick.click(); }); box.buttons.push(whole); }
+  if (tree && "webkitdirectory" in pick) { const whole = press(t.send_folder, () => { pick.webkitdirectory = true; pick.click(); }); box.buttons.push(whole); }
   box.append(pick, said, end);
+  // Where to let go of them, drawn (R9).
+  if (library) {
+    const zone = el("button", "drop-here", el("b", "", t.lib.drop[library]), el("span", "", chosen.or_choose));
+    zone.type = "button";
+    zone.addEventListener("click", () => choose.click());
+    box.prepend(zone);
+    box.buttons.push(zone);
+    box.append(el("div", "buttons", ...box.buttons.filter((b) => b !== zone)));
+  }
 
   const num = (n) => n.toLocaleString(lang), bar = el("progress"), line = el("p"), name = el("p", "soft name"), stay = el("p", "soft", t.send_stay);
   const stop = press(t.send_stop, () => { if (l.work) { l.work.stop = true; l.work.now?.abort(); l.draw(); } });
@@ -262,7 +282,7 @@ export function sending({ ask, changed, enter, here, into, see }) {
     if (w.bin) { const a = el("a", "", t.bin_see); a.href = "#photos/bin"; end.lastChild.append(" ", a); }
     if (w.stop && left.length) end.append(el("p", "", t.send_left(num(left.length), left.length)));
     if (w.bad.length) {
-      end.append(el("p", "", t.send_bad(num(w.bad.length), w.bad.length)), el("ul", "", ...w.bad.slice(0, 5).map(([{ file: f }, e]) => el("li", "", `${f.name}: ${e === "kind" ? t.send_kind : e === "read" ? t.send_unread : e === "full" ? t.send_full : e === "name" ? t.files_name : t.send_failed}`))));
+      end.append(el("p", "", t.send_bad(num(w.bad.length), w.bad.length)), el("ul", "", ...w.bad.slice(0, 5).map(([{ file: f }, e]) => el("li", "", `${f.name}: ${e === "kind" ? say.send_kind : e === "read" ? t.send_unread : e === "full" ? t.send_full : e === "name" ? t.files_name : t.send_failed}`))));
       if (w.bad.length > 5) end.append(el("p", "soft", t.send_more(num(w.bad.length - 5))));
     }
     l.spot();
@@ -276,7 +296,7 @@ export function sending({ ask, changed, enter, here, into, see }) {
 
   // A folder that is dropped is read here, piece by piece. The browser forgets what was dropped as soon as this waits.
   async function drop(data) {
-    const all = into ? [...data.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean) : [], found = [], lost = [];
+    const all = tree ? [...data.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean) : [], found = [], lost = [];
     if (!all.some((e) => e.isDirectory)) return start([...data.files].map((f) => as_one(f, [])));
     // One that cannot be read is told at the end, and the others go on.
     const read = (entry, dirs) => inside(entry, dirs).catch(() => { lost.push([...dirs, entry.name].join("/")); });

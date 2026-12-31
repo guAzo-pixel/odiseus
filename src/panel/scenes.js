@@ -1,16 +1,16 @@
 // What each section says in the Modern look: a heading over the drawing, and a list below it, each
 // name under its island or its boat (docs/specs/panel-design.md). It draws and keeps nothing: what is
 // known comes in, and what a button does is given by who calls (`k`).
+import { libraries } from "/library.js";
 import { kind_of } from "/away.js";
 import { lang, t } from "/words.js";
 
 export const films = ["seerr", "radarr", "sonarr", "prowlarr", "qbittorrent", "bazarr", "jellyfin"];
 // The two that Odiseus shows by itself.
 export const own = { immich: "photos", opencloud: "files" };
-export const packages = { multimedia: "cinema", photos: "immich", files: "opencloud" };
+export const packages = { multimedia: "cinema", photos: "immich", files: "opencloud", music: "navidrome", audiobooks: "audiobookshelf", recipes: "mealie" };
 // In the order in which they are asked the first time.
 export const firsts = ["photos", "multimedia", "files"];
-const later = ["music", "books"];
 
 export const purpose = (app) => t.roles[app] ?? `${app.charAt(0).toUpperCase()}${app.slice(1)}`;
 // Whoever comes with an address of mail is called by its first part.
@@ -42,6 +42,8 @@ import { pending } from "/language.js";
 
 export function scenes(k) {
   const { make, button, role } = k;
+  // What was chosen on the plan, kept while the page is drawn again.
+  const in_copies = {};
   const link = (to, label, kind = "") => make("a", { class: `button ${kind}`, href: to.startsWith("http") ? to : `#${to}` }, label);
   const word = (to, label) => make("a", { href: `#${to}` }, label);
   const site = (url, label, kind = "") => make("a", { class: `button ${kind}`, href: url, target: "_blank", rel: "noreferrer" }, label);
@@ -98,7 +100,7 @@ export function scenes(k) {
 
     // All that is wrong, when it is more than what the heading says.
     if (bad.length > 1 || (first && !["repair", "words"].includes(first.action.do))) foot.push(make("ul", { class: "matters" }, ...bad.map(k.matter)));
-    const open = ["jellyfin", "seerr", "immich", "opencloud"].filter((a) => k.apps.has(a)).map((a) => {
+    const open = ["jellyfin", "seerr", "immich", "opencloud", "navidrome", "audiobookshelf", "mealie"].filter((a) => k.apps.has(a)).map((a) => {
       const state = f.state(a);
       return row(role(a), t.opens[a], state === "wrong" ? make("i", {}, t.not_answering) : state === "off" ? make("i", {}, t.isle_off) : link(own[a] ?? k.apps.get(a), t.app_open));
     });
@@ -141,6 +143,7 @@ export function scenes(k) {
     else {
       box.push(buttons(wrong.some((m) => m.action.do === "repair") && button(t.repair, k.want({ do: "repair" }), "main"),
         !off && !wrong.length && !f.gone && link(own[a] ?? url, t.app_open, "main"),
+        ...Object.entries(libraries).map(([x, app]) => a === app && !f.gone && link(`services/${x}`, t.lib[x].add)),
         a === "jellyfin" && !off && !f.gone && make("a", { class: "button", href: "/look" }, t.player_look),
         !f.s.busy && !f.gone && (off ? button(t.app_on, k.want({ do: "start", app: a }), "main") : button(t.app_off, () => k.ask_off(a))), button(t.close, () => k.touch(a))));
       if (turning && turning.state !== "running" && turning.state !== "done") box.push(make("p", { class: "bad" }, t.turned[turning.order.do][2](role(a))), details(t.details, make("pre", {}, turning.said)));
@@ -148,6 +151,9 @@ export function scenes(k) {
       if (decide.length) box.push(make("ul", { class: "matters" }, ...decide.map(k.matter)));
       box.push(make("p", { class: "soft" }, needs.length || needed.length ? [needs.length && t.works_with(all_of(needs)), needed.length && t.needed_by(all_of(needed), needed.length)].filter(Boolean).join(" ") : t.works_alone));
       if (own[a]) box.push(buttons(link("mine/phone", t.to_phone)));
+      // What it is for comes first, and then what it is called in the shop (small-catalog, R2).
+      else if (k.stores[a]) box.push(details(t.to_phone, make("p", {}, t.phone_app[a]),
+        buttons(...k.stores[a].map(([name, to]) => site(to, name)), button(t.copy_url, async (b) => { await navigator.clipboard.writeText(url); b.textContent = t.copied_url; }))));
       box.push(details(t.experts, make("p", { class: "soft" }, t.experts_why(k.capital(a)), " ", make("a", { href: url }, url))));
     }
     return make("div", { class: "card solid" }, ...box.filter(Boolean));
@@ -165,6 +171,7 @@ export function scenes(k) {
     if (f.down) return k.downloads.scene(f);
     if (f.sub === "others") return k.theirs.scene();
     if (f.sub === "video") return k.videos.scene();
+    if (Object.hasOwn(libraries, f.sub) && k.library.has(f.sub)) return k.library.scene(f.sub);
     if (!k.apps.size) return { top: [...title(t.isles_none, t.isles_none_why), buttons(link("add", t.at.add, "main"), taken(s), k.theirs.link(), s.video?.added && k.videos.link())], foot: [] };
     const foot = [k.classic ? table(f) : islands(f)];
     if (f.sub === "password") return { top: [...title(t.pass_title, t.pass_why), k.secret.box, buttons(k.secret.show, link("services", t.back))], foot };
@@ -172,7 +179,7 @@ export function scenes(k) {
     if (f.group && !k.classic) return { top: [...title(t.films_in, t.films_in_why), buttons(...tongue_links(f), link("services", t.films_out))], foot };
     const top = k.classic ? [make("div", { class: "head" }, make("h1", {}, t.at.services), link("add", t.at.add, f.picked ? "" : "main"))] : [...title(t.isles, t.isles_why)];
     if (s.downloads) top.push(make("p", { class: s.downloads.protected ? "soft" : "bad" }, make("a", { href: "#services/downloads" }, t.downloads_now(s.downloads))));
-    top.push(buttons(k.classic && seek(), button(t.pass_all, k.password), ...(k.classic ? tongue_links(f) : []), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name))), s.busy ? null : link("services/quit", t.rm.quit_some), taken(s), k.theirs.link(), s.video?.added && k.videos.link()));
+    top.push(buttons(k.classic && seek(), button(t.pass_all, k.password), ...(k.classic ? tongue_links(f) : []), ...Object.keys(libraries).map((x) => k.library.has(x) && link(`services/${x}`, t.lib[x].add)), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name))), s.busy ? null : link("services/quit", t.rm.quit_some), taken(s), k.theirs.link(), s.video?.added && k.videos.link()));
     if (s.busy) top.push(...going(f.doing.step ? `${f.doing.name} ${at_step(f.doing.step)}` : f.doing.name, f.doing.step));
     if (f.report?.manual.length && !s.busy) top.push(details(t.yours, make("p", { class: "soft" }, t.yours_why), rows(...f.report.manual.map((id) => row(id, "", button(t.release, k.want({ do: "release", id })))))));
     return { top, foot };
@@ -192,18 +199,27 @@ export function scenes(k) {
     return { top: [...title(t.first_what, t.first_fits[most - 1]), buttons(button(t.first_go, k.want({ do: "prepare", packages: keep }), "main"), taken(s))],
       foot: [...foot, make("p", { class: "small soft others" }, make("button", { type: "button", class: "plain", onclick: k.one_by_one(true) }, t.first_disk), word("add/back", t.had_before))] };
   }
+  // If what it will keep goes in the second copy, and if there is room for it (small-catalog, R14).
+  function second_copy(plan) {
+    const name = plan.package, on = in_copies[name] ?? true, free = plan.second_copy.free;
+    const said = () => (box.checked ? (free == null ? t.second_later : t.second_room(k.size(free))) : t.second_none);
+    const note = make("small", { class: "soft" });
+    const box = make("input", { type: "checkbox", checked: on, onchange: () => { in_copies[name] = box.checked; note.textContent = said(); } });
+    note.textContent = said();
+    return make("div", { class: "field-of" }, make("label", {}, box, t.second_keep), note);
+  }
   // The dotted island rises out of the water.
   function add(f) {
     if (f.keep || f.preparing) return first(f);
     const { s, plan } = f, here = k.apps.size > 0, going_on = s.busy && s.work?.order.do === "install" ? s.work : null;
-    const cat = k.classic ? sheet(null, [...Object.keys(packages).map((name) => {
+    const cat = k.classic ? sheet(null, Object.keys(packages).map((name) => {
       const tight = s.tight?.[name], mine = going_on?.order.package === name;
       return [t.packages[name].short, t.packages[name].what, undefined, mine ? mark("waiting", t.adding_now) : !f.offers.includes(name) ? mark("right", t.is_in) : tight ? mark("off", t.tight_short(tight)) : s.busy ? null : button(t.at.add, k.plan(name))];
-    }), ...later.map((name) => [...t.later[name], undefined, mark("off", t.later_on)])]) : make("ul", { class: "offers" }, ...Object.keys(packages).map((name) => {
+    }).concat([[t.video.title, t.video.island, undefined, s.video?.added ? mark("right", t.is_in) : link("services/video", t.at.add)]])) : make("ul", { class: "offers" }, ...Object.keys(packages).map((name) => {
       const have = !f.offers.includes(name), tight = s.tight?.[name], mine = going_on?.order.package === name;
       return make("li", { "data-id": name, class: tight ? "no" : "" }, make("b", {}, t.packages[name].short), make("span", {}, t.packages[name].what),
-        mine ? make("i", { class: "load" }, t.adding_now) : have ? link(name === "multimedia" ? "services/films" : "mine", t.have) : tight ? make("i", {}, t.tight_short(tight)) : s.busy ? null : button(t.at.add, k.plan(name)));
-    }), ...later.map((name) => make("li", { "data-id": name, class: "no" }, make("b", {}, t.later[name][0]), make("span", {}, t.later[name][1]), make("i", {}, t.later_on))));
+        mine ? make("i", { class: "load" }, t.adding_now) : have ? link(name === "multimedia" ? "services/films" : name === "photos" || name === "files" ? "mine" : "services", t.have) : tight ? make("i", {}, t.tight_short(tight)) : s.busy ? null : button(t.at.add, k.plan(name)));
+    }), make("li", { "data-id": "video" }, make("b", {}, t.video.title), make("span", {}, t.video.island), link("services/video", s.video?.added ? t.have : t.at.add)));
     if (going_on) return { top: [...title(t.adding(t.packages[going_on.order.package].short), t.close_ok), ...going(going_on.step ? at_step({ ...going_on.step, about: "" }) : t.adding_now, going_on.step)], foot: [cat] };
     if (plan) {
       const about = t.packages[plan.package], mine = plan.apps.filter((a) => !t.parts[a]), tight = plan.free < plan.needed, stop = plan.problems.length > 0, first = !here;
@@ -211,11 +227,12 @@ export function scenes(k) {
         ...plan.disks.map((d) => make("option", { value: d.path, selected: d.path === plan.folder }, `${d.path} (${k.size(d.free)} ${t.will_free})`)));
       if (first && plan.disks.some((d) => d.path === plan.folder)) pick.options[0].textContent = t.own_disk;
       return { quiet: true, top: [...title(`${about.short}.`, t.plan_why),
-        rows(row(t.plan_put(all_of(mine.map(role))), mine.length > 1 ? t.plan_many(mine.length) : here ? t.plan_one : ""), row(t.plan_time, plan.docker ? (here ? t.plan_keeps : "") : t.will_docker), first && plan.disks.length ? null : row(`${about.where} ${plan.folder}`, `${k.size(plan.free)} ${t.will_free}. ${first ? t.where_fixed : ""}`)),
+        rows(row(t.plan_put(all_of(mine.map(role))), mine.length > 1 ? t.plan_many(mine.length) : here ? t.plan_one : ""), row(t.plan_time, plan.docker ? (here ? t.plan_keeps : "") : t.will_docker), plan.memory ? row(t.plan_memory(plan.memory >= 1000 ? `${(plan.memory / 1000).toLocaleString(lang, { maximumFractionDigits: 1 })} GB` : `${plan.memory} MB`), t.plan_memory_why) : null, first && plan.disks.length ? null : row(`${about.where} ${plan.folder}`, `${k.size(plan.free)} ${t.will_free}. ${first ? t.where_fixed : ""}`)),
         first && plan.disks.length ? make("label", { class: "field-of" }, about.ask, pick, make("small", { class: "soft" }, t.where_fixed)) : null,
         tight ? make("p", { class: "bad" }, t.no_space(k.size(plan.free), k.size(plan.needed))) : stop ? make("p", { class: "bad" }, t.prevented) : null,
         stop && !tight ? make("ul", { class: "said" }, ...plan.problems.map((x) => make("li", {}, x))) : null,
-        buttons(!stop && button(t.confirm, k.want({ do: "install", package: plan.package, disk: first && plan.disks.some((d) => d.path === plan.folder) ? plan.folder : null }), "main"), button(t.cancel, k.unplan))], foot: [cat] };
+        !stop && plan.second_copy ? second_copy(plan) : null,
+        buttons(!stop && button(t.confirm, () => k.want({ do: "install", package: plan.package, disk: first && plan.disks.some((d) => d.path === plan.folder) ? plan.folder : null, copies: plan.second_copy ? in_copies[plan.package] ?? true : null })(), "main"), button(t.cancel, k.unplan))], foot: [cat] };
     }
     const none = !f.offers.length, tight = !none && f.offers.every((n) => s.tight?.[n]);
     return { top: [...title(!here ? t.start_what : tight ? t.tight_all : t.add_new, !here ? t.start_what_why : tight ? t.tight_all_why : none ? t.add_all : t.add_new_how),
@@ -248,7 +265,7 @@ export function scenes(k) {
       const leave = button(t.back, () => k.boat(null));
       if (p.mine) return { quiet: true, top: [...title(`${d.name}.`, `${t.boat_mine} ${d.blocked ? t.boat_is_out : t.boat_lose}`), buttons(block, leave)], foot };
       return { quiet: true, top: [...title(t.boat_what(!p.login ? d.name : p.named === false ? small_first(t.a_device(d.name)) : nick(p.login)), p.login && p.named === false ? `${t.whose_all}${asks(one) ? ` ${t.whose_sure}` : ""}` : t.boat_what_why(p.login ?? t.who_nobody)),
-        make("div", { class: "marks" }, ...[...k.apps.keys()].filter((a) => ["jellyfin", "seerr", "immich", "opencloud"].includes(a) || f.picks.has(a)).map((a) => make("label", {}, make("input", { type: "checkbox", checked: f.picks.has(a), onchange: (e) => (e.target.checked ? f.picks.add(a) : f.picks.delete(a)) }), role(a)))),
+        make("div", { class: "marks" }, ...[...k.apps.keys()].filter((a) => ["jellyfin", "seerr", "immich", "opencloud", "navidrome", "audiobookshelf", "mealie"].includes(a) || f.picks.has(a)).map((a) => make("label", {}, make("input", { type: "checkbox", checked: f.picks.has(a), onchange: (e) => (e.target.checked ? f.picks.add(a) : f.picks.delete(a)) }), role(a)))),
         buttons(button(asks(one) ? t.boat_let : t.who_save, async () => { const some = [...f.picks]; await k.tell({ what: "person", person: p.id, apps: some }, some.length ? t.boat_opens_now(p.login && p.named !== false ? nick(p.login) : d.name, all_of(some.map(role))) : ""); k.boat(null); }, "main"), block, leave)], foot };
     }
     if (sub === "visits") return { quiet: true, top: [...title(t.visits_title, t.visits_why), k.visits, buttons(link("devices", t.back))], foot };
@@ -290,6 +307,9 @@ export function scenes(k) {
     if (night && !k.classic) return { top, quiet: true };
     if (wrong) top.push(make("p", { class: "bad" }, wrong));
     for (const [is, text] of [[p?.damaged, t.photos_damaged], [p?.problem && !s.busy, t.photos_problem], [p && !p.last && off, t.photos_none], [b.own_disk && !off, t.copies_own]]) if (is) top.push(make("p", { class: "bad" }, text));
+    // What was chosen to be left out is said (small-catalog, R14).
+    const left = Object.entries({ "media.music": "music", "media.audiobooks": "audiobooks" }).filter(([role_of]) => b.left_out?.includes(role_of)).map(([, name]) => t.packages[name].short);
+    if (left.length) top.push(make("p", { class: "soft" }, t.second_left(all_of(left))));
     if (b.problem || p?.problem) top.push(details(t.details, make("pre", {}, [b.problem, p?.problem].filter(Boolean).join("\n"))));
     const kept = `${t.copies_keeps(b.kept)}${p?.last ? ` ${t.photos_at(small_first(when(p.last)), k.size(p.size))}` : ""}`, change = (to) => (s.busy ? null : link(to, t.copies_change));
     if (k.classic) return { top, foot: [f.nights.length ? sheet([t.col_night, t.col_holds, ""], f.nights.map((n) => [when(n.at), "", `${t.night_holds} (${k.size(n.size)})`, p?.last ? link("mine/recover", t.night_some) : null])) : null,
@@ -302,7 +322,7 @@ export function scenes(k) {
   function mine(sub, { photos, files, urls }) {
     const back = link("mine", t.back), store = (all) => all.map(([name, url]) => site(url, name)), copy = (url) => button(t.copy_url, async (b) => { await navigator.clipboard.writeText(url); b.textContent = t.copied_url; });
     const pass = button(t.pass_see, k.password);
-    if (!photos && !files) return [...title(t.mine_none, t.mine_none_why), buttons(link("add", t.at.add, "main"))];
+    if (!photos && !files && sub !== "recover") return [...title(t.mine_none, t.mine_none_why), buttons(link("add", t.at.add, "main"))];
     if (sub === "phone") return [...title(t.phone_title, t.phone_why),
       ...(photos ? [steps(t.phone_steps(urls.immich, "admin@odiseus.local").slice(0, 4)), buttons(...store(k.stores.immich), copy(urls.immich), pass, back), make("p", { class: "mind" }, t.phone_warn)] : []),
       ...(files ? [details(t.files_phone, steps(t.files_phone_steps(urls.opencloud)), buttons(...store(k.stores.opencloud), copy(urls.opencloud)), small(t.files_phone_note))] : []), photos ? null : buttons(pass, back)];

@@ -187,6 +187,11 @@ fn memory_of(app: &str) -> u64 {
     }
 }
 
+/// What these apps need by themselves, in MB, without the part of the system.
+pub fn memory_alone<'a>(apps: impl Iterator<Item = &'a str>) -> u64 {
+    apps.map(memory_of).sum()
+}
+
 /// The memory a machine needs for these apps, in MB. The system has its own part.
 pub fn memory<'a>(apps: impl Iterator<Item = &'a str>) -> u64 {
     let apps: std::collections::BTreeSet<&str> = apps.collect();

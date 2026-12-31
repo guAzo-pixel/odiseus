@@ -64,6 +64,7 @@ section .main:focus-visible { outline-color: var(--on-main); }
 
 label { display: block; margin-bottom: 1rem; }
 input, select, textarea { display: block; width: 100%; max-width: 30rem; font: inherit; min-height: 46px; margin-top: .3rem; padding: .5rem .75rem; color: inherit; background: var(--ground); border: 1px solid var(--edge); }
+.field-of + .buttons { margin-top: 1rem; }
 input[type="checkbox"] { display: inline-block; width: 1.4rem; min-height: 1.4rem; margin: 0 .7rem 0 0; accent-color: var(--ring); }
 ::placeholder { color: var(--soft); opacity: 1; }
 label.pick { display: flex; align-items: center; min-height: 48px; margin: 0; }
@@ -1119,6 +1120,8 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 .drop-here { display: grid; justify-items: center; gap: 4px; max-width: 32rem; padding: 20px; border: 2px dashed var(--line); border-radius: calc(var(--round, 0px) * .8 + 4px); cursor: pointer; text-align: center; }
 .drop-here:focus-within { border-color: var(--main); }
 .drop-here span { color: var(--soft); }
+button.drop-here:hover { background: var(--over); color: var(--ink); }
+.send .drop-here { margin-bottom: 1rem; }
 .unseen { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .downs textarea, .half textarea { width: 100%; max-width: 32rem; font: inherit; }
 .facts .num { display: block; font-size: 1.3rem; color: var(--ink); overflow-wrap: anywhere; }

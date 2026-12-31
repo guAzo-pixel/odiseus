@@ -135,6 +135,10 @@ impl Places {
     pub fn update_package_dir(&self) -> PathBuf {
         self.state().join("update-package")
     }
+    /// The apps of a backup that was unpacked and is not in place yet.
+    pub fn unpacked_apps(&self) -> PathBuf {
+        self.unpacked().join("apps")
+    }
     fn unpacked(&self) -> PathBuf {
         self.state().join("restore")
     }
@@ -747,7 +751,7 @@ pub fn only_the_door(places: &Places) -> bool {
         all.iter()
             .all(|(p, _)| p.name == installed::BASE && p.services.is_empty())
     }) && only(places.apps(), &|name, path| match name {
-        "caddy" | "compose.yaml" => true,
+        "caddy" | "compose.yaml" | crate::large::OFF => true,
         "compose.override.yaml" => {
             fs::read_to_string(path).is_ok_and(|t| t == crate::server::EMPTY_OVERRIDE)
         }

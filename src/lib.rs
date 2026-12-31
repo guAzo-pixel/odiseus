@@ -20,6 +20,7 @@ pub mod languages;
 pub mod large;
 pub mod leftovers;
 pub mod letters;
+pub mod library;
 pub mod listening;
 pub mod lock;
 pub mod lost;

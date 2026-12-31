@@ -132,6 +132,7 @@ fn main() -> ExitCode {
         Ok(Command::Video(what)) => or_fail(video_command(what)),
         Ok(Command::Serve) => or_fail(odiseus::service::serve().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Job(id)) => or_fail(run_job(id)),
+        Ok(Command::Take(dir, size, path)) => or_fail(take(Path::new(dir), size, path)),
         Ok(Command::ServicePrepare) => {
             or_fail(odiseus::service::prepare().map(|()| ExitCode::SUCCESS))
         }
@@ -201,6 +202,19 @@ fn video_command(what: VideoWhat) -> Result<ExitCode, String> {
             }
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One file into a library (src/library.rs). The panel reads the answer.
+fn take(dir: &Path, size: u64, path: &str) -> Result<ExitCode, String> {
+    use odiseus::{library, preflight};
+    let room = (preflight::free_bytes(dir), preflight::MIN_FREE_INSTALLED);
+    let answer = library::take(dir, path, size, room, std::io::stdin().lock())
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    println!(
+        "{}",
+        serde_json::to_string(&answer).map_err(|e| e.to_string())?
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -286,6 +300,8 @@ enum Command<'a> {
     /// For systemd, not for people: the service, and one of its jobs.
     Serve,
     Job(u64),
+    /// The folder of a library, the size and the name of what comes by the input.
+    Take(&'a str, u64, &'a str),
     /// Only for a server installed with the stick: its units, and what is on its screen.
     ServicePrepare,
     Screen,
@@ -410,6 +426,10 @@ impl<'a> Command<'a> {
             ["stick", "look"] => Ok(Self::StickLook),
             ["stick", "start"] => Ok(Self::StickStart),
             ["job", id] => id.parse().map(Self::Job).map_err(|_| "not a job".into()),
+            ["take", dir, size, "--", path] => size
+                .parse()
+                .map(|size| Self::Take(dir, size, path))
+                .map_err(|_| "not a size".into()),
             ["status"] => Ok(Self::Status),
             ["manual", id, "on"] if !id.is_empty() => Ok(Self::Manual(id, true)),
             ["manual", id, "off"] if !id.is_empty() => Ok(Self::Manual(id, false)),
@@ -458,6 +478,8 @@ struct InstallArgs {
     seen: Option<String>,
     /// Only for `install`: say what it would do, as JSON for the panel, and stop.
     plan: bool,
+    /// Only for `install`: if what the new package keeps goes in the second copy.
+    second_copy: Option<bool>,
     /// Only for `restore`: the user knows that the photos do not come.
     without_photos: bool,
     /// Only for `restore`: the file with the key, instead of asking for it.
@@ -478,6 +500,13 @@ impl InstallArgs {
                 "--finish" => a.finish = true,
                 "--without-copies" | "--without-photos" => a.without_photos = true,
                 "--plan" => a.plan = true,
+                "--second-copy" => {
+                    a.second_copy = match it.next() {
+                        Some(&"yes") => Some(true),
+                        Some(&"no") => Some(false),
+                        _ => return Err("--second-copy needs yes or no".into()),
+                    }
+                }
                 "--key-file" => {
                     a.key_file = Some(PathBuf::from(it.next().ok_or("--key-file needs a path")?))
                 }
@@ -722,6 +751,14 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         let apps: Vec<&str> = asked.services.iter().map(|s| s.name.as_str()).collect();
         let plan = serde_json::json!({
             "apps": apps,
+            "memory": odiseus::adapters::memory_alone(asked.services.iter().map(|s| s.app.as_str())),
+            // Before adding what has to be kept: if the disk of the copies has room (R14).
+            "second_copy": large::can_leave_out(asked).then(|| {
+                let plan = saving::read(&base.state()).ok().flatten();
+                let folder = plan.filter(|p| p.every != saving::Every::Never);
+                let folder = folder.and_then(|p| saving::folder(&p).ok());
+                serde_json::json!({ "free": folder.map(|f| preflight::free_bytes(&f)) })
+            }),
             "folder": base.data_root,
             "free": facts.free_bytes,
             "needed": facts.min_free(),
@@ -852,6 +889,10 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         .and_then(|()| check_reach(&base, &pkg, &state))
         // Before the package, so that a cut never leaves apps without their folder and disk.
         .and_then(|()| keep_data_root(&base, facts.device_now.filter(|_| first_apps)))
+        .and_then(|()| match (&new, args.second_copy) {
+            (Some((p, _)), Some(keep)) => large::keep_in_copies(&base.apps(), p, keep),
+            _ => Ok(()),
+        })
         .and_then(|()| match &before {
             Some(p) => note_folders(&mut state, p, &base),
             None => Ok(()),
@@ -1332,7 +1373,7 @@ fn kept_of_removed(base: &Layout, one: &removed::Removed) -> Result<Vec<PathBuf>
         return Ok(Vec::new());
     };
     let used = large::folders(base, &rest);
-    let mut mine = large::folders(base, &gone);
+    let mut mine = large::all_folders(base, &gone);
     mine.retain(|f| !used.contains(f));
     Ok(mine)
 }
@@ -1429,9 +1470,7 @@ fn data_copy(name: &str) -> Result<ExitCode, String> {
         let folders = kept_of_removed(&base, &one)?;
         let folders: Vec<PathBuf> = folders.into_iter().filter(|f| f.is_dir()).collect();
         if folders.is_empty() {
-            return Err(format!(
-                "`{name}` has no photos or files that a backup can take"
-            ));
+            return Err(format!("`{name}` has no files that a backup can take"));
         }
         // What these copies have already takes no more room: only what is new goes.
         let there = large::list(&base).unwrap_or_default();
@@ -1635,6 +1674,8 @@ fn finish_removal(base: &Layout, state: &mut State) -> Result<(), String> {
             failed: false,
         };
         removed::add(&base.state(), one)?;
+        // The choice was of what is added: added again, it is made again.
+        large::keep_in_copies(&base.apps(), &gone, true)?;
         state
             .remove_package(&gone.name)
             .map_err(|e| e.to_string())?;
@@ -1967,7 +2008,7 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
                 large::UNIT
             ),
             // It is written down as pending, and the service tries it again.
-            Err(e) => println!("NOTE: the copy of your photos and files did not start: {e}"),
+            Err(e) => println!("NOTE: the second copy of your things did not start: {e}"),
         }
     }
     result
@@ -2057,7 +2098,8 @@ fn lost_look() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let pkg = installed::server(&places(&base).package_dir())
         .map_err(|_| "nothing is installed yet, or this needs sudo")?;
-    let kept: Vec<PathBuf> = large::folders(&base, &pkg)
+    // Also what was left out since: older copies hold it, and it is still where it was.
+    let kept: Vec<PathBuf> = large::all_folders(&base, &pkg)
         .iter()
         .filter_map(|f| f.strip_prefix(&base.data_root).ok().map(Path::to_owned))
         .collect();
@@ -2274,7 +2316,7 @@ fn make_backup(
         && let Some(plan) = saving::read(&base.state())?
         && let Err(e) = large::prepare(&secrets, &plan)
     {
-        println!("NOTE: about the copy of your photos and files: {e}");
+        println!("NOTE: about the second copy of your things: {e}");
     }
     let pkg = Arc::new(pkg);
     let runner = ServerRunner {
@@ -2491,7 +2533,7 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             all.push((gone, String::new()));
         }
         let mut all = installed::together(&all);
-        let used = large::folders(&base, &found.package);
+        let used = large::all_folders(&base, &found.package);
         all.folders.retain(|f| {
             f.is_kept() && !used.contains(&base.data_root.join(f.default.trim_end_matches('/')))
         });
@@ -2508,8 +2550,24 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         };
         let key = key.as_deref().unwrap_or_default();
         let say = &|s: &str| println!("{s}");
-        if !large::folders(&base, &found.package).is_empty()
-            && let Err(e) = large::bring_all(&base, &found.package, &moved, key, say)
+        // What was left out of the copies is not in them.
+        let off = large::left_out(&places.unpacked_apps());
+        for f in found
+            .package
+            .folders
+            .iter()
+            .filter(|f| off.contains(&f.role))
+        {
+            say(&format!(
+                "NOTE: {} was chosen to be left out of the copies, so it does not come back.",
+                base.data_root
+                    .join(f.default.trim_end_matches('/'))
+                    .display()
+            ));
+        }
+        let wanted = large::without(&found.package, &off);
+        if !large::folders(&base, &wanted).is_empty()
+            && let Err(e) = large::bring_all(&base, &wanted, &moved, key, say)
         {
             backup::discard(&places);
             return Err(e);
@@ -3093,7 +3151,7 @@ fn photos_trouble(plan: &saving::Plan, running: bool) -> Vec<Cause> {
     let why = large.problem.as_ref().filter(|_| !running);
     let problem = why.map(|why| {
         cause(
-            format!("the copy of your photos and files: {why}"),
+            format!("the second copy of your things: {why}"),
             "make one now, and see what it says: sudo odiseus copies copy",
         )
     });
@@ -5360,6 +5418,7 @@ mod tests {
                     ask: false,
                     rollback: false,
                     finish: false,
+                    second_copy: None,
                     without_photos: false,
                     replace: None,
                     seen: None,

@@ -56,9 +56,10 @@ const signs = {
   bazarr: "#########|#.......#|#.......#|#.##.##.#|#.####..#|#########",
   own: "#########|#.......#|#..###..#|#..#.#..#|#..###..#|#.......#|#########",
   music: "...######|...#....#|...#....#|...#....#|.###..###|####.####|.##...##.",
+  audiobooks: "..#####..|.#.....#.|#.......#|##.###.##|##.###.##|##.###.##|...###...",
+  recipes: "...###...|#########|.#######.|##.....##|##.....##|.#.....#.|.#######.",
   video: ".##..##..|####.###.|.##..##..|######..#|######.##|######.##|######..#",
   none: ".",
-  books: ".###.###.|#...#...#|#...#...#|#...#...#|#...#...#|.###.###.|....#....",
 };
 // The language that is being chosen for the films.
 Object.assign(signs, {
@@ -73,6 +74,9 @@ Object.assign(signs, {
 signs.jellyfin = signs.multimedia = signs.cinema;
 signs.photos = signs.immich;
 signs.files = signs.opencloud;
+signs.navidrome = signs.music;
+signs.audiobookshelf = signs.audiobooks;
+signs.mealie = signs.recipes;
 for (const k of Object.keys(signs)) signs[k] = signs[k].split("|");
 // The rock of each one, from the shadow to the light. Its top is the same evening light for them all, the
 // one of the land. An app that is not here has the land of the sea that was chosen.
@@ -86,11 +90,14 @@ rocks.clip = rocks.video;
 rocks.cinema = rocks.multimedia = rocks.jellyfin;
 rocks.photos = rocks.immich;
 rocks.files = rocks.opencloud;
+rocks.music = rocks.navidrome = rocks.radarr;
+rocks.audiobooks = rocks.audiobookshelf = rocks.sonarr;
+rocks.recipes = rocks.mealie = rocks.bazarr;
 const greys = ["#2a3048", "#454d6b", "#68718f", "#8a93ae", "#b3bacd", "#dfe2ea"];
 // In the other seas each one takes a part of the color of their land, so that they go together.
 const blend = (a, b, k) => { const to = rgb(b); return `#${rgb(a).map((v, i) => Math.round(mixed(v, to[i], k)).toString(16).padStart(2, "0")).join("")}`; };
 // How high the island of each one is.
-const heights = { cinema: 1, jellyfin: 0.88, qbittorrent: 0.66, immich: 0.6, radarr: 0.42, opencloud: 0.4, sonarr: 0.38, seerr: 0.25, prowlarr: 0.2, bazarr: 0.18 };
+const heights = { cinema: 1, jellyfin: 0.88, qbittorrent: 0.66, immich: 0.6, radarr: 0.42, opencloud: 0.4, sonarr: 0.38, seerr: 0.25, prowlarr: 0.2, bazarr: 0.18, navidrome: 0.5, audiobookshelf: 0.34, mealie: 0.22, video: 0.45 };
 
 // Eight by six cells of an invented picture.
 const pictures = [
@@ -573,12 +580,12 @@ export function sea(pick = () => {}) {
 
     const here = (id) => (small ? null : centers.get(id)), spread = (n, i, a = 0.03, b = 0.97) => wide * mixed(a, b, (i + 0.5) / n), foam = [spray, white, "#3f7bff"];
     if (close("services")) {
-      const x0 = left("services"), all = want.islands.slice(0, small && !want.group ? 5 : 99), n = all.length, most = Math.max(small ? wide * 0.14 : 90, Math.min(base - (small ? 0 : want.picked ? page * 0.4 : page * 0.3), small ? wide * 0.42 : page * 0.36));
+      const x0 = left("services"), all = want.islands.slice(0, small && !want.group ? 7 : 99), n = all.length, most = Math.max(small ? wide * 0.14 : 90, Math.min(base - (small ? 0 : want.picked ? page * 0.4 : page * 0.3), small ? wide * 0.42 : page * 0.36));
       // The one that is looked at stays out of the water, and the others sink a little.
       const tops = new Map(), one = all.find((s) => s.id === over || s.id === want.picked)?.id;
       all.forEach((s, i) => {
         // A screen can say where each one stands: `x` and `near` on a small screen, `span` how wide.
-        const c = place !== "services" ? null : s.x ? [wide * (small ? s.near ?? 0.5 : s.x), wide * (small ? (s.near ? 0.32 : 0.36) : s.span ?? 0.36)] : here(s.id), k = slow(`up ${s.id}`, s.sunk ? 0 : s.updating ? 0.3 : one && one !== s.id ? 0.6 : 1, 0.75), x = x0 + (c ? c[0] : spread(n, i)), w = (c ? c[1] : wide * 0.94 / n) * (small ? 0.62 : 0.56), side = Math.max(w * 0.8, cell * 6);
+        const c = place !== "services" ? null : s.x ? [wide * (small ? s.near ?? 0.5 : s.x), wide * (small ? s.thin ?? (s.near ? 0.32 : 0.36) : s.span ?? 0.36)] : here(s.id), k = slow(`up ${s.id}`, s.sunk ? 0 : s.updating ? 0.3 : one && one !== s.id ? 0.6 : 1, 0.75), x = x0 + (c ? c[0] : spread(n, i)), w = (c ? c[1] : wide * 0.94 / n) * (small ? 0.62 : 0.56), side = Math.max(w * 0.8, cell * 6);
         const space = line(x) - roof(x - side, x + side, base) - cell * (small ? 15 : 16), fits = small || space > cell * 6 ? 1 : 0, there = slow(`fits ${s.id}`, fits, 1.6), alpha = slow(`on ${s.id}`, (s.off ? 0.42 : 1) * (want.known ? 1 : 0.6), 1.2);
         if (there < 0.03) return;
         if (k < 1 && k > 0.3 && Math.random() < 0.5) splash(x + (Math.random() - 0.5) * w, line(x), 2, foam, 0.6);

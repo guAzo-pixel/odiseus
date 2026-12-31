@@ -1143,6 +1143,9 @@ enum Want {
     Install {
         package: String,
         disk: Option<String>,
+        /// If what it keeps goes in the second copy. Nothing: as it was chosen before.
+        #[serde(default)]
+        copies: Option<bool>,
     },
     /// What removing would do.
     RemovePlan {
@@ -1251,9 +1254,14 @@ impl From<Want> for Order {
                 package,
                 data_root: disk,
             },
-            Want::Install { package, disk } => Order::Install {
+            Want::Install {
+                package,
+                disk,
+                copies,
+            } => Order::Install {
                 package,
                 data_root: disk,
+                second_copy: copies,
             },
             Want::RemovePlan { package } => Order::RemovePlan { package },
             Want::Remove { package } => Order::Remove { package },
@@ -1336,14 +1344,13 @@ fn step(output: &str) -> Option<Value> {
     })
 }
 
-/// The official packages that the pages of the panel can draw. The small catalog has no screens
-/// yet (small-catalog, R1), and nobody is offered what they cannot see.
-const DRAWN: [&str; 3] = ["multimedia", "photos", "files"];
+/// What is asked about the first time, when the server is empty. The others are added one by one.
+const FIRST: [&str; 3] = ["multimedia", "photos", "files"];
 
 fn choices_in(memory: u64) -> Vec<Vec<&'static str>> {
-    (1..1 << DRAWN.len())
+    (1..1 << FIRST.len())
         .map(|n: usize| {
-            let there = DRAWN.iter().enumerate();
+            let there = FIRST.iter().enumerate();
             there
                 .filter(move |(i, _)| n >> i & 1 == 1)
                 .map(|(_, name)| *name)
@@ -1606,7 +1613,7 @@ impl Panel {
     /// The official packages that are not here yet, to be offered.
     fn offers(&self) -> Vec<&'static str> {
         let there = installed::read(&self.state.join("package")).unwrap_or_default();
-        let mut all = DRAWN.to_vec();
+        let mut all = package::OFFICIAL.to_vec();
         all.retain(|name| !there.iter().any(|(p, _)| p.name == *name));
         all
     }
@@ -1701,6 +1708,8 @@ impl Panel {
             "kept": saving::KEPT,
             "problem": plan.problem,
             "late": plan.late(now()),
+            // What was chosen to be left out of the second copy, so that it is said (R14).
+            "left_out": crate::large::left_out(&self.root().join("apps")),
             "photos": self.photos(&plan, running)
         }))
     }
@@ -1710,7 +1719,9 @@ impl Panel {
         let installed = installed::server(&self.state.join("package"));
         let asked =
             removed::read(&self.state).is_ok_and(|all| all.iter().any(|r| r.copy || r.failed));
-        if !asked && !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
+        let off = crate::large::left_out(&self.root().join("apps"));
+        let kept = |p: package::Package| crate::large::without(&p, &off).folders;
+        if !asked && !installed.is_ok_and(|p| kept(p).iter().any(|f| f.is_kept())) {
             return Value::Null;
         }
         let large = plan.large.clone().unwrap_or_default();
@@ -1738,7 +1749,10 @@ impl Panel {
             let copied = r.copied.filter(|_| r.copied_in == id);
             json!({ "package": r.name, "since": r.since, "copy": r.copy, "copied": copied, "failed": r.failed })
         };
-        let drawn = all.iter().filter(|r| DRAWN.contains(&r.name.as_str()));
+        // One from a folder has no screen: it is left to the terminal.
+        let drawn = all
+            .iter()
+            .filter(|r| package::OFFICIAL.contains(&r.name.as_str()));
         Some(drawn.map(one).collect())
     }
 
@@ -2452,6 +2466,73 @@ impl Panel {
         Ok(or_gone(
             added.map(|(id, name)| json!({ "id": id, "name": name })),
         ))
+    }
+
+    /// The folder of the music or of the audiobooks, if that app is here.
+    fn library(&self, app: &str) -> Result<PathBuf, No> {
+        let role = crate::library::LIBRARIES.iter().find(|l| l.0 == app);
+        let there = installed::server(&self.state.join("package")).map_err(No::Failed)?;
+        let folder = role.and_then(|(app, role)| {
+            there.services.iter().find(|s| s.app == *app)?;
+            there.folders.iter().find(|f| f.role == *role)
+        });
+        let disk = fs::read_to_string(self.state.join("data-root"));
+        let disk = disk.map_or_else(|_| self.root().join("data"), PathBuf::from);
+        folder
+            .map(|f| disk.join(f.default.trim_end_matches('/')))
+            .ok_or_else(|| No::Failed("there is no such library here".into()))
+    }
+
+    /// How much there is in a library (R12).
+    fn in_library(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        app: &str,
+        at: Instant,
+    ) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let songs = crate::library::sounds(&self.library(app)?);
+        Ok(json!({ "songs": songs }))
+    }
+
+    /// Only to know if the server answers, without looking through the whole library.
+    fn has_library(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        app: &str,
+        at: Instant,
+    ) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        self.library(app)?;
+        Ok(json!({}))
+    }
+
+    /// One file more for a library (R9, R10).
+    fn add_to_library(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        (app, path, size): &(String, String, u64),
+        from: impl std::io::Read,
+        at: Instant,
+    ) -> Result<Response, No> {
+        use crate::library::Took;
+        Self::session(&self.live_of(domain), token, at)?;
+        let library = self.library(app)?;
+        let _held = self.hold(*size)?;
+        let answer = crate::library::send(&library, path, *size, from).map_err(No::Failed)?;
+        match answer.took {
+            Took::New | Took::Same => Ok(Json(
+                json!({ "name": answer.name, "new": answer.took == Took::New }),
+            )
+            .into_response()),
+            Took::Kind => Err(No::Kind),
+            Took::Full => Err(No::Full),
+            Took::Name => Err(No::Name),
+            Took::Cut => Err(No::Failed("a file did not arrive whole".into())),
+        }
     }
 
     /// Room for one that begins now, kept until it ends.
@@ -3317,6 +3398,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/library.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/library.js"),
+            ),
+        )
+        .route(
             "/others.js",
             file(
                 "text/javascript; charset=utf-8",
@@ -3844,6 +3932,39 @@ pub fn router(panel: Arc<Panel>) -> Router {
                             p.fits(new.size)?;
                         }
                         Ok(or_gone(there.map(|name| json!({ "name": name }))))
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/library/{app}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(app): UrlPath<String>| {
+                    apart(p, v, move |p, d, t| {
+                        p.in_library(d, t, &app, Instant::now())
+                            .map(|v| Json(v).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/library/{app}/here",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(app): UrlPath<String>| {
+                    apart(p, v, move |p, d, t| {
+                        p.has_library(d, t, &app, Instant::now())
+                            .map(|v| Json(v).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/library/{app}/add",
+            post(
+                |State(p): Shared, Extension(v): Who, UrlPath(app): UrlPath<String>, r: Request| {
+                    let what = |h: &HeaderMap| sent(h).map(|(path, size)| (app, path, size));
+                    coming(p, v, r, what, |p, (d, t), new, from| {
+                        p.add_to_library(d, t, new, from, Instant::now())
                     })
                 },
             ),
@@ -5309,7 +5430,7 @@ mod tests {
         assert!(small.contains(&vec!["multimedia", "files"]));
         assert!(small.contains(&vec!["photos", "files"]));
         assert!(!small.contains(&vec!["multimedia", "photos"]));
-        assert!(!small.contains(&DRAWN.to_vec()));
+        assert!(!small.contains(&FIRST.to_vec()));
         assert_eq!(choices_in(7400).len(), 7);
 
         // Only while there are no apps: its name alone leaves a package without any.
@@ -5350,12 +5471,15 @@ mod tests {
     fn it_offers_what_is_not_there_and_updates_what_is() {
         let d = tempfile::tempdir().unwrap();
         let p = panel(d.path());
-        assert_eq!(p.offers(), DRAWN);
+        assert_eq!(p.offers(), package::OFFICIAL);
         let films = package::official("multimedia").unwrap();
         let films = package::check(films).unwrap();
         let dir = d.path().join("package");
         crate::backup::save_package(&dir, package::official("photos").unwrap()).unwrap();
-        assert_eq!(p.offers(), ["multimedia", "files"]);
+        assert_eq!(
+            p.offers(),
+            ["multimedia", "files", "music", "audiobooks", "recipes"]
+        );
         let there = installed::read(&dir).unwrap();
         let tight = p.tight_in(3900, &there);
         let films_need = json!({ "has": 4, "needs": 8, "with": true });
