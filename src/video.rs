@@ -322,7 +322,7 @@ fn found_in(said: &Value, url: String) -> Result<Found, Why> {
     };
     let alone = |f: &&Value| f["vcodec"] == "none" && f["acodec"] != "none";
     let all = said["formats"].as_array();
-    let best = all.and_then(|all| all.iter().filter(alone).next_back());
+    let best = all.and_then(|all| all.iter().rfind(alone));
     // Without one of only sound, about 128 kbit for each second.
     let sound = best
         .map(|f| bytes_of(f, seconds))
@@ -519,13 +519,13 @@ fn download(base: &Layout, job: &mut Job) -> Result<(), Why> {
             let _ = child.wait();
             return Err(if too_much { Why::Space } else { Why::Cut });
         }
-        if job.expected > 0 {
-            // What arrived, of what is expected. The rest is putting it together.
-            let percent = (size_of(&work) * 100 / job.expected).min(99) as u8;
-            if percent != job.percent {
-                job.percent = percent;
-                let _ = save(base, job);
-            }
+        // What arrived, of what is expected. The rest is putting it together.
+        let done = (size_of(&work) * 100).checked_div(job.expected);
+        if let Some(percent) = done.map(|d| d.min(99) as u8)
+            && percent != job.percent
+        {
+            job.percent = percent;
+            let _ = save(base, job);
         }
         std::thread::sleep(Duration::from_secs(1));
     };

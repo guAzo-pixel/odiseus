@@ -44,7 +44,7 @@ export function video(k) {
     const h = (text, kind = "s") => make("h1", { class: kind }, text), p = (...all) => make("p", { class: "first" }, ...all);
     const buttons = (...all) => make("div", { class: "buttons" }, ...all.filter(Boolean));
     const facts = (all) => make("div", { class: "facts" }, ...all.map(([name, text]) => make("div", {}, make("h2", {}, name), make("p", {}, text))));
-    const page = (foot, ...all) => ({ top: [make("div", { class: "half aside" }, ...all)], foot: foot ? [facts(foot)] : [] });
+    const page = (foot, ...all) => ({ top: [make("div", { class: "crumb" }, make("span", {}, w.title)), make("div", { class: "half aside" }, ...all)], foot: foot ? [facts(foot)] : [] });
     if (!is) return page(null, h(w.title), make("progress"));
     if (!is.added) return page(null, h(w.title), p(w.what), p(w.permission), k.busy() ? make("progress") : buttons(button(w.add, k.want({ do: "videoadd" }), "main")));
     const j = is.job, piece = make("details", {}, make("summary", {}, w.details), make("p", {}, w.version(is.engine.version, new Date(is.engine.since * 1000).toLocaleDateString(lang)), is.engine.problem ? ` ${w.old[is.engine.problem]}` : ""), button(w.remove, () => confirm(w.remove_sure) && k.want({ do: "videoremove" })(), "plain"));
@@ -72,8 +72,8 @@ export function video(k) {
   // The island that goes up as it arrives.
   const islands = () => {
     const j = is?.job, up = j?.state === "running" ? j.percent / 100 : j?.state === "done" ? 1 : found ? 0.15 : 0;
-    const isle = (id, x, span, high) => ({ id, name: "", sign: "video", still: true, x, near: x - 0.14, span, high, uses: [] });
-    return [isle("video", 0.62, 0.3, 0.62), ...(up ? [isle("clip", 0.86, 0.21, 0.2 + 0.6 * up)] : [])];
+    const isle = (id, x, span, high, sign = "video") => ({ id, name: "", sign, still: true, x, near: x - 0.14, span, high, uses: [] });
+    return [isle("video", 0.62, 0.3, 0.62), ...(up ? [isle("clip", 0.86, 0.21, 0.2 + 0.6 * up, "none")] : [])];
   };
   const link = () => make("a", { class: "button", href: `#services/${screen}` }, w.title);
 

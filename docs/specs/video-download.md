@@ -1,6 +1,6 @@
 # Downloading a video
 
-- Status: approved by Marcos on 2026-12-30, screens to be drawn before coding
+- Status: approved by Marcos on 2026-12-30; screens drawn, and coded on 2026-12-31
 - Decision: [0027](../decisions/0027-scope-v09.md)
 
 ## Goal
@@ -64,6 +64,17 @@ One pastes the address of a page, chooses video or only sound, and keeps the fil
 - To check when coding: that the versions of each night are signed too. If only the stable ones are, those are used.
 - A project of the same family [was taken down from GitHub in 2020 and came back](https://www.eff.org/deeplinks/2020/11/github-reinstates-youtube-dl-after-riaas-abuse-dmca).
   R18 and R19 lower that risk for Odiseus; they do not remove it.
+
+## As built
+- R2, R3: `--flat-playlist` tells a list from a video before anything is downloaded.
+- R10 to R12: the container is in a network of its own. The firewall drops all that goes from it to the server,
+  to private and reserved addresses and to the networks of the server. It asks public resolvers (Quad9 and
+  Cloudflare), as the one of the home is in the home.
+- R14: the base is made on the server from three pinned images (Python, FFmpeg and Deno).
+- R15: the versions of each night are signed too, so those are used. The signature is checked with the key of
+  yt-dlp that is in `src/video/yt-dlp.key`.
+- A title that nobody knows the size of shows no percent.
+- Without the panel: `odiseus video add|look|get|stop|remove`.
 
 ## Open questions
 - None.

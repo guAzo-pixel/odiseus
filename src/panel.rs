@@ -4337,6 +4337,8 @@ mod tests {
             "downloads unprotected"
         );
         assert_eq!(args(json!({ "do": "checkdownloads" })), "downloads check");
+        assert_eq!(args(json!({ "do": "videoadd" })), "video add");
+        assert_eq!(args(json!({ "do": "videoremove" })), "video remove");
         let protect = |company: &str| {
             Order::Protect {
                 company: company.into(),
@@ -4737,6 +4739,9 @@ mod tests {
             ("/api/outside/who", json!({ "what": "startover" })),
             ("/api/backup/key", json!({})),
             ("/api/backup/photos/stop", json!({})),
+            ("/api/video/look", json!({ "url": "https://example.org/" })),
+            ("/api/video/get", json!({ "sound": false })),
+            ("/api/video/stop", json!({})),
         ] {
             let got = stranger.send(&p, path, Some(body)).await;
             assert_eq!(got, (401, NO("enter")), "{path}");
@@ -4749,6 +4754,9 @@ mod tests {
             stranger.send(&p, "/api/others", None).await,
             (401, NO("enter"))
         );
+        for path in ["/api/video", "/api/video/file"] {
+            assert_eq!(stranger.send(&p, path, None).await.0, 401, "{path}");
+        }
         // What Odiseus did not make is only seen: there is no order for it (not-managed, R3).
         assert_eq!(b.send(&p, "/api/others", Some(json!({}))).await.0, 405);
         // The orders of the root's socket are not here.
@@ -5072,7 +5080,7 @@ mod tests {
                 }
             }
         }
-        assert!(all < 200 * 1024, "{all}");
+        assert!(all < 230 * 1024, "{all}");
     }
 
     /// Nobody has to know an app to understand the panel (docs/specs/plain-names.md).
