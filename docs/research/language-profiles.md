@@ -73,6 +73,15 @@ Hub), Bazarr and qBittorrent, wired as the installer leaves them.
 - Seerr takes the whole server back without its `id`, and keeps the profile also for anime.
 - `odiseus language check` then ran to the end with no titles.
 
+## What the panel is told, and the account
+Tried on 2026-12-31 with the same apps and invented films.
+
+- `language check` listed the films with nothing yet, and marked the one in the library that Bazarr
+  still looks German subtitles for. `language leave` and `search` changed one and left the rest.
+- `language account` kept the account and deleted the file it came in. Bazarr only searches for a
+  film over 20 KB. Without reaching OpenSubtitles.com it answers `ProviderError`, and the account
+  stays "not checked". A right and a wrong password are still untried.
+
 ## Subtitles
 Tried on 2026-12-30 with the pinned images of Bazarr (1.6.2) and Radarr.
 
