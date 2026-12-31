@@ -1,0 +1,19 @@
+# Official Audiobooks package for Odiseus.
+# Format: docs/specs/package-format.md. What it has to do: docs/specs/small-catalog.md.
+
+[package]
+name = "audiobooks"
+version = "0.1.0"
+description = "Audiobooks and podcasts, going on where you were."
+min_odiseus = "0.1.0"
+
+# The books and podcasts. It has a second copy each night.
+[[folder]]
+role = "media.audiobooks"
+default = "media/audiobooks"
+
+[[service]]
+name = "audiobookshelf"
+app = "audiobookshelf"
+image = "docker.io/advplyr/audiobookshelf:2.39.0@sha256:2a75a62a6f03133ec03a9464f925269fb97c9ccc2d044a469641d79297cf10ed"
+web_port = 13378

@@ -22,7 +22,7 @@ use odiseus::{
 };
 
 const USAGE: &str =
-    "<package> is `multimedia`, `photos` or `files`, or a folder with a package.toml, such as ./my-package
+    "<package> is `multimedia`, `photos`, `files`, `music`, `audiobooks`, `recipes`, or a folder with a package.toml, such as ./my-package
 usage:
   odiseus --version
   odiseus package check <package>
@@ -2051,11 +2051,22 @@ fn needed_secrets(pkg: &package::Package, made: impl Fn(&str) -> bool) -> Vec<St
             needed.push(format!("{}.env", s.name));
         }
     }
-    // These two take the password before their login counts as done.
+    for s in pkg.services.iter().filter(|s| s.app == "navidrome") {
+        if made("navidrome.ready") {
+            needed.extend([
+                format!("{}.encryption_key", s.name),
+                format!("{}.env", s.name),
+            ]);
+        }
+    }
+    // These take the password before their login counts as done.
     let first = [
         "qbittorrent.config",
         "jellyfin.first_run",
         "immich.first_run",
+        "navidrome.first_run",
+        "audiobookshelf.first_run",
+        "mealie.first_run",
     ];
     if first.iter().chain(adapters::LOGINS).any(|id| made(id)) {
         needed.push("admin.password".into());
@@ -2179,6 +2190,7 @@ fn make_backup(
                     let db = pkg.services.iter().find(|s| s.app == "immich-db");
                     secrets.get(&format!("{}.password", db.map_or("immich-db", |s| &s.name)))
                 }
+                Some("navidrome") => secrets.get(&format!("{service}.encryption_key")),
                 _ => secrets.get(&format!("{service}.api_key")),
             };
             if !key.is_ok_and(|k| !k.trim().is_empty() && text.contains(k.trim())) {

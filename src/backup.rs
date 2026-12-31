@@ -87,7 +87,10 @@ pub struct Made {
 pub fn lives_in_app_data(id: &str) -> bool {
     let of_server = ["start", "ready", "env", "folders"];
     // Its password may be another one by now.
-    if id == "opencloud.ready" {
+    if matches!(
+        id,
+        "opencloud.ready" | "navidrome.ready" | "audiobookshelf.ready" | "mealie.ready"
+    ) {
         return true;
     }
     !id.starts_with("host.")
