@@ -76,6 +76,8 @@ One pastes the address of a page, chooses video or only sound, and keeps the fil
 - R15: the versions of each night are signed too, so those are used. The signature is checked with the key of
   yt-dlp that is in `src/video/yt-dlp.key`.
 - A title that nobody knows the size of shows no percent.
+- The service of Odiseus writes in no folder of the server, reaches no internet and cannot touch the firewall. So
+  what the panel asks for is done by `odiseus video answer`, which systemd runs apart, and which takes it by its input.
 - Without the panel: `odiseus video add|look|get|stop|remove`.
 
 ## Open questions

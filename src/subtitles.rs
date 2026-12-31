@@ -144,6 +144,9 @@ impl Told {
     }
 }
 
+/// The names of the secrets with the account.
+pub const SECRETS: [&str; 2] = ["opensubtitles.user", "opensubtitles.password"];
+
 /// Whether the day's subtitles ran out (R24). Bazarr waits by itself and tries again.
 pub fn out_for_today(bazarr: &dyn Api) -> Result<bool, String> {
     Ok(provider_status(bazarr)?.as_deref() == Some("DownloadLimitExceeded"))

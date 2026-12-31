@@ -934,7 +934,12 @@ pub fn serve() -> Result<(), String> {
         loop {
             look_at_backups(&nights, &place, now(), clock_is_right, &mut resumes);
             look_at_photos(&place, now(), &mut photos, || crate::large::start(PROGRAM));
-            crate::video::care(&crate::compose::Layout::standard(0, 0, "Etc/UTC"), PROGRAM);
+            let base = crate::compose::Layout::standard(0, 0, "Etc/UTC");
+            if crate::video::needs_care(&base)
+                && let Err(e) = crate::video::apart(&crate::video::Ask::Care {}, PROGRAM)
+            {
+                eprintln!("video: {e}");
+            }
             if !nights.list().iter().any(|j| j.state == JobState::Running) {
                 crate::lost::tidy(Path::new(crate::lost::DIR));
             }
