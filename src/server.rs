@@ -750,7 +750,8 @@ impl ServerRunner {
         // During a first install some env files are not made yet, and Compose refuses to say
         // anything while one is missing, also when told not to read them. So it is asked about a
         // copy without them: what keeps the downloads in is not in those files.
-        let text = fs::read_to_string(l.compose_file()).map_err(|e| format!("compose.yaml: {e}"))?;
+        let text =
+            fs::read_to_string(l.compose_file()).map_err(|e| format!("compose.yaml: {e}"))?;
         let mut copy = tempfile::Builder::new()
             .prefix(".check-")
             .suffix(".yaml")
@@ -761,7 +762,16 @@ impl ServerRunner {
         let file = copy.path().to_string_lossy().into_owned();
         let over = l.override_file().to_string_lossy().into_owned();
         let args = [
-            "compose", "-p", "odiseus", "-f", &file, "-f", &over, "config", "--format", "json",
+            "compose",
+            "-p",
+            "odiseus",
+            "-f",
+            &file,
+            "-f",
+            &over,
+            "config",
+            "--format",
+            "json",
             "--no-env-resolution",
         ];
         let o = system::run("docker", &args, None, secs(60)).map_err(|e| e.to_string())?;
