@@ -21,6 +21,9 @@ const CHAIN: &str = "ODISEUS-VIDEO";
 /// The one that downloads. The ones that only look have no name.
 pub const WORKER: &str = "odiseus-video";
 const LABEL: &str = "odiseus.video";
+/// What that label says in a container, and the name of the images: how its containers are known.
+pub const RUNS: &str = "run";
+pub const IMAGES: &str = "odiseus-video:";
 /// The resolver of the home is of the home, so the container asks these ones.
 const DNS: [&str; 2] = ["9.9.9.9", "1.1.1.1"];
 
@@ -44,7 +47,7 @@ pub fn image() -> String {
         .take(6)
         .map(|b| format!("{b:02x}"))
         .collect();
-    format!("odiseus-video:{sum}")
+    format!("{IMAGES}{sum}")
 }
 
 /// Makes the base image if it is not there. All of it comes from pinned images.
@@ -291,7 +294,8 @@ impl Run<'_> {
             "--env=PYTHONDONTWRITEBYTECODE=1",
         ]);
         // What it prints is not kept in the disk, and it can be written to.
-        add(&["--log-driver=none", "--interactive", "--label", LABEL]);
+        add(&["--log-driver=none", "--interactive"]);
+        add(&["--label", &format!("{LABEL}={RUNS}")]);
         if let Some(largest) = self.largest {
             add(&["--ulimit", &format!("fsize={largest}")]);
         }

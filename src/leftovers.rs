@@ -324,7 +324,7 @@ fn unlink_twins(of: &Path, downloads: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn remove(path: &Path) -> Result<(), String> {
+pub(crate) fn remove(path: &Path) -> Result<(), String> {
     let gone = match path.symlink_metadata() {
         Ok(m) if m.is_dir() => fs::remove_dir_all(path),
         Ok(_) => fs::remove_file(path),
@@ -358,6 +358,33 @@ pub fn forget_secrets(l: &Layout, apps: &[String]) -> Result<(), String> {
         if apps.iter().any(|a| name.starts_with(&format!("{a}."))) {
             remove(&path)?;
         }
+    }
+    Ok(())
+}
+
+/// What Odiseus remembers of these apps out of their folders: the VPN of the downloads, the
+/// account for the subtitles and the look of the player, whose record is `look`. Added again,
+/// they begin as on the first day.
+pub fn forget_choices(
+    l: &Layout,
+    gone: &Package,
+    apps: &[String],
+    look: &Path,
+) -> Result<(), String> {
+    let goes = |app: &str| {
+        let mut all = gone.services.iter();
+        all.any(|s| s.app == app && apps.contains(&s.name))
+    };
+    if goes("qbittorrent") {
+        crate::downloads::forget(&l.state(), &l.secrets())?;
+    }
+    if goes("bazarr") {
+        for name in crate::subtitles::SECRETS {
+            remove(&l.secrets().join(name))?;
+        }
+    }
+    if goes("jellyfin") {
+        remove(look)?;
     }
     Ok(())
 }
@@ -516,6 +543,39 @@ mod tests {
         assert!(items(&l, &gone, &rest).unwrap().is_empty());
         // Said again, it is done.
         delete(&l, &gone, &rest, &say(&["photos"])).unwrap();
+    }
+
+    #[test]
+    fn the_vpn_the_account_and_the_look_go_with_the_settings() {
+        let (d, l) = server();
+        let look = put(d.path().join("player.json"), "{}");
+        let mine = [
+            l.state().join("downloads.json"),
+            l.state().join("downloads-health.json"),
+            l.state().join("downloads-port.json"),
+            l.secrets().join("downloads.private_key"),
+            l.secrets().join("downloads.preshared_key"),
+            l.secrets().join("downloads.conf"),
+            l.secrets().join("downloads.rules"),
+            l.secrets().join("opensubtitles.user"),
+            l.secrets().join("opensubtitles.password"),
+            look.clone(),
+        ];
+        mine.iter().for_each(|f| drop(put(f.clone(), "x")));
+        let login = put(l.secrets().join("admin.password"), "s");
+        let gone = official("multimedia");
+        let forget = |rest: &Package, ids: &[&str]| {
+            let apps = apps_that_go(&gone, rest, &say(ids));
+            forget_choices(&l, &gone, &apps, &look).unwrap();
+        };
+        // Only with the settings, and only if nothing installed has those apps.
+        forget(&none(), &["movies/One", "downloads"]);
+        forget(&gone, &["settings"]);
+        assert!(mine.iter().all(|f| f.exists()));
+        forget(&none(), &["settings"]);
+        assert!(!mine.iter().any(|f| f.exists()) && login.exists());
+        // Said again, it is done.
+        forget(&none(), &["settings"]);
     }
 
     #[test]
