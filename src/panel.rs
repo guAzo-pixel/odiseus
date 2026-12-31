@@ -55,7 +55,8 @@ const AT_ONCE: usize = 3;
 /// To save a new backup key and say how it ends.
 const KEY_LIFE: Duration = Duration::from_secs(30 * 60);
 /// Asking Docker takes some seconds, so it is not asked at each visit of the page.
-const OTHERS_LIFE: Duration = Duration::from_secs(20);
+const OTHERS_LIFE: Duration = Duration::from_secs(60);
+const OTHERS_RETRY: Duration = Duration::from_secs(2);
 const PATIENCE: Duration = Duration::from_secs(5);
 /// The small photos of a page, which come all at once, in a line of their own.
 const PHOTOS_AT_ONCE: usize = 6;
@@ -195,6 +196,8 @@ pub struct Panel {
     door: Arc<Door>,
     /// What Odiseus did not make, as it was a moment ago.
     others: Mutex<Option<(Instant, Value)>>,
+    /// One at a time asks Docker, so that a slow one does not hold the rest of the panel.
+    asking_others: Mutex<()>,
 }
 
 type Packed = (Vec<String>, String);
@@ -446,6 +449,7 @@ impl Panel {
             packed: Mutex::default(),
             tunnel: Arc::default(),
             others: Mutex::default(),
+            asking_others: Mutex::default(),
         }
     }
 
@@ -1675,17 +1679,23 @@ impl Panel {
     /// see it (not-managed, R3).
     fn others(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
         Self::session(&self.live_of(domain), token, at)?;
-        let mut last = self.others.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((when, said)) = &*last
-            && when.elapsed() < OTHERS_LIFE
-        {
-            return Ok(said.clone());
+        let last = || self.others.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = last().clone();
+        if let Some((when, said)) = &old {
+            // A failure is soon asked again: somebody may be waiting to look once more.
+            let failed = said["failed"] == true;
+            if when.elapsed() < if failed { OTHERS_RETRY } else { OTHERS_LIFE } {
+                return Ok(said.clone());
+            }
         }
+        let Ok(_asking) = self.asking_others.try_lock() else {
+            return Ok(old.map_or_else(|| json!({ "looking": true }), |(_, said)| said));
+        };
         let said = match crate::others::look(self.root()) {
             Ok(groups) => json!({ "groups": groups }),
             Err(crate::others::Unknown) => json!({ "failed": true }),
         };
-        *last = Some((Instant::now(), said.clone()));
+        *last() = Some((Instant::now(), said.clone()));
         Ok(said)
     }
 

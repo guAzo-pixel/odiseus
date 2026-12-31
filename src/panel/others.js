@@ -14,13 +14,19 @@ export function others(k) {
   async function ask(now = false) {
     if (asking || (!now && Date.now() - at < FRESH)) return;
     asking = true;
+    // Asked by hand, it says that it is looking.
+    if (now) { seen = null; k.again(); }
     try {
-      const said = await k.call("/api/others"), other = JSON.stringify(said) !== JSON.stringify(seen);
+      const said = await k.call("/api/others");
+      // Somebody else is asking: once more in a moment.
+      if (said.looking) return void setTimeout(() => ask(), 2000);
+      const other = JSON.stringify(said) !== JSON.stringify(seen);
       [seen, at] = [said, Date.now()];
       if (other) k.again();
     } catch {
-      // Without an answer the page says what it did before. The rest of it tells that something is wrong.
+      // Without an answer it keeps what it knew. With nothing, it could not look (R8).
       at = Date.now();
+      if (!seen) { seen = { failed: true }; k.again(); }
     } finally { asking = false; }
   }
 
@@ -54,10 +60,10 @@ export function others(k) {
   };
 
   function row(g) {
-    const all = g.containers, memory = sum(all.map((c) => c.memory)), takes = disk(all), key = `${all.length > 1}:${g.name}`;
+    const all = g.containers, memory = sum(all.map((c) => c.memory)), takes = disk(all), key = `${g.project}:${g.name}`;
     const box = make("details", { "data-own": true, open: opened.has(key) },
       make("summary", {}, make("b", {}, g.name), make("span", {}, [state(all), memory == null ? null : w.memory(k.size(memory))].filter(Boolean).join(" · ")), takes == null ? null : make("em", {}, k.size(takes))),
-      make("div", { class: "reason" }, make("p", {}, w.theirs), ...all.map((c) => what(c, all.length > 1))));
+      make("div", { class: "reason" }, make("p", {}, w.theirs), ...all.map((c) => what(c, all.length > 1 || c.name !== g.name))));
     box.addEventListener("toggle", () => (box.open ? opened.add(key) : opened.delete(key)));
     return make("li", {}, box);
   }

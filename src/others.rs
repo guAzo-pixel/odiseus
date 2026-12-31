@@ -16,6 +16,8 @@ use crate::{compose, tunnel};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Group {
     pub name: String,
+    /// A Compose project, or a container that is in none.
+    pub project: bool,
     pub containers: Vec<One>,
 }
 
@@ -221,9 +223,13 @@ pub fn list(docker: &Docker, own: &Own) -> Result<Vec<Group>, Unknown> {
     }
     Ok(groups
         .into_iter()
-        .map(|((name, _), mut containers)| {
+        .map(|((name, loose), mut containers)| {
             containers.sort_by(|a, b| a.name.cmp(&b.name));
-            Group { name, containers }
+            Group {
+                name,
+                project: loose.is_empty(),
+                containers,
+            }
         })
         .collect())
 }
@@ -317,6 +323,7 @@ pub fn publishers() -> BTreeMap<u16, String> {
 /// "0.0.0.0:8080->80/tcp, :::8080->80/tcp" or "0.0.0.0:8000-8001->8000-8001/tcp".
 fn published(said: &str) -> BTreeMap<u16, String> {
     let mut all = BTreeMap::new();
+    let caddy = compose::container(compose::CADDY);
     for (name, ports) in said.lines().filter_map(|l| l.split_once('\t')) {
         for one in ports.split(", ") {
             let Some((outside, inside)) = one.split_once("->") else {
@@ -331,7 +338,10 @@ fn published(said: &str) -> BTreeMap<u16, String> {
             let (from, to) = range.split_once('-').unwrap_or((range, range));
             if let (Ok(from), Ok(to)) = (from.parse::<u16>(), to.parse::<u16>()) {
                 for port in from..=to {
-                    all.insert(port, name.to_owned());
+                    // Odiseus's own Caddy is not hidden by another on another address.
+                    if all.get(&port) != Some(&caddy) {
+                        all.insert(port, name.to_owned());
+                    }
                 }
             }
         }
@@ -491,5 +501,7 @@ mod tests {
         let all = published(said);
         assert_eq!(all.keys().copied().collect::<Vec<_>>(), [8000, 8001, 8090]);
         assert_eq!(all[&8090], "blog");
+        let both = "odiseus-caddy\t0.0.0.0:80->80/tcp\nother\t[::]:80->80/tcp\n";
+        assert_eq!(published(both)[&80], "odiseus-caddy");
     }
 }
