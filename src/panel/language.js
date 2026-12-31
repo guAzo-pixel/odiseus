@@ -60,8 +60,8 @@ export function languages(k) {
   const theirs = (s) => (s.language.changed_by_others?.length ? make("p", { class: "fine" }, `${w.theirs} ${s.language.changed_by_others.join(", ")}`) : null);
 
   // With no site to search in, nothing else matters (R31). Which ones is the person's choice.
-  const nowhere = (s) => (s.language.nowhere ? make("div", { role: "status" }, make("p", { class: "bad" }, w.nowhere), make("p", { class: "fine" }, w.nowhere_why),
-    k.apps.has("prowlarr") ? buttons(make("a", { class: "button", href: k.apps.get("prowlarr"), target: "_blank", rel: "noreferrer" }, w.nowhere_go)) : null) : null);
+  const sites = () => (k.apps.has("prowlarr") ? make("a", { class: "button", href: k.apps.get("prowlarr"), target: "_blank", rel: "noreferrer" }, w.nowhere_go) : null);
+  const nowhere = (s) => (s.language.nowhere ? make("div", { role: "status" }, make("p", { class: "bad" }, w.nowhere), make("p", { class: "fine" }, w.nowhere_why), buttons(sites())) : null);
   // The day's subtitles ran out (R24).
   const out = (s) => (s.language.out_of_subtitles ? make("p", { class: "fine", role: "status" }, w.out) : null);
 
@@ -138,7 +138,9 @@ export function languages(k) {
   }
   function list(s) {
     const all = others(s);
-    if (!all.length) return { top: [heading(s.language.at ? w.all_well : w.not_looked_yet), make("p", { class: "first" }, s.language.at ? w.all_well_why : w.not_looked), nowhere(s), out(s), buttons(link("services/films", t.back))], foot: [] };
+    // Nothing to list only because nothing can be found: not said to be all well.
+    if (!all.length && s.language.nowhere) return { top: [heading(w.nowhere), make("p", { class: "first" }, w.nowhere_why), out(s), buttons(sites(), link("services/films", t.back))].filter(Boolean), foot: [] };
+    if (!all.length) return { top: [heading(s.language.at ? w.all_well : w.not_looked_yet), make("p", { class: "first" }, s.language.at ? w.all_well_why : w.not_looked), out(s), buttons(link("services/films", t.back))], foot: [] };
     const row = (x, i) => {
       const key = `${x.app} ${x.id}`, open = opened.has(key) || (i === 0 && !opened.size);
       const toggle = make("button", { type: "button", "aria-expanded": String(open), "aria-label": `${w.why} ${x.name}`, onclick: () => { opened.add(key); k.again(); } }, w.why);

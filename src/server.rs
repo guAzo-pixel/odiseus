@@ -2196,26 +2196,26 @@ impl ServerRunner {
                                     });
                                 }
                             }
-                            // Ask Seerr to test the connection; it answers with the profiles,
-                            // so the chosen profile must be among them.
+                            // Ask Seerr to test the connection.
                             let test = s.send(
                                 "POST",
                                 &format!("settings/{target}/test"),
                                 Some(json!({"hostname": tsvc, "port": port, "apiKey": key,
                                             "useSsl": false, "baseUrl": ""})),
                             );
-                            let profiles = match test {
-                                Ok(v) => v["profiles"].as_array().cloned().unwrap_or_default(),
-                                Err(e) => {
-                                    return Ok(Check::Changed {
-                                        field: format!("{target} connection test in Seerr"),
-                                        current: e,
-                                        wanted: format!("Seerr reaches {target}"),
-                                        secret: false,
-                                        observed: Known::default(),
-                                    });
-                                }
-                            };
+                            if let Err(e) = test {
+                                return Ok(Check::Changed {
+                                    field: format!("{target} connection test in Seerr"),
+                                    current: e,
+                                    wanted: format!("Seerr reaches {target}"),
+                                    secret: false,
+                                    observed: Known::default(),
+                                });
+                            }
+                            // The app itself is asked for its profiles: Seerr answers with
+                            // those it remembers, without one that was just created.
+                            let profiles = self.arr(&tsvc, target)?.get("qualityprofile")?;
+                            let profiles = profiles.as_array().ok_or("no list of profiles")?;
                             if !profiles.iter().any(|p| p["id"] == item["activeProfileId"]) {
                                 return Ok(Check::Changed {
                                     field: format!("{target} in Seerr: activeProfileId"),
