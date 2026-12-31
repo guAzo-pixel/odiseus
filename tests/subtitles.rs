@@ -19,7 +19,7 @@ fn tell_bazarr_what_is_wanted() {
         env("ODISEUS_LAB_KEY"),
     );
     let bazarr = Bazarr::new(&env("ODISEUS_LAB_BAZARR_IP"), env("ODISEUS_LAB_BAZARR_KEY"));
-    let wanted = subtitles::titles(Kind::Movie, &arr).unwrap();
+    let wanted = subtitles::titles(Kind::Movie, &arr, None).unwrap();
     println!("wanted {wanted:?}");
     let account = Account {
         user: "invented",

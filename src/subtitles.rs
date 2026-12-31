@@ -51,11 +51,12 @@ fn code(language: Language) -> Option<&'static str> {
 }
 
 /// The films or series of one app that ask for subtitles, by the language of their profile.
-/// One that is "as it was filmed" by choice (R3) has them in the home's language, when the
-/// home has only one.
+/// One that is "as it was filmed" (R3) has them in `home`, the language the home chose for
+/// its subtitles.
 pub fn titles(
     kind: Kind,
     arr: &dyn listening::Api,
+    home: Option<Language>,
 ) -> Result<BTreeMap<(Kind, i64), Language>, String> {
     let profiles = arr.get("qualityprofile")?;
     let profiles: BTreeMap<i64, Language> = profiles
@@ -70,11 +71,6 @@ pub fn titles(
     if profiles.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let homes: Vec<Language> = profiles
-        .values()
-        .copied()
-        .filter(|l| *l != Language::AsFilmed)
-        .collect();
     let path = match kind {
         Kind::Movie => "movie",
         Kind::Series => "series",
@@ -86,10 +82,9 @@ pub fn titles(
         .iter()
         .filter_map(|t| {
             let language = *profiles.get(&t["qualityProfileId"].as_i64()?)?;
-            let language = match (language, homes.as_slice()) {
-                (Language::AsFilmed, [home]) => *home,
-                (Language::AsFilmed, _) => return None,
-                (language, _) => language,
+            let language = match language {
+                Language::AsFilmed => home?,
+                language => language,
             };
             Some(((kind, t["id"].as_i64()?), language))
         })
@@ -433,16 +428,16 @@ mod tests {
                 Err("only looks".into())
             }
         }
-        let one = Arr(vec![Language::AsFilmed, Language::German]);
-        assert_eq!(
-            titles(Kind::Movie, &one).unwrap()[&(Kind::Movie, 9)],
-            Language::German
-        );
-        let two = Arr(vec![
+        let arr = Arr(vec![
             Language::AsFilmed,
             Language::German,
             Language::Italian,
         ]);
-        assert!(titles(Kind::Movie, &two).unwrap().is_empty());
+        let of = |home| titles(Kind::Movie, &arr, home).unwrap();
+        assert_eq!(
+            of(Some(Language::German))[&(Kind::Movie, 9)],
+            Language::German
+        );
+        assert!(of(None).is_empty());
     }
 }

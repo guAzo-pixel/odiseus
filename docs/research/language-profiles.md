@@ -64,6 +64,15 @@ Tried on 2026-12-30 with the same images, a second qBittorrent as the seeder and
 `tests/waiting.rs` takes one look at a lab app at the hour in `ODISEUS_LAB_HOURS`, keeping what it
 remembers in `ODISEUS_LAB_STATE`.
 
+## Choosing the language
+Tried on 2026-12-30 with the pinned images of Radarr, Sonarr, Jellyfin, Seerr (3.5.0, from Docker
+Hub), Bazarr and qBittorrent, wired as the installer leaves them.
+
+- `odiseus language set es-ES`, the same again, `original --subtitles es-ES` and `de` all ended well,
+  and none of them found its own formats or profiles changed by another.
+- Seerr takes the whole server back without its `id`, and keeps the profile also for anime.
+- `odiseus language check` then ran to the end with no titles.
+
 ## Subtitles
 Tried on 2026-12-30 with the pinned images of Bazarr (1.6.2) and Radarr.
 

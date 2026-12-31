@@ -20,7 +20,7 @@ use crate::package::Package;
 use crate::qbit;
 use crate::secrets::{O_NOFOLLOW, SecretStore};
 use crate::servarr;
-use crate::{languages, listening, subtitles, waiting};
+use crate::{choice, languages, listening, subtitles, waiting};
 use crate::{system, tunnel};
 use serde_json::Value;
 use serde_json::json;
@@ -1615,6 +1615,7 @@ impl ServerRunner {
         heard: &mut BTreeMap<String, listening::Heard>,
         waiting: &mut BTreeMap<String, waiting::Waiting>,
         told: &mut subtitles::Told,
+        home: Option<languages::Language>,
         now: &waiting::Now,
         save: &mut dyn FnMut(&str, &waiting::Waiting) -> Result<(), String>,
     ) -> Result<listening::Looked, String> {
@@ -1679,7 +1680,7 @@ impl ServerRunner {
                     languages::App::Radarr => subtitles::Kind::Movie,
                     languages::App::Sonarr => subtitles::Kind::Series,
                 };
-                subtitled.extend(subtitles::titles(kind, &arr)?);
+                subtitled.extend(subtitles::titles(kind, &arr, home)?);
                 Ok(())
             });
             // One app that does not answer does not stop the other.
@@ -1713,6 +1714,67 @@ impl ServerRunner {
             _ => None,
         };
         subtitles::look(&self.bazarr(&service)?, wanted, account.as_ref(), told)
+    }
+}
+
+/// The language the home chose (spec: your-language, R1 to R4).
+impl ServerRunner {
+    /// Writes the profiles of the choice in Radarr and Sonarr and makes Seerr ask with the
+    /// chosen one. Repeating it carries on. `choice.records` is to be kept also when this fails.
+    pub fn choose_language(&self, choice: &mut choice::Choice) -> Result<(), String> {
+        let language = choice.language().ok_or("no language chosen")?;
+        let mut apps = Vec::new();
+        for (app, name) in [
+            (languages::App::Radarr, "radarr"),
+            (languages::App::Sonarr, "sonarr"),
+        ] {
+            let service = self
+                .service_for_app(name)
+                .ok_or_else(|| format!("films and series are not installed: no {name}"))?;
+            apps.push((app, name, self.arr(&service, name)?, service));
+        }
+        let mut wanted = vec![language];
+        if language != languages::Language::AsFilmed {
+            wanted.push(languages::Language::AsFilmed);
+        }
+        choice.changed_by_others.clear();
+        let mut profiles = Vec::new();
+        for (app, name, arr, service) in &apps {
+            for (n, one) in wanted.iter().enumerate() {
+                let records = choice.records.entry((*name).to_owned()).or_default();
+                let written = languages::write(arr, *app, *one, records)
+                    .map_err(|e| format!("{name}: {e}"))?;
+                for changed in written.changed_by_others {
+                    choice.changed_by_others.push(format!("{name}: {changed}"));
+                }
+                if n == 0 {
+                    profiles.push((*name, service.clone(), written.profile));
+                }
+            }
+        }
+        // A format that both profiles share is said once.
+        choice.changed_by_others.sort();
+        choice.changed_by_others.dedup();
+        let seerr = self
+            .service_for_app("seerr")
+            .ok_or("films and series are not installed: no seerr")?;
+        let seerr = self.seerr(&seerr)?;
+        if !seerr.login(&self.admin_password(false)?, None)? {
+            return Err("Seerr refused the Jellyfin admin login".into());
+        }
+        for (name, service, profile) in profiles {
+            let kept = choice::default_profile(
+                &seerr,
+                name,
+                &service,
+                profile,
+                language.profile_name(),
+                &mut choice.asked,
+            )
+            .map_err(|e| format!("seerr: {e}"))?;
+            choice.changed_by_others.extend(kept);
+        }
+        Ok(())
     }
 }
 
