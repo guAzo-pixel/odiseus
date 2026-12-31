@@ -2527,7 +2527,8 @@ impl Panel {
         Self::session(&self.live_of(domain), token, at)?;
         let library = self.library(app)?;
         let _held = self.hold(*size)?;
-        let answer = crate::library::send(&library, path, *size, from).map_err(No::Failed)?;
+        let path = crate::library::within(app, path);
+        let answer = crate::library::send(&library, &path, *size, from).map_err(No::Failed)?;
         match answer.took {
             Took::New | Took::Same => Ok(Json(
                 json!({ "name": answer.name, "new": answer.took == Took::New }),
