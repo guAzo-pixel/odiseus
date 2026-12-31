@@ -391,9 +391,13 @@ fn run(
         return Err(format!("part of the copies is damaged: {why}"));
     }
     // Both, the one before and this: a cut here leaves the one before as the good one.
+    // And the ones that are kept for what was removed, or deleted and added again, their photos
+    // would be thinned away.
+    let held = saving::read(&base.state())?.unwrap_or_default().held;
     let pairs: Vec<&str> = [&backup, &known.pair]
         .into_iter()
         .flatten()
+        .chain(held.values())
         .map(String::as_str)
         .collect();
     vault.forget_old(week, &pairs)?;
@@ -499,8 +503,6 @@ struct Brought {
 pub fn bring_all(
     base: &Layout,
     pkg: &Package,
-    // Folders that nothing needs: without their copy the rest still comes.
-    extra: &[PathBuf],
     moved: &Moved,
     key: &str,
     say: &dyn Fn(&str),
@@ -524,16 +526,6 @@ pub fn bring_all(
             say(&format!("{} is back already.", to.display()));
             continue;
         }
-        let taken = exists(&to)? && !is_empty(&to)?;
-        if extra.contains(&to)
-            && (taken || exists(&to)? && preflight::mount_of(&to).as_deref() == Some(&to))
-        {
-            say(&format!(
-                "NOTE: {} is left as it is, and no copy is put in it.",
-                to.display()
-            ));
-            continue;
-        }
         if exists(&to)? && preflight::mount_of(&to).as_deref() == Some(&to) {
             return Err(format!(
                 "a disk is mounted in {} itself, and it has to be in the folder above. Unmount it, or mount it in another place and choose that with --data-root",
@@ -552,17 +544,7 @@ pub fn bring_all(
         return Ok(());
     }
     let beside = from.parent().ok_or("the backup is not in a folder")?;
-    let spare = wanted.iter().all(|(_, to)| extra.contains(to));
-    let without = |why: &str| {
-        say(&format!(
-            "NOTE: what had been removed does not come back: {why}."
-        ));
-        Ok(())
-    };
     if !vault::is_there(beside) {
-        if spare {
-            return without("its copies are not beside this file");
-        }
         return Err(format!(
             "the copies of your photos and files are not beside {}. Use the file in the folder where Odiseus wrote it, on the disk of the backups. To go on without them: --without-copies",
             moved.file.display()
@@ -585,11 +567,7 @@ pub fn bring_all(
         .tempdir_in(base.state())
         .map_err(|e| e.to_string())?;
     let password = private.path().join("password");
-    let opened = vault::password(beside, key);
-    if let (true, Err(e)) = (spare, &opened) {
-        return without(&format!("its copies did not open: {e}"));
-    }
-    let opened = opened.map_err(|e| {
+    let opened = vault::password(beside, key).map_err(|e| {
         format!("the copies of your photos and files did not open: {e}. If you changed your key, they open with the last one: use a backup made after that")
     })?;
     names::put(&password, opened, None)?;
@@ -602,17 +580,11 @@ pub fn bring_all(
     for (from, to) in wanted {
         match choose(&copies, &from, &name) {
             Some(copy) => chosen.push((copy, from, to)),
-            None if extra.contains(&to) => {
-                say(&format!("NOTE: there is no copy of {}.", from.display()))
-            }
             None => none.push(from.display().to_string()),
         }
     }
     let none = none.join(" or ");
     // The rest may have come before, in a run that was cut.
-    if chosen.is_empty() && none.is_empty() {
-        return Ok(());
-    }
     if chosen.is_empty() && brought.folders.is_empty() {
         return Err(format!(
             "there is no copy of {none}. To go on without it: --without-copies"
@@ -1094,7 +1066,7 @@ mod tests {
             old_user: (me, gid),
             new_user: (me, gid),
         };
-        let bring = |file, key| bring_all(&there, &pkg, &[], &moved(file), key, &|_| {});
+        let bring = |file, key| bring_all(&there, &pkg, &moved(file), key, &|_| {});
         // The file alone is not enough, and says so.
         let alone = d.path().join("alone.age");
         fs::write(&alone, "apps").unwrap();
@@ -1123,14 +1095,6 @@ mod tests {
         fs::write(photos.join("b.jpg"), "other").unwrap();
         let e = bring(&file, &other).unwrap_err();
         assert!(e.contains("already has files"), "{e}");
-        // Unless it is only of what had been removed: then the restore goes on without it.
-        let spare = [photos.clone()];
-        bring_all(&there, &pkg, &spare, &moved(&file), &other, &|_| {}).unwrap();
-        assert_eq!(fs::read_dir(&photos).unwrap().count(), 1);
-        fs::remove_dir_all(&photos).unwrap();
-        bring_all(&there, &pkg, &spare, &moved(&alone), &other, &|_| {}).unwrap();
-        fs::create_dir(&photos).unwrap();
-        fs::write(photos.join("b.jpg"), "other").unwrap();
         // The same folder with its name back is known.
         fs::remove_dir_all(&photos).unwrap();
         fs::rename(d.path().join("moved"), &photos).unwrap();
@@ -1147,11 +1111,11 @@ mod tests {
         fs::remove_dir_all(&photos).unwrap();
         let said = std::cell::RefCell::new(String::new());
         let hear = |s: &str| said.borrow_mut().push_str(s);
-        bring_all(&there, &more, &[], &moved(&file), &other, &hear).unwrap();
+        bring_all(&there, &more, &moved(&file), &other, &hear).unwrap();
         assert!(said.borrow().contains("NO COPY") && photo.exists());
         // Again, as after a cut: the photos are here, and the other one is still told.
         said.borrow_mut().clear();
-        bring_all(&there, &more, &[], &moved(&file), &other, &hear).unwrap();
+        bring_all(&there, &more, &moved(&file), &other, &hear).unwrap();
         assert!(said.borrow().contains("NO COPY"));
         let another = to.join("odiseus-backup-2.tar.age");
         fs::write(&another, "apps").unwrap();

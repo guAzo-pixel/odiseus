@@ -1289,7 +1289,8 @@ fn settle_copies(
     base: &Layout,
     asked: &[(String, Vec<PathBuf>)],
     copied: bool,
-    backup: Option<&str>,
+    // The backup that asked for this copy, if one did; in it, its file, if it was made.
+    owed: Option<Option<String>>,
 ) -> Result<(), String> {
     let state = base.state();
     // An update or an install may be running after hours of copying.
@@ -1302,11 +1303,15 @@ fn settle_copies(
         }
         tries += 1;
     };
+    let failed = !copied || owed == Some(None);
+    let backup = owed.flatten();
     let mut held = None;
     saving::change(&state, |plan| {
         let Some(plan) = plan else { return Ok(()) };
         let large = plan.large.clone().unwrap_or_default();
-        let paired = backup.filter(|b| copied && large.pair.as_deref() == Some(*b));
+        let paired = backup
+            .as_deref()
+            .filter(|b| !failed && large.pair.as_deref() == Some(*b));
         if let Some(backup) = paired {
             for (name, _) in asked {
                 plan.held.insert(name.clone(), backup.to_owned());
@@ -1321,7 +1326,9 @@ fn settle_copies(
             if r.copy {
                 match &held {
                     Some(id) => (r.copied, r.copied_in) = (Some(names::now()), Some(id.clone())),
-                    None => (r.copy, r.failed) = (false, true),
+                    None if failed => (r.copy, r.failed) = (false, true),
+                    // It ended long after its backup: the next backup makes the two go together.
+                    None => {}
                 }
             }
             Some(r)
@@ -1357,10 +1364,13 @@ fn data_copy(name: &str) -> Result<ExitCode, String> {
                 "`{name}` has no photos or files that a backup can take"
             ));
         }
-        // Unless these copies have them already, they need all of their room.
-        let id = plan.large.as_ref().map(|l| &l.id);
-        let there = one.copied.is_some() && one.copied_in.as_ref() == id;
-        let needed = if there { 0 } else { removed::size(&folders) };
+        // What these copies have already takes no more room: only what is new goes.
+        let there = large::list(&base).unwrap_or_default();
+        let new: Vec<PathBuf> = folders
+            .into_iter()
+            .filter(|f| !there.iter().any(|c| c.paths.contains(f)))
+            .collect();
+        let needed = removed::size(&new);
         let free = preflight::free_bytes(&to);
         if needed > free {
             return Err(format!(
@@ -1913,11 +1923,16 @@ fn photos_copy() -> Result<ExitCode, String> {
     let ready = data_disk_is_there(&base).and_then(|()| {
         update::check_own_folders(&runner(&base, pkg, Arc::clone(&secrets)), &there)
     });
-    // The backup of the apps that asked for this copy, if it was made.
-    let owed = saving::read(&base.state())?.and_then(|p| p.large?.owed?.backup);
+    // Not a failure of the one that runs, which says how it ends.
+    if large::progress(&base.state()).is_some() {
+        return Err("the folders are being copied already".into());
+    }
+    // Who asked for this copy, and the backup of the apps if it was made.
+    let owed = saving::read(&base.state())?.and_then(|p| p.large?.owed);
+    let owed = owed.map(|o| o.backup);
     let result = large::copy(&base, &secrets, &folders, ready, names::now);
     if !asked.is_empty() {
-        settle_copies(&base, &asked, result.is_ok(), owed.as_deref())?;
+        settle_copies(&base, &asked, result.is_ok(), owed)?;
     }
     result?;
     println!("Done: what was new in your photos and files is copied.");
@@ -2387,20 +2402,23 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
     }
     let ids = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
     // Before the apps that name them. A cut here starts again with nothing in place.
-    let with_removed = {
+    let removed_folders = {
         let mut all = vec![(found.package.clone(), String::new())];
         for one in found.manifest.removed.iter().filter(|r| r.copy) {
             let gone = package::check(&one.package)
                 .map_err(|_| format!("what the backup says of `{}` is damaged", one.name))?;
             all.push((gone, String::new()));
         }
-        installed::together(&all)
-    };
-    if !args.without_photos && !large::folders(&base, &with_removed).is_empty() {
-        // What was removed never stops a restore: nothing installed needs it.
-        let mut extra = large::folders(&base, &with_removed);
+        let mut all = installed::together(&all);
         let used = large::folders(&base, &found.package);
-        extra.retain(|f| !used.contains(f));
+        all.folders.retain(|f| {
+            f.is_kept() && !used.contains(&base.data_root.join(f.default.trim_end_matches('/')))
+        });
+        all
+    };
+    // What did not come whole of what was removed is not copied again as if it had.
+    let mut lost = false;
+    if !args.without_photos {
         let moved = large::Moved {
             file,
             old_root: Path::new(old_data),
@@ -2409,9 +2427,19 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         };
         let key = key.as_deref().unwrap_or_default();
         let say = &|s: &str| println!("{s}");
-        if let Err(e) = large::bring_all(&base, &with_removed, &extra, &moved, key, say) {
+        if !large::folders(&base, &found.package).is_empty()
+            && let Err(e) = large::bring_all(&base, &found.package, &moved, key, say)
+        {
             backup::discard(&places);
             return Err(e);
+        }
+        // Apart, and it never stops the restore: nothing installed needs it.
+        if !large::folders(&base, &removed_folders).is_empty()
+            && let Err(e) = large::bring_all(&base, &removed_folders, &moved, key, say)
+        {
+            println!("NOTE: what had been removed did not come back whole: {e}");
+            println!("The rest is restored. Its copies stay on the disk of the backups.");
+            lost = true;
         }
     }
     let plan = plan::plan(&found.package);
@@ -2496,6 +2524,7 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             one.deleting.clear();
             // Nor were these disks: the next backup copies again what came.
             (one.copied, one.copied_in, one.failed) = (None, None, false);
+            one.copy &= !lost;
             one.copy &= kept_of_removed(&base, &one)?
                 .iter()
                 .all(|f| std::fs::read_dir(f).is_ok_and(|mut d| d.next().is_some()));
@@ -5140,9 +5169,13 @@ mod tests {
         // Copied, but no backup of the apps went with it: it is not a copy, and it is told.
         set(true, None);
         let asked = copies_asked(&base).unwrap();
-        settle_copies(&base, &asked, true, None).unwrap();
+        settle_copies(&base, &asked, true, Some(None)).unwrap();
         let one = &removed::read(&base.state()).unwrap()[0];
         assert!(!one.copy && one.failed && one.copied.is_none());
+        // With none asking for it, it stays pending.
+        set(true, None);
+        settle_copies(&base, &asked, true, None).unwrap();
+        assert!(removed::read(&base.state()).unwrap()[0].copy);
     }
 
     #[test]

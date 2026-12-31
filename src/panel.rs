@@ -1668,7 +1668,8 @@ impl Panel {
     /// The second copy of the photos. Nothing if no app keeps any.
     fn photos(&self, plan: &saving::Plan, running: Option<crate::vault::Progress>) -> Value {
         let installed = installed::server(&self.state.join("package"));
-        let asked = removed::read(&self.state).is_ok_and(|all| all.iter().any(|r| r.copy));
+        let asked =
+            removed::read(&self.state).is_ok_and(|all| all.iter().any(|r| r.copy || r.failed));
         if !asked && !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
             return Value::Null;
         }
