@@ -31,7 +31,7 @@ use crate::door::{DEVICE, Door};
 use crate::files::{self, Files};
 use crate::photos::{self, How, Only, Photos, Trouble};
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
-use crate::{compose, installed, lost, names, notices, package, removed, saving, tunnel};
+use crate::{compose, installed, lost, names, notices, package, removed, saving, tunnel, video};
 
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
@@ -198,6 +198,9 @@ pub struct Panel {
     others: Mutex<Option<(Instant, Value)>>,
     /// One at a time asks Docker, so that a slow one does not hold the rest of the panel.
     asking_others: Mutex<()>,
+    /// The last address that was looked at: only that one can be downloaded.
+    seen_video: Mutex<Option<video::Found>>,
+    looking_video: Mutex<()>,
 }
 
 type Packed = (Vec<String>, String);
@@ -450,6 +453,8 @@ impl Panel {
             tunnel: Arc::default(),
             others: Mutex::default(),
             asking_others: Mutex::default(),
+            seen_video: Mutex::default(),
+            looking_video: Mutex::default(),
         }
     }
 
@@ -1193,10 +1198,27 @@ enum Want {
     Unprotected {},
     StopDownloads {},
     CheckDownloads {},
+    /// Adds the function of downloading a video, or takes it away.
+    VideoAdd {},
+    VideoRemove {},
     /// The access from outside home.
     Outside {
         on: bool,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Address {
+    url: String,
+    #[serde(default)]
+    again: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VideoChoice {
+    sound: bool,
 }
 
 /// An update that was cut goes on with the package it began with: this one only has to have
@@ -1244,6 +1266,8 @@ impl From<Want> for Order {
             Want::Unprotected {} => Order::Unprotected {},
             Want::StopDownloads {} => Order::StopDownloads {},
             Want::CheckDownloads {} => Order::CheckDownloads {},
+            Want::VideoAdd {} => Order::VideoAdd {},
+            Want::VideoRemove {} => Order::VideoRemove {},
             Want::Outside { on } => Order::Outside { on },
             Want::Stop { app } => Order::Stop { app },
             Want::Start { app } => Order::Start { app },
@@ -1412,6 +1436,7 @@ impl Panel {
             "users": self.users(),
             "language": self.language(),
             "downloads": self.downloads(),
+            "video": { "added": video::added(&self.layout()) },
             "backup": self.backup()?,
             "outside": self.outside(domain, device)?,
             "notices": notices::list(self.folder()).unwrap_or_default()
@@ -1695,6 +1720,119 @@ impl Panel {
     /// `/srv/odiseus`.
     fn root(&self) -> &Path {
         self.state.parent().unwrap_or(&self.state)
+    }
+
+    fn layout(&self) -> compose::Layout {
+        compose::Layout {
+            root: self.root().to_path_buf(),
+            ..compose::Layout::standard(0, 0, "Etc/UTC")
+        }
+    }
+
+    /// The function of downloading a video: the one that goes or the last one, and which
+    /// version of the piece there is (video-download, R17).
+    fn video(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let base = self.layout();
+        let files = installed::server(&self.state.join("package"))
+            .is_ok_and(|p| p.services.iter().any(|s| s.app == "opencloud"));
+        Ok(json!({
+            "added": video::added(&base),
+            "files": files,
+            "engine": video::engine::read(&video::isolate::engine_folder(&base.root)),
+            "job": video::job(&base),
+            "reserve": video::RESERVE,
+        }))
+    }
+
+    /// What the address has, before anything is downloaded. `again` looks first for a newer
+    /// version of the piece (R8).
+    fn look_video(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        a: Address,
+        at: Instant,
+    ) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let Ok(_one) = self.looking_video.try_lock() else {
+            return Err(No::Busy);
+        };
+        let base = self.layout();
+        if a.again && video::added(&base) {
+            // Without a newer one, the one that is there is tried again.
+            let _ = video::refresh(&base, true);
+        }
+        let seen = |f: Option<video::Found>| {
+            *self
+                .seen_video
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = f;
+        };
+        Ok(match video::look(&base, &a.url) {
+            Ok(found) => {
+                seen(Some(found.clone()));
+                json!({ "found": found })
+            }
+            Err(why) => {
+                seen(None);
+                json!({ "error": why })
+            }
+        })
+    }
+
+    /// The yes to what was shown.
+    fn get_video(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        c: VideoChoice,
+        at: Instant,
+    ) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let seen = self
+            .seen_video
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(found) = seen.as_ref() else {
+            return Ok(json!({ "error": video::Why::Address }));
+        };
+        let base = self.layout();
+        match video::prepare(&base, found, c.sound) {
+            Err(why) => Ok(json!({ "error": why })),
+            Ok(()) => {
+                video::start(crate::service::PROGRAM).map_err(No::Failed)?;
+                Ok(json!({}))
+            }
+        }
+    }
+
+    fn stop_video(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<(), No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        video::stop(&self.layout()).map_err(No::Failed)
+    }
+
+    /// Without Files, what was downloaded is saved on the device (R5).
+    fn video_file(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Response, No> {
+        static PLACES: Semaphore = Semaphore::const_new(2);
+        Self::session(&self.live_of(domain), token, at)?;
+        let Some((path, name)) = video::waiting(&self.layout()) else {
+            return Ok(StatusCode::NOT_FOUND.into_response());
+        };
+        let Ok(turn) = PLACES.try_acquire() else {
+            return Err(No::Many);
+        };
+        let file = fs::File::open(&path).map_err(|e| No::Failed(e.to_string()))?;
+        let mut headers = HeaderMap::new();
+        let plain = HeaderValue::from_static("application/octet-stream");
+        headers.insert(header::CONTENT_TYPE, plain);
+        if let Ok(data) = file.metadata() {
+            headers.insert(header::CONTENT_LENGTH, data.len().into());
+        }
+        if let Ok(name) = HeaderValue::from_str(&attachment(&name)) {
+            headers.insert(header::CONTENT_DISPOSITION, name);
+        }
+        Ok((headers, in_pieces(file, turn)).into_response())
     }
 
     /// What is in the server and Odiseus did not make. There is nothing to do with it but to
@@ -3146,6 +3284,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/video.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/video.js"),
+            ),
+        )
+        .route(
             "/others.js",
             file(
                 "text/javascript; charset=utf-8",
@@ -3301,6 +3446,48 @@ pub fn router(panel: Arc<Panel>) -> Router {
                 apart(p, v, |p, d, t| {
                     Ok(Json(p.others(d, t, Instant::now())?).into_response())
                 })
+            }),
+        )
+        .route(
+            "/api/video",
+            get(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.video(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/video/look",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(a): Json<Address>| {
+                    apart(p, v, move |p, d, t| {
+                        Ok(Json(p.look_video(d, t, a, Instant::now())?).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/video/get",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(c): Json<VideoChoice>| {
+                    apart(p, v, move |p, d, t| {
+                        Ok(Json(p.get_video(d, t, c, Instant::now())?).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/video/stop",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    p.stop_video(d, t, Instant::now()).map(|()| done())
+                })
+            }),
+        )
+        .route(
+            "/api/video/file",
+            get(|State(p): Shared, Extension(v): Who| {
+                seeing(p, v, |p, d, t| p.video_file(d, t, Instant::now()))
             }),
         )
         .route(

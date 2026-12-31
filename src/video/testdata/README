@@ -1,0 +1,2 @@
+Test files of engine.rs. The key was made with `gpg --quick-generate-key ... rsa2048` for them only,
+its secret half was thrown away, and `SHA2-256SUMS.sig` is `gpg --detach-sign` of the sums.

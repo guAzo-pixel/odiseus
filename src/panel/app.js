@@ -7,6 +7,7 @@ import { sending } from "/send.js";
 import { languages, pending, screens } from "/language.js";
 import { others, screen as theirs_screen } from "/others.js";
 import { removing } from "/removing.js";
+import { video, screen as video_screen } from "/video.js";
 import { broken, downloads, screens as down_screens, state as ship_state } from "/downloads.js";
 import { ago, films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
 import { acts, brand, menu, route, shut, tool } from "/shell.js";
@@ -679,6 +680,9 @@ function status(apps, bar, codes, secret) {
   k.tongue = tongue;
   const theirs = others(k);
   k.theirs = theirs;
+  const videos = video(k);
+  k.videos = videos;
+  k.busy = () => !!last?.busy;
   const removal = removing(k);
   k.removing = removal;
   k.downloads = downloads(k);
@@ -698,7 +702,7 @@ function status(apps, bar, codes, secret) {
     const f = facts;
     if (!f) return drawing.tell({ hurt: 0, known: false });
     const { s, report: r, bad, b } = f, { at, sub } = route(), mending = s.busy && s.work?.order.do === "repair" && s.work.step, adding = f.adding_now;
-    const own = look.server.trim(), foreign = at === "services" && sub === theirs_screen ? theirs.islands() : null, taken = at === "services" ? removal.islands({ ...f, sub }) : null;
+    const own = look.server.trim(), foreign = at === "services" && sub === theirs_screen ? theirs.islands() : at === "services" && sub === video_screen ? videos.islands() : null, taken = at === "services" ? removal.islands({ ...f, sub }) : null;
     // On its pages the ship is beside the words, and the islands are not there.
     const boat = f.down && k.downloads.boat(sub);
     drawing.tell({
@@ -726,6 +730,7 @@ function status(apps, bar, codes, secret) {
     if (f.sign && apps.has("jellyfin")) f.islands = [{ id: "jellyfin", name: role("jellyfin"), sign: f.sign, x: 0.74, uses: [] }];
     tongue.after(s);
     if (route().at === "services") theirs.ask();
+    if (here() === `services/${video_screen}`) videos.ask();
     lost.hidden = !b?.photos?.last;
     // Removed: what there is to delete of it and how to have it back, on the page without it.
     if (!s.busy && s.work?.order.do === "remove" && s.work.state === "done" && seen) {

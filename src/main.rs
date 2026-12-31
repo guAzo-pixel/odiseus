@@ -51,6 +51,9 @@ usage:
   odiseus downloads
   odiseus downloads protect <wireguard file> [--company proton|airvpn|mullvad|other] [--port <n>]
   odiseus downloads unprotected|stop|check
+  odiseus video add|remove|stop
+  odiseus video look <address>
+  odiseus video get <address> [--sound]
   odiseus panel link
   odiseus service install";
 
@@ -124,6 +127,7 @@ fn main() -> ExitCode {
         Ok(Command::DownloadsOpen(open)) => or_fail(downloads_open(open)),
         Ok(Command::DownloadsCheck) => or_fail(downloads_care().and_then(|_| downloads_status())),
         Ok(Command::OutsideOff) => or_fail(outside_off()),
+        Ok(Command::Video(what)) => or_fail(video_command(what)),
         Ok(Command::Serve) => or_fail(odiseus::service::serve().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Job(id)) => or_fail(run_job(id)),
         Ok(Command::ServicePrepare) => {
@@ -153,11 +157,67 @@ fn stick_look() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn video_command(what: VideoWhat) -> Result<ExitCode, String> {
+    use odiseus::video;
+    let base = layout(None)?.0;
+    let why = |w: video::Why| w.said().to_owned();
+    let size = |bytes: u64| match bytes {
+        0 => "size not known".into(),
+        n => format!("about {} MB", n.div_ceil(1_000_000)),
+    };
+    let look = |url: &str| {
+        let found = video::look(&base, url).map_err(why)?;
+        println!(
+            "{}\n{} min {} s. Video: {}. Only sound: {}.",
+            found.title,
+            found.seconds / 60,
+            found.seconds % 60,
+            size(found.video),
+            size(found.sound)
+        );
+        Ok::<_, String>(found)
+    };
+    match what {
+        VideoWhat::Add => video::add(&base)?,
+        VideoWhat::Remove => video::remove(&base)?,
+        VideoWhat::Stop => video::stop(&base)?,
+        VideoWhat::Run => video::run(&base)?,
+        VideoWhat::Look(url) => drop(look(url)?),
+        VideoWhat::Get(url, sound) => {
+            let found = look(url)?;
+            println!("Keep only what you have permission to keep.");
+            if std::io::stdin().is_terminal() && !confirm() {
+                println!("Nothing was downloaded.");
+                return Ok(ExitCode::from(1));
+            }
+            video::prepare(&base, &found, sound).map_err(why)?;
+            video::run(&base)?;
+            let name = video::job(&base).and_then(|j| j.name).unwrap_or_default();
+            match video::waiting(&base) {
+                Some((path, _)) => println!("Saved: {}. It is deleted in a day.", path.display()),
+                None => println!("Saved in Files, in the folder Videos: {name}"),
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn or_fail(r: Result<ExitCode, String>) -> ExitCode {
     r.unwrap_or_else(|e| {
         eprintln!("{e}");
         ExitCode::from(1)
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum VideoWhat<'a> {
+    Add,
+    Remove,
+    Stop,
+    Run,
+    Look(&'a str),
+    /// The address, and whether only the sound.
+    Get(&'a str, bool),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -209,6 +269,7 @@ enum Command<'a> {
     /// Without protection (`true`), or stopped until it is chosen again.
     DownloadsOpen(bool),
     DownloadsCheck,
+    Video(VideoWhat<'a>),
     /// Listens to the new downloads of titles that ask for a language.
     LanguageCheck,
     /// The app, the id and whether to search now or to leave it as it was filmed.
@@ -319,6 +380,14 @@ impl<'a> Command<'a> {
             ["downloads", "unprotected"] => Ok(Self::DownloadsOpen(true)),
             ["downloads", "stop"] => Ok(Self::DownloadsOpen(false)),
             ["downloads", "check"] => Ok(Self::DownloadsCheck),
+            ["video", "add"] => Ok(Self::Video(VideoWhat::Add)),
+            ["video", "remove"] => Ok(Self::Video(VideoWhat::Remove)),
+            ["video", "stop"] => Ok(Self::Video(VideoWhat::Stop)),
+            // What the unit runs.
+            ["video", "run"] => Ok(Self::Video(VideoWhat::Run)),
+            ["video", "look", url] => Ok(Self::Video(VideoWhat::Look(url))),
+            ["video", "get", url] => Ok(Self::Video(VideoWhat::Get(url, false))),
+            ["video", "get", url, "--sound"] => Ok(Self::Video(VideoWhat::Get(url, true))),
             ["language", "check"] => Ok(Self::LanguageCheck),
             ["language", "leave", app, id] => Ok(Self::LanguageTitle(app, id, false)),
             ["language", "search", app, id] => Ok(Self::LanguageTitle(app, id, true)),

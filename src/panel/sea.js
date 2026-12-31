@@ -56,6 +56,7 @@ const signs = {
   bazarr: "#########|#.......#|#.......#|#.##.##.#|#.####..#|#########",
   own: "#########|#.......#|#..###..#|#..#.#..#|#..###..#|#.......#|#########",
   music: "...######|...#....#|...#....#|...#....#|.###..###|####.####|.##...##.",
+  video: ".##..##..|####.###.|.##..##..|######..#|######.##|######.##|######..#",
   books: ".###.###.|#...#...#|#...#...#|#...#...#|#...#...#|.###.###.|....#....",
 };
 // The language that is being chosen for the films.
@@ -78,7 +79,9 @@ const rocks = {
   jellyfin: ["#2a1550", "#4d2a8c", "#7d4fd0", "#a987f0"], immich: ["#4a150f", "#8f2a18", "#d8492c", "#ff7d4f"], opencloud: ["#062f2c", "#0d5a50", "#1f9480", "#5cc9ad"],
   seerr: ["#3d1038", "#74245f", "#b8468f", "#e883bb"], sonarr: ["#0b2f42", "#155a78", "#2b8fb5", "#74c4dd"], radarr: ["#45290a", "#80500f", "#bd7f1f", "#e8ad4a"],
   prowlarr: ["#4a1d0a", "#8c3d12", "#cf6a24", "#f79a55"], qbittorrent: ["#1c2350", "#35438c", "#5a6cc8", "#98a6ee"], bazarr: ["#2b3410", "#53651f", "#879c3a", "#bccb74"],
+  video: ["#3d1038", "#74245f", "#b8468f", "#e883bb"],
 };
+rocks.clip = rocks.video;
 rocks.cinema = rocks.multimedia = rocks.jellyfin;
 rocks.photos = rocks.immich;
 rocks.files = rocks.opencloud;

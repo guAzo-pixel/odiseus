@@ -53,6 +53,7 @@ pub mod theme;
 pub mod tunnel;
 pub mod update;
 pub mod vault;
+pub mod video;
 pub mod waiting;
 pub mod welcome;
 

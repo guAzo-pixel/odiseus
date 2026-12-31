@@ -164,14 +164,15 @@ export function scenes(k) {
     if (f.sign) return k.tongue.scene(f);
     if (f.down) return k.downloads.scene(f);
     if (f.sub === "others") return k.theirs.scene();
-    if (!k.apps.size) return { top: [...title(t.isles_none, t.isles_none_why), buttons(link("add", t.at.add, "main"), taken(s), k.theirs.link())], foot: [] };
+    if (f.sub === "video") return k.videos.scene();
+    if (!k.apps.size) return { top: [...title(t.isles_none, t.isles_none_why), buttons(link("add", t.at.add, "main"), taken(s), k.theirs.link(), s.video?.added && k.videos.link())], foot: [] };
     const foot = [k.classic ? table(f) : islands(f)];
     if (f.sub === "password") return { top: [...title(t.pass_title, t.pass_why), k.secret.box, buttons(k.secret.show, link("services", t.back))], foot };
     if (f.picked && !k.classic) return { top: [card(f)], foot };
     if (f.group && !k.classic) return { top: [...title(t.films_in, t.films_in_why), buttons(...tongue_links(f), link("services", t.films_out))], foot };
     const top = k.classic ? [make("div", { class: "head" }, make("h1", {}, t.at.services), link("add", t.at.add, f.picked ? "" : "main"))] : [...title(t.isles, t.isles_why)];
     if (s.downloads) top.push(make("p", { class: s.downloads.protected ? "soft" : "bad" }, make("a", { href: "#services/downloads" }, t.downloads_now(s.downloads))));
-    top.push(buttons(k.classic && seek(), button(t.pass_all, k.password), ...(k.classic ? tongue_links(f) : []), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name))), s.busy ? null : link("services/quit", t.rm.quit_some), taken(s), k.theirs.link()));
+    top.push(buttons(k.classic && seek(), button(t.pass_all, k.password), ...(k.classic ? tongue_links(f) : []), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name))), s.busy ? null : link("services/quit", t.rm.quit_some), taken(s), k.theirs.link(), s.video?.added && k.videos.link()));
     if (s.busy) top.push(...going(f.doing.step ? `${f.doing.name} ${at_step(f.doing.step)}` : f.doing.name, f.doing.step));
     if (f.report?.manual.length && !s.busy) top.push(details(t.yours, make("p", { class: "soft" }, t.yours_why), rows(...f.report.manual.map((id) => row(id, "", button(t.release, k.want({ do: "release", id })))))));
     return { top, foot };
