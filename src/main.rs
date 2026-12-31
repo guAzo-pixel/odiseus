@@ -925,19 +925,28 @@ impl Removal {
     }
 }
 
+/// Something else that is running, such as a backup, or an update that was cut.
+fn unfinished_work(base: &Layout) -> Result<(), String> {
+    let db = base.state().join("odiseus.db");
+    if !db.exists() {
+        return Ok(());
+    }
+    let run_lock = passing_lock(base)?;
+    let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    match state.unfinished_update().map_err(|e| e.to_string())? {
+        Some(u) => Err(update::unfinished_message(&u)),
+        None => Ok(()),
+    }
+}
+
 /// What removing would do, as data for the panel. It changes nothing (spec: remove, R2).
 fn remove_plan(name: &str) -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let removal = Removal::look(&base, name)?;
     let (mine, shared) = removal.apps();
-    let mut problem = removal.check(&base).err();
-    let db = base.state().join("odiseus.db");
-    if problem.is_none() && db.exists() {
-        let run_lock = passing_lock(&base)?;
-        let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
-        let unfinished = state.unfinished_update().map_err(|e| e.to_string())?;
-        problem = unfinished.map(|u| update::unfinished_message(&u));
-    }
+    // Without its disk, the size below would say that there is almost nothing.
+    let stops = data_disk_is_there(&base).and_then(|()| removal.check(&base));
+    let problem = stops.and_then(|()| unfinished_work(&base)).err();
     let data = removed::places(&base, &removal.gone, &removal.rest);
     let stays: Vec<String> = there(&base)?
         .into_iter()
@@ -1035,7 +1044,7 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
         // Without any package left, the server still has its name and its way in (R5). It is
         // written first, and does not count while there is another one.
         if rest.services.is_empty() {
-            backup::save_package(&dir, package::EMPTY)?;
+            save_no_apps(&dir, rest)?;
         }
         // Its photos and files stay, and are still out of reach of the other apps.
         keep_hidden(&base, &kept)?;
@@ -1068,6 +1077,12 @@ fn apps_of<'a>(gone: &'a package::Package, rest: &[&package::Package]) -> Vec<&'
     let has = |n: &str| rest.iter().any(|p| p.services.iter().any(|r| r.name == n));
     let names = gone.services.iter().map(|s| s.name.as_str());
     names.filter(|n| !has(n)).collect()
+}
+
+/// Writes down that the server has no apps, beside what is there: the only package of an old
+/// server has the name that `save_package` writes.
+fn save_no_apps(dir: &Path, rest: &package::Package) -> Result<(), String> {
+    installed::save(dir, &(rest.clone(), package::EMPTY.to_owned()))
 }
 
 /// Takes away the containers of a package that is not one of the installed ones any more.
@@ -1153,9 +1168,12 @@ fn no_apps_yet(base: &Layout) -> bool {
     installed::server(&places(base).package_dir()).is_ok_and(|p| p.services.is_empty())
 }
 
-/// There is no data yet: no apps, and nothing that was removed left any behind.
+/// There is no data yet: no apps, nothing that is being removed, and nothing that was removed
+/// left any behind.
 fn no_data_yet(base: &Layout) -> bool {
-    no_apps_yet(base) && removed::read(&base.state()).is_ok_and(|r| r.is_empty())
+    no_apps_yet(base)
+        && !base.state().join(REMOVING).exists()
+        && removed::read(&base.state()).is_ok_and(|r| r.is_empty())
 }
 
 /// The folders of this server. The data folder is the one given, or the one it was
@@ -1668,6 +1686,7 @@ fn make_backup(
         made,
         data_root: base.data_root.display().to_string(),
         hidden: base.hidden.clone(),
+        removed: removed::read(&base.state())?,
         language: state.setting(choice::SETTING).map_err(|e| e.to_string())?,
         created: date.stdout.trim().to_owned(),
         uid,
@@ -2009,6 +2028,9 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         // this folder and these versions.
         keep_data_root(&base, facts.device_now)?;
         keep_hidden(&base, &found.manifest.hidden)?;
+        for one in &found.manifest.removed {
+            removed::add(&base.state(), one.clone())?;
+        }
         note_packages(&mut state, &found.packages)?;
         backup::note_in_place(&places, file)
     });
@@ -4195,18 +4217,33 @@ mod tests {
         let removal = Removal::look(&base, "multimedia").unwrap();
         let (goes, shared) = removal.apps();
         assert_eq!((goes.len(), shared.len()), (7, 0));
-        backup::save_package(&dir, package::EMPTY).unwrap();
+        save_no_apps(&dir, &removal.rest).unwrap();
+        // Cut here, it is still there; and cut after the next line, its data is still known.
+        assert!(!no_data_yet(&base));
         installed::take_out(&dir, "multimedia", &base.state().join(REMOVING)).unwrap();
-        assert!(no_apps_yet(&base));
-        // With data left behind, its folder is still the one of this server.
-        assert!(no_data_yet(&base));
+        assert!(no_apps_yet(&base) && !no_data_yet(&base));
         let one = removed::Removed {
             name: "multimedia".into(),
             since: 1,
             package: text.to_owned(),
         };
         removed::add(&base.state(), one).unwrap();
+        std::fs::remove_file(base.state().join(REMOVING)).unwrap();
         assert!(!no_data_yet(&base));
+    }
+
+    #[test]
+    fn the_only_package_of_an_old_server_is_not_written_over() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, going) = (d.path().join("package"), d.path().join(REMOVING));
+        let text = package::official("multimedia").unwrap();
+        backup::save_package(&dir, text).unwrap();
+        let (_, rest) = installed::without(installed::read(&dir).unwrap(), "multimedia").unwrap();
+        save_no_apps(&dir, &rest).unwrap();
+        assert_eq!(installed::read(&dir).unwrap()[0].1, text);
+        installed::take_out(&dir, "multimedia", &going).unwrap();
+        assert_eq!(std::fs::read_to_string(&going).unwrap(), text);
+        assert!(installed::server(&dir).unwrap().services.is_empty());
     }
 
     #[test]

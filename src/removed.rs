@@ -13,7 +13,7 @@ use crate::package::Package;
 /// In the state folder. A backup takes it, with the data that it speaks of.
 pub const FILE: &str = "removed.json";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removed {
     pub name: String,
     /// Seconds since 1970.
