@@ -1,7 +1,6 @@
 //! Command line entry point.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,6 +9,7 @@ use std::sync::Arc;
 use odiseus::backup::{self, Containers, Places};
 use odiseus::compose::{self, Layout};
 use odiseus::doctor::{self, Action, Cause, Kind};
+use odiseus::downloads;
 use odiseus::engine::{self, Apply, Check, Choice, Drift, Known, Outcome, Runner, Timing};
 use odiseus::protection;
 use odiseus::server::{self, ServerRunner};
@@ -18,7 +18,7 @@ use odiseus::update::{self, Host, ServerHost};
 use odiseus::vault::Back;
 use odiseus::{
     adapters, choice, installed, large, leftovers, lock, lost, names, notices, package, plan,
-    preflight, removed, saving, secrets::SecretStore, service, state::State, tunnel,
+    player, preflight, removed, saving, secrets::SecretStore, service, state::State, tunnel,
 };
 
 const USAGE: &str =
@@ -48,6 +48,9 @@ usage:
   odiseus name set <name>.duckdns.org|<name>.<your domain at Cloudflare>
   odiseus name off
   odiseus outside on|off
+  odiseus downloads
+  odiseus downloads protect <wireguard file> [--company proton|airvpn|mullvad|other] [--port <n>]
+  odiseus downloads unprotected|stop
   odiseus panel link
   odiseus service install";
 
@@ -102,6 +105,7 @@ fn main() -> ExitCode {
         Ok(Command::NameCare) => {
             // First, because the others can take long or fail.
             let _ = or_fail(notices_care());
+            let _ = or_fail(downloads_care());
             let name = or_fail(name_care());
             let outside = or_fail(outside_care());
             files_care();
@@ -113,6 +117,11 @@ fn main() -> ExitCode {
             }
         }
         Ok(Command::OutsideOn) => or_fail(outside_on()),
+        Ok(Command::Downloads) => or_fail(downloads_status()),
+        Ok(Command::DownloadsProtect(file, company, port)) => {
+            or_fail(downloads_protect(Path::new(file), company, port))
+        }
+        Ok(Command::DownloadsOpen(open)) => or_fail(downloads_open(open)),
         Ok(Command::OutsideOff) => or_fail(outside_off()),
         Ok(Command::Serve) => or_fail(odiseus::service::serve().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Job(id)) => or_fail(run_job(id)),
@@ -192,6 +201,12 @@ enum Command<'a> {
     OutsideOff,
     /// For the timer: corrects the address, renews the certificates and minds the tunnel.
     NameCare,
+    /// How the downloads are protected.
+    Downloads,
+    /// With the file of the VPN, its company and the port opened on its page.
+    DownloadsProtect(&'a str, protection::Company, Option<u16>),
+    /// Without protection (`true`), or stopped until it is chosen again.
+    DownloadsOpen(bool),
     /// Listens to the new downloads of titles that ask for a language.
     LanguageCheck,
     /// The app, the id and whether to search now or to leave it as it was filmed.
@@ -295,6 +310,12 @@ impl<'a> Command<'a> {
             ["name", "set", name] if !name.starts_with('-') => Ok(Self::NameSet(name)),
             ["name", "off"] => Ok(Self::NameOff),
             ["name", "care"] => Ok(Self::NameCare),
+            ["downloads"] => Ok(Self::Downloads),
+            ["downloads", "protect", file, rest @ ..] if !file.starts_with('-') => {
+                protect_args(file, rest).ok_or_else(|| USAGE.to_owned())
+            }
+            ["downloads", "unprotected"] => Ok(Self::DownloadsOpen(true)),
+            ["downloads", "stop"] => Ok(Self::DownloadsOpen(false)),
             ["language", "check"] => Ok(Self::LanguageCheck),
             ["language", "leave", app, id] => Ok(Self::LanguageTitle(app, id, false)),
             ["language", "search", app, id] => Ok(Self::LanguageTitle(app, id, true)),
@@ -712,6 +733,22 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         }
     };
     let places = places(&base);
+    let mut base = base;
+    // A new server downloads nothing until it is chosen how (protected-downloads, R1). One that
+    // already did keeps doing it (R3).
+    let new_downloads = adds
+        && pkg
+            .services
+            .iter()
+            .any(|s| s.app == "qbittorrent" && !is_there(&s.name))
+        && !base.state().join(protection::FILE).exists();
+    if new_downloads {
+        if let Err(e) = protection::Choice::Held.save(&base.state()) {
+            eprintln!("{e}");
+            return ExitCode::from(1);
+        }
+        base.downloads = protection::Gate::Held;
+    }
     let ready = same_name(&base)
         .and_then(|()| check_none_is_lost(&base, &state, &all))
         .and_then(|()| check_no_update_needed(&state, &pkg))
@@ -775,6 +812,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let ops = plan::plan(&pkg);
     let pkg = Arc::new(pkg);
     let installed = base.state().join(preflight::INSTALLED);
+    let held = base.downloads == protection::Gate::Held;
     let runner: Arc<dyn Runner> = Arc::new(ServerRunner {
         package: Arc::clone(&pkg),
         base,
@@ -873,6 +911,11 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             } else if !args.quiet {
                 println!("Done: all {total} steps are in place.");
                 finish_message(&pkg, &secrets);
+                if held {
+                    println!(
+                        "\nNothing is downloaded until you choose how. With a VPN, recommended:\n  sudo odiseus downloads protect <its WireGuard file>\nOr without protection, so that others see the address of your home:\n  sudo odiseus downloads unprotected"
+                    );
+                }
             }
             ExitCode::SUCCESS
         }
@@ -1359,6 +1402,11 @@ fn finish_removal(base: &Layout, state: &mut State) -> Result<(), String> {
             state.set_manual(&start, false).map_err(|e| e.to_string())?;
         }
     }
+    let downloads = |p: &package::Package| p.services.iter().any(|s| s.app == "qbittorrent");
+    if downloads(&gone) && !there.iter().any(|(p, _)| downloads(p)) {
+        server::remove_gate()?;
+        downloads::Health::forget(&base.state());
+    }
     // Unless it is being installed again already.
     if !there.iter().any(|(p, _)| p.name == gone.name) {
         // Nobody opens from outside what is not here, also if it is added again (R8).
@@ -1448,7 +1496,7 @@ fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
         // One that cannot be read is on: Caddy stays as it is, and `outside off` still works.
         base.outside = base.domain.is_some() && !matches!(tunnel::read(&base.root), Ok(None));
         base.hidden = hidden(&base)?;
-        base.downloads = protection::Choice::read(&base.state())?.gate();
+        base.downloads = downloads_choice(&base)?.gate();
     }
     Ok((base, other))
 }
@@ -1931,6 +1979,12 @@ fn make_backup(
         hidden: base.hidden.clone(),
         removed: removed::read(&base.state())?,
         language: state.setting(choice::SETTING).map_err(|e| e.to_string())?,
+        look: match std::fs::read_to_string(player::OWN) {
+            Ok(look) => Some(look),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{}: {e}", player::OWN)),
+        },
+        downloads: kept_choice(&downloads_choice(&base)?)?,
         created: date.stdout.trim().to_owned(),
         uid,
         gid,
@@ -2262,11 +2316,18 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         for id in &manual {
             state.set_manual(id, true).map_err(|e| e.to_string())?;
         }
+        let keys = base.secrets().join(protection::PRIVATE_KEY).exists();
+        restored_choice(found.manifest.downloads.as_deref(), keys)?.save(&base.state())?;
         if let Some(language) = &found.manifest.language {
             state
                 .set_setting(choice::SETTING, language)
                 .map_err(|e| e.to_string())?;
         }
+        // The record of the player's look follows the data of the player that came.
+        player::bring(
+            &places.root.join("apps").join(player::BACKED),
+            std::path::Path::new(player::OWN),
+        )?;
         // What `install` knows of an installed server, so that whatever runs next goes on with
         // this folder and these versions.
         keep_data_root(&base, facts.device_now)?;
@@ -3394,6 +3455,372 @@ fn language_care() -> Result<ExitCode, String> {
     }
 }
 
+fn protect_args<'a>(file: &'a str, mut rest: &[&str]) -> Option<Command<'a>> {
+    use protection::Company;
+    let (mut company, mut port) = (Company::Other, None);
+    while let [flag, value, more @ ..] = rest {
+        match *flag {
+            "--company" => {
+                company = match *value {
+                    "proton" => Company::Proton,
+                    "airvpn" => Company::Airvpn,
+                    "mullvad" => Company::Mullvad,
+                    "other" => Company::Other,
+                    _ => return None,
+                }
+            }
+            "--port" => port = Some(value.parse().ok().filter(|p| *p > 0)?),
+            _ => return None,
+        }
+        rest = more;
+    }
+    rest.is_empty()
+        .then_some(Command::DownloadsProtect(file, company, port))
+}
+
+/// What a backup keeps of the choice. Nothing while nobody chose.
+fn kept_choice(choice: &protection::Choice) -> Result<Option<String>, String> {
+    match choice {
+        protection::Choice::Unasked => Ok(None),
+        _ => serde_json::to_string(choice)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+/// The choice of a server that is brought back. A backup without one is from before there was a
+/// choice, of a server that downloaded: nothing is cut, unless it has the keys of a VPN.
+fn restored_choice(kept: Option<&str>, keys: bool) -> Result<protection::Choice, String> {
+    match kept {
+        Some(text) => serde_json::from_str(text)
+            .map_err(|e| format!("the choice for the downloads in this backup: {e}")),
+        None if keys => Ok(protection::Choice::Held),
+        None => Ok(protection::Choice::Unasked),
+    }
+}
+
+/// The choice for the downloads. Keys without it are of a choice that was lost: nothing is
+/// downloaded until it is made again, rather than openly.
+fn downloads_choice(base: &Layout) -> Result<protection::Choice, String> {
+    let choice = protection::Choice::read(&base.state())?;
+    let lost = !base.state().join(protection::FILE).exists()
+        && base.secrets().join(protection::PRIVATE_KEY).exists();
+    Ok(match lost {
+        true => protection::Choice::Held,
+        false => choice,
+    })
+}
+
+/// The package of this server and the service of its downloads.
+fn downloads_service(base: &Layout) -> Result<(package::Package, String), String> {
+    let pkg = installed::server(&places(base).package_dir())
+        .map_err(|_| "cannot read the installed package, or this needs sudo".to_owned())?;
+    let service = pkg.services.iter().find(|s| s.app == "qbittorrent");
+    let name = service.map(|s| s.name.clone()).ok_or(
+        "there are no downloads on this server. They come with: sudo odiseus install multimedia",
+    )?;
+    Ok((pkg, name))
+}
+
+/// How the step that starts the downloads is.
+fn downloads_start(base: &Layout, lock: &lock::RunLock) -> Result<Option<OpState>, String> {
+    let state = State::open(&base.state().join("odiseus.db"), lock).map_err(|e| e.to_string())?;
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        return Err(update::unfinished_message(&u));
+    }
+    let start = state
+        .operation("qbittorrent.start")
+        .map_err(|e| e.to_string())?;
+    Ok(start.map(|r| r.state))
+}
+
+/// Reads the file of a VPN, keeps its keys with the secrets and puts the downloads behind it.
+fn downloads_protect(
+    file: &Path,
+    company: protection::Company,
+    open_port: Option<u16>,
+) -> Result<ExitCode, String> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let w = protection::read(&text).map_err(|e| e.to_string())?;
+    let mut vpn = protection::Vpn {
+        company,
+        public_key: w.public_key,
+        addresses: w.addresses,
+        ip: protection::address_of(&w.host, w.port)?,
+        host: w.host,
+        port: w.port,
+        stamp: 0,
+        open_port,
+    };
+    let keys = (w.private_key, w.shared_key);
+    let code = choose(|secrets| {
+        secrets_of(secrets, &mut vpn, Some(&keys))?;
+        Ok(protection::Choice::Vpn(vpn))
+    })?;
+    if code != ExitCode::SUCCESS {
+        return Ok(code);
+    }
+    println!("Looking where the downloads go out. It can take a minute.");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let _ = downloads_care()?;
+        let (base, _) = layout(None)?;
+        let health = downloads::Health::read(&base.state());
+        if health.problem == Some(downloads::Problem::HomeAddress) {
+            return Err("with this file the downloads go out with the address of your home, so they stay stopped. It is not the file of a VPN outside your home".into());
+        }
+        if health.protected() || std::time::Instant::now() > until {
+            return downloads_status();
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+}
+
+/// Writes what Gluetun reads, from the keys given or the ones kept.
+fn secrets_of(
+    secrets: &SecretStore,
+    vpn: &mut protection::Vpn,
+    given: Option<&(String, Option<String>)>,
+) -> Result<(), String> {
+    let said = |e: odiseus::secrets::SecretError| e.to_string();
+    let (private, shared) = match given {
+        Some((private, shared)) => {
+            secrets
+                .replace(protection::PRIVATE_KEY, private)
+                .map_err(said)?;
+            match shared {
+                Some(k) => secrets.replace(protection::SHARED_KEY, k),
+                None => secrets.remove(protection::SHARED_KEY),
+            }
+            .map_err(said)?;
+            (private.clone(), shared.clone())
+        }
+        None => (
+            secrets.get(protection::PRIVATE_KEY).map_err(said)?,
+            secrets.get(protection::SHARED_KEY).ok(),
+        ),
+    };
+    let conf = protection::conf(vpn, &private, shared.as_deref());
+    vpn.stamp = protection::stamp(&conf);
+    secrets.replace(protection::CONF, &conf).map_err(said)?;
+    secrets
+        .replace(protection::RULES, &protection::rules(vpn))
+        .map_err(said)
+}
+
+fn downloads_open(open: bool) -> Result<ExitCode, String> {
+    if open {
+        println!(
+            "Without a VPN, everyone who shares the same file sees the address of your home on the\ninternet, and your internet company can see that you use this kind of download."
+        );
+        if std::io::stdin().is_terminal() && !confirm() {
+            println!("Nothing was changed.");
+            return Ok(ExitCode::from(1));
+        }
+    }
+    let code = choose(|secrets| {
+        for name in [
+            protection::PRIVATE_KEY,
+            protection::SHARED_KEY,
+            protection::CONF,
+            protection::RULES,
+        ] {
+            secrets.remove(name).map_err(|e| e.to_string())?;
+        }
+        Ok(match open {
+            true => protection::Choice::Open,
+            false => protection::Choice::Held,
+        })
+    })?;
+    if code == ExitCode::SUCCESS {
+        match open {
+            true => println!("The downloads are not protected."),
+            false => println!("The downloads are stopped until you choose again."),
+        }
+    }
+    Ok(code)
+}
+
+/// Writes a new choice and applies it.
+fn choose(
+    make: impl FnOnce(&SecretStore) -> Result<protection::Choice, String>,
+) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let lock = for_name(&base)?;
+    let (_, service) = downloads_service(&base)?;
+    if downloads_start(&base, &lock)? == Some(OpState::Manual) {
+        return Err(format!(
+            "the downloads are turned off. First: sudo odiseus start {service}"
+        ));
+    }
+    let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
+    // While they still answer: what the port of the company changed goes back.
+    if let Ok(password) = secrets.get("admin.password")
+        && let Err(e) = downloads::restore_port(&base.state(), &service, &password)
+    {
+        println!("NOTE: the port of the downloads stays as the VPN had it: {e}");
+    }
+    let choice = make(&secrets)?;
+    choice.save(&base.state())?;
+    downloads::Health::forget(&base.state());
+    // Open ones stop now: whatever fails from here, they do not go on as they were.
+    if choice.gate() != protection::Gate::Open {
+        server::stop_if_open(&compose::container(&service))?;
+    }
+    drop(lock);
+    let (base, _) = layout(None)?;
+    let mut code = apply_name(&base)?;
+    if code != ExitCode::SUCCESS {
+        // Just after their network changes, the apps that use the downloads can fail to reach
+        // them for a moment.
+        println!("Trying once more in a moment.");
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        let (base, _) = layout(None)?;
+        code = apply_name(&base)?;
+    }
+    if code != ExitCode::SUCCESS {
+        eprintln!("The choice is kept. When the above is solved: sudo odiseus install multimedia");
+    }
+    Ok(code)
+}
+
+fn downloads_status() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let (_, service) = downloads_service(&base)?;
+    match downloads_choice(&base)? {
+        protection::Choice::Unasked | protection::Choice::Open => {
+            println!("Downloads: not protected.");
+        }
+        protection::Choice::Held => {
+            println!("Downloads: stopped until you choose how.");
+            let health = downloads::Health::read(&base.state());
+            if health.problem == Some(downloads::Problem::HomeAddress) {
+                println!("  The last VPN let them out with the address of the home.");
+            }
+        }
+        protection::Choice::Vpn(vpn) => {
+            let health = downloads::Health::read(&base.state());
+            let seen =
+                |a: Option<std::net::Ipv4Addr>| a.map_or("not known".to_owned(), |a| a.to_string());
+            let old = health.is_old(names::now());
+            if !old && health.protected() && downloads::joined(&service) {
+                println!("Downloads: protected.");
+            } else if !old && let Some(problem) = health.problem {
+                println!(
+                    "Downloads stopped: the protection is not connected ({}).",
+                    problem.words()
+                );
+            } else {
+                println!("Downloads: behind the VPN, not checked lately.");
+            }
+            println!("  VPN server: {}", vpn.host);
+            println!("  Address others see: {}", seen(health.outside));
+            println!("  Address of the home: {}", seen(health.home));
+            match health.port {
+                Some(port) => println!("  Open port: {port}"),
+                None => println!("  No open port: downloads work, sometimes slower."),
+            }
+            println!("Searches still go out from the home.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Starts again downloads that lost the network of the VPN, puts the port the company opened in
+/// them, and looks where they go out (R10, R13).
+fn downloads_care() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    if base.downloads == protection::Gate::Open {
+        downloads::Health::forget(&base.state());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Ok((pkg, service)) = downloads_service(&base) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    // Something else is running: next time.
+    let Ok(lock) = passing_lock(&base) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    // Only downloads that were installed to the end and are on: an installation that stopped
+    // half way, or an update to finish, is not for this look.
+    match downloads_start(&base, &lock) {
+        Ok(Some(OpState::Done)) => {}
+        Ok(Some(OpState::Manual)) => {
+            // Off because the user says so: nothing is wrong.
+            downloads::Health::forget(&base.state());
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => return Ok(ExitCode::SUCCESS),
+    }
+    // Nothing is started over a disk that is not there.
+    data_disk_is_there(&base)?;
+    same_data_disk(&base)?;
+    // Read again under the lock.
+    let (base, _) = layout(None)?;
+    let choice = downloads_choice(&base)?;
+    let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
+    if !downloads::joined(&service) {
+        server::remove_container(&compose::container(&service))?;
+        let runner = runner(&base, pkg, Arc::clone(&secrets));
+        let l = runner.layout().ok_or("the odiseus user does not exist")?;
+        match runner.up(&l, &service)? {
+            Apply::Ok => {}
+            Apply::Failed(why) | Apply::Refused(why) | Apply::RestartFailed(why) => {
+                eprintln!("odiseus: {why}");
+            }
+            Apply::Interrupted => eprintln!("odiseus: the downloads were not started"),
+        }
+    }
+    let protection::Choice::Vpn(mut vpn) = choice else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let runs = downloads::joined(&service);
+    let outside = runs.then(|| downloads::outside_address(&service)).flatten();
+    let port = match vpn.company {
+        protection::Company::Proton => downloads::forwarded_port(),
+        _ => vpn.open_port,
+    };
+    if runs && let Some(port) = port {
+        let password = secrets.get("admin.password").map_err(|e| e.to_string())?;
+        if let Err(e) = downloads::set_port(&base.state(), &service, &password, port) {
+            eprintln!("odiseus: the port could not be put in the downloads: {e}");
+        }
+    }
+    let health = downloads::Health::after(
+        &downloads::Health::read(&base.state()),
+        names::now(),
+        runs,
+        outside,
+        downloads::home_address(),
+        port,
+    );
+    health.save(&base.state())?;
+    // The firewall does not see this: a VPN whose server is in the home. They stop until another
+    // choice is made.
+    if health.problem == Some(downloads::Problem::HomeAddress) {
+        eprintln!("odiseus: the downloads went out with the address of the home, so they stop");
+        protection::Choice::Held.save(&base.state())?;
+        server::remove_container(&compose::container(&service))?;
+        drop(lock);
+        let (base, _) = layout(None)?;
+        return apply_name(&base);
+    }
+    // A company can move its server to another address.
+    if health.problem == Some(downloads::Problem::NoAnswer)
+        && let Ok(ip) = protection::address_of(&vpn.host, vpn.port)
+        && ip != vpn.ip
+    {
+        vpn.ip = ip;
+        secrets_of(&secrets, &mut vpn, None)?;
+        protection::Choice::Vpn(vpn).save(&base.state())?;
+        drop(lock);
+        let (base, _) = layout(None)?;
+        return apply_name(&base);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Looks without the lock, which others need; takes it only to do something.
 fn name_care() -> Result<ExitCode, String> {
     let (mut base, _) = layout(None)?;
@@ -3586,14 +4013,23 @@ fn notices_care() -> Result<ExitCode, String> {
 /// The same signs as doctor, but only of what protects the data: this is looked at often.
 fn unsafe_data(base: &Layout, now: u64) -> notices::Signs {
     let mut signs = notices::Signs::default();
+    if matches!(base.downloads, protection::Gate::Vpn { .. })
+        && downloads::Health::read(&base.state()).long_broken(now)
+    {
+        signs.there.insert("downloads");
+    }
     if preflight::mount_of(&base.data_root).is_none() {
-        signs.unsure = BTreeSet::from(["disk", "space", "stopped", "copies", "photos"]);
+        signs
+            .unsure
+            .extend(["disk", "space", "stopped", "copies", "photos"]);
         return signs;
     }
     if data_disk_is_there(base).is_err() {
         // Then the space and the folders are of another disk.
         signs.there.insert("disk");
-        signs.unsure = BTreeSet::from(["space", "stopped", "copies", "photos"]);
+        signs
+            .unsure
+            .extend(["space", "stopped", "copies", "photos"]);
         return signs;
     }
     let free = [&base.root, &base.data_root].map(|f| preflight::free_bytes_if_known(f));
@@ -4413,6 +4849,53 @@ fn password() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_never_opens_downloads_that_had_a_vpn() {
+        use protection::Choice;
+        for choice in [Choice::Held, Choice::Open] {
+            let kept = kept_choice(&choice).unwrap();
+            assert_eq!(restored_choice(kept.as_deref(), false), Ok(choice));
+        }
+        assert_eq!(kept_choice(&Choice::Unasked), Ok(None));
+        assert_eq!(restored_choice(None, false), Ok(Choice::Unasked));
+        assert_eq!(restored_choice(None, true), Ok(Choice::Held));
+        assert!(restored_choice(Some("{"), false).is_err());
+    }
+
+    #[test]
+    fn the_file_of_a_vpn_takes_its_company_and_its_port() {
+        use protection::Company;
+        let parse = |a: &[&'static str]| Command::parse(a);
+        assert!(matches!(
+            parse(&["downloads", "protect", "a.conf"]),
+            Ok(Command::DownloadsProtect("a.conf", Company::Other, None))
+        ));
+        assert!(matches!(
+            parse(&[
+                "downloads",
+                "protect",
+                "a.conf",
+                "--port",
+                "4000",
+                "--company",
+                "airvpn"
+            ]),
+            Ok(Command::DownloadsProtect(
+                "a.conf",
+                Company::Airvpn,
+                Some(4000)
+            ))
+        ));
+        for bad in [
+            &["downloads", "protect"][..],
+            &["downloads", "protect", "a.conf", "--port", "0"],
+            &["downloads", "protect", "a.conf", "--company", "x"],
+            &["downloads", "protect", "a.conf", "--port"],
+        ] {
+            assert!(Command::parse(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn an_update_that_was_finished_does_not_bring_back_a_removed_package() {

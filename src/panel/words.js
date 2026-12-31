@@ -278,7 +278,7 @@ const words = {
     just_now: "just now", step_of: (n, of) => `Step ${n} of ${of}`, isle_wrong: "Needs a look", isle_updating: "Updating", isle_off: "Off", isle_parts: (n) => (n === 1 ? "One part is off" : `${n} parts are off`),
     // What each thing is for, as who uses it would say.
     fors: { cinema: "Ask for something, it is downloaded, you watch it", seerr: "Ask for what you want to watch", radarr: "It finds them and puts them in order", sonarr: "It finds them and puts them in order", prowlarr: "It knows where to find them", qbittorrent: "It brings home what is found", bazarr: "In your language", jellyfin: "It plays on the TV", immich: "It keeps the ones of your phone", opencloud: "Your documents, at home" },
-    opens: { jellyfin: "Watch films and series", seerr: "Ask for something new", immich: "Your photos", opencloud: "Your files" }, not_answering: "No answer",
+    opens: { jellyfin: "Watch films and series", seerr: "Ask for something new", immich: "Your photos", opencloud: "Your files" }, not_answering: "No answer", player_look: "Look of the player",
     net: "Your server does not answer.", net_why: "See if it is on, and if this device is on the Wi-Fi of your home. Away from home, turn on Tailscale.", net_again: "Try again", looking_now: "Looking",
     mend_why: "I start again what has stopped and complete what is missing. I do not touch what you changed.",
     head_whys: {
@@ -639,7 +639,7 @@ const words = {
     just_now: "ahora mismo", step_of: (n, of) => `Paso ${n} de ${of}`, isle_wrong: "Necesita atención", isle_updating: "Actualizándose", isle_off: "Apagada", isle_parts: (n) => (n === 1 ? "Una parte está apagada" : `${n} partes están apagadas`),
     // Para qué sirve cada cosa, dicho por quien la usa.
     fors: { cinema: "Pides algo, se descarga y lo ves", seerr: "Pides lo que quieres ver", radarr: "Las busca y las ordena", sonarr: "Las busca y las ordena", prowlarr: "Sabe dónde encontrarlas", qbittorrent: "Trae a casa lo encontrado", bazarr: "Los pone en tu idioma", jellyfin: "Lo pone en la tele", immich: "Guarda las de tu móvil", opencloud: "Tus documentos, en casa" },
-    opens: { jellyfin: "Ver películas y series", seerr: "Pedir algo nuevo", immich: "Tus fotos", opencloud: "Tus archivos" }, not_answering: "No responde",
+    opens: { jellyfin: "Ver películas y series", seerr: "Pedir algo nuevo", immich: "Tus fotos", opencloud: "Tus archivos" }, not_answering: "No responde", player_look: "Aspecto del reproductor",
     net: "Tu servidor no responde.", net_why: "Mira si está encendido y si este dispositivo está en el wifi de casa. Fuera de casa, enciende Tailscale.", net_again: "Probar otra vez", looking_now: "Mirando",
     mend_why: "Vuelvo a encender lo que se ha parado y completo lo que falta. No toco lo que hayas cambiado tú.",
     head_whys: {

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Odiseus</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/look/page.css">
+</head>
+<body>
+<main>
+<header><img id="logo" alt="Odiseus" width="190" height="41" src="/look/logo-n.svg"><h1 data-t="title"></h1></header>
+<section class="entrar" id="entrar" hidden><p data-t="enter_why"></p><p><a href="/#look" data-t="enter"></a></p></section>
+<section class="mandos" id="opciones" data-al="options" hidden>
+<div class="otro" id="otro" hidden><p id="pregunta"></p><textarea id="suyo" readonly data-al="theirs"></textarea><p class="op"><button type="button" id="cambiar" data-t="change"></button><button type="button" id="dejar" data-t="leave"></button></p></div>
+<form id="mandos"></form>
+<div class="fijo"><button class="copiar" id="guardar" type="button" data-t="save"></button><button class="quitar" id="quitar" type="button" data-t="as_it_came"></button><p class="nota" id="nota" role="status"></p></div>
+</section>
+<section class="vista" id="vista" data-al="preview" hidden>
+<div class="barra"><div class="op" id="aparato" role="radiogroup" data-al="device"></div><div class="op" id="ruta" role="radiogroup" data-al="screen"></div></div>
+<div id="caja"><iframe id="marco" data-al="preview" tabindex="-1"></iframe></div>
+<p id="pie" data-t="samples"></p>
+</section>
+<section class="abajo" id="abajo" hidden>
+<div><h2 data-t="seen_where"></h2>
+<dl>
+<dt data-t="pc"></dt><dd data-t="pc_text"></dd>
+<dt data-t="phone"></dt><dd data-t="phone_text"></dd>
+<dt data-t="tv"></dt><dd data-t="tv_text"></dd>
+</dl></div>
+<div><h2 data-t="saving"></h2><p data-t="saving_text"></p><p class="nota" data-t="reload"></p><p><a href="/" data-t="back"></a></p></div>
+</section>
+</main>
+<script src="/look/page.js"></script>
+</body>
+</html>
