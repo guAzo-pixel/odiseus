@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -223,8 +224,38 @@ struct Book {
 struct Known {
     net: Option<(Instant, Arc<Net>)>,
     asked: Option<Instant>,
-    /// Once read. The inner None: it cannot be read.
-    rules: Option<Option<Rules>>,
+    /// Once read, with the file it was. The inner None: it cannot be read.
+    rules: Option<(Stamp, Option<Rules>)>,
+}
+
+/// Which file it is. It is written whole, as another one, also by a command (`forget_apps`).
+type Stamp = Option<(u64, i64, i64)>;
+
+fn stamp(file: &Path) -> Stamp {
+    let meta = fs::metadata(file).ok()?;
+    Some((meta.ino(), meta.mtime(), meta.mtime_nsec()))
+}
+
+/// Nobody opens `apps` any more from outside, until it is chosen again (spec: remove, R8).
+pub fn forget_apps(file: &Path, apps: &[&str]) -> Result<(), String> {
+    let mut rules: Rules = match fs::read(file) {
+        Ok(text) => match serde_json::from_slice(&text) {
+            Ok(rules) => rules,
+            // What cannot be read opens nothing.
+            Err(_) => return Ok(()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+    };
+    let before = rules.clone();
+    for theirs in rules.people.values_mut() {
+        theirs.retain(|app| !apps.contains(&app.as_str()));
+    }
+    rules.people.retain(|_, theirs| !theirs.is_empty());
+    match rules == before {
+        true => Ok(()),
+        false => write_json(file, &rules),
+    }
 }
 
 type Ask = dyn Fn() -> Option<Value> + Send + Sync;
@@ -266,7 +297,15 @@ impl Door {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Rules::default()),
             Err(_) => None,
         };
-        known.rules.get_or_insert_with(read).clone()
+        let now = stamp(&self.file);
+        match &known.rules {
+            Some((then, rules)) if *then == now => rules.clone(),
+            _ => {
+                let rules = read();
+                known.rules = Some((now, rules.clone()));
+                rules
+            }
+        }
     }
 
     /// The tunnel has just said this.
@@ -471,7 +510,7 @@ impl Door {
             return Ok(false);
         }
         write_json(&self.file, &rules)?;
-        self.known().rules = Some(Some(rules));
+        self.known().rules = Some((stamp(&self.file), Some(rules)));
         Ok(true)
     }
 
@@ -729,6 +768,23 @@ mod tests {
         let status = r.status().as_u16();
         let body = axum::body::to_bytes(r.into_body(), 9999).await.unwrap();
         (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn what_a_command_takes_away_is_not_opened_any_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = door(&dir);
+        let other = "100.64.0.3";
+        forget_apps(&dir.path().join("outside.json"), &["immich"]).unwrap();
+        assert!(!dir.path().join("outside.json").exists());
+        assert!(d.choose("22", apps(&["immich", "jellyfin"])).unwrap());
+        assert_eq!(ask(&d, other, "immich").await.0, 200);
+        // Another process writes the file: the door that runs sees it.
+        forget_apps(&dir.path().join("outside.json"), &["immich"]).unwrap();
+        assert_eq!(ask(&d, other, "immich").await.0, 403);
+        assert_eq!(ask(&d, other, "jellyfin").await.0, 200);
+        forget_apps(&dir.path().join("outside.json"), &["jellyfin"]).unwrap();
+        assert_eq!(ask(&d, other, "jellyfin").await.0, 403);
     }
 
     #[tokio::test]

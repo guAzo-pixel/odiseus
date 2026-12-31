@@ -33,6 +33,16 @@ pub const ACCOUNT: &str = "/run/odiseus/account.json";
 pub const PANEL_DIR: &str = "/run/odiseus-panel";
 /// The devices that can enter the panel. Not in /srv/odiseus: they are of this name.
 pub(crate) const PANEL_FILE: &str = "/var/lib/odiseus/panel.json";
+
+/// Nobody who comes from outside opens `apps` any more, until it is chosen again. A server
+/// without the panel's folder has given nobody anything.
+pub fn forget_outside(apps: &[&str]) -> Result<(), String> {
+    let chosen = Path::new(PANEL_FILE).with_file_name("outside.json");
+    match apps.is_empty() {
+        true => Ok(()),
+        false => crate::door::forget_apps(&chosen, apps),
+    }
+}
 /// Only records of what was run. What Odiseus knows about the server is in /srv/odiseus.
 pub const JOBS: &str = "/var/lib/odiseus/jobs";
 /// The place for local programs' units: a file or drop-in in /etc/systemd/system wins over it, so
@@ -73,6 +83,14 @@ pub enum Order {
         /// Another disk for the films and downloads. Only before there are apps.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data_root: Option<String>,
+    },
+    /// Takes away a package. Its data stays.
+    Remove {
+        package: String,
+    },
+    /// What `Remove` would do. The output of the job is JSON.
+    RemovePlan {
+        package: String,
     },
     /// Several packages one after another, so that the page can be closed meanwhile.
     Prepare {
@@ -183,7 +201,10 @@ pub enum Order {
 impl Order {
     /// It only looks, and only its last answer matters.
     pub fn only_looks(&self) -> bool {
-        matches!(self, Order::Doctor {} | Order::Plan { .. })
+        matches!(
+            self,
+            Order::Doctor {} | Order::Plan { .. } | Order::RemovePlan { .. }
+        )
     }
 
     /// It takes something out of the copies.
@@ -237,6 +258,12 @@ impl Order {
                     args.extend(["--data-root".into(), other_disk(disk)?]);
                 }
                 args
+            }
+            Order::Remove { package } => {
+                vec!["remove".into(), official(package)?, "--yes".into()]
+            }
+            Order::RemovePlan { package } => {
+                vec!["remove".into(), official(package)?, "--plan".into()]
             }
             Order::Prepare { packages } => {
                 let mut args = vec!["prepare".to_owned()];
@@ -1201,6 +1228,9 @@ mod tests {
             ["update", "radarr", "multimedia", "--yes"]
         );
         assert_eq!(args(r#"{"do":"doctor"}"#).unwrap(), ["doctor", "--json"]);
+        let remove = args(r#"{"do":"remove","package":"photos"}"#).unwrap();
+        assert_eq!(remove, ["remove", "photos", "--yes"]);
+        assert!(args(r#"{"do":"remove","package":"/tmp/mine"}"#).is_err());
         let outside = args(r#"{"do":"outside","on":false}"#).unwrap();
         assert_eq!(outside, ["outside", "off"]);
         for bad in [
