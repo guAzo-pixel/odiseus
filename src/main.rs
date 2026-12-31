@@ -4650,7 +4650,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Shows stored state only; opening an old DB can migrate it, so take the lock too.
+/// Shows stored state, or marks an operation as left to the user. Only the second changes the file.
 fn state_command(manual: Option<(&str, bool)>) -> ExitCode {
     let base = Layout::standard(0, 0, "Etc/UTC");
     let result = (|| -> Result<(), String> {

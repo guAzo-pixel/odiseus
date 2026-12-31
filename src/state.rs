@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::backup::Backup;
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::lock::RunLock;
@@ -256,7 +256,10 @@ impl State {
     pub fn open_to_look(path: &Path, _lock: &RunLock) -> Result<Self, StateError> {
         let file = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let mut db = Connection::open_in_memory()?;
-        Backup::new(&file, &mut db)?.run_to_completion(1000, Duration::from_millis(10), None)?;
+        // All at once, and no waiting for ever: only a program from outside can hold it.
+        if Backup::new(&file, &mut db)?.step(-1)? != StepResult::Done {
+            return Err(StateError::Db("another program has it locked".into()));
+        }
         db.pragma_update(None, "foreign_keys", "ON")?;
         let mut s = State { db };
         s.migrate()?;
