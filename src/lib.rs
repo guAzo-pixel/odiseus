@@ -27,6 +27,7 @@ pub mod media;
 pub mod moving;
 pub mod names;
 pub mod notices;
+pub mod others;
 pub mod package;
 pub mod page;
 pub mod panel;

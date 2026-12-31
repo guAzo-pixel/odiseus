@@ -54,6 +54,7 @@ const signs = {
   prowlarr: "..####...|.#....#..|.#....#..|.#....#..|..####...|.....##..|......##.|.......#.",
   qbittorrent: "...###...|...###...|.#######.|..#####..|...###...|....#....|#########",
   bazarr: "#########|#.......#|#.......#|#.##.##.#|#.####..#|#########",
+  own: "#########|#.......#|#..###..#|#..#.#..#|#..###..#|#.......#|#########",
   music: "...######|...#....#|...#....#|...#....#|.###..###|####.####|.##...##.",
   books: ".###.###.|#...#...#|#...#...#|#...#...#|#...#...#|.###.###.|....#....",
 };
@@ -81,6 +82,7 @@ const rocks = {
 rocks.cinema = rocks.multimedia = rocks.jellyfin;
 rocks.photos = rocks.immich;
 rocks.files = rocks.opencloud;
+const greys = ["#2a3048", "#454d6b", "#68718f", "#8a93ae", "#b3bacd", "#dfe2ea"];
 // In the other seas each one takes a part of the color of their land, so that they go together.
 const blend = (a, b, k) => { const to = rgb(b); return `#${rgb(a).map((v, i) => Math.round(mixed(v, to[i], k)).toString(16).padStart(2, "0")).join("")}`; };
 // How high the island of each one is.
@@ -222,7 +224,7 @@ export function sea(pick = () => {}) {
     const inside = document.body.classList.contains("in"), here = inside ? document.querySelector(".at:not([hidden])") : document.getElementById("main"), top = inside ? here?.querySelector(":scope > .top") : here, foot = here?.querySelector(":scope > .foot");
     // While one travels, only what stays has its place.
     if (is.on > 0.5 && top) [...top.children].forEach(leaves);
-    top_end = top ? Math.max(90, ...[...top.children].filter((e) => e !== canvas && e.offsetWidth).map((e) => rect(e.getBoundingClientRect())[3])) : 0;
+    top_end = top ? Math.max(90, ...[...top.children].filter((e) => e !== canvas && e.offsetWidth && !(innerWidth >= 900 && e.matches(".aside"))).map((e) => rect(e.getBoundingClientRect())[3])) : 0;
     foot_top = foot?.offsetHeight ? rect(foot.getBoundingClientRect())[1] : 0;
     centers = new Map();
     if (foot) for (const e of foot.querySelectorAll("li, h2, p")) {
@@ -366,8 +368,8 @@ export function sea(pick = () => {}) {
     return (u) => (Math.abs(u) >= 1 ? 0 : tops.reduce((h, [c, w, a]) => Math.max(h, a * Math.max(0, 1 - (Math.abs(u - c) / w / 1.7) ** 1.25)), 0.09 * (1 - u ** 4)));
   })();
   // `edge`: how its outline is drawn, "lit" the one that is looked at, "dots" the one that is not here yet.
-  function island(x, half, h, line, id, { up = 1, hurt = 0, alpha = 1, lit = false, edge = "" }) {
-    const of = rock(id), at = shape(id), n = seed(id), height = (X) => at((X - x) / half) * h * (0.9 + 0.2 * noise(X / cell * 0.45 + n, 2)), beat = Math.floor(now * 7);
+  function island(x, half, h, line, id, { up = 1, hurt = 0, alpha = 1, lit = false, edge = "", foreign = false }) {
+    const of = foreign ? greys : rock(id), at = shape(id), n = seed(id), height = (X) => at((X - x) / half) * h * (0.9 + 0.2 * noise(X / cell * 0.45 + n, 2)), beat = Math.floor(now * 7);
     g.globalAlpha = alpha;
     for (let i = Math.max(0, Math.floor((x - half) / cell)); i <= Math.min(cols - 1, Math.ceil((x + half) / cell)); i++) {
       const X = i * cell, a = height(X), b = height(X + cell), c = height(X - cell), foot = line(X) + cell * 2;
@@ -385,7 +387,9 @@ export function sea(pick = () => {}) {
           if (hurt > 0.02 && (X - x) / half > 0.12 && hash(i >> 1, j >> 1) < hurt * 0.8) { loose(i, j, X, Y, foot, of[3]); continue; }
           const e = (foot - Y + a * (1 - up)) / h, slope = clamp((c - b) / (cell * 2.6), -1, 1);
           const v = clamp(0.9 + e * 2.7 + slope * 1.15 + (noise(i * 0.33 + n, j * 0.55) - 0.5) * 1.1 + (dither(i, j) - 0.5) * 0.75 + (lit ? 0.7 : 0), 0, 5.4);
-          written(of[Math.floor(v)], X, Y);
+          // What Odiseus did not make has no letters: nothing of it was written by Odiseus.
+          if (foreign) put(square(of[Math.floor(v)], Math.round(4 + v)), X, Y);
+          else written(of[Math.floor(v)], X, Y);
         }
       }
       if (!edge) continue;
@@ -574,9 +578,9 @@ export function sea(pick = () => {}) {
         const space = line(x) - roof(x - side, x + side, base) - cell * (small ? 15 : 16), fits = small || space > cell * 6 ? 1 : 0, there = slow(`fits ${s.id}`, fits, 1.6), alpha = slow(`on ${s.id}`, (s.off ? 0.42 : 1) * (want.known ? 1 : 0.6), 1.2);
         if (there < 0.03) return;
         if (k < 1 && k > 0.3 && Math.random() < 0.5) splash(x + (Math.random() - 0.5) * w, line(x), 2, foam, 0.6);
-        const h0 = most * (s.x ? 1 : 0.38 + 0.62 * (heights[s.id] ?? 0.4)), lim = roof(x - cell * 11, x + cell * 11, base), h = slow(`h ${s.id}`, Math.min(h0, Math.max(cell * 5, base - lim - cell * (small ? 17 : 18))), small ? 200 : 320);
+        const h0 = most * (s.x ? s.high ?? 1 : 0.38 + 0.62 * (heights[s.id] ?? 0.4)), lim = roof(x - cell * 11, x + cell * 11, base), h = slow(`h ${s.id}`, Math.min(h0, Math.max(cell * 5, base - lim - cell * (small ? 17 : 18))), small ? 200 : 320);
         // What is being deleted gets lower as it goes.
-        const lit = over === s.id || want.picked === s.id || !!s.lit, tall = h * (1 - (s.gone ?? 0)), up = island(x, w, tall, line, s.id, { up: k * there, hurt: s.wrong ? is.hurt : 0, alpha, lit, edge: s.sunk ? "dots" : lit && k > 0.5 || s.changed ? "lit" : "" });
+        const lit = over === s.id || want.picked === s.id || !!s.lit, tall = h * (1 - (s.gone ?? 0)), up = island(x, w, tall, line, s.id, { up: k * there, hurt: s.wrong ? is.hurt : 0, alpha, lit, edge: s.sunk ? "dots" : lit && k > 0.5 || s.changed ? "lit" : "", foreign: s.foreign });
         tops.set(s.id, [x, up]);
         const blink = Math.sin(t * 7) > -0.3;
         if (!small || !want.group) sign(s.sign ?? s.id, s.name, x, line(x) - (s.sunk ? tall : up) - cell * (small ? 3 : 4), s.sunk ? there : k * there, s.wrong ? (blink ? red : "#8a2f20") : s.sunk ? (paper ? "#1a3bc4" : "#8fb0ff") : s.off ? "#5a6172" : lit ? (paper ? "#c8500f" : sun) : paper ? "#12307a" : "#f4f4ee");

@@ -5,6 +5,7 @@ import { files as folders, trash } from "/files.js";
 import { photos as gallery } from "/photos.js";
 import { sending } from "/send.js";
 import { languages, pending, screens } from "/language.js";
+import { others, screen as theirs_screen } from "/others.js";
 import { removing } from "/removing.js";
 import { broken, downloads, screens as down_screens, state as ship_state } from "/downloads.js";
 import { ago, films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
@@ -676,6 +677,8 @@ function status(apps, bar, codes, secret) {
   };
   const tongue = languages(k);
   k.tongue = tongue;
+  const theirs = others(k);
+  k.theirs = theirs;
   const removal = removing(k);
   k.removing = removal;
   k.downloads = downloads(k);
@@ -695,13 +698,13 @@ function status(apps, bar, codes, secret) {
     const f = facts;
     if (!f) return drawing.tell({ hurt: 0, known: false });
     const { s, report: r, bad, b } = f, { at, sub } = route(), mending = s.busy && s.work?.order.do === "repair" && s.work.step, adding = f.adding_now;
-    const own = look.server.trim(), taken = at === "services" ? removal.islands({ ...f, sub }) : null;
+    const own = look.server.trim(), foreign = at === "services" && sub === theirs_screen ? theirs.islands() : null, taken = at === "services" ? removal.islands({ ...f, sub }) : null;
     // On its pages the ship is beside the words, and the islands are not there.
     const boat = f.down && k.downloads.boat(sub);
     drawing.tell({
       downloads: ship_state(s.downloads, f.down ? sub : "", f.down && ["hire", "key", "give"].includes(sub) ? k.downloads.hiring() : null), boat: !!boat,
       hurt: mending ? 1 - (mending.at - 1) / mending.of : !bad.length ? 0 : ["save", "copies", "kept", "update"].includes(bad[0].kind) ? 0.6 : 1, known: !gone && (!!mending || !!r),
-      islands: f.down ? [] : taken ?? f.islands, group: !taken && f.group, picked: taken ? null : picked,
+      islands: f.down ? [] : foreign ?? taken ?? f.islands, group: !foreign && !taken && f.group, picked: foreign || taken ? null : picked,
       offers: f.keep || f.preparing ? firsts.map((id) => ({ id, name: t.firsts[id][0], tight: f.keep && !s.choices.some((c) => c.includes(id)), chosen: (f.keep ?? f.preparing.order.packages).includes(id), have: !!f.preparing && !s.offers.includes(id), step: f.at_now === id && s.offers.includes(id) ? (f.preparing.step.at - 0.5) / f.preparing.step.of : null })) : [...Object.keys(packages).map((id) => ({ id, name: t.packages[id].short, have: !f.offers.includes(id), tight: !!s.tight?.[id], step: adding?.order.package === id ? (adding.step ? (adding.step.at - 0.5) / adding.step.of : 0.02) : null })), ...Object.keys(t.later).map((id) => ({ id, name: t.later[id][0], later: true }))],
       tunnel: ["ready", "offline"].includes(f.o?.stage), nights: f.nights.map((n, i) => (i && i < 6 && new Date(n.at * 1000).toDateString() !== new Date(f.nights[i - 1].at * 1000).toDateString() ? when(n.at).split(",")[0] : when(n.at))), night, copying: f.saving || !!b?.photos?.running, photos: apps.has("immich"), empty: !apps.size,
       quiet: at === "mine" ? !!sub : !!views[at]?.quiet,
@@ -722,6 +725,7 @@ function status(apps, bar, codes, secret) {
     // The island of the films, with the sign of what is being asked.
     if (f.sign && apps.has("jellyfin")) f.islands = [{ id: "jellyfin", name: role("jellyfin"), sign: f.sign, x: 0.74, uses: [] }];
     tongue.after(s);
+    if (route().at === "services") theirs.ask();
     lost.hidden = !b?.photos?.last;
     // Removed: what there is to delete of it and how to have it back, on the page without it.
     if (!s.busy && s.work?.order.do === "remove" && s.work.state === "done" && seen) {

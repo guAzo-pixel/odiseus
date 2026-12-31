@@ -640,7 +640,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 && facts
                     .ports_in_use
                     .get(p)
-                    .is_some_and(|prog| prog == "docker-proxy"))
+                    .is_some_and(|prog| preflight::is_caddy(prog)))
         })
         .collect();
     let problems = preflight::decide(&facts, &ports);
