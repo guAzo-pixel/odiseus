@@ -3,6 +3,7 @@
 //! PR A covers the host adapter, folders, env files, qBittorrent's config, starting the
 //! containers and waiting until each app answers. Connections come in PR B.
 
+use crate::protection::{self, Gate};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -77,7 +78,10 @@ fn secs(n: u64) -> Duration {
 /// `01` if a container is in the network that it was made for, and `0` if it is not.
 macro_rules! in_its_network {
     () => {
-        "0{{range $n, $_ := .NetworkSettings.Networks}}{{if eq $n $.HostConfig.NetworkMode}}1{{end}}{{end}}"
+        concat!(
+            "0{{range $n, $_ := .NetworkSettings.Networks}}{{if eq $n $.HostConfig.NetworkMode}}1{{end}}{{end}}",
+            "{{if eq (printf \"%.10s\" .HostConfig.NetworkMode) \"container:\"}}1{{end}}"
+        )
     };
 }
 
@@ -125,6 +129,24 @@ pub fn reconnect(name: &str) -> Result<(), String> {
     match name == compose::container(compose::CADDY) && on {
         true => tunnel::let_in(name),
         false => Ok(()),
+    }
+}
+
+/// The address of a container. One that shares the network of another has that one's.
+pub fn address(name: &str) -> Option<String> {
+    let format =
+        "{{.HostConfig.NetworkMode}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}";
+    let args = ["inspect", "-f", format, name];
+    let o = system::run("docker", &args, None, secs(15)).ok()?;
+    let mut words = o.stdout.split_whitespace();
+    let mode = words.next()?;
+    if !o.ok() {
+        return None;
+    }
+    match mode.strip_prefix("container:") {
+        Some(other) => address(other),
+        // This server reaches all of its networks: any address is good.
+        None => words.next().map(str::to_owned),
     }
 }
 
@@ -646,6 +668,17 @@ impl ServerRunner {
                 }
             }
         }
+        // The downloads that are not open need the container they are in first.
+        if app.is_some_and(|s| s.app == "qbittorrent") && l.downloads != Gate::Open {
+            let args = ["up", "-d", "--no-deps", "--quiet-pull", protection::SERVICE];
+            let o = self.compose(l, &args, secs(900))?;
+            if !o.ok() {
+                return Ok(Apply::Failed(self.secrets.redact(&format!(
+                    "the protection of the downloads did not start: {}",
+                    o.stderr.trim()
+                ))));
+            }
+        }
         let name = compose::container(service);
         reconnect(&name)?;
         let args = ["up", "-d", "--no-deps", "--quiet-pull", service];
@@ -662,21 +695,7 @@ impl ServerRunner {
     }
 
     fn container_ip(&self, service: &str) -> Option<String> {
-        let o = system::run(
-            "docker",
-            &[
-                "inspect",
-                "-f",
-                "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
-                &compose::container(service),
-            ],
-            None,
-            secs(15),
-        )
-        .ok()?;
-        // This server reaches all of its networks: any address is good.
-        let ip = o.stdout.split_whitespace().next()?.to_owned();
-        o.ok().then_some(ip)
+        address(&compose::container(service))
     }
 
     /// Reads a secret. Only applies may create one (`create`); checks never do, so a

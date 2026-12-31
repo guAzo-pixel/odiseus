@@ -822,7 +822,10 @@ fn effective(config: &str, service: &str, mount: &str) -> Option<Effective> {
     Some(Effective {
         image: s["image"].as_str()?.to_owned(),
         source: volume["source"].as_str()?.to_owned(),
-        exposed: ports || !s["network_mode"].is_null(),
+        // The network of the VPN is Odiseus's own, for the downloads that are not open.
+        exposed: ports
+            || (!s["network_mode"].is_null()
+                && s["network_mode"] != format!("service:{}", crate::protection::SERVICE)),
     })
 }
 
