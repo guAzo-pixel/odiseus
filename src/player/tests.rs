@@ -111,21 +111,39 @@ fn save_and_take_out_leave_it_as_it_was() {
     let d = tempfile::tempdir().unwrap();
     let f = Fake::new("");
     let p = f.player();
-    assert_eq!(p.look(d.path(), "good").unwrap().there, There::Free);
-    p.save(d.path(), "good", &blue(), Language::Es, None)
-        .unwrap();
+    assert_eq!(
+        p.look(&d.path().join("player.json"), "good").unwrap().there,
+        There::Free
+    );
+    p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        None,
+    )
+    .unwrap();
     assert_eq!(f.css(), theme::css(&blue(), Language::Es).unwrap());
     // The rest of that page of settings stays.
     assert_eq!(f.branding.lock().unwrap()["LoginDisclaimer"], "hello");
-    let seen = p.look(d.path(), "good").unwrap();
+    let seen = p.look(&d.path().join("player.json"), "good").unwrap();
     assert_eq!((seen.there, seen.choices), (There::Ours, blue()));
     // Over its own it does not ask.
-    p.save(d.path(), "good", &Choices::default(), Language::Es, None)
+    p.save(
+        &d.path().join("player.json"),
+        "good",
+        &Choices::default(),
+        Language::Es,
+        None,
+    )
+    .unwrap();
+    p.remove(&d.path().join("player.json"), "good", None)
         .unwrap();
-    p.remove(d.path(), "good", None).unwrap();
     assert_eq!(f.css(), "");
     assert_eq!(
-        p.look(d.path(), "good").unwrap().choices,
+        p.look(&d.path().join("player.json"), "good")
+            .unwrap()
+            .choices,
         Choices::default()
     );
 }
@@ -135,21 +153,46 @@ fn what_was_there_is_asked_about_and_given_back() {
     let d = tempfile::tempdir().unwrap();
     let f = Fake::new("body { color: red }");
     let p = f.player();
-    let asked = p.save(d.path(), "good", &blue(), Language::Es, None);
+    let asked = p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        None,
+    );
     assert_eq!(asked, Err(Trouble::Other("body { color: red }".into())));
     assert_eq!(f.css(), "body { color: red }");
     // Saying yes to another text is not saying yes to this one.
     let wrong = hash_of("body {}");
     assert!(
-        p.save(d.path(), "good", &blue(), Language::Es, Some(&wrong))
-            .is_err()
+        p.save(
+            &d.path().join("player.json"),
+            "good",
+            &blue(),
+            Language::Es,
+            Some(&wrong)
+        )
+        .is_err()
     );
     let yes = hash_of("body { color: red }");
-    p.save(d.path(), "good", &blue(), Language::Es, Some(&yes))
+    p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        Some(&yes),
+    )
+    .unwrap();
+    p.save(
+        &d.path().join("player.json"),
+        "good",
+        &Choices::default(),
+        Language::Es,
+        None,
+    )
+    .unwrap();
+    p.remove(&d.path().join("player.json"), "good", None)
         .unwrap();
-    p.save(d.path(), "good", &Choices::default(), Language::Es, None)
-        .unwrap();
-    p.remove(d.path(), "good", None).unwrap();
     assert_eq!(f.css(), "body { color: red }");
 }
 
@@ -158,25 +201,47 @@ fn a_change_made_in_the_player_is_not_written_over_without_asking() {
     let d = tempfile::tempdir().unwrap();
     let f = Fake::new("");
     let p = f.player();
-    p.save(d.path(), "good", &blue(), Language::Es, None)
-        .unwrap();
+    p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        None,
+    )
+    .unwrap();
     let edited = format!("{}\nh1 {{}}", f.css());
     f.set(&edited);
-    let asked = p.save(d.path(), "good", &blue(), Language::Es, None);
+    let asked = p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        None,
+    );
     assert_eq!(asked, Err(Trouble::Other(edited.clone())));
     assert_eq!(
-        p.remove(d.path(), "good", None),
+        p.remove(&d.path().join("player.json"), "good", None),
         Err(Trouble::Other(edited.clone()))
     );
     assert_eq!(f.css(), edited);
     // Changed with a yes: what is given back is still what there was before Odiseus, and the
     // edited text is kept.
     let yes = hash_of(&edited);
-    p.save(d.path(), "good", &blue(), Language::Es, Some(&yes))
+    p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        Some(&yes),
+    )
+    .unwrap();
+    p.remove(&d.path().join("player.json"), "good", None)
         .unwrap();
-    p.remove(d.path(), "good", None).unwrap();
     assert_eq!(f.css(), "");
-    assert_eq!(kept(d.path()).unwrap().replaced, [edited]);
+    assert_eq!(
+        kept(&d.path().join("player.json")).unwrap().replaced,
+        [edited]
+    );
 }
 
 #[test]
@@ -185,12 +250,26 @@ fn taking_it_out_over_a_newer_text_keeps_that_text() {
     let f = Fake::new("a {}");
     let p = f.player();
     let yes = hash_of("a {}");
-    p.save(d.path(), "good", &blue(), Language::Es, Some(&yes))
-        .unwrap();
+    p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        Some(&yes),
+    )
+    .unwrap();
     f.set("b {}");
-    p.remove(d.path(), "good", Some(&hash_of("b {}"))).unwrap();
+    p.remove(
+        &d.path().join("player.json"),
+        "good",
+        Some(&hash_of("b {}")),
+    )
+    .unwrap();
     assert_eq!(f.css(), "a {}");
-    assert_eq!(kept(d.path()).unwrap().replaced, ["b {}"]);
+    assert_eq!(
+        kept(&d.path().join("player.json")).unwrap().replaced,
+        ["b {}"]
+    );
 }
 
 #[test]
@@ -199,14 +278,33 @@ fn an_emptied_field_is_asked_about() {
     let f = Fake::new("a {}");
     let p = f.player();
     let yes = hash_of("a {}");
-    p.save(d.path(), "good", &blue(), Language::Es, Some(&yes))
-        .unwrap();
+    p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        Some(&yes),
+    )
+    .unwrap();
     f.set("");
-    let said = p.save(d.path(), "good", &blue(), Language::Es, None);
+    let said = p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        None,
+    );
     assert_eq!(said, Err(Trouble::Other(String::new())));
-    p.save(d.path(), "good", &blue(), Language::Es, Some(&hash_of("")))
+    p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        Some(&hash_of("")),
+    )
+    .unwrap();
+    p.remove(&d.path().join("player.json"), "good", None)
         .unwrap();
-    p.remove(d.path(), "good", None).unwrap();
     assert_eq!(f.css(), "a {}");
 }
 
@@ -216,38 +314,64 @@ fn a_second_save_that_fails_keeps_the_first_theme_its_own() {
     let f = Fake::new("a {}");
     let p = f.player();
     let yes = hash_of("a {}");
-    p.save(d.path(), "good", &blue(), Language::Es, Some(&yes))
-        .unwrap();
+    p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        Some(&yes),
+    )
+    .unwrap();
     *f.loses.lock().unwrap() = true;
     assert!(
-        p.save(d.path(), "good", &Choices::default(), Language::Es, None)
-            .is_err()
+        p.save(
+            &d.path().join("player.json"),
+            "good",
+            &Choices::default(),
+            Language::Es,
+            None
+        )
+        .is_err()
     );
     *f.loses.lock().unwrap() = false;
-    assert_eq!(p.look(d.path(), "good").unwrap().there, There::Ours);
-    p.remove(d.path(), "good", None).unwrap();
+    assert_eq!(
+        p.look(&d.path().join("player.json"), "good").unwrap().there,
+        There::Ours
+    );
+    p.remove(&d.path().join("player.json"), "good", None)
+        .unwrap();
     assert_eq!(f.css(), "a {}");
 }
 
 #[test]
 fn after_a_restore_it_still_knows_what_there_was() {
     let d = tempfile::tempdir().unwrap();
-    let (old, new) = (d.path().join("old/state"), d.path().join("new/state"));
-    let apps = d.path().join("new/apps");
-    for folder in [&old, &new, &apps] {
-        fs::create_dir_all(folder).unwrap();
-    }
+    let (old, brought) = (d.path().join("old.json"), d.path().join("brought.json"));
+    let new = d.path().join("new/player.json");
     let f = Fake::new("a {}");
     let p = f.player();
     let yes = hash_of("a {}");
     p.save(&old, "good", &blue(), Language::Es, Some(&yes))
         .unwrap();
-    fs::copy(file(&old), apps.join(BACKED)).unwrap();
+    fs::copy(&old, &brought).unwrap();
+    bring(&brought, &new).unwrap();
     assert_eq!(p.look(&new, "good").unwrap().there, There::Ours);
     p.remove(&new, "good", None).unwrap();
     assert_eq!(f.css(), "a {}");
-    // Once taken out, the one of the backup does not come back.
-    assert_eq!(p.look(&new, "good").unwrap().choices, Choices::default());
+    // A backup without a record: what there was here speaks of data that is gone.
+    bring(&d.path().join("none.json"), &new).unwrap();
+    assert!(!new.exists());
+}
+
+/// The panel's service cannot write in the folder of state: the record goes where it can.
+#[test]
+fn the_record_is_in_a_folder_the_service_writes() {
+    let unit = include_str!("../odiseus.service");
+    assert!(unit.contains("ProtectSystem=strict") && unit.contains("StateDirectory=odiseus"));
+    assert_eq!(
+        Path::new(OWN).parent(),
+        Path::new(crate::service::PANEL_FILE).parent()
+    );
 }
 
 #[test]
@@ -255,10 +379,14 @@ fn a_theme_that_is_not_remembered_is_asked_about_before_it_goes() {
     let d = tempfile::tempdir().unwrap();
     let f = Fake::new(&theme::css(&blue(), Language::Es).unwrap());
     let p = f.player();
-    let asked = p.remove(d.path(), "good", None);
+    let asked = p.remove(&d.path().join("player.json"), "good", None);
     assert_eq!(asked, Err(Trouble::Other(f.css())));
-    p.remove(d.path(), "good", Some(&hash_of(&f.css())))
-        .unwrap();
+    p.remove(
+        &d.path().join("player.json"),
+        "good",
+        Some(&hash_of(&f.css())),
+    )
+    .unwrap();
     assert_eq!(f.css(), "");
 }
 
@@ -269,13 +397,29 @@ fn a_cut_between_remembering_and_writing_loses_nothing() {
     let p = f.player();
     *f.loses.lock().unwrap() = true;
     let yes = hash_of("p {}");
-    let said = p.save(d.path(), "good", &blue(), Language::Es, Some(&yes));
+    let said = p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        Some(&yes),
+    );
     assert!(matches!(said, Err(Trouble::Failed(_))), "{said:?}");
     *f.loses.lock().unwrap() = false;
-    assert_eq!(p.look(d.path(), "good").unwrap().there, There::Free);
-    p.save(d.path(), "good", &blue(), Language::Es, None)
+    assert_eq!(
+        p.look(&d.path().join("player.json"), "good").unwrap().there,
+        There::Free
+    );
+    p.save(
+        &d.path().join("player.json"),
+        "good",
+        &blue(),
+        Language::Es,
+        None,
+    )
+    .unwrap();
+    p.remove(&d.path().join("player.json"), "good", None)
         .unwrap();
-    p.remove(d.path(), "good", None).unwrap();
     assert_eq!(f.css(), "p {}");
 }
 
@@ -284,7 +428,13 @@ fn another_password_changes_nothing() {
     let d = tempfile::tempdir().unwrap();
     let f = Fake::new("p {}");
     let p = f.player();
-    let said = p.save(d.path(), "bad", &blue(), Language::Es, None);
+    let said = p.save(
+        &d.path().join("player.json"),
+        "bad",
+        &blue(),
+        Language::Es,
+        None,
+    );
     assert_eq!(said, Err(Trouble::Password));
     assert_eq!(f.css(), "p {}");
     assert!(!d.path().join("player.json").exists());

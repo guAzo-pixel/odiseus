@@ -10,6 +10,7 @@ const T = {
     ready: "Conjuntos listos", name: "Nombre de tu cine", default_name: "Cine en casa.",
     save: "Guardar", as_it_came: "Como venía", building: "Preparando los dibujos…", saving_now: "Guardando…", saved: "Guardado. Recarga Jellyfin para verlo.",
     removed: "Jellyfin vuelve a estar como estaba.", other: "Jellyfin ya tiene un aspecto que no ha puesto Odiseus, en «Código CSS personalizado». ¿Lo cambio? Con «Como venía» volverá lo que había antes de Odiseus.",
+    emptied: "Alguien ha vaciado el «Código CSS personalizado» de Jellyfin desde que Odiseus puso su aspecto. ¿Sigo?",
     other_remove: "Lo que hay ahora en Jellyfin no lo ha puesto Odiseus. ¿Lo quito y dejo lo que había antes de Odiseus? Me quedo una copia en el servidor.", busy: "Se está guardando otra vez. Prueba en un momento.",
     theirs: "Lo que hay en Jellyfin", change: "Sí, cambiarlo", leave: "No, dejarlo", password: "Jellyfin no acepta la contraseña que guarda Odiseus. No he cambiado nada.",
     away: "Jellyfin no responde. No he cambiado nada.", none: "Todavía no está instalado el reproductor.", broken: "No ha salido bien. Vuelve a intentarlo.",
@@ -29,6 +30,7 @@ const T = {
     ready: "Ready-made sets", name: "Name of your cinema", default_name: "Home cinema.",
     save: "Save", as_it_came: "As it came", building: "Preparing the drawings…", saving_now: "Saving…", saved: "Saved. Reload Jellyfin to see it.",
     removed: "Jellyfin is as it was.", other: "Jellyfin already has a look that Odiseus did not put there, in “Custom CSS code”. Change it? “As it came” brings back what was there before Odiseus.",
+    emptied: "Somebody emptied Jellyfin's “Custom CSS code” since Odiseus put its look there. Go on?",
     other_remove: "What is in Jellyfin now was not put there by Odiseus. Take it out and leave what was there before Odiseus? A copy is kept on the server.", busy: "It is being saved right now. Try in a moment.",
     theirs: "What is in Jellyfin", change: "Yes, change it", leave: "No, leave it", password: "Jellyfin does not accept the password that Odiseus keeps. Nothing was changed.",
     away: "Jellyfin does not answer. Nothing was changed.", none: "The player is not installed yet.", broken: "That did not work. Try again.",
@@ -141,7 +143,8 @@ const act = async (path, body, done, replace = null) => {
     if (got.trouble === "other") {
       again = () => act(path, body, done, got.hash);
       $("suyo").value = got.text;
-      $("pregunta").textContent = path.endsWith("remove") ? T.other_remove : T.other;
+      $("pregunta").textContent = got.text ? (path.endsWith("remove") ? T.other_remove : T.other) : T.emptied;
+      $("suyo").hidden = !got.text;
       $("otro").hidden = false; say("");
       $("otro").scrollIntoView({ block: "nearest" });
     } else say(got.trouble ? T[got.trouble] ?? T.broken : done);

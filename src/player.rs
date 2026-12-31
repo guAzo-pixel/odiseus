@@ -6,7 +6,7 @@
 //! without asking.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,9 @@ impl From<String> for Trouble {
     }
 }
 
+/// Where the record is: in the folder of the panel, which its service can write. The folder of
+/// state is read-only for it.
+pub const OWN: &str = "/var/lib/odiseus/player.json";
 /// Its name in a backup, beside the folders of the apps.
 pub const BACKED: &str = "odiseus-player.json";
 /// Who logs in from here. Not the one of the jobs: a second login of the same would end theirs.
@@ -99,27 +102,36 @@ fn hash(text: &str) -> String {
         .collect()
 }
 
-fn file(state: &Path) -> PathBuf {
-    state.join("player.json")
-}
-
-/// After a restore, what is remembered is the one that came with the apps.
-fn kept(state: &Path) -> Result<Kept, String> {
-    for path in [file(state), state.with_file_name("apps").join(BACKED)] {
-        match fs::read(path) {
-            Ok(all) => {
-                return serde_json::from_slice(&all).map_err(|e| format!("player.json: {e}"));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("player.json: {e}")),
-        }
+fn kept(record: &Path) -> Result<Kept, String> {
+    match fs::read(record) {
+        Ok(all) => serde_json::from_slice(&all).map_err(|e| format!("player.json: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
+        Err(e) => Err(format!("player.json: {e}")),
     }
-    Ok(Kept::default())
 }
 
-fn keep(state: &Path, all: &Kept) -> Result<(), String> {
+fn keep(record: &Path, all: &Kept) -> Result<(), String> {
     let text = serde_json::to_string(all).map_err(|e| e.to_string())?;
-    crate::names::put(&file(state), text, None)
+    crate::names::put(record, text, None)
+}
+
+/// After a restore the record is the one that came in the backup, `brought`: the one there was
+/// speaks of the data that is gone.
+pub fn bring(brought: &Path, record: &Path) -> Result<(), String> {
+    match fs::read(brought) {
+        Ok(all) => {
+            let folder = record.parent().expect("a file in a folder");
+            fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            crate::names::put(record, all, None)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match fs::remove_file(record) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", record.display()))
+            }
+            _ => Ok(()),
+        },
+        Err(e) => Err(format!("{}: {e}", brought.display())),
+    }
 }
 
 fn there(now: &str, kept: &Kept) -> There {
@@ -211,8 +223,8 @@ impl Player {
         }
     }
 
-    pub fn look(&self, state: &Path, password: &str) -> Result<Seen, Trouble> {
-        let kept = kept(state)?;
+    pub fn look(&self, record: &Path, password: &str) -> Result<Seen, Trouble> {
+        let kept = kept(record)?;
         self.entered(password, |token| {
             let now = Self::css_of(&self.branding(token)?);
             Ok(Seen {
@@ -226,14 +238,14 @@ impl Player {
     /// another one by now, it is asked again.
     pub fn save(
         &self,
-        state: &Path,
+        record: &Path,
         password: &str,
         choices: &Choices,
         words: Language,
         replace: Option<&str>,
     ) -> Result<(), Trouble> {
         let css = theme::css(choices, words)?;
-        let mut kept = kept(state)?;
+        let mut kept = kept(record)?;
         self.entered(password, |token| {
             let branding = self.branding(token)?;
             let now = Self::css_of(&branding);
@@ -250,10 +262,10 @@ impl Player {
             let new = hash(&css);
             kept.writing = Some(new.clone());
             kept.choices = Some(choices.clone());
-            keep(state, &kept)?;
+            keep(record, &kept)?;
             self.write(token, branding, &css)?;
             kept.ours = Some(new);
-            keep(state, &kept)?;
+            keep(record, &kept)?;
             Ok(())
         })
     }
@@ -261,11 +273,11 @@ impl Player {
     /// "As it came": the theme goes, and Jellyfin has again what it had.
     pub fn remove(
         &self,
-        state: &Path,
+        record: &Path,
         password: &str,
         replace: Option<&str>,
     ) -> Result<(), Trouble> {
-        let mut kept = kept(state)?;
+        let mut kept = kept(record)?;
         self.entered(password, |token| {
             let branding = self.branding(token)?;
             let now = Self::css_of(&branding);
@@ -283,7 +295,7 @@ impl Player {
                 found => {
                     if found != There::Ours {
                         kept.set_aside(&now);
-                        keep(state, &kept)?;
+                        keep(record, &kept)?;
                     }
                     self.write(token, branding, &kept.before)?;
                 }
@@ -293,7 +305,7 @@ impl Player {
                 replaced: std::mem::take(&mut kept.replaced),
                 ..Kept::default()
             };
-            keep(state, &left)?;
+            keep(record, &left)?;
             Ok(())
         })
     }

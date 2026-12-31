@@ -79,6 +79,11 @@ fn trouble(t: Trouble) -> Value {
 }
 
 impl Panel {
+    /// Beside the file of the panel: its service writes nowhere else.
+    pub(super) fn look_record(&self) -> std::path::PathBuf {
+        self.file.with_file_name("player.json")
+    }
+
     /// The port of the player, if it is installed.
     fn player_port(&self) -> Option<u16> {
         let there = installed::server(&self.state.join("package")).ok()?;
@@ -214,7 +219,7 @@ pub(super) fn routes() -> Router<Arc<Panel>> {
             post(|State(p): Shared, Extension(v): Who| {
                 apart(p, v, |p, d, t| {
                     p.of_player(d, t, |player, password| {
-                        let seen = player.look(&p.state, password)?;
+                        let seen = player.look(&p.look_record(), password)?;
                         Ok(json!(seen))
                     })
                 })
@@ -244,7 +249,13 @@ pub(super) fn routes() -> Router<Arc<Panel>> {
                             return Ok(json!({"trouble": "bad_name"}));
                         }
                         let replace = w.replace.as_deref();
-                        player.save(&p.state, password, &w.choices, words(&w.lang), replace)?;
+                        player.save(
+                            &p.look_record(),
+                            password,
+                            &w.choices,
+                            words(&w.lang),
+                            replace,
+                        )?;
                         log("the look of the player was saved");
                         Ok(json!({}))
                     })
@@ -257,7 +268,7 @@ pub(super) fn routes() -> Router<Arc<Panel>> {
                 |State(p): Shared, Extension(v): Who, Json(w): Json<Remove>| {
                     apart(p, v, move |p, d, t| {
                         p.of_player(d, t, |player, password| {
-                            player.remove(&p.state, password, w.replace.as_deref())?;
+                            player.remove(&p.look_record(), password, w.replace.as_deref())?;
                             log("the look of the player was taken out");
                             Ok(json!({}))
                         })

@@ -513,6 +513,8 @@ pub struct About {
     pub data_root: String,
     pub hidden: Vec<String>,
     pub language: Option<String>,
+    /// What Odiseus remembers of the look of the player, as its file says it.
+    pub look: Option<String>,
 }
 
 /// Writes `<dest>/odiseus-backup-<created>.tar.age`, for the key of `recipient`, and returns
@@ -601,15 +603,12 @@ pub fn backup(
         }
         // What the player had before Odiseus gave it a look, which would else be lost: its
         // theme comes back with its data. Beside the apps, so the format stays the same.
-        let look = places.state().join("player.json");
-        if exists(&look)? {
-            let args = [
-                "-a",
-                "--",
-                &text(&look),
-                &text(&to.join("apps").join(crate::player::BACKED)),
-            ];
-            command("cp", &args, COPY_LIMIT)?;
+        let beside = to.join("apps").join(crate::player::BACKED);
+        match &about.look {
+            Some(look) => crate::names::put(&beside, look, None)?,
+            // One that a restore left there.
+            None if exists(&beside)? => fs::remove_file(&beside).map_err(|e| e.to_string())?,
+            None => {}
         }
         apps.none_ran()
     });
@@ -1169,6 +1168,7 @@ mod tests {
             data_root: "/srv/odiseus/data".into(),
             hidden: vec![],
             language: None,
+            look: None,
         }
     }
 
