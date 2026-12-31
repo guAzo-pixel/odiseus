@@ -10,7 +10,7 @@ use crate::lock::RunLock;
 use crate::update::{Request, Verified};
 
 /// Current schema version. Each entry of `MIGRATIONS` moves the schema up by one.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const MIGRATIONS: &[&str] = &[
     // 1: first schema.
@@ -80,6 +80,8 @@ const MIGRATIONS: &[&str] = &[
         ended_at        INTEGER
      );
      CREATE UNIQUE INDEX one_unfinished_update ON updates ((1)) WHERE ended_at IS NULL;",
+    // 5: what the home chose, by name.
+    "CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -673,6 +675,25 @@ impl State {
         Ok(())
     }
 
+    /// What the home chose under this name, if it did.
+    pub fn setting(&self, name: &str) -> Result<Option<String>, StateError> {
+        Ok(self
+            .db
+            .query_row("SELECT value FROM settings WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_setting(&mut self, name: &str, value: &str) -> Result<(), StateError> {
+        self.db.execute(
+            "INSERT INTO settings (name, value) VALUES (?1, ?2)
+             ON CONFLICT (name) DO UPDATE SET value = ?2",
+            params![name, value],
+        )?;
+        Ok(())
+    }
+
     /// Everything stored as text, for tests that look for leaked secrets.
     pub fn dump(&self) -> Result<String, StateError> {
         let mut out = String::new();
@@ -683,8 +704,14 @@ impl State {
             "operations",
             "runs",
             "updates",
+            "settings",
         ] {
-            if table == "updates" && self.schema_version()? < 4 {
+            let since = match table {
+                "updates" => 4,
+                "settings" => 5,
+                _ => 1,
+            };
+            if self.schema_version()? < since {
                 continue;
             }
             let mut st = self.db.prepare(&format!("SELECT * FROM {table}"))?;

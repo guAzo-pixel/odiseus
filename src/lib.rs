@@ -3,6 +3,7 @@
 pub mod adapters;
 pub mod audio;
 pub mod backup;
+pub mod choice;
 pub mod cloudflare;
 pub mod compose;
 pub mod computer;

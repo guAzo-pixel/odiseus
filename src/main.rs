@@ -16,8 +16,8 @@ use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
 use odiseus::vault::Back;
 use odiseus::{
-    adapters, installed, large, lock, lost, names, notices, package, plan, preflight, saving,
-    secrets::SecretStore, state::State, tunnel,
+    adapters, choice, installed, large, lock, lost, names, notices, package, plan, preflight,
+    saving, secrets::SecretStore, state::State, tunnel,
 };
 
 const USAGE: &str =
@@ -90,12 +90,15 @@ fn main() -> ExitCode {
             or_fail(notices::test(Path::new(notices::DIR), id).map(|()| ExitCode::SUCCESS))
         }
         Ok(Command::LanguageCheck) => or_fail(language_check()),
+        Ok(Command::LanguageSet(language, subtitles)) => or_fail(language_set(language, subtitles)),
         Ok(Command::NameCare) => {
             // First, because the others can take long or fail.
             let _ = or_fail(notices_care());
             let name = or_fail(name_care());
             let outside = or_fail(outside_care());
             files_care();
+            // Last: its searches take the longest.
+            let _ = or_fail(language_care());
             match outside {
                 ExitCode::SUCCESS => name,
                 failed => failed,
@@ -180,6 +183,8 @@ enum Command<'a> {
     NameCare,
     /// Listens to the new downloads of titles that ask for a language.
     LanguageCheck,
+    /// The language of the home, and the one of the subtitles of what is as it was filmed.
+    LanguageSet(&'a str, Option<&'a str>),
     /// Only for the panel.
     NoticesTest(&'a str),
     /// For systemd, not for people: the service, and one of its jobs.
@@ -261,6 +266,10 @@ impl<'a> Command<'a> {
             ["name", "off"] => Ok(Self::NameOff),
             ["name", "care"] => Ok(Self::NameCare),
             ["language", "check"] => Ok(Self::LanguageCheck),
+            ["language", "set", id] if !id.starts_with('-') => Ok(Self::LanguageSet(id, None)),
+            ["language", "set", id, "--subtitles", other] if !id.starts_with('-') => {
+                Ok(Self::LanguageSet(id, Some(other)))
+            }
             ["notices", "test", id] => Ok(Self::NoticesTest(id)),
             ["outside", "on"] => Ok(Self::OutsideOn),
             ["outside", "off"] => Ok(Self::OutsideOff),
@@ -2744,6 +2753,62 @@ fn date(args: &[&str]) -> Result<String, String> {
     Ok(out.stdout.trim().to_owned())
 }
 
+/// The database of the state, opened with the lock that the caller holds.
+fn chosen(base: &Layout, lock: &lock::RunLock) -> Result<(State, choice::Choice), String> {
+    let state = State::open(&base.state().join("odiseus.db"), lock).map_err(|e| e.to_string())?;
+    let choice = match state.setting(choice::SETTING).map_err(|e| e.to_string())? {
+        Some(text) => {
+            serde_json::from_str(&text).map_err(|e| format!("the chosen language: {e}"))?
+        }
+        None => choice::Choice::default(),
+    };
+    Ok((state, choice))
+}
+
+/// How long `language set` waits for who is using the apps, such as a search of the timer.
+const SET_PATIENCE: std::time::Duration = std::time::Duration::from_secs(7 * 60);
+
+/// Takes the language of the home for films and series (spec: your-language, R1 to R4).
+fn language_set(language: &str, subtitles: Option<&str>) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    // Checked before anything, so that a mistake does not wait.
+    choice::Choice::default().answer(language, subtitles)?;
+    let pkg = installed::server(&places(&base).package_dir())
+        .map_err(|_| "install films and series first: sudo odiseus install multimedia")?;
+    let until = std::time::Instant::now() + SET_PATIENCE;
+    let lock = loop {
+        match for_name(&base) {
+            Ok(lock) => break lock,
+            Err(_) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let (mut state, mut choice) = chosen(&base, &lock)?;
+    choice.answer(language, subtitles)?;
+    let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
+    let runner = runner(&base, pkg, Arc::new(secrets));
+    let done = runner.choose_language(&mut choice);
+    // Kept also when it failed half way, so that what was written is known as ours. The
+    // language is only taken when all of it is.
+    let mut keep = choice.clone();
+    if done.is_err() {
+        let (_, before) = chosen(&base, &lock)?;
+        (keep.language, keep.subtitles) = (before.language, before.subtitles);
+    }
+    let text = serde_json::to_string(&keep).map_err(|e| e.to_string())?;
+    state
+        .set_setting(choice::SETTING, &text)
+        .map_err(|e| e.to_string())?;
+    done?;
+    for changed in &choice.changed_by_others {
+        println!("Left as it is, because somebody changed it: {changed}");
+    }
+    println!("From now on, what is asked for arrives in the language you chose.");
+    Ok(ExitCode::SUCCESS)
+}
+
 /// One look at what is downloading and what came in, and at what is still missing in its
 /// language (spec: your-language, R11 to R20).
 fn language_check() -> Result<ExitCode, String> {
@@ -2752,9 +2817,10 @@ fn language_check() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     };
     // Something else is changing the apps: next time.
-    let Ok(_lock) = for_name(&base) else {
+    let Ok(lock) = for_name(&base) else {
         return Ok(ExitCode::SUCCESS);
     };
+    let home = chosen(&base, &lock)?.1.subtitles();
     let file = base.state().join(HEARD);
     let mut heard: BTreeMap<String, odiseus::listening::Heard> = kept(&file)?;
     let waiting_file = base.state().join(WAITING);
@@ -2762,14 +2828,7 @@ fn language_check() -> Result<ExitCode, String> {
     let told_file = base.state().join(TOLD);
     let mut told: odiseus::subtitles::Told = kept(&told_file)?;
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
-    let runner = ServerRunner {
-        package: Arc::new(pkg),
-        base: base.clone(),
-        secrets: Arc::new(secrets),
-        caddy_running: true.into(),
-        steps: None,
-        off: Default::default(),
-    };
+    let runner = runner(&base, pkg, Arc::new(secrets));
     let text = date(&["-u", "+%Y-%m-%dT%H:%M:%SZ"])?;
     let now = odiseus::waiting::Now {
         seconds: names::now(),
@@ -2782,7 +2841,7 @@ fn language_check() -> Result<ExitCode, String> {
         let text = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
         names::put(&waiting_file, text, None)
     };
-    let looked = runner.listen(&mut heard, &mut waiting, &mut told, &now, &mut save);
+    let looked = runner.listen(&mut heard, &mut waiting, &mut told, home, &now, &mut save);
     let told = serde_json::to_string(&told).map_err(|e| e.to_string())?;
     let told_kept = names::put(&told_file, told, None);
     let kept = serde_json::to_string(&waiting).map_err(|e| e.to_string())?;
@@ -2799,6 +2858,21 @@ fn language_check() -> Result<ExitCode, String> {
     match looked.problems.is_empty() {
         true => Ok(ExitCode::SUCCESS),
         false => Err(looked.problems.join("; ")),
+    }
+}
+
+/// The check of the languages, for the timer: only where somebody chose one.
+fn language_care() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let chosen = {
+        let Ok(lock) = for_name(&base) else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        chosen(&base, &lock)?.1.language()
+    };
+    match chosen {
+        Some(_) => language_check(),
+        None => Ok(ExitCode::SUCCESS),
     }
 }
 
