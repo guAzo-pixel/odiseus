@@ -354,6 +354,45 @@ pub fn forget_secrets(l: &Layout, apps: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The copies that updates made of the settings and databases of these apps. They are whole
+/// copies, so they go with them.
+pub fn forget_copies(l: &Layout, apps: &[String]) -> Result<(), String> {
+    let root = l.state().join("updates");
+    let mounted = mounts()?;
+    let mut copies = entries(&root)?;
+    copies.retain(|path| {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        apps.iter().any(|a| {
+            let id = name
+                .strip_prefix(a.as_str())
+                .and_then(|r| r.strip_prefix('-'));
+            id.is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
+        })
+    });
+    for copy in &copies {
+        let real = fs::canonicalize(copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+        if let Some(m) = mounted.iter().find(|m| m.starts_with(&real)) {
+            return Err(format!("something is mounted in {}", m.display()));
+        }
+        remove(copy)?;
+    }
+    Ok(())
+}
+
+/// The data folders of `gone` that hold files of somebody else than `owner`: Odiseus did not
+/// make them, as on a server where its list was brought back by a restore (R12).
+pub fn not_ours(l: &Layout, gone: &Package, rest: &Package, owner: u32) -> Vec<PathBuf> {
+    let folders = gone.folders.iter();
+    let folders = folders.filter(|f| !rest.folders.iter().any(|r| r.role == f.role));
+    let paths = folders.map(|f| l.data_root.join(&f.default));
+    paths
+        .filter(|p| crate::preflight::is_taken(p, Some(owner)))
+        .collect()
+}
+
 /// Looks at all that the items `ids` would take away, and changes nothing (R12).
 pub fn look(l: &Layout, gone: &Package, rest: &Package, ids: &[String]) -> Result<(), String> {
     chosen(l, gone, rest, ids).map(drop)
@@ -400,7 +439,9 @@ pub fn delete(l: &Layout, gone: &Package, rest: &Package, ids: &[String]) -> Res
 /// Leaves a folder with nothing. The one of what is half downloaded stays, as the data folders.
 fn empty(folder: &Path) -> Result<(), String> {
     for inside in entries(folder)? {
-        match inside.file_name().is_some_and(|n| n == "incomplete") && inside.is_dir() {
+        // A link is removed as a link, wherever it leads.
+        let is_folder = inside.symlink_metadata().is_ok_and(|m| m.is_dir());
+        match is_folder && inside.file_name().is_some_and(|n| n == "incomplete") {
             true => empty(&inside)?,
             false => remove(&inside)?,
         }
@@ -534,6 +575,40 @@ mod tests {
         symlink("t.mkv", film.parent().unwrap().join("again.mkv")).unwrap();
         delete(&l, &gone, &none(), &say(&["movies/Three"])).unwrap();
         assert!(!film.exists());
+    }
+
+    #[test]
+    fn a_chain_of_links_never_empties_what_it_leads_to() {
+        let (_d, l) = server();
+        let photo = put(l.data_root.join("photos/precious.jpg"), "p");
+        put(l.data_root.join("torrents/a"), "x");
+        symlink(".", l.data_root.join("torrents/z")).unwrap();
+        symlink("z/../photos", l.data_root.join("torrents/incomplete")).unwrap();
+        let gone = official("multimedia");
+        delete(&l, &gone, &official("photos"), &say(&["downloads"])).unwrap();
+        assert!(photo.exists() && !l.data_root.join("torrents/incomplete").exists());
+    }
+
+    #[test]
+    fn copies_of_updates_go_and_only_of_those_apps() {
+        let (_d, l) = server();
+        let mine = put(l.state().join("updates/immich-db-4/app/base"), "db");
+        let other = put(l.state().join("updates/radarr-5/app/db"), "db");
+        forget_copies(&l, &say(&["immich", "immich-db"])).unwrap();
+        assert!(!mine.exists() && other.exists());
+    }
+
+    #[test]
+    fn a_folder_of_somebody_else_is_said() {
+        let (_d, l) = server();
+        put(l.data_root.join("photos/theirs.jpg"), "p");
+        let me = fs::metadata(&l.data_root).unwrap().uid();
+        let gone = official("photos");
+        assert!(not_ours(&l, &gone, &none(), me).is_empty());
+        assert_eq!(
+            not_ours(&l, &gone, &none(), me + 1),
+            [l.data_root.join("photos")]
+        );
     }
 
     #[test]

@@ -531,6 +531,12 @@ impl State {
             "DELETE FROM operations WHERE substr(id, 1, ?2) = ?1",
             params![prefix, prefix.len() as i64],
         )?;
+        // What was updated once has a record that points at it.
+        tx.execute(
+            "DELETE FROM updates WHERE service = ?1 AND ended_at IS NOT NULL
+             AND service NOT IN (SELECT service FROM package_services)",
+            [service],
+        )?;
         tx.execute(
             "DELETE FROM services WHERE name = ?1
              AND name NOT IN (SELECT service FROM package_services)",
@@ -1061,6 +1067,16 @@ mod tests {
             .unwrap();
         s.register_operations(&["immich.start", "immich-db.start", "files.start"])
             .unwrap();
+        let id = s
+            .begin_update(&Request {
+                service: "immich".into(),
+                package: "a".into(),
+                package_version: "2".into(),
+                old_image: "i:1".into(),
+                new_image: "i:2".into(),
+            })
+            .unwrap();
+        s.end_update(id, "cancelled", "").unwrap();
         s.remove_package("a").unwrap();
         s.set_setting("language", "x").unwrap();
         s.forget_app("immich").unwrap();

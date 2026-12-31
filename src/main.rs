@@ -730,6 +730,11 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             true => Ok(()),
             false => data_disk_is_there(&base),
         })
+        // Again under the lock: a deletion may have begun while the person was being asked.
+        .and_then(|()| match &new {
+            Some((p, _)) => not_half_deleted(&base, &p.name),
+            None => Ok(()),
+        })
         .and_then(|()| finish_interrupted(&base))
         .and_then(|()| check_reach(&base, &pkg, &state))
         // Before the package, so that a cut never leaves apps without their folder and disk.
@@ -1185,6 +1190,12 @@ fn data_list(json: bool) -> Result<ExitCode, String> {
             one["package"].as_str().unwrap_or_default(),
             one["bytes"].as_u64().unwrap_or_default() / 1_000_000
         );
+        if one["deleting"].as_array().is_some_and(|d| !d.is_empty()) {
+            let name = one["package"].as_str().unwrap_or_default();
+            if let Err(e) = not_half_deleted(&base, name) {
+                println!("  {e}");
+            }
+        }
         for item in one["items"].as_array().into_iter().flatten() {
             println!(
                 "  {}  ({} MB)",
@@ -1262,6 +1273,15 @@ fn data_delete(name: &str, items: &[String], yes: bool) -> Result<ExitCode, Stri
             "`{app}` is still there. First: sudo odiseus install"
         ));
     }
+    let owner = server::odiseus_ids()
+        .ok_or("the odiseus user is not there")?
+        .0;
+    if let Some(f) = leftovers::not_ours(&base, &gone, &rest, owner).first() {
+        return Err(format!(
+            "{} has files of somebody else, so Odiseus did not make it: nothing was deleted",
+            f.display()
+        ));
+    }
     leftovers::look(&base, &gone, &rest, items)?;
     removed::change(&base.state(), name, |mut r| {
         let more = items.iter().filter(|i| !r.deleting.contains(i));
@@ -1270,6 +1290,8 @@ fn data_delete(name: &str, items: &[String], yes: bool) -> Result<ExitCode, Stri
     })?;
     leftovers::delete(&base, &gone, &rest, items)?;
     let apps = leftovers::apps_that_go(&gone, &rest, items);
+    // Before their records, which say that there were some.
+    leftovers::forget_copies(&base, &apps)?;
     for app in &apps {
         state.forget_app(app).map_err(|e| e.to_string())?;
     }
@@ -1294,6 +1316,8 @@ fn data_delete(name: &str, items: &[String], yes: bool) -> Result<ExitCode, Stri
         }
     }
     let nothing = leftovers::items(&base, &gone, &rest)?.is_empty();
+    // On the disks before the mark goes, or a power cut could bring files back without one.
+    rustix::fs::sync();
     removed::change(&base.state(), name, |mut r| {
         r.deleting.retain(|i| !items.contains(i));
         (!nothing || !r.deleting.is_empty()).then_some(r)
@@ -2248,7 +2272,10 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         keep_data_root(&base, facts.device_now)?;
         keep_hidden(&base, &found.manifest.hidden)?;
         for one in &found.manifest.removed {
-            removed::add(&base.state(), one.clone())?;
+            // What was half deleted was on the other server.
+            let mut one = one.clone();
+            one.deleting.clear();
+            removed::add(&base.state(), one)?;
         }
         note_packages(&mut state, &found.packages)?;
         backup::note_in_place(&places, file)
