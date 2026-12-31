@@ -2817,7 +2817,11 @@ fn language_set(language: &str, subtitles: Option<&str>) -> Result<ExitCode, Str
     state
         .set_setting(choice::SETTING, &text)
         .map_err(|e| e.to_string())?;
-    let shown = kept(&base.state().join(odiseus::shown::FILE))?;
+    let mut shown: odiseus::shown::Shown = kept(&base.state().join(odiseus::shown::FILE))?;
+    // Said at once, not only at the next check.
+    if done.is_ok() {
+        shown.nowhere = runner.nowhere_to_search().unwrap_or(shown.nowhere);
+    }
     say_shown(&base, &after, shown)?;
     done?;
     for changed in &choice.changed_by_others {
@@ -2854,6 +2858,8 @@ fn language_check() -> Result<ExitCode, String> {
         waiting: kept(&file(WAITING))?,
         told: kept(&file(TOLD))?,
         shown: std::mem::take(&mut shown.apps),
+        nowhere: shown.nowhere,
+        out_of_subtitles: shown.out_of_subtitles,
     };
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
     let runner = runner(&base, pkg, Arc::new(secrets));
@@ -2875,6 +2881,8 @@ fn language_check() -> Result<ExitCode, String> {
     let kept_told = keep(&file(TOLD), &memory.told);
     shown.account = runner.account_state(&memory.told);
     shown.apps = memory.shown;
+    shown.nowhere = memory.nowhere;
+    shown.out_of_subtitles = memory.out_of_subtitles;
     shown.at = now.seconds;
     say_shown(&base, &choice, shown)?;
     kept_heard.and(kept_waiting).and(kept_told)?;

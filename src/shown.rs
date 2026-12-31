@@ -66,8 +66,26 @@ pub struct Shown {
     pub at: u64,
     pub apps: std::collections::BTreeMap<String, Vec<Title>>,
     pub account: subtitles::State,
+    /// There is no site to search in, so nothing can be found (R31).
+    pub nowhere: bool,
+    /// The day's subtitles ran out: Bazarr goes on later by itself (R24).
+    pub out_of_subtitles: bool,
     /// What was left as it is, because somebody changed it (R29).
     pub changed_by_others: Vec<String>,
+}
+
+/// Whether an app has no site to search in (R31). Odiseus adds none.
+pub fn nowhere(api: &dyn Api) -> Result<bool, String> {
+    let all = api.get("indexer")?;
+    Ok(!all.as_array().ok_or("no list of sites")?.iter().any(|i| {
+        [
+            "enableRss",
+            "enableAutomaticSearch",
+            "enableInteractiveSearch",
+        ]
+        .iter()
+        .any(|on| i[*on] == true)
+    }))
 }
 
 /// What Bazarr still looks subtitles for, by film or series.
@@ -228,6 +246,27 @@ mod tests {
     use serde_json::{Value, json};
 
     struct Fake;
+
+    struct Sites(Value);
+
+    impl Api for Sites {
+        fn get(&self, _: &str) -> Result<Value, String> {
+            Ok(self.0.clone())
+        }
+
+        fn send(&self, _: &str, _: &str, _: &Value) -> Result<Value, String> {
+            Err("only looks".into())
+        }
+    }
+
+    #[test]
+    fn without_a_site_that_is_on_there_is_nowhere_to_search() {
+        assert_eq!(nowhere(&Sites(json!([]))), Ok(true));
+        let off = json!([{ "enableRss": false, "enableAutomaticSearch": false }]);
+        assert_eq!(nowhere(&Sites(off)), Ok(true));
+        let on = json!([{ "enableRss": false, "enableInteractiveSearch": true }]);
+        assert_eq!(nowhere(&Sites(on)), Ok(false));
+    }
 
     impl Api for Fake {
         fn get(&self, path: &str) -> Result<Value, String> {

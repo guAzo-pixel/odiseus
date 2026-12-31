@@ -612,6 +612,7 @@ function status(apps, bar, codes, secret) {
     const must = [
       // Nothing of films changes until this is answered, and what is not in the language is seen here.
       s.language && !s.language.language && !s.busy ? [t.tongue.ask, t.tongue.ask_why, go("services/language", t.tongue.choose)] : null,
+      s.language?.nowhere ? [t.tongue.nowhere, t.tongue.nowhere_why, apps.has("prowlarr") ? make("a", { class: "button", href: apps.get("prowlarr"), target: "_blank", rel: "noreferrer" }, t.tongue.nowhere_go) : null] : null,
       s.language?.language && pending(s).length ? [t.tongue.count(pending(s).length), t.tongue.count_why, go("services/other", t.tongue.see)] : null,
       ...f.waits.slice(f.bad.length || !f.report ? 0 : 1).map((p) => [t.waits(who(p)), t.waits_why, button(t.wants_in_go, () => k.person(p))]),
       apps.size && b && !b.key ? [t.copy_none, t.no_copies_why, go("backups", t.copy_begin)] : null,
@@ -630,7 +631,7 @@ function status(apps, bar, codes, secret) {
     return { must: must.length, todo: [...must, ...could.slice(0, Math.max(0, 2 - must.length))] };
   }
   const k = {
-    make, button, apps, want, matter, secret, capital, size, picture, run, call, stores, role, classic: !modern(), refresh: () => refresh(),
+    make, button, apps, want, matter, secret, capital, size, picture, run, call, stores, role, again, classic: !modern(), refresh: () => refresh(),
     show: (a) => { next = { picked: a }; const to = films.includes(a) && films.filter((x) => apps.has(x)).length > 1 ? "services/films" : "services"; if (location.hash === `#${to}`) { picked = a; again(); } else location.hash = to; },
     touch(id) {
       if (id === "cinema") return void (location.hash = "services/films");

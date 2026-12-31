@@ -144,6 +144,23 @@ impl Told {
     }
 }
 
+/// Whether the day's subtitles ran out (R24). Bazarr waits by itself and tries again.
+pub fn out_for_today(bazarr: &dyn Api) -> Result<bool, String> {
+    Ok(provider_status(bazarr)?.as_deref() == Some("DownloadLimitExceeded"))
+}
+
+/// What Bazarr says of OpenSubtitles.com: `Good`, or why it is waiting.
+fn provider_status(bazarr: &dyn Api) -> Result<Option<String>, String> {
+    let providers = bazarr.get("providers")?;
+    Ok(providers["data"]
+        .as_array()
+        .ok_or("no list of providers")?
+        .iter()
+        .find(|p| p["name"] == "opensubtitlescom")
+        .and_then(|p| p["status"].as_str())
+        .map(str::to_owned))
+}
+
 /// Tries the account that Bazarr was given by searching subtitles for one film or episode of
 /// the library, which downloads nothing. OpenSubtitles.com lets nobody try an account
 /// without a key of their own, so without a film or episode it stays unchecked.
@@ -169,14 +186,7 @@ fn try_account(bazarr: &dyn Api, account: &Account, told: &mut Told) -> Result<(
     }
     told.asked = Some((wanted.clone(), now));
     bazarr.get(&search)?;
-    let providers = bazarr.get("providers")?;
-    let status = providers["data"]
-        .as_array()
-        .ok_or("no list of providers")?
-        .iter()
-        .find(|p| p["name"] == "opensubtitlescom")
-        .and_then(|p| p["status"].as_str());
-    match status {
+    match provider_status(bazarr)?.as_deref() {
         Some("Good") => told.tried = Some((wanted, true)),
         Some("AuthenticationError" | "ConfigurationError") => told.tried = Some((wanted, false)),
         // It could not be reached, or says something else: tried again later.
@@ -469,6 +479,14 @@ mod tests {
         assert_eq!(sent[3].0, "providers");
         assert_eq!(sent.len(), 4);
         assert_eq!(told.state(Some(&ACCOUNT)), State::Works);
+    }
+
+    #[test]
+    fn the_end_of_the_days_subtitles_is_told_apart() {
+        let mut fake = fake();
+        assert_eq!(out_for_today(&fake), Ok(false));
+        fake.status = "DownloadLimitExceeded";
+        assert_eq!(out_for_today(&fake), Ok(true));
     }
 
     #[test]
