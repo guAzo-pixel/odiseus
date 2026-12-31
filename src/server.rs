@@ -42,8 +42,67 @@ pub fn app_port(app: &str) -> Option<u16> {
         "qbittorrent" => 8080,
         "immich" => 2283,
         "opencloud" => 9200,
+        "navidrome" => 4533,
+        "audiobookshelf" => 13378,
+        "mealie" => 9000,
         _ => return None,
     })
+}
+
+/// The apps of the small catalog, whose first account Odiseus makes.
+fn own_login(app: &str) -> bool {
+    matches!(app, "navidrome" | "audiobookshelf" | "mealie")
+}
+
+/// The first account of one of them.
+enum Account {
+    Navidrome(media::Navidrome),
+    Audiobookshelf(media::Audiobookshelf),
+    Mealie(media::Mealie),
+}
+
+fn first_account(app: &str, ip: &str) -> Result<Account, String> {
+    Ok(match app {
+        "navidrome" => Account::Navidrome(media::Navidrome::new(ip)),
+        "audiobookshelf" => Account::Audiobookshelf(media::Audiobookshelf::new(ip)),
+        "mealie" => Account::Mealie(media::Mealie::new(ip)),
+        _ => return Err("unknown app".into()),
+    })
+}
+
+impl Account {
+    fn has_admin(&self) -> Result<bool, String> {
+        match self {
+            Account::Navidrome(a) => a.has_admin(),
+            Account::Audiobookshelf(a) => a.has_admin(),
+            Account::Mealie(a) => a.has_admin(),
+        }
+    }
+
+    fn make_admin(&self, password: &str) -> Result<(), String> {
+        match self {
+            Account::Navidrome(a) => a.make_admin(password),
+            Account::Audiobookshelf(a) => a.make_admin(password),
+            Account::Mealie(a) => a.make_admin(password),
+        }
+    }
+
+    fn admin_enters(&self, password: &str) -> Result<bool, String> {
+        match self {
+            Account::Navidrome(a) => a.admin_enters(password),
+            Account::Audiobookshelf(a) => Ok(a.token(password)?.is_some()),
+            Account::Mealie(a) => a.admin_enters(password),
+        }
+    }
+}
+
+/// Name, kind and folder inside the container of each library of the audiobooks.
+fn shelf(which: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match which {
+        "books" => Some(("Audiobooks", "book", "/audiobooks/books")),
+        "podcasts" => Some(("Podcasts", "podcast", "/audiobooks/podcasts")),
+        _ => None,
+    }
 }
 
 /// The uid and gid of the `odiseus` user, if it exists.
@@ -625,6 +684,8 @@ impl ServerRunner {
                 (300..400).contains(&status) && location.contains("/login")
             }
             "jellyfin" => (300..400).contains(&status) && location.contains("web"),
+            "navidrome" => (300..400).contains(&status) && location.contains("app"),
+            "audiobookshelf" => (300..400).contains(&status) && location.contains("login"),
             _ => status == 200,
         };
         Some((status, right))
@@ -2015,7 +2076,14 @@ impl ServerRunner {
     ) -> Option<Result<Check, String>> {
         if !matches!(
             app,
-            "bazarr" | "jellyfin" | "seerr" | "immich" | "opencloud"
+            "bazarr"
+                | "jellyfin"
+                | "seerr"
+                | "immich"
+                | "opencloud"
+                | "navidrome"
+                | "audiobookshelf"
+                | "mealie"
         ) {
             return None;
         }
@@ -2148,6 +2216,54 @@ impl ServerRunner {
                         false => Check::Missing,
                     },
                 )
+            })(),
+            (_, ["first_run"]) if own_login(app) => (|| {
+                let ip = match self.ip(service) {
+                    Ok(ip) => ip,
+                    Err(e) => return unavailable(e),
+                };
+                Ok(match first_account(app, &ip)?.has_admin()? {
+                    true => correct("admin".into()),
+                    false => Check::Missing,
+                })
+            })(),
+            (_, ["ready"]) if own_login(app) => (|| {
+                let Ok(ip) = self.ip(service) else {
+                    return Ok(Check::Missing);
+                };
+                let account = first_account(app, &ip)?;
+                // Once it was right, its password is of whoever changes it there.
+                let before = known.fingerprint.is_some();
+                let pw = self.admin_password(false)?;
+                Ok(
+                    match account.has_admin() == Ok(true)
+                        && (before || account.admin_enters(&pw) == Ok(true))
+                    {
+                        true => correct("ready".into()),
+                        false => Check::Missing,
+                    },
+                )
+            })(),
+            ("audiobookshelf", ["library", which]) => (|| {
+                let a = media::Audiobookshelf::new(&self.ip(service)?);
+                let Some(token) = a.token(&self.admin_password(false)?)? else {
+                    return unavailable("the login of Audiobookshelf is refused".into());
+                };
+                let (name, _, path) = shelf(which).ok_or("no such library")?;
+                let libraries = a.libraries(&token)?;
+                if libraries.iter().any(|(_, f)| f.iter().any(|f| f == path)) {
+                    return Ok(correct(format!("{name}={path}")));
+                }
+                Ok(match libraries.into_iter().find(|(n, _)| n == name) {
+                    None => Check::Missing,
+                    Some((_, folders)) => Check::Changed {
+                        field: format!("folder of library {name}"),
+                        current: folders.join(", "),
+                        wanted: path.into(),
+                        secret: false,
+                        observed: Known::default(),
+                    },
+                })
             })(),
             ("jellyfin", ["library", which]) => (|| {
                 let j = media::Jellyfin::new(&self.ip(service)?);
@@ -2335,7 +2451,14 @@ impl ServerRunner {
     ) -> Option<Result<Apply, String>> {
         if !matches!(
             app,
-            "bazarr" | "jellyfin" | "seerr" | "immich" | "opencloud"
+            "bazarr"
+                | "jellyfin"
+                | "seerr"
+                | "immich"
+                | "opencloud"
+                | "navidrome"
+                | "audiobookshelf"
+                | "mealie"
         ) {
             return None;
         }
@@ -2386,6 +2509,33 @@ impl ServerRunner {
                 Ok(Apply::Ok)
             })(),
             ("jellyfin", ["ready"]) => Ok(Apply::Ok),
+            (_, ["first_run"]) if own_login(app) => (|| {
+                let pw = self.admin_password(true)?;
+                first_account(app, &self.ip(service)?)?.make_admin(&pw)?;
+                Ok(Apply::Ok)
+            })(),
+            (_, ["ready"]) if own_login(app) => (|| {
+                let pw = self.admin_password(false)?;
+                let ip = self.ip(service);
+                let refused = ip.is_ok_and(|ip| {
+                    first_account(app, &ip).is_ok_and(|a| a.admin_enters(&pw) == Ok(false))
+                });
+                if refused {
+                    return Ok(Apply::Refused(format!(
+                        "{service} does not accept the login of Odiseus: somebody made its first account or changed the password. Put back the one that `sudo odiseus password` shows, or keep yours: sudo odiseus manual {app}.ready on, and then the same command again"
+                    )));
+                }
+                Ok(Apply::Ok)
+            })(),
+            ("audiobookshelf", ["library", which]) => (|| {
+                let a = media::Audiobookshelf::new(&self.ip(service)?);
+                let token = a
+                    .token(&self.admin_password(false)?)?
+                    .ok_or("the login of Audiobookshelf is refused")?;
+                let (name, kind, path) = shelf(which).ok_or("no such library")?;
+                a.add_library(&token, name, kind, path)?;
+                Ok(Apply::Ok)
+            })(),
             ("immich", ["first_run"]) => (|| {
                 media::Immich::new(&self.ip(service)?).make_admin(&self.admin_password(true)?)?;
                 Ok(Apply::Ok)
@@ -2590,7 +2740,14 @@ impl Runner for ServerRunner {
                 apply: secs(1200),
                 ..base
             })
-        } else if matches!(op.id, "jellyfin.first_run" | "immich.first_run") {
+        } else if matches!(
+            op.id,
+            "jellyfin.first_run"
+                | "immich.first_run"
+                | "navidrome.first_run"
+                | "audiobookshelf.first_run"
+                | "mealie.first_run"
+        ) {
             // Jellyfin answers 503 for minutes on its first start, and again after the wizard.
             Some(Timing {
                 apply: secs(960),

@@ -1,4 +1,4 @@
-//! Bazarr, Jellyfin and Seerr through their APIs (spec: installer, R9 and R10).
+//! The apps through their APIs (specs: installer, R9 and R10; small-catalog, R5 and R6).
 //! Facts from docs/research/multimedia-wiring.md.
 
 use std::time::Duration;
@@ -364,6 +364,226 @@ impl Immich {
     }
 }
 
+/// The mail of Odiseus in Mealie, which asks for one and sends nothing to it.
+pub const MEALIE_MAIL: &str = "admin@odiseus.local";
+/// The account that Mealie brings, the same everywhere until it is changed.
+const MEALIE_FIRST: (&str, &str) = ("changeme@example.com", "MyPassword");
+
+pub struct Navidrome {
+    base: String,
+    agent: ureq::Agent,
+}
+
+impl Navidrome {
+    pub fn new(ip: &str) -> Self {
+        Navidrome {
+            base: format!("http://{ip}:4533"),
+            agent: agent(0),
+        }
+    }
+
+    /// Whoever makes the first account rules it. Its page says if there is one.
+    pub fn has_admin(&self) -> Result<bool, String> {
+        let page = self.agent.get(&format!("{}/app/", self.base)).call();
+        let page = page
+            .map_err(err)?
+            .into_string()
+            .map_err(|e| e.to_string())?;
+        // The settings of the page are a string inside a script.
+        let page = page.replace('\\', "");
+        match (
+            page.contains("\"firstTime\":true"),
+            page.contains("\"firstTime\":false"),
+        ) {
+            (true, false) => Ok(false),
+            (false, true) => Ok(true),
+            _ => Err("Navidrome does not say if it has an administrator".into()),
+        }
+    }
+
+    pub fn make_admin(&self, password: &str) -> Result<(), String> {
+        self.agent
+            .post(&format!("{}/auth/createAdmin", self.base))
+            .send_json(json!({"username": "admin", "password": password}))
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn admin_enters(&self, password: &str) -> Result<bool, String> {
+        let login = self
+            .agent
+            .post(&format!("{}/auth/login", self.base))
+            .send_json(json!({"username": "admin", "password": password}));
+        match login {
+            Err(ureq::Error::Status(401, _)) => Ok(false),
+            r => Ok(json_of(r)?["isAdmin"] == json!(true)),
+        }
+    }
+}
+
+pub struct Audiobookshelf {
+    base: String,
+    agent: ureq::Agent,
+}
+
+impl Audiobookshelf {
+    pub fn new(ip: &str) -> Self {
+        Audiobookshelf {
+            base: format!("http://{ip}:13378"),
+            agent: agent(0),
+        }
+    }
+
+    pub fn has_admin(&self) -> Result<bool, String> {
+        let v = json_of(self.agent.get(&format!("{}/status", self.base)).call())?;
+        v["isInit"]
+            .as_bool()
+            .ok_or_else(|| "Audiobookshelf does not say if it has an administrator".into())
+    }
+
+    pub fn make_admin(&self, password: &str) -> Result<(), String> {
+        self.agent
+            .post(&format!("{}/init", self.base))
+            .send_json(json!({"newRoot": {"username": "admin", "password": password}}))
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// The token of the administrator. None if it does not enter.
+    pub fn token(&self, password: &str) -> Result<Option<String>, String> {
+        let login = self
+            .agent
+            .post(&format!("{}/login", self.base))
+            .send_json(json!({"username": "admin", "password": password}));
+        let v = match login {
+            Err(ureq::Error::Status(401, _)) => return Ok(None),
+            r => json_of(r)?,
+        };
+        let token = v["user"]["accessToken"].as_str();
+        let token = token.or_else(|| v["user"]["token"].as_str());
+        Ok(token.map(str::to_owned))
+    }
+
+    /// The folders of each library, with its name.
+    pub fn libraries(&self, token: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+        let v = json_of(
+            self.agent
+                .get(&format!("{}/api/libraries", self.base))
+                .set("Authorization", &format!("Bearer {token}"))
+                .call(),
+        )?;
+        let all = v["libraries"]
+            .as_array()
+            .ok_or("Audiobookshelf does not list its libraries")?;
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        Ok(all
+            .iter()
+            .map(|l| {
+                let folders = l["folders"].as_array().map(Vec::as_slice);
+                let folders = folders.unwrap_or_default().iter();
+                (
+                    text(&l["name"]),
+                    folders.map(|f| text(&f["fullPath"])).collect(),
+                )
+            })
+            .collect())
+    }
+
+    /// It makes the folder if it is not there.
+    pub fn add_library(
+        &self,
+        token: &str,
+        name: &str,
+        kind: &str,
+        path: &str,
+    ) -> Result<(), String> {
+        self.agent
+            .post(&format!("{}/api/libraries", self.base))
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_json(json!({"name": name, "mediaType": kind, "folders": [{"fullPath": path}]}))
+            .map_err(err)?;
+        Ok(())
+    }
+}
+
+pub struct Mealie {
+    base: String,
+    agent: ureq::Agent,
+}
+
+impl Mealie {
+    pub fn new(ip: &str) -> Self {
+        Mealie {
+            base: format!("http://{ip}:9000/api"),
+            agent: agent(0),
+        }
+    }
+
+    /// Has the account that it brings been made ours? Asked without trying any password:
+    /// after five wrong ones it closes the account for a day.
+    pub fn has_admin(&self) -> Result<bool, String> {
+        let v = json_of(
+            self.agent
+                .get(&format!("{}/app/about/startup-info", self.base))
+                .call(),
+        )?;
+        let first = v["isFirstLogin"].as_bool();
+        first
+            .map(|f| !f)
+            .ok_or_else(|| "Mealie does not say if it has an administrator".into())
+    }
+
+    fn token(&self, user: &str, password: &str) -> Result<Option<String>, String> {
+        let login = self
+            .agent
+            .post(&format!("{}/auth/token", self.base))
+            .send_form(&[("username", user), ("password", password)]);
+        match login {
+            Err(ureq::Error::Status(401, _)) => Ok(None),
+            r => Ok(json_of(r)?["access_token"].as_str().map(str::to_owned)),
+        }
+    }
+
+    /// Changes the password and then the mail of the account that it brings. A cut between
+    /// the two goes on where it was.
+    pub fn make_admin(&self, password: &str) -> Result<(), String> {
+        let token = match self.token(MEALIE_FIRST.0, MEALIE_FIRST.1)? {
+            Some(token) => {
+                self.agent
+                    .put(&format!("{}/users/password", self.base))
+                    .set("Authorization", &format!("Bearer {token}"))
+                    .send_json(json!({"currentPassword": MEALIE_FIRST.1, "newPassword": password}))
+                    .map_err(err)?;
+                token
+            }
+            None => self
+                .token("admin", password)?
+                .ok_or("somebody changed the account of Mealie before Odiseus did")?,
+        };
+        let me = json_of(
+            self.agent
+                .get(&format!("{}/users/self", self.base))
+                .set("Authorization", &format!("Bearer {token}"))
+                .call(),
+        )?;
+        let id = me["id"].as_str().ok_or("Mealie does not say who entered")?;
+        let url = format!("{}/users/{id}", self.base);
+        let mut new = me.clone();
+        new["email"] = json!(MEALIE_MAIL);
+        new["fullName"] = json!("admin");
+        self.agent
+            .put(&url)
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_json(new)
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn admin_enters(&self, password: &str) -> Result<bool, String> {
+        Ok(self.token("admin", password)?.is_some())
+    }
+}
+
 pub struct Seerr {
     base: String,
     agent: ureq::Agent,
@@ -492,6 +712,44 @@ mod tests {
             seen
         });
         (base, seen)
+    }
+
+    #[test]
+    fn navidrome_says_in_its_page_if_it_has_an_administrator() {
+        let (base, _seen) = serve(&[
+            (200, r#"<script>"{\"firstTime\":true,\"x\":1}"</script>"#),
+            (200, r#"<script>"{\"firstTime\":false}"</script>"#),
+            (200, "<html>loading</html>"),
+        ]);
+        let n = Navidrome {
+            base,
+            agent: agent(0),
+        };
+        assert_eq!(n.has_admin(), Ok(false));
+        assert_eq!(n.has_admin(), Ok(true));
+        assert!(n.has_admin().is_err());
+    }
+
+    #[test]
+    fn mealie_goes_on_after_a_cut_between_password_and_mail() {
+        let (base, seen) = serve(&[
+            (401, "{}"),
+            (200, r#"{"access_token":"t"}"#),
+            (200, r#"{"id":"7","email":"changeme@example.com"}"#),
+            (200, "{}"),
+        ]);
+        let m = Mealie {
+            base,
+            agent: agent(0),
+        };
+        m.make_admin("secret").unwrap();
+        let expected = [
+            "POST /auth/token",
+            "POST /auth/token",
+            "GET /users/self",
+            "PUT /users/7",
+        ];
+        assert_eq!(seen.join().unwrap(), expected);
     }
 
     #[test]

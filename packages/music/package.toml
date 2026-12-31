@@ -1,0 +1,19 @@
+# Official Music package for Odiseus.
+# Format: docs/specs/package-format.md. What it has to do: docs/specs/small-catalog.md.
+
+[package]
+name = "music"
+version = "0.1.0"
+description = "Your own music, on the phone and the computer."
+min_odiseus = "0.1.0"
+
+# The music itself, which only this app reads. It has a second copy each night.
+[[folder]]
+role = "media.music"
+default = "media/music"
+
+[[service]]
+name = "navidrome"
+app = "navidrome"
+image = "docker.io/deluan/navidrome:0.66.0@sha256:3df0fca81d2b81d3ccff31ab654dff091f87925aaf88ff1724fc4a6baed2e04f"
+web_port = 4533

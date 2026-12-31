@@ -101,6 +101,8 @@ pub fn config_mount(app: &str) -> &'static str {
         "immich-db" => "/var/lib/postgresql/data",
         "immich-cache" => "/data",
         "opencloud" => "/var/lib/opencloud",
+        "navidrome" => "/data",
+        "mealie" => "/app/data",
         _ => "/config",
     }
 }
@@ -127,7 +129,10 @@ fn p(path: &Path) -> String {
 
 /// Does this app get the whole data folder?
 fn has_data(app: &str) -> bool {
-    !matches!(app, "seerr" | "prowlarr" | "opencloud") && !app.starts_with("immich")
+    !matches!(
+        app,
+        "seerr" | "prowlarr" | "opencloud" | "navidrome" | "audiobookshelf" | "mealie"
+    ) && !app.starts_with("immich")
 }
 
 /// Where an app with the whole data folder must find nothing: what cannot be downloaded again,
@@ -155,6 +160,8 @@ pub fn own_mount(app: &str) -> &'static str {
     match app {
         // Apart from its data, or Docker would make the folder above it as root.
         "opencloud" => "/files",
+        "navidrome" => "/music",
+        "audiobookshelf" => "/audiobooks",
         _ => "/data",
     }
 }
@@ -201,19 +208,31 @@ fn service_block(package: &Package, s: &Service, layout: &Layout) -> String {
     }
     y.push_str("    security_opt: [\"no-new-privileges:true\"]\n");
     let config_mount = config_mount(&s.app);
-    if s.app == "seerr" {
-        // Seerr's image takes no PUID/PGID: run it as the odiseus user directly.
+    // These images take no PUID/PGID: run them as the odiseus user directly.
+    let as_user = matches!(s.app.as_str(), "seerr" | "navidrome" | "audiobookshelf");
+    if as_user {
         y.push_str(&format!("    user: {}\n", q(&ids)));
+    }
+    if s.app == "seerr" {
         y.push_str("    init: true\n");
     }
     y.push_str("    environment:\n");
-    if s.app != "seerr" {
+    if !as_user {
         y.push_str(&format!("      PUID: {}\n", q(&layout.uid.to_string())));
         y.push_str(&format!("      PGID: {}\n", q(&layout.gid.to_string())));
     }
     y.push_str(&format!("      TZ: {}\n", q(&layout.tz)));
     if s.app == "qbittorrent" {
         y.push_str("      WEBUI_PORT: \"8080\"\n");
+    }
+    match s.app.as_str() {
+        // It sends nothing about this home to its authors.
+        "navidrome" => y.push_str("      ND_ENABLEINSIGHTSCOLLECTOR: \"false\"\n"),
+        // Above 1024, where a user without privileges can listen.
+        "audiobookshelf" => y.push_str("      PORT: \"13378\"\n"),
+        // Nobody makes an account by themselves (small-catalog, R6).
+        "mealie" => y.push_str("      ALLOW_SIGNUP: \"false\"\n"),
+        _ => {}
     }
     if uses_env_file(&s.app) {
         y.push_str(&format!(
@@ -229,6 +248,25 @@ fn service_block(package: &Package, s: &Service, layout: &Layout) -> String {
             p(&layout.app_config(&s.name))
         ))
     ));
+    if s.app == "audiobookshelf" {
+        // Covers and what it makes of each book, beside its settings.
+        y.push_str(&format!(
+            "      - {}\n",
+            q(&format!(
+                "{}:/metadata",
+                p(&layout.app_config(&s.name).join("metadata"))
+            ))
+        ));
+    }
+    if let Some(folder) = own_folder(package, &s.app, layout) {
+        // The music is only read (R11); books and podcasts are also downloaded into.
+        let mode = if s.app == "navidrome" { ":ro" } else { "" };
+        let mount = own_mount(&s.app);
+        y.push_str(&format!(
+            "      - {}\n",
+            q(&format!("{}:{mount}{mode}", p(&folder)))
+        ));
+    }
     if has_data(&s.app) {
         // One shared mount for downloads and media, so hard links work.
         y.push_str(&format!(

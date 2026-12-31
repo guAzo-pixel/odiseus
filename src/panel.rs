@@ -4959,7 +4959,7 @@ mod tests {
             json!({ "do": "restart", "app": "--help" }),
             json!({ "do": "prepare", "packages": [] }),
             json!({ "do": "prepare", "packages": ["files", "/tmp/mine"] }),
-            json!({ "do": "prepare", "packages": ["files", "files", "files", "files"] }),
+            json!({ "do": "prepare", "packages": vec!["files"; package::OFFICIAL.len() + 1] }),
             json!({ "do": "stop", "app": "../x" }),
             json!({ "do": "install", "package": "photos", "disk": "/etc" }),
         ] {
@@ -4976,7 +4976,8 @@ mod tests {
         assert!(small.contains(&vec!["photos", "files"]));
         assert!(!small.contains(&vec!["multimedia", "photos"]));
         assert!(!small.contains(&package::OFFICIAL.to_vec()));
-        assert_eq!(choices_in(7400).len(), 7);
+        // With 8 GB everything fits, and with it any part.
+        assert_eq!(choices_in(7400).len(), (1 << package::OFFICIAL.len()) - 1);
 
         // Only while there are no apps: its name alone leaves a package without any.
         let d = tempfile::tempdir().unwrap();
@@ -5021,7 +5022,11 @@ mod tests {
         let films = package::check(films).unwrap();
         let dir = d.path().join("package");
         crate::backup::save_package(&dir, package::official("photos").unwrap()).unwrap();
-        assert_eq!(p.offers(), ["multimedia", "files"]);
+        let others: Vec<_> = package::OFFICIAL
+            .into_iter()
+            .filter(|n| *n != "photos")
+            .collect();
+        assert_eq!(p.offers(), others);
         let there = installed::read(&dir).unwrap();
         let tight = p.tight_in(3900, &there);
         let films_need = json!({ "has": 4, "needs": 8, "with": true });
