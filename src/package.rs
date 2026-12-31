@@ -686,7 +686,14 @@ fn check_operations(c: &mut Checker<'_>, services: &[Service], connections: &[(S
 }
 
 /// The packages that Odiseus brings, in the order in which the panel offers them.
-pub const OFFICIAL: [&str; 3] = ["multimedia", "photos", "files"];
+pub const OFFICIAL: [&str; 6] = [
+    "multimedia",
+    "photos",
+    "files",
+    "music",
+    "audiobooks",
+    "recipes",
+];
 
 /// What the apps of these official packages need together, in MB.
 pub fn memory(names: &[&str]) -> u64 {
@@ -702,6 +709,9 @@ pub fn official(name: &str) -> Option<&'static str> {
         "multimedia" => Some(include_str!("../packages/multimedia/package.toml")),
         "photos" => Some(include_str!("../packages/photos/package.toml")),
         "files" => Some(include_str!("../packages/files/package.toml")),
+        "music" => Some(include_str!("../packages/music/package.toml")),
+        "audiobooks" => Some(include_str!("../packages/audiobooks/package.toml")),
+        "recipes" => Some(include_str!("../packages/recipes/package.toml")),
         _ => None,
     }
 }

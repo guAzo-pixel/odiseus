@@ -22,7 +22,7 @@ use odiseus::{
 };
 
 const USAGE: &str =
-    "<package> is `multimedia`, `photos` or `files`, or a folder with a package.toml, such as ./my-package
+    "<package> is `multimedia`, `photos`, `files`, `music`, `audiobooks`, `recipes`, or a folder with a package.toml, such as ./my-package
 usage:
   odiseus --version
   odiseus package check <package>
@@ -1080,7 +1080,7 @@ fn unfinished_work(base: &Layout) -> Result<(), String> {
         return Ok(());
     }
     let run_lock = passing_lock(base)?;
-    let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    let state = State::open_to_look(&db, &run_lock).map_err(|e| e.to_string())?;
     match state.unfinished_update().map_err(|e| e.to_string())? {
         Some(u) => Err(update::unfinished_message(&u)),
         None => Ok(()),
@@ -1964,11 +1964,22 @@ fn needed_secrets(pkg: &package::Package, made: impl Fn(&str) -> bool) -> Vec<St
             needed.push(format!("{}.env", s.name));
         }
     }
-    // These two take the password before their login counts as done.
+    for s in pkg.services.iter().filter(|s| s.app == "navidrome") {
+        if made("navidrome.ready") {
+            needed.extend([
+                format!("{}.encryption_key", s.name),
+                format!("{}.env", s.name),
+            ]);
+        }
+    }
+    // These take the password before their login counts as done.
     let first = [
         "qbittorrent.config",
         "jellyfin.first_run",
         "immich.first_run",
+        "navidrome.first_run",
+        "audiobookshelf.first_run",
+        "mealie.first_run",
     ];
     if first.iter().chain(adapters::LOGINS).any(|id| made(id)) {
         needed.push("admin.password".into());
@@ -2092,6 +2103,7 @@ fn make_backup(
                     let db = pkg.services.iter().find(|s| s.app == "immich-db");
                     secrets.get(&format!("{}.password", db.map_or("immich-db", |s| &s.name)))
                 }
+                Some("navidrome") => secrets.get(&format!("{service}.encryption_key")),
                 _ => secrets.get(&format!("{service}.api_key")),
             };
             if !key.is_ok_and(|k| !k.trim().is_empty() && text.contains(k.trim())) {
@@ -4255,7 +4267,7 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
     })?;
     places.check_no_cut_restore()?;
     let opened = lock::acquire(&base.state().join("lock")).and_then(|l| {
-        let state = State::open(&db, &l).map_err(|e| lock::LockError::Io(e.to_string()))?;
+        let state = State::open_to_look(&db, &l).map_err(|e| lock::LockError::Io(e.to_string()))?;
         Ok((l, state))
     });
     let (_run_lock, state) = match opened {
@@ -4719,7 +4731,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Shows stored state only; opening an old DB can migrate it, so take the lock too.
+/// Shows stored state, or marks an operation as left to the user. Only the second changes the file.
 fn state_command(manual: Option<(&str, bool)>) -> ExitCode {
     let base = Layout::standard(0, 0, "Etc/UTC");
     let result = (|| -> Result<(), String> {
@@ -4736,7 +4748,11 @@ fn state_command(manual: Option<(&str, bool)>) -> ExitCode {
             Ok(_) => {}
         }
         let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-        let mut state = State::open(&path, &run_lock).map_err(|e| e.to_string())?;
+        let mut state = match manual {
+            Some(_) => State::open(&path, &run_lock),
+            None => State::open_to_look(&path, &run_lock),
+        }
+        .map_err(|e| e.to_string())?;
         if let Some((id, enabled)) = manual {
             state.set_manual(id, enabled).map_err(|e| e.to_string())?;
             if enabled {

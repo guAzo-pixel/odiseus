@@ -18,9 +18,12 @@ use crate::removed::size;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    /// The photos, or the files, with the settings and databases that speak of them.
+    /// The photos, files, music or audiobooks, with the settings and databases that speak of
+    /// them.
     Photos,
     Files,
+    Music,
+    Audiobooks,
     Movie,
     Series,
     /// What is left in the downloads.
@@ -114,12 +117,17 @@ fn all(l: &Layout, gone: &Package, rest: &Package) -> Result<Vec<What>, String> 
         let (kind, prefix) = match *role {
             "photos" => (Kind::Photos, "photos"),
             "files" => (Kind::Files, "files"),
+            "media.music" => (Kind::Music, "music"),
+            "media.audiobooks" => (Kind::Audiobooks, "audiobooks"),
             "media.movies" => (Kind::Movie, "movies"),
             "media.tv" => (Kind::Series, "tv"),
             _ => continue,
         };
         let inside = entries(folder)?;
-        if matches!(kind, Kind::Photos | Kind::Files) {
+        if matches!(
+            kind,
+            Kind::Photos | Kind::Files | Kind::Music | Kind::Audiobooks
+        ) {
             // Its database speaks of these files: one without the other is broken.
             with_data = true;
             if inside.is_empty() && settings.is_empty() {
@@ -333,7 +341,7 @@ fn remove(path: &Path) -> Result<(), String> {
 /// The apps whose settings and databases go with these items. Said by the words and not by
 /// what is left, so that a deletion that was cut still has its records taken away.
 pub fn apps_that_go(gone: &Package, rest: &Package, ids: &[String]) -> Vec<String> {
-    let all = ["photos", "files", "settings"];
+    let all = ["photos", "files", "music", "audiobooks", "settings"];
     match ids.iter().any(|i| all.contains(&i.as_str())) {
         true => mine(gone, rest).into_iter().map(str::to_owned).collect(),
         false => Vec::new(),

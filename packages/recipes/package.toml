@@ -1,0 +1,14 @@
+# Official Recipes package for Odiseus.
+# Format: docs/specs/package-format.md. What it has to do: docs/specs/small-catalog.md.
+
+[package]
+name = "recipes"
+version = "0.1.0"
+description = "Keep recipes from any web page, and plan meals."
+min_odiseus = "0.1.0"
+
+[[service]]
+name = "mealie"
+app = "mealie"
+image = "ghcr.io/mealie-recipes/mealie:v3.33.0@sha256:43e341f29ce3929e90ba3492e6f72046793bb18833d81138b0b0149903882392"
+web_port = 9000
