@@ -29,7 +29,8 @@ export const state = (d, sub = "", hiring = null) => {
   const company = hiring ?? d.company;
   if (step) return { side: step, company };
   if (exposed(d)) return { side: "leak" };
-  if (d.choice === "vpn") return { side: "patch", cut: broken(d), company: d.company };
+  // Boards only when it has been seen to work, or with the sail in when it is known not to.
+  if (d.choice === "vpn") return broken(d) || d.protected ? { side: "patch", cut: broken(d), company: d.company } : { side: "", cut: false };
   return { side: "", cut: false };
 };
 
@@ -56,6 +57,8 @@ export function downloads(k) {
     // A file of a VPN is a few lines.
     if (!f || f.size > 16384) wrong = w.not_a_file;
     else text.value = await f.text();
+    // The same one can be chosen again.
+    file.value = "";
     k.again();
   };
   file.addEventListener("change", () => taken(file.files[0]));
@@ -76,8 +79,8 @@ export function downloads(k) {
   };
 
   const working = (s) => (s.busy && ["protect", "unprotected", "stopdownloads", "checkdownloads"].includes(s.work?.order.do) ? [make("p", { class: "load", role: "status" }, t.doing[s.work.order.do]), make("progress")] : null);
-  const failed = (s) => (!s.busy && s.work?.order.do === "protect" && s.work.state !== "done" && s.work.recent
-    ? [make("p", { class: "bad", role: "alert" }, w.failed), make("details", {}, make("summary", {}, t.details), make("pre", {}, s.work.said))] : []);
+  const failed = (s) => (!s.busy && ["protect", "unprotected", "stopdownloads", "checkdownloads"].includes(s.work?.order.do) && s.work.state !== "done" && s.work.recent
+    ? [make("p", { class: "bad", role: "alert" }, s.work.order.do === "protect" ? w.failed : w.not_done, exposed(s.downloads) ? ` ${w.still_open}` : ""), make("details", {}, make("summary", {}, t.details), make("pre", {}, s.work.said))] : []);
   const ask = (order) => k.want({ do: order });
   // Taking the protection off stops the downloads until it is chosen again (R14).
   const remove = async () => { if (confirm(w.remove_sure)) await k.sure(ask("stopdownloads")); };
@@ -87,7 +90,7 @@ export function downloads(k) {
     return {
       top: [crumb(exposed(d) ? w.crumb_open : w.crumb), big(held ? (home ? w.stopped : w.first) : w.leak),
         make("p", { class: "first" }, held ? (home ? w.home_why : w.first_why) : w.leak_why),
-        ...(working(s) ?? [buttons(link("choose", w.cover, "main"),
+        ...(working(s) ?? [...failed(s), buttons(link("choose", w.cover, "main"),
           d.choice === "open" ? make("a", { class: "button", href: "#services" }, t.back) : button(w.go_on, () => k.sure(ask("unprotected"))))])],
       foot: [facts(w.risk)],
     };
@@ -144,6 +147,10 @@ export function downloads(k) {
       if (!text.value.trim()) return void text.focus();
       try {
         const number = company === "airvpn" || company === "other" ? Number(port.value) || null : null;
+        if (number != null && !(Number.isInteger(number) && number > 0 && number < 65536)) {
+          wrong = w.bad_port;
+          return void k.again();
+        }
         await k.sure(() => k.call("/api/downloads", { config: text.value, company, port: number }));
         // It is not kept in the page once it is given.
         text.value = "";
@@ -151,7 +158,7 @@ export function downloads(k) {
         await k.refresh();
       } catch (e) {
         if (e.message === "again" || e.message === "enter") throw e;
-        wrong = e.message === "busy" ? t.e_busy : e.message === "net" ? t.net : e.message;
+        wrong = `${t[`e_${e.message}`] ?? t.e_failed}${exposed(s.downloads) ? ` ${w.still_open}` : ""}`;
         k.again();
       }
     };
@@ -160,25 +167,37 @@ export function downloads(k) {
       make("label", { class: "field-of" }, w.paste, text),
       company === "airvpn" || company === "other" ? make("label", { class: "field-of" }, company === "airvpn" ? w.number : w.number_any, port) : null,
       wrong ? make("p", { class: "bad", role: "alert" }, wrong) : null,
-      ...(working(s) ?? [...failed(s), buttons(use)])], foot: [facts(w.kept)] };
+      // Who downloads openly is not told that nothing starts.
+      ...(working(s) ?? [...failed(s), buttons(use)])], foot: [facts(exposed(s.downloads) ? [...w.kept.slice(0, 2), [w.if_no, w.stays_open]] : w.kept)] };
+  }
+
+  // Another key starts from the company that is there, not from what was looked at before.
+  const afresh = () => { chosen = null; other = false; };
+  const other_key = () => make("a", { class: "button", href: "#services/give", onclick: afresh }, w.other_key);
+  const take_off = () => make("p", { class: "fine" }, button(w.remove, remove, "plain"));
+
+  // Turned off by the person: nothing is downloaded, and nothing here can be looked at.
+  function off(s) {
+    return { top: [crumb(w.crumb), small(w.off), make("p", { class: "first" }, w.off_why),
+      buttons(button(w.turn_on, k.want({ do: "start", app: "qbittorrent" }), "main"))], foot: [] };
   }
 
   function covered(s, d) {
     const name = w.names[d.company] ?? w.a_vpn, problem = d.problem;
     if (broken(d)) {
       return { top: [crumb(w.crumb), big(w.stopped), make("p", { class: "first" }, w.problems[problem]?.(name) ?? w.problems.noanswer(name), " ", w.stopped_why[0], make("b", {}, w.stopped_why[1])),
-        ...(working(s) ?? [buttons(button(w.try_now, ask("checkdownloads"), "main"), link("give", w.other_key)), make("p", { class: "fine" }, make("button", { type: "button", class: "plain", onclick: remove }, w.remove))])],
+        ...(working(s) ?? [...failed(s), buttons(button(w.try_now, ask("checkdownloads"), "main"), other_key()), take_off()])],
         foot: [facts(w.meanwhile(d.since ? k.ago(d.since) : null))] };
     }
     if (!d.protected) {
       return { top: [crumb(w.crumb), small(w.checking), make("p", { class: "first" }, w.checking_why),
-        ...(working(s) ?? [buttons(button(w.try_now, ask("checkdownloads"), "main"), link("give", w.other_key))])], foot: [] };
+        ...(working(s) ?? [...failed(s), buttons(button(w.try_now, ask("checkdownloads"), "main"), other_key()), take_off()])], foot: [] };
     }
     const address = (a) => make("span", { class: "num" }, a ?? "—");
     const app = k.apps.get("qbittorrent");
     return {
       top: [crumb(w.crumb), big(w.covered), make("p", { class: "first" }, make("b", {}, name), w.covered_why),
-        ...(working(s) ?? [buttons(app ? site(app, w.go_downloads, "main") : null, link("choose", w.change)), make("p", { class: "fine" }, make("button", { type: "button", class: "plain", onclick: remove }, w.remove))])],
+        ...(working(s) ?? [...failed(s), buttons(app ? site(app, w.go_downloads, "main") : null, link("choose", w.change)), take_off()])],
       foot: [facts([[w.they_see, address(d.outside), w.of_vpn(name)], [w.of_home, address(d.home), w.not_out], [w.if_falls, w.if_falls_why]]),
         make("p", { class: "fine" }, d.port ? w.port(d.port) : w.no_port, " ", w.searches)],
     };
@@ -191,10 +210,11 @@ export function downloads(k) {
       // Once it is given, what comes is how it is now.
       if (sent && !s.busy && s.work?.order.do === "protect") {
         sent = false;
+        if (s.work.state === "done") afresh();
         if (s.work.state === "done" && location.hash === "#services/give") location.hash = "services/downloads";
       }
       const said = sub === "choose" ? choose(s) : sub === "compare" ? compare() : sub === "hire" ? hire() : sub === "key" ? key() : sub === "give" ? give(s)
-        : d.choice === "vpn" ? covered(s, d) : leak(s, d);
+        : f.state("qbittorrent") === "off" ? off(s) : d.choice === "vpn" ? covered(s, d) : leak(s, d);
       return { top: [make("div", { class: said.wide ? "downs" : "half" }, ...said.top.filter(Boolean))], foot: said.foot };
     },
     hiring: () => (other ? "other" : at()),

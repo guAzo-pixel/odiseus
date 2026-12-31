@@ -873,7 +873,9 @@ pub fn serve() -> Result<(), String> {
         let folder = Path::new(KEY).parent().expect("it is in a folder");
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             if entry.file_name().to_string_lossy().starts_with(".tmp")
-                || entry.path() == Path::new(KEY)
+                || [KEY, DOWNLOADS, ACCOUNT]
+                    .iter()
+                    .any(|f| entry.path() == Path::new(f))
             {
                 let _ = fs::remove_file(entry.path());
             }

@@ -286,6 +286,8 @@ enum No {
     Name,
     Taken,
     Inside,
+    /// Why the file of a VPN is not used.
+    Vpn(crate::protection::Refused),
     /// Something broke; the reason is in the log.
     Failed(String),
 }
@@ -321,6 +323,18 @@ impl IntoResponse for No {
             No::Name => (StatusCode::UNPROCESSABLE_ENTITY, "name"),
             No::Taken => (StatusCode::CONFLICT, "taken"),
             No::Inside => (StatusCode::CONFLICT, "inside"),
+            No::Vpn(why) => {
+                use crate::protection::Refused;
+                let why = match why {
+                    Refused::NotOne => "vpn_not_one",
+                    Refused::Orders => "vpn_orders",
+                    Refused::Incomplete(_) => "vpn_incomplete",
+                    Refused::Wrong(_) => "vpn_wrong",
+                    Refused::ManyServers => "vpn_servers",
+                    Refused::NoIpv4 => "vpn_ipv4",
+                };
+                (StatusCode::UNPROCESSABLE_ENTITY, why)
+            }
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
                 (StatusCode::INTERNAL_SERVER_ERROR, "failed")
@@ -1423,9 +1437,9 @@ impl Panel {
         // Who changes the VPN that is in place chooses where the downloads go.
         self.confirm_if_protected(domain, token, at)?;
         if v.config.len() > 16 * 1024 {
-            return Err(No::Failed("that is not the file of a VPN".into()));
+            return Err(No::Vpn(crate::protection::Refused::NotOne));
         }
-        crate::protection::read(&v.config).map_err(|e| No::Failed(e.to_string()))?;
+        crate::protection::read(&v.config).map_err(No::Vpn)?;
         let order = Order::Protect {
             company: v.company,
             port: v.port,
@@ -1456,8 +1470,20 @@ impl Panel {
         token: Option<&str>,
         at: Instant,
     ) -> Result<(), No> {
-        let choice = crate::protection::Choice::read(&self.state);
-        if matches!(choice, Ok(crate::protection::Choice::Vpn(_))) {
+        use crate::protection::{Choice, FILE, PRIVATE_KEY};
+        // As the engine reads it: keys without a choice are of one that was lost. And one that
+        // cannot be read may be a VPN.
+        let lost = !self.state.join(FILE).exists()
+            && self
+                .state
+                .with_file_name("secrets")
+                .join(PRIVATE_KEY)
+                .exists();
+        let open = matches!(
+            Choice::read(&self.state),
+            Ok(Choice::Unasked | Choice::Open | Choice::Held)
+        );
+        if lost || !open {
             Self::recent(&self.live_of(domain), token, at)?;
         }
         Ok(())
@@ -3907,6 +3933,16 @@ mod tests {
         let file = json!({ "config": "[Interface]", "company": "other", "port": null });
         let got = b.send(&p, "/api/downloads", Some(file)).await;
         assert_eq!(got, (403, NO("again")));
+        // What is wrong with a file is said, with nothing of the file.
+        std::fs::remove_file(d.path().join(crate::protection::FILE)).unwrap();
+        let file = json!({ "config": "PrivateKey = x\nPostUp = rm", "company": "other" });
+        let got = b.send(&p, "/api/downloads", Some(file)).await;
+        assert_eq!(got.0, 422);
+        assert!(
+            got.1["error"].as_str().unwrap().starts_with("vpn_"),
+            "{}",
+            got.1
+        );
         // Looking again changes nothing, and asks nothing.
         let got = b
             .send(&p, "/api/do", Some(json!({ "do": "checkdownloads" })))

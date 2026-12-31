@@ -614,7 +614,9 @@ function status(apps, bar, codes, secret) {
       // Nothing of films changes until this is answered, and what is not in the language is seen here.
       s.language && !s.language.language && !s.busy ? [t.tongue.ask, t.tongue.ask_why, go("services/language", t.tongue.choose)] : null,
       // The same choice as a notice until it is answered (protected-downloads, R3), and a VPN that fell.
-      ["unasked", "held"].includes(s.downloads?.choice) ? [t.down.leak.join(" "), s.downloads.choice === "held" ? t.down.first_why : t.down.leak_why, go("services/downloads", t.down.cover)] : null,
+      s.downloads?.choice === "unasked" ? [t.down.leak.join(" "), t.down.leak_why, go("services/downloads", t.down.cover)] : null,
+      s.downloads?.choice === "held" ? (s.downloads.problem === "homeaddress" ? [t.down.stopped.join(" "), t.down.home_why, go("services/downloads", t.down.cover)] : [t.down.first.join(" "), t.down.first_why, go("services/downloads", t.down.cover)]) : null,
+      s.downloads?.choice === "vpn" && !s.downloads.protected && !s.downloads.problem && !s.busy && f.state("qbittorrent") !== "off" ? [t.down.checking, t.down.checking_why, go("services/downloads", t.down.try_now)] : null,
       broken(s.downloads) ? [t.down.stopped.join(" "), t.down.problems[s.downloads.problem]?.(t.down.names[s.downloads.company] ?? t.down.a_vpn) ?? "", go("services/downloads", t.down.try_now)] : null,
       s.language?.nowhere ? [t.tongue.nowhere, t.tongue.nowhere_why, apps.has("prowlarr") ? make("a", { class: "button", href: apps.get("prowlarr"), target: "_blank", rel: "noreferrer" }, t.tongue.nowhere_go) : null] : null,
       s.language?.language && pending(s).length ? [t.tongue.count(pending(s).length), t.tongue.count_why, go("services/other", t.tongue.see)] : null,
