@@ -759,13 +759,17 @@ pub static ADAPTERS: &[Adapter] = &[
             "docker.io/deluan/navidrome:0.66.0@sha256:3df0fca81d2b81d3ccff31ab654dff091f87925aaf88ff1724fc4a6baed2e04f",
         ],
         folders: &["media.music"],
-        secrets: &[],
+        secrets: &[Secret {
+            name: "navidrome.encryption_key",
+            delivery: SecretDelivery::EnvVar("ND_PASSWORDENCRYPTIONKEY"),
+        }],
         stores_copies_of: &[],
         operations: &[
             op("navidrome.folders", &["host.layout"], &[], FOLDERS),
+            op("navidrome.env", &["host.layout"], &["password"], ENV),
             op(
                 "navidrome.start",
-                &["navidrome.folders", "host.compose_file"],
+                &["navidrome.folders", "navidrome.env", "host.compose_file"],
                 &["image"],
                 START,
             ),

@@ -198,7 +198,7 @@ fn duplicate_folder_role_is_rejected() {
 
 #[test]
 fn unknown_folder_role_is_rejected() {
-    let text = minimal().replace("role = \"media.tv\"", "role = \"media.music\"");
+    let text = minimal().replace("role = \"media.tv\"", "role = \"media.games\"");
     has(&text, "unknown folder role");
 }
 

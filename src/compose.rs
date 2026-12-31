@@ -89,7 +89,7 @@ pub fn container(service: &str) -> String {
 pub fn uses_env_file(app: &str) -> bool {
     matches!(
         app,
-        "sonarr" | "radarr" | "prowlarr" | "immich" | "immich-db" | "opencloud"
+        "sonarr" | "radarr" | "prowlarr" | "immich" | "immich-db" | "opencloud" | "navidrome"
     )
 }
 

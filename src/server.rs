@@ -847,6 +847,11 @@ impl ServerRunner {
             let password = self.admin_password(create)?;
             return Ok(format!("IDM_ADMIN_PASSWORD={password}\n"));
         }
+        // Without its own key, it hides the passwords it keeps with one that everybody knows.
+        if app == "navidrome" {
+            let key = self.secret(&format!("{service}.encryption_key"), create)?;
+            return Ok(format!("ND_PASSWORDENCRYPTIONKEY={key}\n"));
+        }
         let key = self.secret(&format!("{service}.api_key"), create)?;
         let p = app.to_ascii_uppercase();
         Ok(format!(
@@ -2246,7 +2251,12 @@ impl ServerRunner {
             ("audiobookshelf", ["library", which]) => (|| {
                 let a = media::Audiobookshelf::new(&self.ip(service)?);
                 let Some(token) = a.token(&self.admin_password(false)?)? else {
-                    return unavailable("the login of Audiobookshelf is refused".into());
+                    // Once it was made, the password is of whoever changes it there. Before,
+                    // applying it says what to do.
+                    return Ok(match &known.fingerprint {
+                        Some(made) => correct(made.clone()),
+                        None => Check::Missing,
+                    });
                 };
                 let (name, _, path) = shelf(which).ok_or("no such library")?;
                 let libraries = a.libraries(&token)?;
@@ -2528,9 +2538,12 @@ impl ServerRunner {
             })(),
             ("audiobookshelf", ["library", which]) => (|| {
                 let a = media::Audiobookshelf::new(&self.ip(service)?);
-                let token = a
-                    .token(&self.admin_password(false)?)?
-                    .ok_or("the login of Audiobookshelf is refused")?;
+                let Some(token) = a.token(&self.admin_password(false)?)? else {
+                    return Ok(Apply::Refused(format!(
+                        "{service} does not accept the login of Odiseus: somebody changed the password. Put back the one that `sudo odiseus password` shows, or make the libraries yourself: sudo odiseus manual {} on, and then the same command again",
+                        op.id
+                    )));
+                };
                 let (name, kind, path) = shelf(which).ok_or("no such library")?;
                 a.add_library(&token, name, kind, path)?;
                 Ok(Apply::Ok)
