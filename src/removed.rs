@@ -20,6 +20,10 @@ pub struct Removed {
     pub since: u64,
     /// The text of the package as it was: it says which folders and apps were its own.
     pub package: String,
+    /// What was being deleted when it did not get to its end (R14). Until it does, the package
+    /// is not added again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleting: Vec<String>,
 }
 
 /// An error if it cannot be read: taking it for empty would forget whose data is there.
@@ -56,6 +60,23 @@ pub fn add(state: &Path, one: Removed) -> Result<(), String> {
     }
     all.push(one);
     all.sort_by(|a, b| a.name.cmp(&b.name));
+    write(state, &all)
+}
+
+/// Changes what is written of `name`; None takes it off the list.
+pub fn change(
+    state: &Path,
+    name: &str,
+    to: impl FnOnce(Removed) -> Option<Removed>,
+) -> Result<(), String> {
+    let mut all = read(state)?;
+    let Some(at) = all.iter().position(|r| r.name == name) else {
+        return Ok(());
+    };
+    let one = all.remove(at);
+    if let Some(one) = to(one) {
+        all.insert(at, one);
+    }
     write(state, &all)
 }
 
@@ -118,6 +139,7 @@ mod tests {
             name: name.into(),
             since,
             package: String::new(),
+            deleting: Vec::new(),
         }
     }
 

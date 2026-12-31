@@ -17,8 +17,8 @@ use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
 use odiseus::vault::Back;
 use odiseus::{
-    adapters, choice, installed, large, lock, lost, names, notices, package, plan, preflight,
-    removed, saving, secrets::SecretStore, service, state::State, tunnel,
+    adapters, choice, installed, large, leftovers, lock, lost, names, notices, package, plan,
+    preflight, removed, saving, secrets::SecretStore, service, state::State, tunnel,
 };
 
 const USAGE: &str =
@@ -29,6 +29,8 @@ usage:
   odiseus install <package> [--yes] [--data-root <path>]
   odiseus prepare <package>...
   odiseus remove <package> [--yes | --plan]
+  odiseus data list [--json]
+  odiseus data delete <package> <item>... [--yes]
   odiseus update <service>|all <package> [--yes] [--data-root <path>] [--rollback]
   odiseus backup key
   odiseus backup <folder>|now
@@ -62,6 +64,8 @@ fn main() -> ExitCode {
         Ok(Command::Prepare(names)) => or_fail(prepare(names)),
         Ok(Command::Remove(name, yes)) => or_fail(remove(name, yes)),
         Ok(Command::RemovePlan(name)) => or_fail(remove_plan(name)),
+        Ok(Command::DataList(json)) => or_fail(data_list(json)),
+        Ok(Command::DataDelete(name, items, yes)) => or_fail(data_delete(name, &items, yes)),
         Ok(Command::Update(service, p, a)) => or_fail(update_app(service, p, a)),
         Ok(Command::Backup(dest)) => or_fail(backup_command(dest.map(Path::new))),
         Ok(Command::BackupUseKey(recipient)) => or_fail(backup_use_key(recipient)),
@@ -154,6 +158,8 @@ enum Command<'a> {
     Prepare(Vec<&'a str>),
     Remove(&'a str, bool),
     RemovePlan(&'a str),
+    DataList(bool),
+    DataDelete(&'a str, Vec<String>, bool),
     Update(&'a str, &'a str, InstallArgs),
     /// To this folder, or to the one of the schedule.
     Backup(Option<&'a str>),
@@ -217,6 +223,20 @@ impl<'a> Command<'a> {
             ["remove", name] if !name.starts_with('-') => Ok(Self::Remove(name, false)),
             ["remove", name, "--yes"] if !name.starts_with('-') => Ok(Self::Remove(name, true)),
             ["remove", name, "--plan"] if !name.starts_with('-') => Ok(Self::RemovePlan(name)),
+            ["data", "list"] => Ok(Self::DataList(false)),
+            ["data", "list", "--json"] => Ok(Self::DataList(true)),
+            ["data", "delete", name, rest @ ..] if !name.starts_with('-') => {
+                let yes = rest.last() == Some(&"--yes");
+                let items = &rest[..rest.len() - usize::from(yes)];
+                match items.is_empty() {
+                    true => Err("say what to delete; `odiseus data list` names it".into()),
+                    false => Ok(Self::DataDelete(
+                        name,
+                        items.iter().map(|i| (*i).to_owned()).collect(),
+                        yes,
+                    )),
+                }
+            }
             ["prepare", names @ ..]
                 if !names.is_empty() && names.iter().all(|n| package::official(n).is_some()) =>
             {
@@ -536,6 +556,13 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // Half deleted, it must not come back as if its data were whole (remove, R14).
+    if let Some((p, _)) = &new
+        && let Err(e) = not_half_deleted(&base, &p.name)
+    {
+        eprintln!("{e}");
+        return ExitCode::from(1);
+    }
     let pkg = installed::together(&all);
     let before = installed::server(&places(&base).package_dir()).ok();
     let is_there = |app: &str| {
@@ -1086,6 +1113,195 @@ fn save_no_apps(dir: &Path, rest: &package::Package) -> Result<(), String> {
     installed::save(dir, &(rest.clone(), package::EMPTY.to_owned()))
 }
 
+fn not_half_deleted(base: &Layout, name: &str) -> Result<(), String> {
+    let all = removed::read(&base.state())?;
+    match all
+        .iter()
+        .find(|r| r.name == name && !r.deleting.is_empty())
+    {
+        Some(r) => Err(format!(
+            "deleting the data of `{name}` did not end. First: sudo odiseus data delete {name} {}",
+            r.deleting
+                .iter()
+                .map(|i| format!("'{}'", i.replace('\'', "'\\''")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )),
+        None => Ok(()),
+    }
+}
+
+/// A package that was removed, and what is installed now, as one. None if it is installed
+/// again, or its list says nothing that can be read.
+fn gone_and_rest(
+    base: &Layout,
+    one: &removed::Removed,
+) -> Result<Option<(package::Package, package::Package)>, String> {
+    let there = there(base)?;
+    if there.iter().any(|(p, _)| p.name == one.name) {
+        return Ok(None);
+    }
+    let gone = package::check(&one.package)
+        .map_err(|_| format!("what is written of `{}` is damaged", one.name))?;
+    let rest = match there.is_empty() {
+        true => package::check(package::EMPTY).map_err(|_| "the empty package is wrong")?,
+        false => installed::together(&there),
+    };
+    Ok(Some((gone, rest)))
+}
+
+/// `odiseus data list`: what was removed, since when, and what there is to delete of it.
+fn data_list(json: bool) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    if !base.state().join("odiseus.db").exists() {
+        return Err("nothing is installed, or this needs sudo".into());
+    }
+    data_disk_is_there(&base)?;
+    let mut list = Vec::new();
+    for one in removed::read(&base.state())? {
+        let Some((gone, rest)) = gone_and_rest(&base, &one)? else {
+            continue;
+        };
+        let items = leftovers::items(&base, &gone, &rest)?;
+        let bytes = removed::size(&removed::places(&base, &gone, &rest));
+        list.push(serde_json::json!({
+            "package": one.name,
+            "since": one.since,
+            "bytes": bytes,
+            "items": items,
+            "deleting": one.deleting,
+        }));
+    }
+    if json {
+        println!("{}", serde_json::json!({ "removed": list }));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if list.is_empty() {
+        println!("Nothing that was removed has data here.");
+    }
+    for one in &list {
+        println!(
+            "{} ({} MB)",
+            one["package"].as_str().unwrap_or_default(),
+            one["bytes"].as_u64().unwrap_or_default() / 1_000_000
+        );
+        for item in one["items"].as_array().into_iter().flatten() {
+            println!(
+                "  {}  ({} MB)",
+                item["id"].as_str().unwrap_or_default(),
+                item["bytes"].as_u64().unwrap_or_default() / 1_000_000
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `odiseus data delete`: for ever (spec: remove, R10 to R15). The same words finish it.
+fn data_delete(name: &str, items: &[String], yes: bool) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let db = base.state().join("odiseus.db");
+    if !db.exists() {
+        return Err("nothing is installed, or this needs sudo".into());
+    }
+    let find = || -> Result<_, String> {
+        let all = removed::read(&base.state())?;
+        let one = all.into_iter().find(|r| r.name == name);
+        let one = one.ok_or(format!("`{name}` is not in the list of what was removed"))?;
+        let both = gone_and_rest(&base, &one)?;
+        let (gone, rest) = both.ok_or(format!("`{name}` is installed: its data is in use"))?;
+        let there = leftovers::items(&base, &gone, &rest)?;
+        let known = |i: &String| there.iter().any(|t| t.id == *i) || one.deleting.contains(i);
+        match items.iter().find(|i| !known(i)) {
+            Some(i) => Err(format!(
+                "there is no `{i}` to delete; `sudo odiseus data list` names what there is"
+            )),
+            None => Ok((one, gone, rest)),
+        }
+    };
+    find()?;
+    if !yes {
+        println!("This deletes for ever, from this server:");
+        for i in items {
+            println!("  - {i}");
+        }
+        println!("The copies that there are in your backups are not deleted.");
+        print!("To go on, type DELETE: ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let read = std::io::stdin().lock().read_line(&mut line);
+        if read.is_err() || !matches!(line.trim(), "DELETE" | "BORRAR") {
+            println!("Nothing was deleted.");
+            return Ok(ExitCode::from(1));
+        }
+    }
+    let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+    finish_interrupted(&base)?;
+    data_disk_is_there(&base)?;
+    if large::progress(&base.state()).is_some() {
+        return Err("your files are being copied to the other disk. Wait until it ends".into());
+    }
+    if base.state().join(REMOVING).exists() {
+        return Err(format!(
+            "a removal did not end. First: sudo odiseus install {}",
+            places(&base).package_dir().display()
+        ));
+    }
+    let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        return Err(update::unfinished_message(&u));
+    }
+    let (_, gone, rest) = find()?;
+    // No app of it may be running while its files go.
+    let running = Containers::new(places(&base)).all()?;
+    let mine = apps_of(&gone, &[&rest]);
+    if let Some(app) = mine
+        .iter()
+        .find(|a| running.contains(&compose::container(a)))
+    {
+        return Err(format!(
+            "`{app}` is still there. First: sudo odiseus install"
+        ));
+    }
+    leftovers::look(&base, &gone, &rest, items)?;
+    removed::change(&base.state(), name, |mut r| {
+        let more = items.iter().filter(|i| !r.deleting.contains(i));
+        r.deleting.extend(more.cloned().collect::<Vec<_>>());
+        Some(r)
+    })?;
+    leftovers::delete(&base, &gone, &rest, items)?;
+    let apps = leftovers::apps_that_go(&gone, &rest, items);
+    for app in &apps {
+        state.forget_app(app).map_err(|e| e.to_string())?;
+    }
+    leftovers::forget_secrets(&base, &apps)?;
+    // The profiles of the language are in the databases that are gone.
+    if apps.iter().any(|a| a == "radarr" || a == "sonarr") {
+        state
+            .forget_setting(choice::SETTING)
+            .map_err(|e| e.to_string())?;
+        for file in [
+            odiseus::shown::FILE,
+            "heard.json",
+            "subtitles.json",
+            "waiting.json",
+        ] {
+            match std::fs::remove_file(base.state().join(file)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("cannot remove {file}: {e}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    let nothing = leftovers::items(&base, &gone, &rest)?.is_empty();
+    removed::change(&base.state(), name, |mut r| {
+        r.deleting.retain(|i| !items.contains(i));
+        (!nothing || !r.deleting.is_empty()).then_some(r)
+    })?;
+    println!("Deleted.");
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Takes away the containers of a package that is not one of the installed ones any more.
 fn finish_removal(base: &Layout, state: &mut State) -> Result<(), String> {
     let Ok(text) = std::fs::read_to_string(base.state().join(REMOVING)) else {
@@ -1131,6 +1347,7 @@ fn finish_removal(base: &Layout, state: &mut State) -> Result<(), String> {
             name: gone.name.clone(),
             since,
             package: text,
+            deleting: Vec::new(),
         };
         removed::add(&base.state(), one)?;
         state
@@ -4228,6 +4445,7 @@ mod tests {
             name: "multimedia".into(),
             since: 1,
             package: text.to_owned(),
+            deleting: Vec::new(),
         };
         removed::add(&base.state(), one).unwrap();
         std::fs::remove_file(base.state().join(REMOVING)).unwrap();
