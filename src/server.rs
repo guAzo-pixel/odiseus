@@ -747,9 +747,24 @@ impl ServerRunner {
 
     /// Are the settings that Docker Compose will use still those that protect the downloads?
     pub(crate) fn check_gate(&self, l: &Layout, service: &str) -> Result<(), String> {
-        // Without reading the env files: during a first install some are not made yet.
-        let args = ["config", "--format", "json", "--no-env-resolution"];
-        let o = self.compose(l, &args, secs(60))?;
+        // During a first install some env files are not made yet, and Compose refuses to say
+        // anything while one is missing, also when told not to read them. So it is asked about a
+        // copy without them: what keeps the downloads in is not in those files.
+        let text = fs::read_to_string(l.compose_file()).map_err(|e| format!("compose.yaml: {e}"))?;
+        let mut copy = tempfile::Builder::new()
+            .prefix(".check-")
+            .suffix(".yaml")
+            .tempfile_in(l.apps())
+            .map_err(|e| e.to_string())?;
+        copy.write_all(without_env_files(&text).as_bytes())
+            .map_err(|e| e.to_string())?;
+        let file = copy.path().to_string_lossy().into_owned();
+        let over = l.override_file().to_string_lossy().into_owned();
+        let args = [
+            "compose", "-p", "odiseus", "-f", &file, "-f", &over, "config", "--format", "json",
+            "--no-env-resolution",
+        ];
+        let o = system::run("docker", &args, None, secs(60)).map_err(|e| e.to_string())?;
         if !o.ok() {
             return Err("Docker Compose does not accept compose.yaml with your override".into());
         }
@@ -2787,6 +2802,15 @@ impl Runner for ServerRunner {
     }
 }
 
+/// `compose.yaml` without the lines that name the env files of the apps.
+fn without_env_files(compose: &str) -> String {
+    compose
+        .lines()
+        .filter(|line| !line.starts_with("    env_file:"))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2798,6 +2822,15 @@ mod tests {
         l.root = dir.path().to_owned();
         fs::create_dir_all(l.caddy_dir()).unwrap();
         (dir, l)
+    }
+
+    #[test]
+    fn the_check_of_the_downloads_does_not_need_the_env_files() {
+        let compose = "services:\n  sonarr:\n    env_file: [\"/s/sonarr.env\"]\n    image: \"x\"\n";
+        assert_eq!(
+            without_env_files(compose),
+            "services:\n  sonarr:\n    image: \"x\"\n"
+        );
     }
 
     #[test]
