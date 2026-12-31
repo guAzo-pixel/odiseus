@@ -22,6 +22,15 @@ pub const LIBRARIES: [(&str, &str); 2] = [
     ("audiobookshelf", "media.audiobooks"),
 ];
 
+/// Where in the folder of its library what is added goes. The player of audiobooks only looks in
+/// `books` and `podcasts`: what is left beside them is never heard.
+pub fn within(app: &str, path: &str) -> String {
+    match app {
+        "audiobookshelf" => format!("books/{path}"),
+        _ => path.to_owned(),
+    }
+}
+
 /// What a file that is on its way is called. The apps do not read hidden files.
 pub const COMING: &str = ".odiseus-coming-";
 /// Folders inside folders.
@@ -349,6 +358,20 @@ mod tests {
         );
         assert_eq!(fs::read(d.join("Disc/one.mp3")).unwrap(), SONG);
         assert_eq!(sounds(d), 2);
+    }
+
+    #[test]
+    fn a_book_goes_where_the_player_looks() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let book = within("audiobookshelf", "A book/part 1.mp3");
+        assert_eq!(put(d, &book, SONG).0, Took::New);
+        assert!(d.join("books/A book/part 1.mp3").is_file());
+        assert_eq!(within("navidrome", "Disc/one.mp3"), "Disc/one.mp3");
+        assert_eq!(
+            put(d, &within("audiobookshelf", "../x.mp3"), SONG).0,
+            Took::Name
+        );
     }
 
     #[test]
