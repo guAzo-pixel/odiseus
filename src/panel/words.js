@@ -246,6 +246,13 @@ const words = {
       cut: "The deleting was cut. Choose and write the word again to finish it.", deleting: "Deleting…", deleted: "Deleted.", deleted_why: "It takes no room any more.", nothing_left: "There is nothing left to delete here.",
       failed: { remove: "It could not be removed.", deletedata: "It could not all be deleted." },
     },
+    lib: {
+      songs: { name: "Music", choose: "Choose songs", or_choose: "or choose them on this device", add: "Add songs", bring: "Bring your music.", full: "Now it plays.", count: (n) => (n === 1 ? "There is 1 song. The more you bring, the more the island grows." : `There are ${n} songs. The more you bring, the more the island grows.`), open: "Open Music", phone: "Any app that says «Subsonic» will do. Its island shows you two.", also: ["The audiobooks", "They are added in the same way, on their own island."] },
+      books: { name: "Audiobooks", choose: "Choose books", or_choose: "or choose them on this device", add: "Add audiobooks", bring: "Bring your audiobooks.", full: "Now you can listen.", count: (n) => (n === 1 ? "There is 1 recording. The more you bring, the more the island grows." : `There are ${n} recordings. The more you bring, the more the island grows.`), open: "Open Audiobooks", phone: "Its island shows you the apps.", also: ["The music", "It is added in the same way, on its own island."] },
+      empty: "It works already, but the island is empty.", drop: { navidrome: "Drop songs or folders here", audiobookshelf: "Drop books or folders here" },
+      send: { send_drop: "or drop them here", send_kind: "it is not a sound, a cover or a list", send_fresh: (n, i) => (i === 1 ? "1 file is safe." : `${n} files are safe.`), send_why: { navidrome: "Your music does not take files now. Try again in a while.", audiobookshelf: "Your audiobooks do not take files now. Try again in a while.", busy: "Something else is uploading. Try again in a while." } },
+      phone: (w) => ["On the phone", w.phone], others: ["For the others", "Nobody else gets in yet."],
+    },
     video: {
       title: "Save videos", island: "Paste the address of a video and keep it.", what: "Paste the address of a video and keep it. It works apart, and only reaches the internet.", permission: "Keep only what you have permission to keep.", add: "Add it",
       paste: ["Paste the", "address."], one: "The one of the page where the video is seen. One at a time.", address: "Address of the video", look: "See what it is", looking: "Looking…",
@@ -684,6 +691,13 @@ const words = {
       copy_first: "Hacer una copia primero", copy_nowhere: "Aún no hay dónde hacer una copia.", copy_doing: "Copiando… Puede tardar horas.", copy_soon: "La copia empieza enseguida.", copy_done: (d) => `Hay una copia, hecha ${d}. Borrar no la toca.`, copy_failed: "La copia no ha salido. No se ha borrado nada.",
       cut: "El borrado se cortó. Elige y escribe la palabra otra vez para terminarlo.", deleting: "Borrando…", deleted: "Borrado.", deleted_why: "Ya no ocupa sitio.", nothing_left: "Aquí ya no queda nada que borrar.",
       failed: { remove: "No se ha podido quitar.", deletedata: "No se ha podido borrar todo." },
+    },
+    lib: {
+      songs: { name: "Música", choose: "Elegir canciones", or_choose: "o elígelas en este dispositivo", add: "Añadir canciones", bring: "Trae tu música.", full: "Ya suena.", count: (n) => (n === 1 ? "Hay 1 canción. Cuantas más traes, más crece la isla." : `Hay ${n} canciones. Cuantas más traes, más crece la isla.`), open: "Abrir Música", phone: "Sirve cualquier aplicación que diga «Subsonic». En su isla te enseño dos.", also: ["Los audiolibros", "Se añaden igual, en su propia isla."] },
+      books: { name: "Audiolibros", choose: "Elegir libros", or_choose: "o elígelos en este dispositivo", add: "Añadir audiolibros", bring: "Trae tus audiolibros.", full: "Ya se escuchan.", count: (n) => (n === 1 ? "Hay 1 grabación. Cuantas más traes, más crece la isla." : `Hay ${n} grabaciones. Cuantas más traes, más crece la isla.`), open: "Abrir Audiolibros", phone: "En su isla te enseño las aplicaciones.", also: ["La música", "Se añade igual, en su propia isla."] },
+      empty: "Ya funciona, pero la isla está vacía.", drop: { navidrome: "Suelta aquí canciones o carpetas", audiobookshelf: "Suelta aquí libros o carpetas" },
+      send: { send_drop: "o arrástralos aquí", send_kind: "no es un sonido, una carátula ni una lista", send_fresh: (n, i) => (i === 1 ? "1 archivo está guardado." : `${n} archivos están guardados.`), send_why: { navidrome: "Tu música no admite archivos ahora. Prueba dentro de un rato.", audiobookshelf: "Tus audiolibros no admiten archivos ahora. Prueba dentro de un rato.", busy: "Se está subiendo otra cosa. Prueba dentro de un rato." } },
+      phone: (w) => ["En el móvil", w.phone], others: ["Para los demás", "Nadie más entra todavía."],
     },
     video: {
       title: "Guardar vídeos", island: "Pega la dirección de un vídeo y quédatelo.", what: "Pega la dirección de un vídeo y quédatelo. Trabaja aparte, y solo llega a internet.", permission: "Guarda solo lo que tengas permiso de guardar.", add: "Añadirlo",

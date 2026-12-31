@@ -2468,6 +2468,60 @@ impl Panel {
         ))
     }
 
+    /// The folder of the music or of the audiobooks, if that app is here.
+    fn library(&self, app: &str) -> Result<PathBuf, No> {
+        let role = crate::library::LIBRARIES.iter().find(|l| l.0 == app);
+        let there = installed::server(&self.state.join("package")).map_err(No::Failed)?;
+        let folder = role.and_then(|(app, role)| {
+            there.services.iter().find(|s| s.app == *app)?;
+            there.folders.iter().find(|f| f.role == *role)
+        });
+        let disk = fs::read_to_string(self.state.join("data-root"));
+        let disk = disk.map_or_else(|_| self.root().join("data"), PathBuf::from);
+        folder
+            .map(|f| disk.join(f.default.trim_end_matches('/')))
+            .ok_or_else(|| No::Failed("there is no such library here".into()))
+    }
+
+    /// How much there is in a library (R12).
+    fn in_library(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        app: &str,
+        at: Instant,
+    ) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let songs = crate::library::sounds(&self.library(app)?);
+        Ok(json!({ "songs": songs }))
+    }
+
+    /// One file more for a library (R9, R10).
+    fn add_to_library(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        (app, path, size): &(String, String, u64),
+        from: impl std::io::Read,
+        at: Instant,
+    ) -> Result<Response, No> {
+        use crate::library::Took;
+        Self::session(&self.live_of(domain), token, at)?;
+        let library = self.library(app)?;
+        let _held = self.hold(*size)?;
+        let answer = crate::library::send(&library, path, *size, from).map_err(No::Failed)?;
+        match answer.took {
+            Took::New | Took::Same => Ok(Json(
+                json!({ "name": answer.name, "new": answer.took == Took::New }),
+            )
+            .into_response()),
+            Took::Kind => Err(No::Kind),
+            Took::Full => Err(No::Full),
+            Took::Name => Err(No::Name),
+            Took::Cut => Err(No::Failed("a file did not arrive whole".into())),
+        }
+    }
+
     /// Room for one that begins now, kept until it ends.
     fn hold(&self, size: u64) -> Result<Held<'_>, No> {
         let mut all = self.held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3331,6 +3385,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/library.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/library.js"),
+            ),
+        )
+        .route(
             "/others.js",
             file(
                 "text/javascript; charset=utf-8",
@@ -3858,6 +3919,28 @@ pub fn router(panel: Arc<Panel>) -> Router {
                             p.fits(new.size)?;
                         }
                         Ok(or_gone(there.map(|name| json!({ "name": name }))))
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/library/{app}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(app): UrlPath<String>| {
+                    apart(p, v, move |p, d, t| {
+                        p.in_library(d, t, &app, Instant::now())
+                            .map(|v| Json(v).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/library/{app}/add",
+            post(
+                |State(p): Shared, Extension(v): Who, UrlPath(app): UrlPath<String>, r: Request| {
+                    let what = |h: &HeaderMap| sent(h).map(|(path, size)| (app, path, size));
+                    coming(p, v, r, what, |p, (d, t), new, from| {
+                        p.add_to_library(d, t, new, from, Instant::now())
                     })
                 },
             ),

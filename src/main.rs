@@ -132,6 +132,7 @@ fn main() -> ExitCode {
         Ok(Command::Video(what)) => or_fail(video_command(what)),
         Ok(Command::Serve) => or_fail(odiseus::service::serve().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Job(id)) => or_fail(run_job(id)),
+        Ok(Command::Take(dir, size, path)) => or_fail(take(Path::new(dir), size, path)),
         Ok(Command::ServicePrepare) => {
             or_fail(odiseus::service::prepare().map(|()| ExitCode::SUCCESS))
         }
@@ -201,6 +202,19 @@ fn video_command(what: VideoWhat) -> Result<ExitCode, String> {
             }
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One file into a library (src/library.rs). The panel reads the answer.
+fn take(dir: &Path, size: u64, path: &str) -> Result<ExitCode, String> {
+    use odiseus::{library, preflight};
+    let room = (preflight::free_bytes(dir), preflight::MIN_FREE_INSTALLED);
+    let answer = library::take(dir, path, size, room, std::io::stdin().lock())
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    println!(
+        "{}",
+        serde_json::to_string(&answer).map_err(|e| e.to_string())?
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -286,6 +300,8 @@ enum Command<'a> {
     /// For systemd, not for people: the service, and one of its jobs.
     Serve,
     Job(u64),
+    /// The folder of a library, the size and the name of what comes by the input.
+    Take(&'a str, u64, &'a str),
     /// Only for a server installed with the stick: its units, and what is on its screen.
     ServicePrepare,
     Screen,
@@ -410,6 +426,10 @@ impl<'a> Command<'a> {
             ["stick", "look"] => Ok(Self::StickLook),
             ["stick", "start"] => Ok(Self::StickStart),
             ["job", id] => id.parse().map(Self::Job).map_err(|_| "not a job".into()),
+            ["take", dir, size, "--", path] => size
+                .parse()
+                .map(|size| Self::Take(dir, size, path))
+                .map_err(|_| "not a size".into()),
             ["status"] => Ok(Self::Status),
             ["manual", id, "on"] if !id.is_empty() => Ok(Self::Manual(id, true)),
             ["manual", id, "off"] if !id.is_empty() => Ok(Self::Manual(id, false)),

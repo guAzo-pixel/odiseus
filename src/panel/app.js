@@ -8,6 +8,7 @@ import { languages, pending, screens } from "/language.js";
 import { others, screen as theirs_screen } from "/others.js";
 import { removing } from "/removing.js";
 import { video, screen as video_screen } from "/video.js";
+import { library, libraries } from "/library.js";
 import { broken, downloads, screens as down_screens, state as ship_state } from "/downloads.js";
 import { ago, films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
 import { acts, brand, menu, route, shut, tool } from "/shell.js";
@@ -684,6 +685,8 @@ function status(apps, bar, codes, secret) {
   k.videos = videos;
   k.busy = () => !!last?.busy;
   const removal = removing(k);
+  const lib = library(k, start);
+  k.library = lib;
   k.removing = removal;
   k.downloads = downloads(k);
   k.ago = ago;
@@ -702,7 +705,7 @@ function status(apps, bar, codes, secret) {
     const f = facts;
     if (!f) return drawing.tell({ hurt: 0, known: false });
     const { s, report: r, bad, b } = f, { at, sub } = route(), mending = s.busy && s.work?.order.do === "repair" && s.work.step, adding = f.adding_now;
-    const own = look.server.trim(), foreign = at === "services" && sub === theirs_screen ? theirs.islands() : at === "services" && sub === video_screen ? videos.islands() : null, taken = at === "services" ? removal.islands({ ...f, sub }) : null;
+    const own = look.server.trim(), foreign = at === "services" && sub === theirs_screen ? theirs.islands() : at === "services" && sub === video_screen ? videos.islands() : at === "services" && Object.hasOwn(libraries, sub) && lib.has(sub) ? lib.islands(sub, role(libraries[sub])) : null, taken = at === "services" ? removal.islands({ ...f, sub }) : null;
     // On its pages the ship is beside the words, and the islands are not there.
     const boat = f.down && k.downloads.boat(sub);
     drawing.tell({
@@ -731,6 +734,7 @@ function status(apps, bar, codes, secret) {
     tongue.after(s);
     if (route().at === "services") theirs.ask();
     if (here() === `services/${video_screen}`) videos.ask();
+    if (route().at === "services" && Object.hasOwn(libraries, route().sub) && lib.has(route().sub)) lib.ask(route().sub);
     lost.hidden = !b?.photos?.last;
     // Removed: what there is to delete of it and how to have it back, on the page without it.
     if (!s.busy && s.work?.order.do === "remove" && s.work.state === "done" && seen) {
@@ -740,7 +744,7 @@ function status(apps, bar, codes, secret) {
     }
     // New apps are here: the page is another one now.
     if (!s.busy && ["install", "bring", "prepare"].includes(s.work?.order.do) && (s.work.state === "done" || s.work.order.do !== "install") && seen) {
-      location.hash = s.work.order.do !== "install" ? "home" : s.work.order.package === "multimedia" ? "services/language" : "services";
+      location.hash = s.work.order.do !== "install" ? "home" : { multimedia: "services/language", music: "services/songs", audiobooks: "services/books" }[s.work.order.package] ?? "services";
       over = true;
       return void start();
     }
