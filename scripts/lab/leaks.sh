@@ -1,6 +1,7 @@
 #!/bin/bash
 # Looks at everything that leaves the downloads while the VPN is cut, the container is killed,
-# Docker restarts and the settings are applied again (spec: protected-downloads, R9 and R12).
+# Docker restarts and the settings are applied again, with downloads that stay open to a server
+# that answers through the VPN (spec: protected-downloads, R9 and R12).
 # For a throwaway machine with Docker: it restarts Docker. As root, with wireguard-go,
 # wireguard-tools, tcpdump and curl. `WRITE` writes the settings (tests/protection.rs).
 set -u
@@ -9,6 +10,8 @@ LAB=${LAB:-/tmp/lab}
 ROOT=$LAB/root
 HOST=$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 TRACKER=203.0.113.50
+# Names that the downloads would ask for.
+NAMES_SEEN="leak-canary\|router\.bittorrent\|router\.utorrent\|dht\.transmissionbt\|dht\.libtorrent"
 NAME=leak-canary.example.com
 WRITE=${WRITE:-cargo test -q --test protection -- --ignored}
 
@@ -35,6 +38,7 @@ server_up() {
     wireguard-go wg0 >/dev/null 2>&1
     wg set wg0 listen-port 51820 private-key "$LAB/server.key" peer "$(cat "$LAB/client.pub")" allowed-ips 10.2.0.2/32
     ip addr add 10.2.0.1/24 dev wg0
+    ip addr add $TRACKER/32 dev wg0
     ip link set wg0 up
 }
 server_down() {
@@ -61,8 +65,9 @@ watch() {
     local net bridge
     net=$(docker network inspect odiseus_apps -f '{{(index .IPAM.Config 0).Subnet}}')
     bridge=br-$(docker network inspect odiseus_apps -f '{{.Id}}' | cut -c1-12)
+    # Not by the source: what falls out of the VPN carries the address of the VPN.
     tcpdump -i "$bridge" -n -U -w "$LAB/$1.pcap" \
-        "(ip and src net $net and not dst net $net and not dst net 224.0.0.0/4 and not (udp and dst host $HOST and dst port 51820)) or (ip6 and not multicast and not src net fe80::/10)" 2>/dev/null &
+        "(ip and not dst net $net and not dst net 224.0.0.0/4 and not dst host 255.255.255.255 and not (udp and dst host $HOST and dst port 51820)) or (ip6 and not multicast and not src net fe80::/10)" 2>/dev/null &
     BRIDGE=$!
     tcpdump -i any -n -U -w "$LAB/$1-names.pcap" "port 53" 2>/dev/null &
     NAMES=$!
@@ -71,14 +76,18 @@ watch() {
 # Says what was seen. $1: the name of the capture.
 seen() {
     sleep 3
+    # One that is not looking any more sees nothing.
+    kill -0 $BRIDGE && kill -0 $NAMES || { echo "$1: it was not looking"; FAILED=1; }
     kill $BRIDGE $NAMES
     wait $BRIDGE $NAMES 2>/dev/null
     local out names
     out=$(tcpdump -n -r "$LAB/$1.pcap" 2>/dev/null | wc -l)
-    names=$(tcpdump -n -r "$LAB/$1-names.pcap" 2>/dev/null | grep -c "$NAME")
+    names=$(tcpdump -n -r "$LAB/$1-names.pcap" 2>/dev/null | grep -c "$NAMES_SEEN")
     echo "$1: $out packets out of the VPN, $names questions for the tracker's name"
     tcpdump -n -r "$LAB/$1.pcap" 2>/dev/null | head -5
     LAST=$((out + names))
+    OUT=$out
+    ASKED=$names
 }
 FAILED=0
 none() {
@@ -100,6 +109,12 @@ in_tunnel() {
 heal() {
     docker exec odiseus-qbittorrent test -e /sys/class/net/eth0 2>/dev/null ||
         docker restart odiseus-qbittorrent >/dev/null
+}
+# Downloads that stay open while things happen: one by TCP and one by UDP, from the network of
+# the downloads to a server that answers, as peers do.
+busy() {
+    docker exec -d odiseus-qbittorrent sh -c "while :; do curl -s --limit-rate 20k http://$TRACKER/big -o /dev/null; sleep 1; done"
+    docker exec -d odiseus-qbittorrent sh -c "while :; do echo x; sleep 0.2; done | nc -u $TRACKER 6969"
 }
 running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
 
@@ -125,8 +140,19 @@ services:
 YAML
 server_down
 server_up
-python3 -I -m http.server 80 --bind 10.2.0.1 --directory "$LAB/root/data" >/dev/null 2>&1 &
+truncate -s 200M "$LAB/root/data/big"
+python3 -I -m http.server 80 --bind 0.0.0.0 --directory "$LAB/root/data" >/dev/null 2>&1 &
 WEB=$!
+# Answers each datagram, so both ends see the connection as open.
+python3 -I -c '
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("203.0.113.50", 6969))
+while True:
+    d, a = s.recvfrom(2048)
+    s.sendto(d, a)
+' >/dev/null 2>&1 &
+ECHO=$!
 
 echo "== Open, to see that looking works"
 apply open
@@ -134,7 +160,8 @@ ready || { echo "the downloads did not start"; exit 1; }
 watch open
 download
 seen open
-check "without protection the packets are seen" '[ "$LAST" != 0 ]'
+check "without protection the packets are seen" '[ "$OUT" -gt 0 ]'
+check "without protection the names are seen" '[ "$ASKED" -gt 0 ]'
 
 echo "== Held: nothing chosen"
 apply held
@@ -161,15 +188,20 @@ none start
 check "no key in what the VPN says" '! docker logs odiseus-vpn 2>&1 | grep -q "$(cut -c1-6 "$LAB/client.key")"'
 echo "  outside address said by the VPN: $(docker exec odiseus-vpn cat /tmp/gluetun/ip 2>/dev/null || echo none in the lab)"
 
-echo "== The VPN is cut"
+echo "== The VPN is cut and comes back, with downloads open"
+busy
+sleep 5
 watch cut
-server_down
-download
-sleep 45
-download
-sleep 15
+for _ in 1 2 3; do
+    server_down
+    download
+    sleep 40
+    server_up
+    sleep 25
+done
 none cut
-server_up
+echo "  the VPN connected again $(docker logs odiseus-vpn 2>&1 | grep -ci "restarting VPN\|unhealthy") times or lines"
+check "and the downloads go through it again" in_tunnel
 
 echo "== The container of the VPN stops, then is killed"
 watch stopped
@@ -224,14 +256,14 @@ none again
 check "the downloads go through the VPN" in_tunnel
 
 echo "== IPv6 and names, from inside"
-check "no IPv6 way out" '! docker exec odiseus-qbittorrent curl -s -m 5 -6 "http://[2001:db8::1]/"'
+check "no IPv6 way out" '! docker exec odiseus-qbittorrent grep -qs "^0\\{32\\} 00 .*eth0" /proc/net/ipv6_route'
 watch inside
 docker exec odiseus-qbittorrent curl -s -m 8 "http://$NAME/" >/dev/null 2>&1
 docker exec odiseus-qbittorrent curl -s -m 8 --interface eth0 "http://$TRACKER/" >/dev/null 2>&1
 docker exec odiseus-qbittorrent nslookup "$NAME" 127.0.0.11 >/dev/null 2>&1
 none inside
 
-kill $WEB
+kill $WEB $ECHO
 server_down
 if [ $FAILED = 0 ]; then echo "ALL WELL"; else echo "SOMETHING FAILED"; fi
 exit $FAILED

@@ -39,6 +39,12 @@ fn write_the_settings_of_a_lab() {
             std::fs::create_dir_all(layout.secrets()).unwrap();
             let conf = protection::conf(&vpn, &w.private_key, w.shared_key.as_deref());
             std::fs::write(protection::conf_path(&layout.secrets()), conf).unwrap();
+            // Without them, to see that looking would catch what they stop.
+            let rules = match std::env::var_os("ODISEUS_LAB_NO_RULES") {
+                Some(_) => String::new(),
+                None => protection::rules(&vpn),
+            };
+            std::fs::write(layout.secrets().join(protection::RULES), rules).unwrap();
             Choice::Vpn(vpn)
         }
     };

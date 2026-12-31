@@ -150,6 +150,26 @@ pub fn address(name: &str) -> Option<String> {
     }
 }
 
+/// Takes away a container of the downloads that has a network of its own. An error of Docker is
+/// not "there is none".
+fn stop_if_open(name: &str) -> Result<(), String> {
+    let exact = format!("name=^{name}$");
+    let args = ["ps", "-a", "-q", "--filter", &exact];
+    if crate::update::command("docker", &args, secs(15))?
+        .trim()
+        .is_empty()
+    {
+        return Ok(());
+    }
+    let args = ["inspect", "-f", "{{.HostConfig.NetworkMode}}", name];
+    let mode = crate::update::command("docker", &args, secs(15))?;
+    if !mode.trim().starts_with("container:") {
+        crate::update::command("docker", &["stop", "-t", "60", name], secs(120))?;
+        crate::update::command("docker", &["rm", name], secs(60))?;
+    }
+    Ok(())
+}
+
 /// Is it running with folders that it must not see? Its container is older than them.
 pub fn sees_too_much(
     package: &Package,
@@ -646,6 +666,15 @@ impl ServerRunner {
         system::run("docker", &a, None, limit).map_err(|e| e.to_string())
     }
 
+    /// Are the settings that Docker Compose will use still those that protect the downloads?
+    pub(crate) fn check_gate(&self, l: &Layout, service: &str) -> Result<(), String> {
+        let o = self.compose(l, &["config", "--format", "json"], secs(60))?;
+        if !o.ok() {
+            return Err("Docker Compose does not accept compose.yaml with your override".into());
+        }
+        protection::check_effective(&o.stdout, l.downloads, service)
+    }
+
     /// Starts one app as its settings are now: a container made from older ones is made again.
     pub fn up(&self, l: &Layout, service: &str) -> Result<Apply, String> {
         let app = self.package.services.iter().find(|s| s.name == service);
@@ -670,6 +699,11 @@ impl ServerRunner {
         }
         // The downloads that are not open need the container they are in first.
         if app.is_some_and(|s| s.app == "qbittorrent") && l.downloads != Gate::Open {
+            // One that is still open stops first, whatever happens to the VPN after.
+            stop_if_open(&compose::container(service))?;
+            if let Err(why) = self.check_gate(l, service) {
+                return Ok(Apply::Refused(why));
+            }
             let args = ["up", "-d", "--no-deps", "--quiet-pull", protection::SERVICE];
             let o = self.compose(l, &args, secs(900))?;
             if !o.ok() {
@@ -1128,7 +1162,19 @@ impl ServerRunner {
                                 if !runs {
                                     return Ok(Check::Missing);
                                 }
-                                let (ports, _) = self.published(&service)?;
+                                let (ports, net) = self.published(&service)?;
+                                if svc.app == "qbittorrent"
+                                    && l.downloads != Gate::Open
+                                    && !net.starts_with("container:")
+                                {
+                                    return Ok(Check::Changed {
+                                        field: format!("network of {service}"),
+                                        current: net,
+                                        wanted: "only that of the VPN".into(),
+                                        secret: false,
+                                        observed: Known::default(),
+                                    });
+                                }
                                 let none = ports.is_null()
                                     || ports.as_object().is_some_and(|m| m.is_empty());
                                 if none {

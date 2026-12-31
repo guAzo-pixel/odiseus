@@ -1091,6 +1091,10 @@ impl ServerHost {
             self.app.as_str(),
             image.as_str(),
         );
+        if self.app == "qbittorrent" {
+            let gate = self.layout.downloads;
+            crate::protection::check_effective(&o.stdout, gate, &self.request.service)?;
+        }
         files_say(&o.stdout, updated, &self.keeper, &self.copies.live)
     }
 

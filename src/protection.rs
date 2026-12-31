@@ -24,6 +24,9 @@ pub const SHARED_KEY: &str = "downloads.preshared_key";
 /// The file that Gluetun reads, made from the choice and the secrets, among them.
 pub const CONF: &str = "downloads.conf";
 
+/// More firewall rules for Gluetun, made from the choice.
+pub const RULES: &str = "downloads.rules";
+
 /// A WireGuard file is a few hundred bytes.
 const LARGEST: usize = 8 * 1024;
 
@@ -313,15 +316,27 @@ pub fn conf(vpn: &Vpn, private_key: &str, shared_key: Option<&str>) -> String {
     )
 }
 
+/// What carries the address of the VPN goes out by the VPN or not at all. Gluetun lets what is
+/// already open go out by any way, and while it connects again the route to the VPN is not there
+/// for a moment.
+pub fn rules(vpn: &Vpn) -> String {
+    // The address alone: a wider prefix of the file could cover the network of the apps.
+    let drop = |a: &String| {
+        let one = a.split('/').next().unwrap_or(a);
+        format!("iptables -I OUTPUT ! -o tun0 -s {one}/32 -j DROP\n")
+    };
+    vpn.addresses.iter().map(drop).collect()
+}
+
 /// The firewall of a server that waits: the way out goes away, and what is left is dropped.
 const HOLD: &str = "trap 'exit 0' TERM; ip route del default; \
 iptables -P OUTPUT DROP && iptables -A OUTPUT -o lo -j ACCEPT && \
 iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || exit 1; \
-ip6tables -P OUTPUT DROP 2>/dev/null; sleep 2147483647 & wait";
+ip -6 route del default 2>/dev/null; ip6tables -P OUTPUT DROP 2>/dev/null; sleep 2147483647 & wait";
 
 /// The `vpn` service of `compose.yaml`, without its label. `alias`: the name by which the other
 /// apps reach the downloads. `conf`: the file of [`conf`].
-pub fn block(gate: Gate, alias: &str, conf: &Path, tz: &str) -> Option<String> {
+pub fn block(gate: Gate, alias: &str, secrets: &Path, tz: &str) -> Option<String> {
     let (forwards, open_port, held) = match gate {
         Gate::Open => return None,
         Gate::Held => (false, None, true),
@@ -366,6 +381,10 @@ pub fn block(gate: Gate, alias: &str, conf: &Path, tz: &str) -> Option<String> {
         ("HTTP_CONTROL_SERVER_ADDRESS", "127.0.0.1:8000".into()),
         ("VERSION_INFORMATION", "off".into()),
         ("BLOCK_MALICIOUS", "off".into()),
+        // As it is: it has no capability to give its files to another user, and without that it
+        // gives up the port.
+        ("PUID", "0".into()),
+        ("PGID", "0".into()),
     ];
     if forwards {
         env.push(("VPN_PORT_FORWARDING", "on".into()));
@@ -378,13 +397,17 @@ pub fn block(gate: Gate, alias: &str, conf: &Path, tz: &str) -> Option<String> {
         y.push_str(&format!("      {name}: {}\n", q(&value)));
     }
     y.push_str("    volumes:\n");
-    y.push_str(&format!(
-        "      - {}\n",
-        q(&format!(
-            "{}:/gluetun/wireguard/wg0.conf:ro",
-            conf.to_string_lossy()
-        ))
-    ));
+    for (file, to) in [
+        (CONF, "/gluetun/wireguard/wg0.conf"),
+        (RULES, "/iptables/post-rules.txt"),
+    ] {
+        // A missing one is an error, not a folder that Docker makes in its place.
+        y.push_str(&format!(
+            "      - {{type: bind, source: {}, target: {}, read_only: true, bind: {{create_host_path: false}}}}\n",
+            q(&secrets.join(file).to_string_lossy()),
+            q(to)
+        ));
+    }
     Some(y)
 }
 
@@ -399,9 +422,49 @@ pub fn wait_for(gate: Gate) -> Option<String> {
         // Gluetun makes it after its firewall.
         Gate::Vpn { .. } => "! [ -e /sys/class/net/tun0 ]",
     };
+    // The networks of Odiseus have no IPv6. If somebody gives them a way out by it, the downloads
+    // wait: the firewall of IPv6 cannot be seen from here.
+    let six = r"grep -q '^0\{32\} 00 .*eth0' /proc/net/ipv6_route";
+    // While it waits it must still end when asked to.
     Some(format!(
-        "while {not_yet} || ! [ -e /sys/class/net/eth0 ]; do sleep 1; done; exec /init"
+        "trap 'exit 0' TERM; while {not_yet} || {six} || ! [ -e /sys/class/net/eth0 ]; do sleep 1 & wait; done; exec /init"
     ))
+}
+
+/// Do the settings of Docker Compose, with the user's override, still keep the downloads in?
+/// `config` is `docker compose config --format json`; `downloads` is the name of their service.
+pub fn check_effective(config: &str, gate: Gate, downloads: &str) -> Result<(), String> {
+    let Some(wait) = wait_for(gate) else {
+        return Ok(());
+    };
+    let config: serde_json::Value = serde_json::from_str(config)
+        .map_err(|e| format!("Docker Compose did not say its settings: {e}"))?;
+    let changed = |what: &str| {
+        Err(format!(
+            "compose.override.yaml changes {what}, which keeps the downloads protected. Take that out first"
+        ))
+    };
+    let qbit = &config["services"][downloads];
+    if qbit["network_mode"] != format!("service:{SERVICE}") {
+        return changed("the network of the downloads");
+    }
+    if qbit["entrypoint"] != serde_json::json!(["/bin/sh", "-c"])
+        || qbit["command"] != serde_json::json!([wait])
+    {
+        return changed("how the downloads start");
+    }
+    let vpn = &config["services"][SERVICE];
+    let held = matches!(gate, Gate::Held);
+    if !vpn["network_mode"].is_null()
+        || vpn["image"] != IMAGE
+        || (held
+            && (vpn["entrypoint"] != serde_json::json!(["/bin/sh", "-c"])
+                || vpn["command"] != serde_json::json!([HOLD])))
+        || (!held && !(vpn["entrypoint"].is_null() && vpn["command"].is_null()))
+    {
+        return changed("the VPN of the downloads");
+    }
+    Ok(())
 }
 
 /// Where the file for Gluetun is.
@@ -503,6 +566,56 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Choice>(&json).unwrap(),
             Choice::Vpn(vpn)
+        );
+    }
+
+    #[test]
+    fn an_override_that_takes_the_downloads_out_is_refused() {
+        let gate = Gate::Vpn {
+            forwards: false,
+            open_port: None,
+        };
+        let good = serde_json::json!({"services": {
+            "qbittorrent": {
+                "network_mode": "service:vpn",
+                "entrypoint": ["/bin/sh", "-c"],
+                "command": [wait_for(gate).unwrap()],
+            },
+            "vpn": {"image": IMAGE, "entrypoint": null, "command": null},
+        }});
+        let check = |v: &serde_json::Value| check_effective(&v.to_string(), gate, "qbittorrent");
+        assert_eq!(check(&good), Ok(()));
+        for (service, key, value) in [
+            ("qbittorrent", "network_mode", serde_json::json!("host")),
+            ("qbittorrent", "network_mode", serde_json::Value::Null),
+            ("qbittorrent", "command", serde_json::json!(["exec /init"])),
+            ("vpn", "network_mode", serde_json::json!("host")),
+            ("vpn", "entrypoint", serde_json::json!(["sh"])),
+            ("vpn", "image", serde_json::json!("other")),
+        ] {
+            let mut bad = good.clone();
+            bad["services"][service][key] = value;
+            assert!(check(&bad).is_err(), "{service} {key}");
+        }
+        // Open downloads are the user's to set.
+        assert_eq!(check_effective("", Gate::Open, "qbittorrent"), Ok(()));
+    }
+
+    #[test]
+    fn the_address_of_the_vpn_only_goes_by_the_vpn() {
+        let w = read(&file()).unwrap_or_else(|e| panic!("{e}"));
+        let vpn = Vpn {
+            company: Company::Other,
+            public_key: w.public_key,
+            addresses: w.addresses,
+            host: w.host,
+            ip: Ipv4Addr::new(203, 0, 113, 9),
+            port: w.port,
+            open_port: None,
+        };
+        assert_eq!(
+            rules(&vpn),
+            "iptables -I OUTPUT ! -o tun0 -s 10.2.0.2/32 -j DROP\n"
         );
     }
 

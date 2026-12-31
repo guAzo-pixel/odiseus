@@ -379,8 +379,12 @@ pub const IMMICH_DB: &str = "immich";
 /// The container that the downloads are in, when they are not open, and its settings.
 fn gate_block(package: &Package, layout: &Layout) -> Option<String> {
     let downloads = package.services.iter().find(|s| s.app == "qbittorrent")?;
-    let conf = protection::conf_path(&layout.secrets());
-    protection::block(layout.downloads, &downloads.name, &conf, &layout.tz)
+    protection::block(
+        layout.downloads,
+        &downloads.name,
+        &layout.secrets(),
+        &layout.tz,
+    )
 }
 
 /// Fingerprint of a service's settings, stored as the container label
