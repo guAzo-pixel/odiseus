@@ -4,7 +4,7 @@ import { away, left } from "/away.js";
 import { files as folders, trash } from "/files.js";
 import { photos as gallery } from "/photos.js";
 import { sending } from "/send.js";
-import { languages, others, screens } from "/language.js";
+import { languages, pending, screens } from "/language.js";
 import { films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
 import { acts, brand, menu, route, shut, tool } from "/shell.js";
 import { grounds, hulls, sea, tones } from "/sea.js";
@@ -612,7 +612,7 @@ function status(apps, bar, codes, secret) {
     const must = [
       // Nothing of films changes until this is answered, and what is not in the language is seen here.
       s.language && !s.language.language && !s.busy ? [t.tongue.ask, t.tongue.ask_why, go("services/language", t.tongue.choose)] : null,
-      s.language?.language && others(s).length ? [t.tongue.count(others(s).length), t.tongue.count_why, go("services/other", t.tongue.see)] : null,
+      s.language?.language && pending(s).length ? [t.tongue.count(pending(s).length), t.tongue.count_why, go("services/other", t.tongue.see)] : null,
       ...f.waits.slice(f.bad.length || !f.report ? 0 : 1).map((p) => [t.waits(who(p)), t.waits_why, button(t.wants_in_go, () => k.person(p))]),
       apps.size && b && !b.key ? [t.copy_none, t.no_copies_why, go("backups", t.copy_begin)] : null,
       b?.key && b.every === "never" ? [t.copies_off, t.no_copies_why, go("backups/where", t.copies_change)] : null,

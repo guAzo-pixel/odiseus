@@ -38,7 +38,7 @@ export function when(at) {
 // A month keeps its capital in English: "Sep 12".
 const small_first = (s) => /^[A-Z][a-z]{2} \d/.test(s) ? s : s.charAt(0).toLocaleLowerCase() + s.slice(1);
 
-import { others } from "/language.js";
+import { pending } from "/language.js";
 
 export function scenes(k) {
   const { make, button, role } = k;
@@ -152,7 +152,7 @@ export function scenes(k) {
     return make("div", { class: "card solid" }, ...box.filter(Boolean));
   }
   // The ways to the language of the films, where there are films.
-  const tongue_links = ({ s }) => (s.language ? [link("services/language", t.tongue.open), others(s).length ? link("services/other", t.tongue.count(others(s).length)) : null] : []);
+  const tongue_links = ({ s }) => (s.language ? [link("services/language", t.tongue.open), pending(s).length ? link("services/other", t.tongue.count(pending(s).length)) : null] : []);
   function services(f) {
     const { s } = f;
     if (f.sign) return k.tongue.scene(f);
