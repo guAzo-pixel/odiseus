@@ -287,10 +287,12 @@ const CLOSED: [&str; 9] = [
     "--no-remote-components",
     "--color=never",
 ];
-/// Up to 1080p, and what phones and televisions play (R4).
+/// Up to 1080p, and what phones and televisions play (R4). An MP4 goes first, also when it is
+/// smaller: some pages have their biggest one as an AVI, which is not taken in the end.
 const VIDEO: [&str; 6] = [
     "-f",
-    "bv*[height<=?1080]+ba/b[height<=?1080]",
+    "bv*[height<=?1080][ext=mp4]+ba[ext=m4a]/b[height<=?1080][ext=mp4]/\
+     bv*[height<=?1080]+ba/b[height<=?1080]",
     "-S",
     "vcodec:h264,res:1080,acodec:m4a",
     "--merge-output-format",
@@ -856,6 +858,20 @@ pub fn care(base: &Layout, program: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_phone_plays_is_asked_for_first() {
+        let all: Vec<&str> = VIDEO[1].split('/').collect();
+        assert!(
+            all[..2].iter().all(|one| one.contains("[ext=mp4]")),
+            "{all:?}"
+        );
+        assert!(
+            all.iter().all(|one| one.contains("height<=?1080")),
+            "{all:?}"
+        );
+        assert!(!VIDEO[1].contains(' '));
+    }
 
     #[test]
     fn what_the_panel_asks_and_hears_goes_as_text() {
