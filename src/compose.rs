@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::package::{Package, Service};
+use crate::protection::{self, Gate};
 use std::collections::BTreeSet;
 
 /// Where things live on the server.
@@ -22,6 +23,8 @@ pub struct Layout {
     pub hidden: Vec<String>,
     /// It opens away from home too, through the tunnel. Only with a name.
     pub outside: bool,
+    /// What the downloads are behind (protected-downloads).
+    pub downloads: Gate,
 }
 
 impl Layout {
@@ -36,6 +39,7 @@ impl Layout {
             domain: None,
             hidden: Vec::new(),
             outside: false,
+            downloads: Gate::Open,
         }
     }
     pub fn apps(&self) -> PathBuf {
@@ -177,7 +181,24 @@ fn service_block(package: &Package, s: &Service, layout: &Layout) -> String {
     let ids = format!("{}:{}", layout.uid, layout.gid);
     y.push_str(&format!("    container_name: {}\n", q(&container(&s.name))));
     y.push_str(&format!("    image: {}\n", q(&s.image)));
-    y.push_str("    restart: unless-stopped\n    networks: [apps]\n");
+    y.push_str("    restart: unless-stopped\n");
+    // Downloads that are not open have no network of their own: that of the VPN, and they do
+    // not start before it is closed.
+    let wait = match s.app.as_str() {
+        "qbittorrent" => protection::wait_for(layout.downloads),
+        _ => None,
+    };
+    match &wait {
+        Some(wait) => {
+            y.push_str(&format!(
+                "    network_mode: {}\n",
+                q(&format!("service:{}", protection::SERVICE))
+            ));
+            y.push_str("    entrypoint: [\"/bin/sh\", \"-c\"]\n");
+            y.push_str(&format!("    command: [{}]\n", q(wait)));
+        }
+        None => y.push_str("    networks: [apps]\n"),
+    }
     y.push_str("    security_opt: [\"no-new-privileges:true\"]\n");
     let config_mount = config_mount(&s.app);
     if s.app == "seerr" {
@@ -355,6 +376,17 @@ fn opencloud_block(package: &Package, s: &Service, layout: &Layout) -> String {
 /// The user of Immich's database, and the database itself.
 pub const IMMICH_DB: &str = "immich";
 
+/// The container that the downloads are in, when they are not open, and its settings.
+fn gate_block(package: &Package, layout: &Layout) -> Option<String> {
+    let downloads = package.services.iter().find(|s| s.app == "qbittorrent")?;
+    protection::block(
+        layout.downloads,
+        &downloads.name,
+        &layout.secrets(),
+        &layout.tz,
+    )
+}
+
 /// Fingerprint of a service's settings, stored as the container label
 /// `odiseus.config` so a check can tell a container made from other settings.
 pub fn service_fingerprint(package: &Package, s: &Service, layout: &Layout) -> String {
@@ -384,6 +416,14 @@ pub fn generate(package: &Package, layout: &Layout) -> String {
         y.push_str(&format!(
             "    labels: {{\"odiseus.config\": {}}}\n",
             q(&service_fingerprint(package, s, layout))
+        ));
+    }
+    if let Some(block) = gate_block(package, layout) {
+        y.push_str(&format!("  {}:\n", protection::SERVICE));
+        y.push_str(&block);
+        y.push_str(&format!(
+            "    labels: {{\"odiseus.config\": {}}}\n",
+            q(&fingerprint(&block))
         ));
     }
     // Always, also without apps: it is the way in to the panel.
@@ -842,6 +882,54 @@ mod tests {
     fn fingerprint_changes_with_content() {
         assert_ne!(fingerprint("a"), fingerprint("b"));
         assert_eq!(fingerprint("a"), fingerprint("a"));
+    }
+
+    /// The official package, with the downloads behind `gate`.
+    fn behind(gate: Gate) -> String {
+        let text = include_str!("../packages/multimedia/package.toml");
+        let package = crate::package::check(text).expect("official package");
+        let mut l = layout();
+        l.downloads = gate;
+        generate(&package, &l)
+    }
+
+    #[test]
+    fn open_downloads_are_as_they_were() {
+        let open = behind(Gate::Open);
+        assert!(!open.contains("network_mode") && !open.contains("odiseus-vpn"));
+    }
+
+    #[test]
+    fn downloads_that_are_not_open_have_only_the_network_of_the_vpn() {
+        for gate in [
+            Gate::Held,
+            Gate::Vpn {
+                forwards: true,
+                open_port: None,
+            },
+        ] {
+            let y = behind(gate);
+            let service = |name: &str| {
+                let from = y.split(&format!("\n  {name}:\n")).nth(1).expect(name);
+                from.split("\n    labels:").next().unwrap().to_owned()
+            };
+            let qbit = service("qbittorrent");
+            assert!(qbit.contains("network_mode: \"service:vpn\""), "{qbit}");
+            assert!(!qbit.contains("networks:"), "{qbit}");
+            assert!(qbit.contains("exec /init"), "{qbit}");
+            let vpn = service("vpn");
+            assert!(vpn.contains("aliases: [\"qbittorrent\"]"), "{vpn}");
+            assert!(vpn.contains("cap_add: [\"NET_ADMIN\"]"), "{vpn}");
+            assert!(vpn.contains("@sha256:"), "pinned");
+            assert!(
+                !vpn.contains("ports:") && !vpn.contains("network_mode"),
+                "{vpn}"
+            );
+            assert!(!vpn.contains("PRIVATE_KEY"), "no key in compose.yaml");
+            assert_eq!(y.matches("NET_ADMIN").count(), 1);
+        }
+        let held = behind(Gate::Held);
+        assert!(held.contains("ip route del default") && !held.contains("/dev/net/tun"));
     }
 }
 

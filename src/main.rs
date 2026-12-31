@@ -11,6 +11,7 @@ use odiseus::backup::{self, Containers, Places};
 use odiseus::compose::{self, Layout};
 use odiseus::doctor::{self, Action, Cause, Kind};
 use odiseus::engine::{self, Apply, Check, Choice, Drift, Known, Outcome, Runner, Timing};
+use odiseus::protection;
 use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
@@ -1096,6 +1097,7 @@ fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
         // One that cannot be read is on: Caddy stays as it is, and `outside off` still works.
         base.outside = base.domain.is_some() && !matches!(tunnel::read(&base.root), Ok(None));
         base.hidden = hidden(&base)?;
+        base.downloads = protection::Choice::read(&base.state())?.gate();
     }
     Ok((base, other))
 }

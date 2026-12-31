@@ -3,6 +3,7 @@
 //! PR A covers the host adapter, folders, env files, qBittorrent's config, starting the
 //! containers and waiting until each app answers. Connections come in PR B.
 
+use crate::protection::{self, Gate};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -77,7 +78,10 @@ fn secs(n: u64) -> Duration {
 /// `01` if a container is in the network that it was made for, and `0` if it is not.
 macro_rules! in_its_network {
     () => {
-        "0{{range $n, $_ := .NetworkSettings.Networks}}{{if eq $n $.HostConfig.NetworkMode}}1{{end}}{{end}}"
+        concat!(
+            "0{{range $n, $_ := .NetworkSettings.Networks}}{{if eq $n $.HostConfig.NetworkMode}}1{{end}}{{end}}",
+            "{{if eq (printf \"%.10s\" .HostConfig.NetworkMode) \"container:\"}}1{{end}}"
+        )
     };
 }
 
@@ -126,6 +130,44 @@ pub fn reconnect(name: &str) -> Result<(), String> {
         true => tunnel::let_in(name),
         false => Ok(()),
     }
+}
+
+/// The address of a container. One that shares the network of another has that one's.
+pub fn address(name: &str) -> Option<String> {
+    let format =
+        "{{.HostConfig.NetworkMode}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}";
+    let args = ["inspect", "-f", format, name];
+    let o = system::run("docker", &args, None, secs(15)).ok()?;
+    let mut words = o.stdout.split_whitespace();
+    let mode = words.next()?;
+    if !o.ok() {
+        return None;
+    }
+    match mode.strip_prefix("container:") {
+        Some(other) => address(other),
+        // This server reaches all of its networks: any address is good.
+        None => words.next().map(str::to_owned),
+    }
+}
+
+/// Takes away a container of the downloads that has a network of its own. An error of Docker is
+/// not "there is none".
+fn stop_if_open(name: &str) -> Result<(), String> {
+    let exact = format!("name=^{name}$");
+    let args = ["ps", "-a", "-q", "--filter", &exact];
+    if crate::update::command("docker", &args, secs(15))?
+        .trim()
+        .is_empty()
+    {
+        return Ok(());
+    }
+    let args = ["inspect", "-f", "{{.HostConfig.NetworkMode}}", name];
+    let mode = crate::update::command("docker", &args, secs(15))?;
+    if !mode.trim().starts_with("container:") {
+        crate::update::command("docker", &["stop", "-t", "60", name], secs(120))?;
+        crate::update::command("docker", &["rm", name], secs(60))?;
+    }
+    Ok(())
 }
 
 /// Is it running with folders that it must not see? Its container is older than them.
@@ -624,6 +666,15 @@ impl ServerRunner {
         system::run("docker", &a, None, limit).map_err(|e| e.to_string())
     }
 
+    /// Are the settings that Docker Compose will use still those that protect the downloads?
+    pub(crate) fn check_gate(&self, l: &Layout, service: &str) -> Result<(), String> {
+        let o = self.compose(l, &["config", "--format", "json"], secs(60))?;
+        if !o.ok() {
+            return Err("Docker Compose does not accept compose.yaml with your override".into());
+        }
+        protection::check_effective(&o.stdout, l.downloads, service)
+    }
+
     /// Starts one app as its settings are now: a container made from older ones is made again.
     pub fn up(&self, l: &Layout, service: &str) -> Result<Apply, String> {
         let app = self.package.services.iter().find(|s| s.name == service);
@@ -646,6 +697,22 @@ impl ServerRunner {
                 }
             }
         }
+        // The downloads that are not open need the container they are in first.
+        if app.is_some_and(|s| s.app == "qbittorrent") && l.downloads != Gate::Open {
+            // One that is still open stops first, whatever happens to the VPN after.
+            stop_if_open(&compose::container(service))?;
+            if let Err(why) = self.check_gate(l, service) {
+                return Ok(Apply::Refused(why));
+            }
+            let args = ["up", "-d", "--no-deps", "--quiet-pull", protection::SERVICE];
+            let o = self.compose(l, &args, secs(900))?;
+            if !o.ok() {
+                return Ok(Apply::Failed(self.secrets.redact(&format!(
+                    "the protection of the downloads did not start: {}",
+                    o.stderr.trim()
+                ))));
+            }
+        }
         let name = compose::container(service);
         reconnect(&name)?;
         let args = ["up", "-d", "--no-deps", "--quiet-pull", service];
@@ -662,21 +729,7 @@ impl ServerRunner {
     }
 
     fn container_ip(&self, service: &str) -> Option<String> {
-        let o = system::run(
-            "docker",
-            &[
-                "inspect",
-                "-f",
-                "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
-                &compose::container(service),
-            ],
-            None,
-            secs(15),
-        )
-        .ok()?;
-        // This server reaches all of its networks: any address is good.
-        let ip = o.stdout.split_whitespace().next()?.to_owned();
-        o.ok().then_some(ip)
+        address(&compose::container(service))
     }
 
     /// Reads a secret. Only applies may create one (`create`); checks never do, so a
@@ -1109,7 +1162,19 @@ impl ServerRunner {
                                 if !runs {
                                     return Ok(Check::Missing);
                                 }
-                                let (ports, _) = self.published(&service)?;
+                                let (ports, net) = self.published(&service)?;
+                                if svc.app == "qbittorrent"
+                                    && l.downloads != Gate::Open
+                                    && !net.starts_with("container:")
+                                {
+                                    return Ok(Check::Changed {
+                                        field: format!("network of {service}"),
+                                        current: net,
+                                        wanted: "only that of the VPN".into(),
+                                        secret: false,
+                                        observed: Known::default(),
+                                    });
+                                }
                                 let none = ports.is_null()
                                     || ports.as_object().is_some_and(|m| m.is_empty());
                                 if none {
