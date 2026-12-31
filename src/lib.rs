@@ -1,7 +1,9 @@
 //! Odiseus: simple, secure home server management.
 
 pub mod adapters;
+pub mod audio;
 pub mod backup;
+pub mod choice;
 pub mod cloudflare;
 pub mod compose;
 pub mod computer;
@@ -13,8 +15,10 @@ pub mod files;
 pub mod home;
 pub mod install;
 pub mod installed;
+pub mod languages;
 pub mod large;
 pub mod letters;
+pub mod listening;
 pub mod lock;
 pub mod lost;
 pub mod media;
@@ -35,13 +39,16 @@ pub mod servarr;
 pub mod served;
 pub mod server;
 pub mod service;
+pub mod shown;
 pub mod state;
 pub mod stick;
+pub mod subtitles;
 pub mod system;
 pub mod theme;
 pub mod tunnel;
 pub mod update;
 pub mod vault;
+pub mod waiting;
 pub mod welcome;
 
 // Response bodies and even status text can echo credentials unknown to Odiseus.

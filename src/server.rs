@@ -3,6 +3,8 @@
 //! PR A covers the host adapter, folders, env files, qBittorrent's config, starting the
 //! containers and waiting until each app answers. Connections come in PR B.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Seek, Write, read_to_string};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown};
@@ -19,6 +21,7 @@ use crate::package::Package;
 use crate::qbit;
 use crate::secrets::{O_NOFOLLOW, SecretStore};
 use crate::servarr;
+use crate::{choice, languages, listening, shown, subtitles, waiting};
 use crate::{system, tunnel};
 use serde_json::Value;
 use serde_json::json;
@@ -1601,6 +1604,233 @@ impl ServerRunner {
             }
             Ok(Apply::Ok)
         })())
+    }
+}
+
+/// What is remembered of the languages between looks. It is to be kept also when a look fails.
+#[derive(Default)]
+pub struct Memory {
+    /// By app, as `waiting`.
+    pub heard: BTreeMap<String, listening::Heard>,
+    pub waiting: BTreeMap<String, waiting::Waiting>,
+    pub told: subtitles::Told,
+    /// What the panel says of each title, by app. An app that fails keeps what it had.
+    pub shown: BTreeMap<String, Vec<shown::Title>>,
+}
+
+/// Listening to what is downloaded (spec: your-language, R11 to R16).
+impl ServerRunner {
+    /// One look at Radarr and at Sonarr.
+    pub fn listen(
+        &self,
+        memory: &mut Memory,
+        home: Option<languages::Language>,
+        now: &waiting::Now,
+        save: &mut dyn FnMut(&str, &waiting::Waiting) -> Result<(), String>,
+    ) -> Result<listening::Looked, String> {
+        let (uid, gid) = odiseus_ids().ok_or("the odiseus user does not exist")?;
+        let mut all = listening::Looked::default();
+        let Memory {
+            heard,
+            waiting,
+            told,
+            shown,
+        } = memory;
+        // Profiles changed for a search go back before anything reads them, and even when
+        // qBittorrent does not answer.
+        for (app, name) in [
+            (languages::App::Radarr, "radarr"),
+            (languages::App::Sonarr, "sonarr"),
+        ] {
+            let Some(service) = self.service_for_app(name) else {
+                continue;
+            };
+            let waiting = waiting.entry(name.to_owned()).or_default();
+            if waiting.swapped.is_empty() {
+                continue;
+            }
+            let mut save = |w: &waiting::Waiting| save(name, w);
+            let restored = self
+                .arr(&service, name)
+                .and_then(|arr| waiting::restore(app, &arr, waiting, &mut save));
+            match restored {
+                Ok(problems) => all.problems.extend(problems),
+                Err(e) => all.problems.push(format!("{name}: {e}")),
+            }
+        }
+        let client = self
+            .service_for_app("qbittorrent")
+            .ok_or("no qbittorrent service")?;
+        let client = qbit::Client::login(
+            &format!("http://{}:8080", self.ip(&client)?),
+            &self.admin_password(false)?,
+        )?;
+        let before: BTreeSet<(subtitles::Kind, i64)> = shown
+            .values()
+            .flatten()
+            .filter(|t| t.without_subtitles)
+            .map(|t| (shown::kind_of(&t.app), t.id))
+            .collect();
+        let mut subtitled = BTreeMap::new();
+        for (app, name) in [
+            (languages::App::Radarr, "radarr"),
+            (languages::App::Sonarr, "sonarr"),
+        ] {
+            let Some(service) = self.service_for_app(name) else {
+                continue;
+            };
+            if self.off.contains(name) {
+                continue;
+            }
+            let probe = listening::InContainer {
+                container: compose::container(&service),
+                app,
+                user: format!("{uid}:{gid}"),
+            };
+            let heard = heard.entry(name.to_owned()).or_default();
+            let waiting = waiting.entry(name.to_owned()).or_default();
+            let mut save = |w: &waiting::Waiting| save(name, w);
+            let looked = self.arr(&service, name).and_then(|arr| {
+                let looked = listening::look(app, &arr, &client, &probe, heard, now.text)?;
+                all.refused.extend(looked.refused);
+                all.gave_up.extend(looked.gave_up);
+                all.problems.extend(looked.problems);
+                let looked = waiting::look(app, &arr, heard, waiting, now, &mut save)?;
+                all.problems.extend(looked.problems);
+                let kind = match app {
+                    languages::App::Radarr => subtitles::Kind::Movie,
+                    languages::App::Sonarr => subtitles::Kind::Series,
+                };
+                subtitled.extend(subtitles::titles(kind, &arr, home)?);
+                shown.insert(name.to_owned(), shown::titles(app, &arr, heard, waiting)?);
+                Ok(())
+            });
+            // One app that does not answer does not stop the other.
+            if let Err(e) = looked {
+                all.problems.push(format!("{name}: {e}"));
+            }
+        }
+        if let Err(e) = self.subtitles(&subtitled, told) {
+            all.problems.push(format!("bazarr: {e}"));
+        }
+        let without = self.without_subtitles().unwrap_or_else(|e| {
+            all.problems.push(format!("bazarr: {e}"));
+            // As it was known before.
+            before
+        });
+        for titles in shown.values_mut() {
+            shown::finish(titles, &without);
+        }
+        Ok(all)
+    }
+
+    /// Tells Bazarr which titles want subtitles, and with which account.
+    fn subtitles(
+        &self,
+        wanted: &BTreeMap<(subtitles::Kind, i64), languages::Language>,
+        told: &mut subtitles::Told,
+    ) -> Result<(), String> {
+        let Some(service) = self.service_for_app("bazarr") else {
+            return Ok(());
+        };
+        if wanted.is_empty() || self.off.contains("bazarr") {
+            return Ok(());
+        }
+        // Without an account only what comes inside the files is used (R22).
+        let (user, password) = self.opensubtitles();
+        let account = match (&user, &password) {
+            (Ok(user), Ok(password)) => Some(subtitles::Account { user, password }),
+            _ => None,
+        };
+        subtitles::look(&self.bazarr(&service)?, wanted, account.as_ref(), told)
+    }
+
+    fn without_subtitles(&self) -> Result<BTreeSet<(subtitles::Kind, i64)>, String> {
+        match self.service_for_app("bazarr") {
+            Some(service) if !self.off.contains("bazarr") => {
+                shown::without_subtitles(&self.bazarr(&service)?)
+            }
+            _ => Ok(BTreeSet::new()),
+        }
+    }
+
+    fn opensubtitles(&self) -> (Result<String, String>, Result<String, String>) {
+        (
+            self.secret("opensubtitles.user", false),
+            self.secret("opensubtitles.password", false),
+        )
+    }
+
+    /// What is known of the account of the home.
+    pub fn account_state(&self, told: &subtitles::Told) -> subtitles::State {
+        match self.opensubtitles() {
+            (Ok(user), Ok(password)) => told.state(Some(&subtitles::Account {
+                user: &user,
+                password: &password,
+            })),
+            _ => subtitles::State::None,
+        }
+    }
+}
+
+/// The language the home chose (spec: your-language, R1 to R4).
+impl ServerRunner {
+    /// Writes the profiles of the choice in Radarr and Sonarr and makes Seerr ask with the
+    /// chosen one. Repeating it carries on. `choice.records` is to be kept also when this fails.
+    pub fn choose_language(&self, choice: &mut choice::Choice) -> Result<(), String> {
+        let language = choice.language().ok_or("no language chosen")?;
+        let mut apps = Vec::new();
+        for (app, name) in [
+            (languages::App::Radarr, "radarr"),
+            (languages::App::Sonarr, "sonarr"),
+        ] {
+            let service = self
+                .service_for_app(name)
+                .ok_or_else(|| format!("films and series are not installed: no {name}"))?;
+            apps.push((app, name, self.arr(&service, name)?, service));
+        }
+        let mut wanted = vec![language];
+        if language != languages::Language::AsFilmed {
+            wanted.push(languages::Language::AsFilmed);
+        }
+        choice.changed_by_others.clear();
+        let mut profiles = Vec::new();
+        for (app, name, arr, service) in &apps {
+            for (n, one) in wanted.iter().enumerate() {
+                let records = choice.records.entry((*name).to_owned()).or_default();
+                let written = languages::write(arr, *app, *one, records)
+                    .map_err(|e| format!("{name}: {e}"))?;
+                for changed in written.changed_by_others {
+                    choice.changed_by_others.push(format!("{name}: {changed}"));
+                }
+                if n == 0 {
+                    profiles.push((*name, service.clone(), written.profile));
+                }
+            }
+        }
+        // A format that both profiles share is said once.
+        choice.changed_by_others.sort();
+        choice.changed_by_others.dedup();
+        let seerr = self
+            .service_for_app("seerr")
+            .ok_or("films and series are not installed: no seerr")?;
+        let seerr = self.seerr(&seerr)?;
+        if !seerr.login(&self.admin_password(false)?, None)? {
+            return Err("Seerr refused the Jellyfin admin login".into());
+        }
+        for (name, service, profile) in profiles {
+            let kept = choice::default_profile(
+                &seerr,
+                name,
+                &service,
+                profile,
+                language.profile_name(),
+                &mut choice.asked,
+            )
+            .map_err(|e| format!("seerr: {e}"))?;
+            choice.changed_by_others.extend(kept);
+        }
+        Ok(())
     }
 }
 

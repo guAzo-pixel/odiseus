@@ -1,11 +1,153 @@
 //! qBittorrent's config file: written before its first start, so its temporary
 //! password never reaches a log (spec: installer, R8).
 
+use std::time::Duration;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use serde_json::Value;
 use sha2::Sha512;
 
+use crate::http_error as err;
+use crate::listening::{Downloads, Torrent};
+
 const ROUNDS: u32 = 100_000;
+
+/// The speed of a download while its audio is not read yet, in bytes a second. Enough to
+/// get the ends of the files in seconds, and too little to finish before they are read.
+const HELD: u64 = 2 * 1024 * 1024;
+
+const VIDEO: [&str; 8] = ["mkv", "mp4", "m4v", "avi", "ts", "m2ts", "mov", "wmv"];
+
+/// qBittorrent through its API, logged in as Odiseus.
+pub struct Client {
+    base: String,
+    cookie: String,
+    agent: ureq::Agent,
+}
+
+impl Client {
+    pub fn login(base: &str, password: &str) -> Result<Self, String> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(3))
+            .timeout(Duration::from_secs(20))
+            .redirects(0)
+            .build();
+        let r = agent
+            .post(&format!("{base}/api/v2/auth/login"))
+            .send_form(&[("username", "admin"), ("password", password)])
+            .map_err(err)?;
+        // A refused password answers without a session.
+        let cookie = r
+            .header("set-cookie")
+            .and_then(|c| c.split(';').next())
+            .ok_or("qBittorrent refused the login of Odiseus")?
+            .to_owned();
+        Ok(Client {
+            base: base.to_owned(),
+            cookie,
+            agent,
+        })
+    }
+
+    fn get(&self, path: &str, hash: (&str, &str)) -> Result<Value, String> {
+        self.agent
+            .get(&format!("{}/api/v2/{path}", self.base))
+            .set("Cookie", &self.cookie)
+            .query(hash.0, hash.1)
+            .call()
+            .map_err(err)?
+            .into_json()
+            .map_err(|e| e.to_string())
+    }
+
+    fn post(&self, path: &str, form: &[(&str, &str)]) -> Result<(), String> {
+        self.agent
+            .post(&format!("{}/api/v2/{path}", self.base))
+            .set("Cookie", &self.cookie)
+            .send_form(form)
+            .map_err(err)?;
+        Ok(())
+    }
+
+    fn info(&self, hash: &str) -> Result<Option<Value>, String> {
+        let list = self.get("torrents/info", ("hashes", hash))?;
+        Ok(list.as_array().and_then(|l| l.first().cloned()))
+    }
+}
+
+/// The videos among the files of a torrent, without its samples.
+fn videos(folder: &str, files: &Value) -> Vec<String> {
+    let mut found: Vec<(&str, u64)> = files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| Some((f["name"].as_str()?, f["size"].as_u64()?)))
+        .filter(|(name, _)| {
+            let end = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+            end.is_some_and(|e| VIDEO.contains(&e.as_str()))
+        })
+        .collect();
+    found.sort_by_key(|f| std::cmp::Reverse(f.1));
+    let biggest = found.first().map_or(0, |f| f.1);
+    found
+        .into_iter()
+        // Samples and extras are small beside what they come with.
+        .filter(|(_, size)| *size >= biggest / 4)
+        .map(|(name, _)| format!("{}/{name}", folder.trim_end_matches('/')))
+        .collect()
+}
+
+impl Downloads for Client {
+    fn torrent(&self, hash: &str) -> Result<Option<Torrent>, String> {
+        let Some(info) = self.info(hash)? else {
+            return Ok(None);
+        };
+        let progress = info["progress"].as_f64().unwrap_or_default();
+        // Unfinished ones may be in a folder of their own.
+        let folder = info["download_path"]
+            .as_str()
+            .filter(|p| progress < 1.0 && !p.is_empty())
+            .or_else(|| info["save_path"].as_str())
+            .ok_or("a download without a folder")?;
+        let files = self.get("torrents/files", ("hash", hash))?;
+        Ok(Some(Torrent {
+            progress,
+            listed: files.as_array().is_some_and(|f| !f.is_empty()),
+            videos: videos(folder, &files),
+        }))
+    }
+
+    fn hold(&self, hash: &str) -> Result<bool, String> {
+        let Some(info) = self.info(hash)? else {
+            return Ok(false);
+        };
+        // It is a switch: asked twice, it would turn off again.
+        if info["f_l_piece_prio"] != true {
+            self.post("torrents/toggleFirstLastPiecePrio", &[("hashes", hash)])?;
+        }
+        if info["dl_limit"].as_i64().is_some_and(|l| l > 0) {
+            return Ok(false);
+        }
+        let limit = HELD.to_string();
+        self.post(
+            "torrents/setDownloadLimit",
+            &[("hashes", hash), ("limit", &limit)],
+        )?;
+        Ok(true)
+    }
+
+    fn release(&self, hash: &str) -> Result<(), String> {
+        self.post(
+            "torrents/setDownloadLimit",
+            &[("hashes", hash), ("limit", "0")],
+        )
+    }
+
+    fn stop(&self, hash: &str) -> Result<(), String> {
+        self.post("torrents/stop", &[("hashes", hash)])
+    }
+}
 
 /// The keys Odiseus owns, with the value it wants (the password hash is checked apart).
 pub fn wanted_paths() -> [(&'static str, &'static str, &'static str); 4] {
@@ -149,6 +291,23 @@ mod tests {
         let (k, cur, _) = first_difference(&conf, "other").unwrap();
         assert_eq!(k, "WebUI\\Password_PBKDF2");
         assert_eq!(cur, "<secret>");
+    }
+
+    #[test]
+    fn only_the_videos_of_a_torrent_are_listened_to() {
+        let files = serde_json::json!([
+            { "name": "A/a.mkv", "size": 1000 },
+            { "name": "A/a-sample.mkv", "size": 20 },
+            { "name": "A/a.nfo", "size": 1 },
+            { "name": "A/The.Sample.S01E02.MP4", "size": 900 },
+        ]);
+        assert_eq!(
+            videos("/data/torrents/", &files),
+            [
+                "/data/torrents/A/a.mkv",
+                "/data/torrents/A/The.Sample.S01E02.MP4"
+            ]
+        );
     }
 
     #[test]

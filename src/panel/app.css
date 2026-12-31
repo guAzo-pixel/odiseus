@@ -1056,3 +1056,28 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 .asked .take[aria-pressed="true"] { border-color: var(--main); background: radial-gradient(var(--main) 0 42%, transparent 46%); }
 @media (hover: hover) { .asked li:has(.take):hover b { color: var(--ring); } }
 .others { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem 1.6rem; margin-top: 1rem; }
+/* The language of films and series. */
+[data-style] .top > .half { max-width: 46%; }
+[data-style] .half > * + * { margin-top: 14px; }
+.half > .first { max-width: 30rem; }
+[data-style] .half h1.s { width: auto; font-size: min(4.6vw, 8.4vh, 64px); }
+@media (max-width: 759px) { [data-style] .top > .half { max-width: none; } [data-style] .half h1.s { font-size: 40px; } }
+.tongues { display: flex; flex-direction: column; align-items: flex-start; margin: 14px 0; }
+.tongues button { border: 0; background: none; padding: 0; min-height: 44px; font-size: min(max(3.2vw, 28px), 5.4vh, 44px); font-weight: 500; letter-spacing: -.045em; line-height: 1.16; color: var(--soft); border-radius: 8px; text-align: left; }
+.tongues button:is(:hover, [aria-pressed="true"]) { color: var(--ink); background: none; }
+.tongues small { font-size: 1rem; letter-spacing: 0; color: var(--soft); margin-left: 14px; font-weight: 400; }
+.fine { color: var(--soft); margin-top: 14px; max-width: 32rem; }
+.titles { list-style: none; margin: 16px 0 0; padding: 0; max-width: 40rem; }
+.titles li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 20px; align-items: center; margin: 0; padding: 11px 0; border-top: 1px solid var(--line); }
+.titles li:first-child { border-top: 0; }
+.titles b { font-size: 1.16rem; font-weight: 600; overflow-wrap: anywhere; }
+.titles span { grid-column: 1; color: var(--soft); }
+.titles li > button { grid-area: 1 / 2 / 3 / 3; }
+.titles li > button[aria-expanded="true"] { visibility: hidden; }
+.reason { grid-column: 1 / -1; margin: 10px 0 2px; padding: 14px 20px; border-radius: calc(var(--round, 0px) * .8 + 4px); background: var(--card); }
+.reason p { margin: 0 0 .6rem; }
+.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 2rem; }
+.facts h2 { font-size: 1.05rem; margin: 0 0 .2rem; }
+.facts p { margin: 0; color: var(--soft); }
+@media (max-width: 759px) { .facts { grid-template-columns: 1fr; gap: 1rem; } }
+[data-style] .top > .half > :is(.buttons, .fine) { margin-top: 14px; }
