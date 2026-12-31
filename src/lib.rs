@@ -38,6 +38,7 @@ pub mod servarr;
 pub mod served;
 pub mod server;
 pub mod service;
+pub mod shown;
 pub mod state;
 pub mod stick;
 pub mod subtitles;

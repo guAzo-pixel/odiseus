@@ -90,6 +90,8 @@ fn main() -> ExitCode {
             or_fail(notices::test(Path::new(notices::DIR), id).map(|()| ExitCode::SUCCESS))
         }
         Ok(Command::LanguageCheck) => or_fail(language_check()),
+        Ok(Command::LanguageTitle(app, id, search)) => or_fail(language_title(app, id, search)),
+        Ok(Command::LanguageAccount(from)) => or_fail(language_account(from)),
         Ok(Command::LanguageSet(language, subtitles)) => or_fail(language_set(language, subtitles)),
         Ok(Command::NameCare) => {
             // First, because the others can take long or fail.
@@ -183,6 +185,10 @@ enum Command<'a> {
     NameCare,
     /// Listens to the new downloads of titles that ask for a language.
     LanguageCheck,
+    /// The app, the id and whether to search now or to leave it as it was filmed.
+    LanguageTitle(&'a str, &'a str, bool),
+    /// With the file that the panel left, if it was the panel.
+    LanguageAccount(Option<&'a str>),
     /// The language of the home, and the one of the subtitles of what is as it was filmed.
     LanguageSet(&'a str, Option<&'a str>),
     /// Only for the panel.
@@ -266,6 +272,10 @@ impl<'a> Command<'a> {
             ["name", "off"] => Ok(Self::NameOff),
             ["name", "care"] => Ok(Self::NameCare),
             ["language", "check"] => Ok(Self::LanguageCheck),
+            ["language", "leave", app, id] => Ok(Self::LanguageTitle(app, id, false)),
+            ["language", "search", app, id] => Ok(Self::LanguageTitle(app, id, true)),
+            ["language", "account"] => Ok(Self::LanguageAccount(None)),
+            ["language", "account", "--from", file] => Ok(Self::LanguageAccount(Some(file))),
             ["language", "set", id] if !id.starts_with('-') => Ok(Self::LanguageSet(id, None)),
             ["language", "set", id, "--subtitles", other] if !id.starts_with('-') => {
                 Ok(Self::LanguageSet(id, Some(other)))
@@ -2798,15 +2808,17 @@ fn language_set(language: &str, subtitles: Option<&str>) -> Result<ExitCode, Str
     let done = runner.choose_language(&mut choice);
     // Kept also when it failed half way, so that what was written is known as ours. The
     // language is only taken when all of it is.
-    let mut keep = choice.clone();
+    let mut after = choice.clone();
     if done.is_err() {
         let (_, before) = chosen(&base, &lock)?;
-        (keep.language, keep.subtitles) = (before.language, before.subtitles);
+        (after.language, after.subtitles) = (before.language, before.subtitles);
     }
-    let text = serde_json::to_string(&keep).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string(&after).map_err(|e| e.to_string())?;
     state
         .set_setting(choice::SETTING, &text)
         .map_err(|e| e.to_string())?;
+    let shown = kept(&base.state().join(odiseus::shown::FILE))?;
+    say_shown(&base, &after, shown)?;
     done?;
     for changed in &choice.changed_by_others {
         println!("Left as it is, because somebody changed it: {changed}");
@@ -2835,13 +2847,14 @@ fn language_check() -> Result<ExitCode, String> {
     {
         return Ok(ExitCode::SUCCESS);
     }
-    let home = choice.subtitles();
-    let file = base.state().join(HEARD);
-    let mut heard: BTreeMap<String, odiseus::listening::Heard> = kept(&file)?;
-    let waiting_file = base.state().join(WAITING);
-    let mut waiting: BTreeMap<String, odiseus::waiting::Waiting> = kept(&waiting_file)?;
-    let told_file = base.state().join(TOLD);
-    let mut told: odiseus::subtitles::Told = kept(&told_file)?;
+    let file = |name: &str| base.state().join(name);
+    let mut shown: odiseus::shown::Shown = kept(&file(odiseus::shown::FILE))?;
+    let mut memory = server::Memory {
+        heard: kept(&file(HEARD))?,
+        waiting: kept(&file(WAITING))?,
+        told: kept(&file(TOLD))?,
+        shown: std::mem::take(&mut shown.apps),
+    };
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
     let runner = runner(&base, pkg, Arc::new(secrets));
     let text = date(&["-u", "+%Y-%m-%dT%H:%M:%SZ"])?;
@@ -2850,22 +2863,21 @@ fn language_check() -> Result<ExitCode, String> {
         text: &text,
         hour: date(&["+%H"])?.parse().map_err(|_| "no hour of the day")?,
     };
-    let mut saved = waiting.clone();
+    let mut saved = memory.waiting.clone();
     let mut save = |app: &str, one: &odiseus::waiting::Waiting| {
         saved.insert(app.to_owned(), one.clone());
-        let text = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
-        names::put(&waiting_file, text, None)
+        keep(&file(WAITING), &saved)
     };
-    let looked = runner.listen(&mut heard, &mut waiting, &mut told, home, &now, &mut save);
-    let told = serde_json::to_string(&told).map_err(|e| e.to_string())?;
-    let told_kept = names::put(&told_file, told, None);
-    let kept = serde_json::to_string(&waiting).map_err(|e| e.to_string())?;
-    let waiting_kept = names::put(&waiting_file, kept, None);
+    let looked = runner.listen(&mut memory, choice.subtitles(), &now, &mut save);
     // Also when it failed half way: a refusal made must stay counted.
-    let text = serde_json::to_string(&heard).map_err(|e| e.to_string())?;
-    names::put(&file, text, None)?;
-    waiting_kept?;
-    told_kept?;
+    let kept_heard = keep(&file(HEARD), &memory.heard);
+    let kept_waiting = keep(&file(WAITING), &memory.waiting);
+    let kept_told = keep(&file(TOLD), &memory.told);
+    shown.account = runner.account_state(&memory.told);
+    shown.apps = memory.shown;
+    shown.at = now.seconds;
+    say_shown(&base, &choice, shown)?;
+    kept_heard.and(kept_waiting).and(kept_told)?;
     let looked = looked?;
     for title in &looked.refused {
         println!("Not in the language asked for, searching another: {title}");
@@ -2874,6 +2886,129 @@ fn language_check() -> Result<ExitCode, String> {
         true => Ok(ExitCode::SUCCESS),
         false => Err(looked.problems.join("; ")),
     }
+}
+
+fn keep<T: serde::Serialize>(file: &Path, what: &T) -> Result<(), String> {
+    let text = serde_json::to_string(what).map_err(|e| e.to_string())?;
+    names::put(file, text, None)
+}
+
+/// Writes what the panel says, with the choice as it is now.
+fn say_shown(
+    base: &Layout,
+    choice: &choice::Choice,
+    mut shown: odiseus::shown::Shown,
+) -> Result<(), String> {
+    choice.language.clone_into(&mut shown.language);
+    choice.subtitles.clone_into(&mut shown.subtitles);
+    choice
+        .changed_by_others
+        .clone_into(&mut shown.changed_by_others);
+    keep(&base.state().join(odiseus::shown::FILE), &shown)
+}
+
+/// `language leave` and `language search`, of one film or series (R19, R27).
+fn language_title(app: &str, id: &str, search: bool) -> Result<ExitCode, String> {
+    let kind = match app {
+        "radarr" => odiseus::languages::App::Radarr,
+        "sonarr" => odiseus::languages::App::Sonarr,
+        _ => return Err("the app is radarr or sonarr".into()),
+    };
+    let id: i64 = id.parse().map_err(|_| "that is not a film or series")?;
+    let (base, _) = layout(None)?;
+    {
+        let _lock = for_name(&base)?;
+        let file = base.state().join(WAITING);
+        let mut waiting: BTreeMap<String, odiseus::waiting::Waiting> = kept(&file)?;
+        let one = waiting.entry(app.to_owned()).or_default();
+        let units = odiseus::shown::units_of(kind, one, id);
+        if units.is_empty() {
+            return Err("that title is not waited for".into());
+        }
+        for unit in units {
+            if search {
+                one.left.remove(&unit);
+                if let Some(wait) = one.titles.get_mut(&unit) {
+                    wait.asked = true;
+                }
+            } else {
+                one.left.insert(unit);
+            }
+        }
+        keep(&file, &waiting)?;
+        let file = base.state().join(odiseus::shown::FILE);
+        let mut shown: odiseus::shown::Shown = kept(&file)?;
+        let titles = shown.apps.entry(app.to_owned()).or_default();
+        for title in titles.iter_mut().filter(|t| t.id == id) {
+            title.left = !search;
+        }
+        keep(&file, &shown)?;
+    }
+    match search {
+        true => language_check(),
+        false => Ok(ExitCode::SUCCESS),
+    }
+}
+
+/// The account of OpenSubtitles.com, as the panel leaves it for this command.
+#[derive(serde::Deserialize)]
+struct Account {
+    user: String,
+    password: String,
+}
+
+/// Keeps the account of OpenSubtitles.com as a secret (R22, R23) and tells Bazarr. From a
+/// file, which is deleted, or asked on the terminal.
+fn language_account(from: Option<&str>) -> Result<ExitCode, String> {
+    let account = match from {
+        Some(file) => {
+            let text = std::fs::read(file).map_err(|e| format!("cannot read {file}: {e}"));
+            let _ = std::fs::remove_file(file);
+            // Never with what was read: it has the password.
+            serde_json::from_slice::<Account>(&text?).map_err(|_| "that is not an account")?
+        }
+        None => {
+            if !std::io::stdin().is_terminal() {
+                return Err("run this on a terminal".into());
+            }
+            println!("The account of opensubtitles.com. Its user name, not the email:");
+            let mut user = String::new();
+            std::io::stdin()
+                .read_line(&mut user)
+                .map_err(|e| e.to_string())?;
+            let password = rpassword::prompt_password("Its password, it will not be shown: ")
+                .map_err(|e| e.to_string())?;
+            Account {
+                user: user.trim().to_owned(),
+                password,
+            }
+        }
+    };
+    if account.user.is_empty() || account.password.is_empty() {
+        return Err("the user and the password cannot be empty".into());
+    }
+    let (base, _) = layout(None)?;
+    {
+        let _lock = for_name(&base)?;
+        let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
+        for (name, value) in [
+            ("opensubtitles.user", &account.user),
+            ("opensubtitles.password", &account.password),
+        ] {
+            secrets.replace(name, value).map_err(|e| e.to_string())?;
+        }
+        // The same one written again is tried again, for who has just confirmed it there.
+        let file = base.state().join(TOLD);
+        let mut told: odiseus::subtitles::Told = kept(&file)?;
+        (told.tried, told.asked) = (None, None);
+        keep(&file, &told)?;
+        let file = base.state().join(odiseus::shown::FILE);
+        let mut shown: odiseus::shown::Shown = kept(&file)?;
+        shown.account = odiseus::subtitles::State::Unchecked;
+        keep(&file, &shown)?;
+    }
+    println!("The account is saved.");
+    language_check()
 }
 
 /// The check of the languages, for the timer: only where somebody chose one.

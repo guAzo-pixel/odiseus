@@ -129,6 +129,11 @@ pub struct Heard {
     pub failing: BTreeSet<i64>,
     /// Refusals of each title: a film or an episode, by its id.
     pub refusals: BTreeMap<i64, u32>,
+    /// Films or episodes that stayed although their audio does not say that it is the
+    /// language, or the accent (R13).
+    pub unconfirmed: BTreeSet<i64>,
+    /// Films or episodes that kept a file in another language, after enough refusals (R15).
+    pub wrong: BTreeSet<i64>,
 }
 
 /// What one look did, to say it.
@@ -271,6 +276,17 @@ fn listen(probe: &dyn Probe, files: &[String], asked: &Asked) -> Option<Verdict>
     all
 }
 
+/// Remembers whether what stayed was confirmed to be in the language (R13).
+fn note(heard: &mut Heard, unit: i64, asked: &Asked, verdict: Verdict) {
+    // As it was filmed there is no accent to confirm.
+    if asked.filmed || asked.language == Language::AsFilmed || verdict == Verdict::Confirmed {
+        heard.unconfirmed.remove(&unit);
+    } else {
+        heard.unconfirmed.insert(unit);
+    }
+    heard.wrong.remove(&unit);
+}
+
 /// Counts a refusal of each title, and says whether all of them have had enough (R15).
 fn count(heard: &mut Heard, units: &[i64], looked: &mut Looked) -> bool {
     let mut all = true;
@@ -381,7 +397,10 @@ fn download(
             looked.gave_up.extend(said.gave_up);
             looked.refused.push(title.clone());
         }
-        Some(_) => {
+        Some(verdict) => {
+            for record in records {
+                note(heard, record.unit, &record.asked, verdict);
+            }
             release(downloads, heard, hash)?;
             heard.passed.insert(hash.to_owned());
         }
@@ -502,7 +521,10 @@ fn import(
     };
     match listen(probe, &[path.to_owned()], &one.asked) {
         Some(Verdict::Wrong) => {}
-        Some(_) => return Ok(()),
+        Some(verdict) => {
+            note(heard, one.unit, &one.asked, verdict);
+            return Ok(());
+        }
         None => return Err(format!("cannot read the audio of {path}")),
     }
     let Some(grab) = grabbed(app, api, record)? else {
@@ -516,6 +538,7 @@ fn import(
             .is_some_and(|n| n + 1 >= ENOUGH)
     {
         count(heard, &[one.unit], looked);
+        heard.wrong.insert(one.unit);
         return Ok(());
     }
     // The file goes first: with it there, the app would not look for another one.

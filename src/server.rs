@@ -4,6 +4,7 @@
 //! containers and waiting until each app answers. Connections come in PR B.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Seek, Write, read_to_string};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown};
@@ -20,7 +21,7 @@ use crate::package::Package;
 use crate::qbit;
 use crate::secrets::{O_NOFOLLOW, SecretStore};
 use crate::servarr;
-use crate::{choice, languages, listening, subtitles, waiting};
+use crate::{choice, languages, listening, shown, subtitles, waiting};
 use crate::{system, tunnel};
 use serde_json::Value;
 use serde_json::json;
@@ -1606,21 +1607,35 @@ impl ServerRunner {
     }
 }
 
+/// What is remembered of the languages between looks. It is to be kept also when a look fails.
+#[derive(Default)]
+pub struct Memory {
+    /// By app, as `waiting`.
+    pub heard: BTreeMap<String, listening::Heard>,
+    pub waiting: BTreeMap<String, waiting::Waiting>,
+    pub told: subtitles::Told,
+    /// What the panel says of each title, by app. An app that fails keeps what it had.
+    pub shown: BTreeMap<String, Vec<shown::Title>>,
+}
+
 /// Listening to what is downloaded (spec: your-language, R11 to R16).
 impl ServerRunner {
-    /// One look at Radarr and at Sonarr. `heard` is by app, and is to be kept also when this
-    /// fails.
+    /// One look at Radarr and at Sonarr.
     pub fn listen(
         &self,
-        heard: &mut BTreeMap<String, listening::Heard>,
-        waiting: &mut BTreeMap<String, waiting::Waiting>,
-        told: &mut subtitles::Told,
+        memory: &mut Memory,
         home: Option<languages::Language>,
         now: &waiting::Now,
         save: &mut dyn FnMut(&str, &waiting::Waiting) -> Result<(), String>,
     ) -> Result<listening::Looked, String> {
         let (uid, gid) = odiseus_ids().ok_or("the odiseus user does not exist")?;
         let mut all = listening::Looked::default();
+        let Memory {
+            heard,
+            waiting,
+            told,
+            shown,
+        } = memory;
         // Profiles changed for a search go back before anything reads them, and even when
         // qBittorrent does not answer.
         for (app, name) in [
@@ -1650,6 +1665,12 @@ impl ServerRunner {
             &format!("http://{}:8080", self.ip(&client)?),
             &self.admin_password(false)?,
         )?;
+        let before: BTreeSet<(subtitles::Kind, i64)> = shown
+            .values()
+            .flatten()
+            .filter(|t| t.without_subtitles)
+            .map(|t| (shown::kind_of(&t.app), t.id))
+            .collect();
         let mut subtitled = BTreeMap::new();
         for (app, name) in [
             (languages::App::Radarr, "radarr"),
@@ -1681,6 +1702,7 @@ impl ServerRunner {
                     languages::App::Sonarr => subtitles::Kind::Series,
                 };
                 subtitled.extend(subtitles::titles(kind, &arr, home)?);
+                shown.insert(name.to_owned(), shown::titles(app, &arr, heard, waiting)?);
                 Ok(())
             });
             // One app that does not answer does not stop the other.
@@ -1690,6 +1712,14 @@ impl ServerRunner {
         }
         if let Err(e) = self.subtitles(&subtitled, told) {
             all.problems.push(format!("bazarr: {e}"));
+        }
+        let without = self.without_subtitles().unwrap_or_else(|e| {
+            all.problems.push(format!("bazarr: {e}"));
+            // As it was known before.
+            before
+        });
+        for titles in shown.values_mut() {
+            shown::finish(titles, &without);
         }
         Ok(all)
     }
@@ -1707,13 +1737,39 @@ impl ServerRunner {
             return Ok(());
         }
         // Without an account only what comes inside the files is used (R22).
-        let user = self.secret("opensubtitles.user", false);
-        let password = self.secret("opensubtitles.password", false);
+        let (user, password) = self.opensubtitles();
         let account = match (&user, &password) {
             (Ok(user), Ok(password)) => Some(subtitles::Account { user, password }),
             _ => None,
         };
         subtitles::look(&self.bazarr(&service)?, wanted, account.as_ref(), told)
+    }
+
+    fn without_subtitles(&self) -> Result<BTreeSet<(subtitles::Kind, i64)>, String> {
+        match self.service_for_app("bazarr") {
+            Some(service) if !self.off.contains("bazarr") => {
+                shown::without_subtitles(&self.bazarr(&service)?)
+            }
+            _ => Ok(BTreeSet::new()),
+        }
+    }
+
+    fn opensubtitles(&self) -> (Result<String, String>, Result<String, String>) {
+        (
+            self.secret("opensubtitles.user", false),
+            self.secret("opensubtitles.password", false),
+        )
+    }
+
+    /// What is known of the account of the home.
+    pub fn account_state(&self, told: &subtitles::Told) -> subtitles::State {
+        match self.opensubtitles() {
+            (Ok(user), Ok(password)) => told.state(Some(&subtitles::Account {
+                user: &user,
+                password: &password,
+            })),
+            _ => subtitles::State::None,
+        }
     }
 }
 

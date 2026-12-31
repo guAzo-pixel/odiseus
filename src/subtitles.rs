@@ -105,6 +105,109 @@ pub struct Told {
     pub account: Option<String>,
     /// Titles that were given a profile, or had one. Taking it away is respected.
     pub titles: BTreeSet<(Kind, i64)>,
+    /// The account that was last tried, as a fingerprint, and whether it got in.
+    pub tried: Option<(String, bool)>,
+    /// A trial that told nothing: of which account, and when.
+    pub asked: Option<(String, u64)>,
+}
+
+/// A trial that told nothing is not repeated before this: the site may be out of reach, or
+/// the day's subtitles used up.
+const AGAIN: u64 = 6 * 3600;
+
+/// What is known of the account (R22). Whether it works is only known after a search.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    #[default]
+    None,
+    Unchecked,
+    Works,
+    Refused,
+}
+
+impl Told {
+    pub fn state(&self, account: Option<&Account>) -> State {
+        let Some(account) = account else {
+            return State::None;
+        };
+        match &self.tried {
+            Some((of, works)) if *of == fingerprint(account.user, account.password) => {
+                if *works {
+                    State::Works
+                } else {
+                    State::Refused
+                }
+            }
+            _ => State::Unchecked,
+        }
+    }
+}
+
+/// Tries the account that Bazarr was given by searching subtitles for one film or episode of
+/// the library, which downloads nothing. OpenSubtitles.com lets nobody try an account
+/// without a key of their own, so without a film or episode it stays unchecked.
+fn try_account(bazarr: &dyn Api, account: &Account, told: &mut Told) -> Result<(), String> {
+    let wanted = fingerprint(account.user, account.password);
+    if told.account.as_ref() != Some(&wanted)
+        || told.tried.as_ref().is_some_and(|(of, _)| *of == wanted)
+    {
+        return Ok(());
+    }
+    let now = crate::names::now();
+    let asked = told.asked.as_ref().filter(|(of, _)| *of == wanted);
+    if asked.is_some_and(|(_, at)| now < at + AGAIN) {
+        return Ok(());
+    }
+    let first = asked.is_none();
+    let Some(search) = something_to_search(bazarr)? else {
+        return Ok(());
+    };
+    // Failures of the account before are forgotten, once: a limit of the site is not.
+    if first {
+        bazarr.post("providers", &[("action", "reset")])?;
+    }
+    told.asked = Some((wanted.clone(), now));
+    bazarr.get(&search)?;
+    let providers = bazarr.get("providers")?;
+    let status = providers["data"]
+        .as_array()
+        .ok_or("no list of providers")?
+        .iter()
+        .find(|p| p["name"] == "opensubtitlescom")
+        .and_then(|p| p["status"].as_str());
+    match status {
+        Some("Good") => told.tried = Some((wanted, true)),
+        Some("AuthenticationError" | "ConfigurationError") => told.tried = Some((wanted, false)),
+        // It could not be reached, or says something else: tried again later.
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The search by hand of one film, or else one episode, that has a language profile.
+fn something_to_search(bazarr: &dyn Api) -> Result<Option<String>, String> {
+    let movies = bazarr.get("movies?length=-1")?;
+    let movie = movies["data"].as_array().ok_or("no list of films")?.iter();
+    if let Some(id) = movie
+        .filter(|m| !m["profileId"].is_null())
+        .find_map(|m| m["radarrId"].as_i64())
+    {
+        return Ok(Some(format!("providers/movies?radarrid={id}")));
+    }
+    let series = bazarr.get("series?length=-1")?;
+    let series = series["data"].as_array().ok_or("no list of series")?.iter();
+    for id in series
+        .filter(|s| !s["profileId"].is_null() && s["episodeFileCount"].as_i64() > Some(0))
+        .filter_map(|s| s["sonarrSeriesId"].as_i64())
+    {
+        let episodes = bazarr.get(&format!("episodes?seriesid[]={id}"))?;
+        let episodes = episodes["data"].as_array().ok_or("no list of episodes")?;
+        if let Some(id) = episodes.iter().find_map(|e| e["sonarrEpisodeId"].as_i64()) {
+            return Ok(Some(format!("providers/episodes?episodeid={id}")));
+        }
+    }
+    Ok(None)
 }
 
 fn fingerprint(user: &str, password: &str) -> String {
@@ -265,9 +368,10 @@ pub fn look(
     let languages = names.keys().copied().collect();
     let ids = profiles(bazarr, &languages, &names)?;
     // The titles get their profile even when the account cannot be written.
-    let account = account.map_or(Ok(()), |a| provider(bazarr, a, told));
+    let written = account.map_or(Ok(()), |a| provider(bazarr, a, told));
     assign(bazarr, wanted, &ids, told)?;
-    account
+    written?;
+    account.map_or(Ok(()), |a| try_account(bazarr, a, told))
 }
 
 #[cfg(test)]
@@ -283,6 +387,8 @@ mod tests {
         settings: Value,
         movies: Value,
         sent: RefCell<Vec<Sent>>,
+        /// What Bazarr says of the provider after a search.
+        status: &'static str,
     }
 
     impl Api for Fake {
@@ -293,6 +399,9 @@ mod tests {
                 "system/languages" => json!([{ "code2": "en", "enabled": true },
                                              { "code2": "es", "enabled": false }]),
                 "movies?length=-1" => json!({ "data": self.movies }),
+                "providers/movies?radarrid=2" => json!({ "data": [] }),
+                "providers" => json!({ "data": [{ "name": "opensubtitlescom",
+                                                  "status": self.status }] }),
                 other => return Err(other.to_owned()),
             })
         }
@@ -316,6 +425,7 @@ mod tests {
                            { "radarrId": 2, "profileId": 4 },
                            { "radarrId": 3, "profileId": null }]),
             sent: RefCell::default(),
+            status: "Good",
         }
     }
 
@@ -355,7 +465,30 @@ mod tests {
         );
         // Only the title without a profile of its own.
         assert_eq!(sent[2].0, "movies?radarrid=1&profileid=5");
-        assert_eq!(sent.len(), 3);
+        // And the failures before are forgotten, to try the account.
+        assert_eq!(sent[3].0, "providers");
+        assert_eq!(sent.len(), 4);
+        assert_eq!(told.state(Some(&ACCOUNT)), State::Works);
+    }
+
+    #[test]
+    fn an_account_is_only_known_to_work_after_a_search() {
+        let mut fake = fake();
+        fake.status = "ServiceUnavailable";
+        let mut told = Told::default();
+        look(&fake, &wanted(), Some(&ACCOUNT), &mut told).unwrap();
+        assert_eq!(told.state(Some(&ACCOUNT)), State::Unchecked);
+        // Not again at once.
+        fake.sent.borrow_mut().clear();
+        look(&fake, &wanted(), Some(&ACCOUNT), &mut told).unwrap();
+        assert!(!fake.sent.borrow().iter().any(|s| s.0 == "providers"));
+        told.asked = told.asked.map(|(of, _)| (of, 0));
+        fake.status = "AuthenticationError";
+        fake.settings = json!({ "general": { "enabled_providers": ["opensubtitlescom"] },
+            "opensubtitlescom": { "username": "home", "password": "invented" } });
+        look(&fake, &wanted(), Some(&ACCOUNT), &mut told).unwrap();
+        assert_eq!(told.state(Some(&ACCOUNT)), State::Refused);
+        assert_eq!(told.state(None), State::None);
     }
 
     #[test]
