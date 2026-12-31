@@ -390,7 +390,14 @@ fn gate_block(package: &Package, layout: &Layout) -> Option<String> {
 /// Fingerprint of a service's settings, stored as the container label
 /// `odiseus.config` so a check can tell a container made from other settings.
 pub fn service_fingerprint(package: &Package, s: &Service, layout: &Layout) -> String {
-    fingerprint(&service_block(package, s, layout))
+    let mut block = service_block(package, s, layout);
+    // Downloads in the VPN's network are made again when its container changes.
+    if s.app == "qbittorrent"
+        && let Some(gate) = gate_block(package, layout)
+    {
+        block.push_str(&gate);
+    }
+    fingerprint(&block)
 }
 
 /// Generates `compose.yaml`. The same package and layout always give the same text.
@@ -906,6 +913,7 @@ mod tests {
             Gate::Vpn {
                 forwards: true,
                 open_port: None,
+                stamp: 1,
             },
         ] {
             let y = behind(gate);

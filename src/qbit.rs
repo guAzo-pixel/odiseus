@@ -70,6 +70,18 @@ impl Client {
         Ok(())
     }
 
+    /// The port on which others reach the downloads, without asking the router for one. It says
+    /// if it was another.
+    pub fn listen_on(&self, port: u16) -> Result<bool, String> {
+        let now = self.get("app/preferences", ("", ""))?;
+        if now["listen_port"] == port && now["upnp"] == false {
+            return Ok(false);
+        }
+        let wanted = serde_json::json!({"listen_port": port, "random_port": false, "upnp": false});
+        self.post("app/setPreferences", &[("json", &wanted.to_string())])?;
+        Ok(true)
+    }
+
     fn info(&self, hash: &str) -> Result<Option<Value>, String> {
         let list = self.get("torrents/info", ("hashes", hash))?;
         Ok(list.as_array().and_then(|l| l.first().cloned()))
