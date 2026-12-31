@@ -13,6 +13,12 @@ use crate::{compose, qbit, server, system};
 /// In the folder of state.
 pub const FILE: &str = "downloads-health.json";
 
+/// A look older than this says nothing of now: they are every ten minutes or so.
+const OLD: u64 = 25 * 60;
+
+/// In the folder of state: what the downloads had before the port of a company was put in them.
+const BEFORE: &str = "downloads-port.json";
+
 /// How long the protection has to be failing before the phones are told (R13).
 pub const TELL_AFTER: u64 = 30 * 60;
 
@@ -94,6 +100,10 @@ impl Health {
         }
     }
 
+    pub fn is_old(&self, now: u64) -> bool {
+        now.saturating_sub(self.at) > OLD
+    }
+
     pub fn long_broken(&self, now: u64) -> bool {
         self.since
             .is_some_and(|s| now.saturating_sub(s) >= TELL_AFTER)
@@ -168,12 +178,47 @@ pub fn forwarded_port() -> Option<u16> {
     out.lines().next()?.trim().parse().ok().filter(|p| *p > 0)
 }
 
-/// Puts the port in the downloads (R10). It says if something changed.
-pub fn set_port(downloads: &str, password: &str, port: u16) -> Result<bool, String> {
+/// The port of the downloads, and whether they ask the router for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Ports {
+    was: (u16, bool),
+    put: u16,
+}
+
+fn client(downloads: &str, password: &str) -> Result<qbit::Client, String> {
     let ip = server::address(&compose::container(downloads))
         .ok_or("the downloads have no address yet")?;
-    let client = qbit::Client::login(&format!("http://{ip}:8080"), password)?;
-    client.listen_on(port)
+    qbit::Client::login(&format!("http://{ip}:8080"), password)
+}
+
+fn ports(state: &Path) -> Option<Ports> {
+    let text = std::fs::read_to_string(state.join(BEFORE)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Puts the port in the downloads (R10), keeping what they had before.
+pub fn set_port(state: &Path, downloads: &str, password: &str, port: u16) -> Result<(), String> {
+    let client = client(downloads, password)?;
+    let now = client.listening()?;
+    if now == (port, false) {
+        return Ok(());
+    }
+    // One that changes keeps what there was before the first.
+    let was = ports(state).map_or(now, |p| p.was);
+    crate::protection::write_json(&state.join(BEFORE), &Ports { was, put: port })?;
+    client.listen_on(port, false)
+}
+
+/// Gives back what was there before the port of the company, unless the user changed it since.
+pub fn restore_port(state: &Path, downloads: &str, password: &str) -> Result<(), String> {
+    let Some(kept) = ports(state) else {
+        return Ok(());
+    };
+    let client = client(downloads, password)?;
+    if client.listening()? == (kept.put, false) {
+        client.listen_on(kept.was.0, kept.was.1)?;
+    }
+    std::fs::remove_file(state.join(BEFORE)).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -736,8 +736,9 @@ pub fn only_the_door(places: &Places) -> bool {
 
 const DOOR: &str = "before-restore";
 /// What a restore writes in `state` besides the database. The way in finds its own again.
-const RECORDS: [&str; 5] = [
+const RECORDS: [&str; 6] = [
     RESTORED,
+    crate::protection::FILE,
     "data-root",
     "data-root-mount",
     "data-root-device",

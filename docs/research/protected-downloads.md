@@ -54,7 +54,8 @@ again and then `name care`, a `compose.override.yaml` that takes the downloads o
 ## Not tried
 - A company's VPN: there is no account. The files of Proton VPN, AirVPN and Mullvad, the port that
   Proton opens and the names they give to their servers are untried.
-- The port that Proton opens, the two addresses (the lab has no internet), a notice on a phone, a
+- The port that Proton opens, the two addresses (the lab has no internet, so neither the stop when they
+  go out by the home), a notice on a phone, a
   restore on another server, and `remove`, as the lab had one package.
 - IPv6: the lab machine has none. The downloads do not start if their network has a way out by it.
 - The kernel's WireGuard, which Ubuntu Server has, and the server restarting for real.

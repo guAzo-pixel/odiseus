@@ -1075,6 +1075,7 @@ fn finish_removal(base: &Layout, state: &mut State) -> Result<(), String> {
     let downloads = |p: &package::Package| p.services.iter().any(|s| s.app == "qbittorrent");
     if downloads(&gone) && !there.iter().any(|(p, _)| downloads(p)) {
         server::remove_gate()?;
+        downloads::Health::forget(&base.state());
     }
     // Unless it is being installed again already.
     if !there.iter().any(|(p, _)| p.name == gone.name) {
@@ -1626,7 +1627,7 @@ fn make_backup(
         data_root: base.data_root.display().to_string(),
         hidden: base.hidden.clone(),
         language: state.setting(choice::SETTING).map_err(|e| e.to_string())?,
-        downloads: std::fs::read_to_string(base.state().join(protection::FILE)).ok(),
+        downloads: kept_choice(&downloads_choice(&base)?)?,
         created: date.stdout.trim().to_owned(),
         uid,
         gid,
@@ -1958,14 +1959,8 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         for id in &manual {
             state.set_manual(id, true).map_err(|e| e.to_string())?;
         }
-        // A backup from before the choice is of a server that downloaded: nothing is cut.
-        let downloads = found.manifest.downloads.clone();
-        let unasked = || "{\"mode\":\"unasked\"}".to_owned();
-        std::fs::write(
-            base.state().join(protection::FILE),
-            downloads.unwrap_or_else(unasked),
-        )
-        .map_err(|e| format!("the choice for the downloads: {e}"))?;
+        let keys = base.secrets().join(protection::PRIVATE_KEY).exists();
+        restored_choice(found.manifest.downloads.as_deref(), keys)?.save(&base.state())?;
         if let Some(language) = &found.manifest.language {
             state
                 .set_setting(choice::SETTING, language)
@@ -3115,6 +3110,27 @@ fn protect_args<'a>(file: &'a str, mut rest: &[&str]) -> Option<Command<'a>> {
         .then_some(Command::DownloadsProtect(file, company, port))
 }
 
+/// What a backup keeps of the choice. Nothing while nobody chose.
+fn kept_choice(choice: &protection::Choice) -> Result<Option<String>, String> {
+    match choice {
+        protection::Choice::Unasked => Ok(None),
+        _ => serde_json::to_string(choice)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+/// The choice of a server that is brought back. A backup without one is from before there was a
+/// choice, of a server that downloaded: nothing is cut, unless it has the keys of a VPN.
+fn restored_choice(kept: Option<&str>, keys: bool) -> Result<protection::Choice, String> {
+    match kept {
+        Some(text) => serde_json::from_str(text)
+            .map_err(|e| format!("the choice for the downloads in this backup: {e}")),
+        None if keys => Ok(protection::Choice::Held),
+        None => Ok(protection::Choice::Unasked),
+    }
+}
+
 /// The choice for the downloads. Keys without it are of a choice that was lost: nothing is
 /// downloaded until it is made again, rather than openly.
 fn downloads_choice(base: &Layout) -> Result<protection::Choice, String> {
@@ -3138,8 +3154,8 @@ fn downloads_service(base: &Layout) -> Result<(package::Package, String), String
     Ok((pkg, name))
 }
 
-/// Has the user turned the downloads off?
-fn downloads_off(base: &Layout, lock: &lock::RunLock) -> Result<bool, String> {
+/// How the step that starts the downloads is.
+fn downloads_start(base: &Layout, lock: &lock::RunLock) -> Result<Option<OpState>, String> {
     let state = State::open(&base.state().join("odiseus.db"), lock).map_err(|e| e.to_string())?;
     if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
         return Err(update::unfinished_message(&u));
@@ -3147,7 +3163,7 @@ fn downloads_off(base: &Layout, lock: &lock::RunLock) -> Result<bool, String> {
     let start = state
         .operation("qbittorrent.start")
         .map_err(|e| e.to_string())?;
-    Ok(start.is_some_and(|r| r.state == OpState::Manual))
+    Ok(start.map(|r| r.state))
 }
 
 /// Reads the file of a VPN, keeps its keys with the secrets and puts the downloads behind it.
@@ -3183,6 +3199,9 @@ fn downloads_protect(
         let _ = downloads_care()?;
         let (base, _) = layout(None)?;
         let health = downloads::Health::read(&base.state());
+        if health.problem == Some(downloads::Problem::HomeAddress) {
+            return Err("with this file the downloads go out with the address of your home, so they stay stopped. It is not the file of a VPN outside your home".into());
+        }
         if health.protected() || std::time::Instant::now() > until {
             return downloads_status();
         }
@@ -3262,12 +3281,18 @@ fn choose(
     let (base, _) = layout(None)?;
     let lock = for_name(&base)?;
     let (_, service) = downloads_service(&base)?;
-    if downloads_off(&base, &lock)? {
+    if downloads_start(&base, &lock)? == Some(OpState::Manual) {
         return Err(format!(
             "the downloads are turned off. First: sudo odiseus start {service}"
         ));
     }
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
+    // While they still answer: what the port of the company changed goes back.
+    if let Ok(password) = secrets.get("admin.password")
+        && let Err(e) = downloads::restore_port(&base.state(), &service, &password)
+    {
+        println!("NOTE: the port of the downloads stays as the VPN had it: {e}");
+    }
     let choice = make(&secrets)?;
     choice.save(&base.state())?;
     downloads::Health::forget(&base.state());
@@ -3299,20 +3324,27 @@ fn downloads_status() -> Result<ExitCode, String> {
         protection::Choice::Unasked | protection::Choice::Open => {
             println!("Downloads: not protected.");
         }
-        protection::Choice::Held => println!("Downloads: stopped until you choose how."),
+        protection::Choice::Held => {
+            println!("Downloads: stopped until you choose how.");
+            let health = downloads::Health::read(&base.state());
+            if health.problem == Some(downloads::Problem::HomeAddress) {
+                println!("  The last VPN let them out with the address of the home.");
+            }
+        }
         protection::Choice::Vpn(vpn) => {
             let health = downloads::Health::read(&base.state());
             let seen =
                 |a: Option<std::net::Ipv4Addr>| a.map_or("not known".to_owned(), |a| a.to_string());
-            if health.protected() && downloads::joined(&service) {
+            let old = health.is_old(names::now());
+            if !old && health.protected() && downloads::joined(&service) {
                 println!("Downloads: protected.");
-            } else if let Some(problem) = health.problem {
+            } else if !old && let Some(problem) = health.problem {
                 println!(
                     "Downloads stopped: the protection is not connected ({}).",
                     problem.words()
                 );
             } else {
-                println!("Downloads: behind the VPN, not checked yet.");
+                println!("Downloads: behind the VPN, not checked lately.");
             }
             println!("  VPN server: {}", vpn.host);
             println!("  Address others see: {}", seen(health.outside));
@@ -3342,10 +3374,20 @@ fn downloads_care() -> Result<ExitCode, String> {
     let Ok(lock) = passing_lock(&base) else {
         return Ok(ExitCode::SUCCESS);
     };
-    // Turned off by the user, or an update to finish.
-    if !matches!(downloads_off(&base, &lock), Ok(false)) {
-        return Ok(ExitCode::SUCCESS);
+    // Only downloads that were installed to the end and are on: an installation that stopped
+    // half way, or an update to finish, is not for this look.
+    match downloads_start(&base, &lock) {
+        Ok(Some(OpState::Done)) => {}
+        Ok(Some(OpState::Manual)) => {
+            // Off because the user says so: nothing is wrong.
+            downloads::Health::forget(&base.state());
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => return Ok(ExitCode::SUCCESS),
     }
+    // Nothing is started over a disk that is not there.
+    data_disk_is_there(&base)?;
+    same_data_disk(&base)?;
     // Read again under the lock.
     let (base, _) = layout(None)?;
     let choice = downloads_choice(&base)?;
@@ -3373,7 +3415,7 @@ fn downloads_care() -> Result<ExitCode, String> {
     };
     if runs && let Some(port) = port {
         let password = secrets.get("admin.password").map_err(|e| e.to_string())?;
-        if let Err(e) = downloads::set_port(&service, &password, port) {
+        if let Err(e) = downloads::set_port(&base.state(), &service, &password, port) {
             eprintln!("odiseus: the port could not be put in the downloads: {e}");
         }
     }
@@ -3386,6 +3428,16 @@ fn downloads_care() -> Result<ExitCode, String> {
         port,
     );
     health.save(&base.state())?;
+    // The firewall does not see this: a VPN whose server is in the home. They stop until another
+    // choice is made.
+    if health.problem == Some(downloads::Problem::HomeAddress) {
+        eprintln!("odiseus: the downloads went out with the address of the home, so they stop");
+        protection::Choice::Held.save(&base.state())?;
+        server::remove_container(&compose::container(&service))?;
+        drop(lock);
+        let (base, _) = layout(None)?;
+        return apply_name(&base);
+    }
     // A company can move its server to another address.
     if health.problem == Some(downloads::Problem::NoAnswer)
         && let Ok(ip) = protection::address_of(&vpn.host, vpn.port)
@@ -4429,6 +4481,19 @@ fn password() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_never_opens_downloads_that_had_a_vpn() {
+        use protection::Choice;
+        for choice in [Choice::Held, Choice::Open] {
+            let kept = kept_choice(&choice).unwrap();
+            assert_eq!(restored_choice(kept.as_deref(), false), Ok(choice));
+        }
+        assert_eq!(kept_choice(&Choice::Unasked), Ok(None));
+        assert_eq!(restored_choice(None, false), Ok(Choice::Unasked));
+        assert_eq!(restored_choice(None, true), Ok(Choice::Held));
+        assert!(restored_choice(Some("{"), false).is_err());
+    }
 
     #[test]
     fn the_file_of_a_vpn_takes_its_company_and_its_port() {
