@@ -2997,6 +2997,11 @@ fn language_account(from: Option<&str>) -> Result<ExitCode, String> {
         ] {
             secrets.replace(name, value).map_err(|e| e.to_string())?;
         }
+        // The same one written again is tried again, for who has just confirmed it there.
+        let file = base.state().join(TOLD);
+        let mut told: odiseus::subtitles::Told = kept(&file)?;
+        (told.tried, told.asked) = (None, None);
+        keep(&file, &told)?;
         let file = base.state().join(odiseus::shown::FILE);
         let mut shown: odiseus::shown::Shown = kept(&file)?;
         shown.account = odiseus::subtitles::State::Unchecked;

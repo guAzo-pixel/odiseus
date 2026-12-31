@@ -1665,6 +1665,12 @@ impl ServerRunner {
             &format!("http://{}:8080", self.ip(&client)?),
             &self.admin_password(false)?,
         )?;
+        let before: BTreeSet<(subtitles::Kind, i64)> = shown
+            .values()
+            .flatten()
+            .filter(|t| t.without_subtitles)
+            .map(|t| (shown::kind_of(&t.app), t.id))
+            .collect();
         let mut subtitled = BTreeMap::new();
         for (app, name) in [
             (languages::App::Radarr, "radarr"),
@@ -1709,7 +1715,8 @@ impl ServerRunner {
         }
         let without = self.without_subtitles().unwrap_or_else(|e| {
             all.problems.push(format!("bazarr: {e}"));
-            BTreeSet::new()
+            // As it was known before.
+            before
         });
         for titles in shown.values_mut() {
             shown::finish(titles, &without);

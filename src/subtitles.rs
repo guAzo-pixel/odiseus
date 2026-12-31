@@ -107,7 +107,13 @@ pub struct Told {
     pub titles: BTreeSet<(Kind, i64)>,
     /// The account that was last tried, as a fingerprint, and whether it got in.
     pub tried: Option<(String, bool)>,
+    /// A trial that told nothing: of which account, and when.
+    pub asked: Option<(String, u64)>,
 }
+
+/// A trial that told nothing is not repeated before this: the site may be out of reach, or
+/// the day's subtitles used up.
+const AGAIN: u64 = 6 * 3600;
 
 /// What is known of the account (R22). Whether it works is only known after a search.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,11 +154,20 @@ fn try_account(bazarr: &dyn Api, account: &Account, told: &mut Told) -> Result<(
     {
         return Ok(());
     }
+    let now = crate::names::now();
+    let asked = told.asked.as_ref().filter(|(of, _)| *of == wanted);
+    if asked.is_some_and(|(_, at)| now < at + AGAIN) {
+        return Ok(());
+    }
+    let first = asked.is_none();
     let Some(search) = something_to_search(bazarr)? else {
         return Ok(());
     };
-    // One that failed before is not tried again for hours without this.
-    bazarr.post("providers", &[("action", "reset")])?;
+    // Failures of the account before are forgotten, once: a limit of the site is not.
+    if first {
+        bazarr.post("providers", &[("action", "reset")])?;
+    }
+    told.asked = Some((wanted.clone(), now));
     bazarr.get(&search)?;
     let providers = bazarr.get("providers")?;
     let status = providers["data"]
@@ -463,6 +478,11 @@ mod tests {
         let mut told = Told::default();
         look(&fake, &wanted(), Some(&ACCOUNT), &mut told).unwrap();
         assert_eq!(told.state(Some(&ACCOUNT)), State::Unchecked);
+        // Not again at once.
+        fake.sent.borrow_mut().clear();
+        look(&fake, &wanted(), Some(&ACCOUNT), &mut told).unwrap();
+        assert!(!fake.sent.borrow().iter().any(|s| s.0 == "providers"));
+        told.asked = told.asked.map(|(of, _)| (of, 0));
         fake.status = "AuthenticationError";
         fake.settings = json!({ "general": { "enabled_providers": ["opensubtitlescom"] },
             "opensubtitlescom": { "username": "home", "password": "invented" } });

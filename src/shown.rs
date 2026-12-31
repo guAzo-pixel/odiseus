@@ -1,11 +1,11 @@
 //! How each film and series is, for the panel to say it in words (spec: your-language, R20 and
 //! R26 to R28). Only what is not in the language, or lacks something, is listed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::languages::{ALL, App};
+use crate::languages::{ALL, App, Language};
 use crate::listening::{Api, ENOUGH, Heard};
 use crate::subtitles::{self, Kind};
 use crate::waiting::{Wait, Waiting};
@@ -39,6 +39,8 @@ pub struct Title {
     /// The original language, by its English name.
     pub original: String,
     pub found: Found,
+    /// The id of the language of its profile: a title keeps the one it was asked with (R4).
+    pub language: String,
     /// Of a series: how many of its episodes are in the language, and how many there are.
     pub in_language: Option<i64>,
     pub episodes: Option<i64>,
@@ -102,12 +104,14 @@ pub fn titles(
     waiting: &Waiting,
 ) -> Result<Vec<Title>, String> {
     let profiles = api.get("qualityprofile")?;
-    let ours: BTreeSet<i64> = profiles
+    let ours: BTreeMap<i64, Language> = profiles
         .as_array()
         .ok_or("no list of profiles")?
         .iter()
-        .filter(|p| ALL.into_iter().any(|l| p["name"] == l.profile_name()))
-        .filter_map(|p| p["id"].as_i64())
+        .filter_map(|p| {
+            let language = ALL.into_iter().find(|l| p["name"] == l.profile_name())?;
+            Some((p["id"].as_i64()?, language))
+        })
         .collect();
     let (path, name) = match app {
         App::Radarr => ("movie", "radarr"),
@@ -116,11 +120,11 @@ pub fn titles(
     let all = api.get(path)?;
     let mut shown = Vec::new();
     for title in all.as_array().ok_or("no list of titles")? {
-        let (Some(id), true) = (
+        let (Some(id), Some(language)) = (
             title["id"].as_i64(),
             title["qualityProfileId"]
                 .as_i64()
-                .is_some_and(|p| ours.contains(&p)),
+                .and_then(|p| ours.get(&p)),
         ) else {
             continue;
         };
@@ -133,21 +137,18 @@ pub fn titles(
             })
             .map(|(unit, w)| (*unit, w))
             .collect();
-        let unconfirmed = match app {
-            App::Radarr => heard.unconfirmed.contains(&id),
-            App::Sonarr => {
-                !heard.unconfirmed.is_empty() && {
-                    let episodes = api.get(&format!("episode?seriesId={id}"))?;
-                    episodes
-                        .as_array()
-                        .ok_or("no list of episodes")?
-                        .iter()
-                        .filter_map(|e| e["id"].as_i64())
-                        .any(|e| heard.unconfirmed.contains(&e))
-                }
+        let mut units = BTreeSet::from([id]);
+        if app == App::Sonarr {
+            units.clear();
+            if !(heard.unconfirmed.is_empty() && heard.wrong.is_empty()) {
+                let episodes = api.get(&format!("episode?seriesId={id}"))?;
+                let episodes = episodes.as_array().ok_or("no list of episodes")?;
+                units.extend(episodes.iter().filter_map(|e| e["id"].as_i64()));
             }
-        };
-        let found = if waits.iter().any(|(_, w)| w.has_file) {
+        }
+        let unconfirmed = !units.is_disjoint(&heard.unconfirmed);
+        let wrong = units.intersection(&heard.wrong).count();
+        let found = if wrong > 0 || waits.iter().any(|(_, w)| w.has_file) {
             Found::Filmed
         } else if !waits.is_empty() {
             Found::None
@@ -168,7 +169,8 @@ pub fn titles(
                 .unwrap_or_default()
                 .into(),
             found,
-            in_language: episodes.map(|n| (n - waits.len() as i64).max(0)),
+            language: language.id().into(),
+            in_language: episodes.map(|n| (n - (waits.len() + wrong) as i64).max(0)),
             episodes,
             left: !waits.is_empty() && waits.iter().all(|(u, _)| waiting.left.contains(u)),
             searched: waits.iter().map(|(_, w)| w.done).max().unwrap_or(0),
@@ -177,23 +179,32 @@ pub fn titles(
                 .filter(|(u, _)| !waiting.left.contains(u))
                 .filter_map(|(_, w)| w.next())
                 .min(),
-            gave_up: waits
-                .iter()
-                .any(|(u, _)| heard.refusals.get(u).is_some_and(|n| *n >= ENOUGH)),
+            gave_up: wrong > 0
+                || waits
+                    .iter()
+                    .any(|(u, _)| heard.refusals.get(u).is_some_and(|n| *n >= ENOUGH)),
             without_subtitles: false,
         });
     }
     Ok(shown)
 }
 
+/// Whose ids the titles of this app have in Bazarr.
+pub fn kind_of(app: &str) -> Kind {
+    match app {
+        "radarr" => Kind::Movie,
+        _ => Kind::Series,
+    }
+}
+
 /// Marks what has no subtitles and leaves out what there is nothing to say of.
 pub fn finish(titles: &mut Vec<Title>, without: &BTreeSet<(Kind, i64)>) {
     for t in titles.iter_mut() {
-        let kind = match t.app.as_str() {
-            "radarr" => Kind::Movie,
-            _ => Kind::Series,
-        };
-        t.without_subtitles = without.contains(&(kind, t.id));
+        t.without_subtitles = without.contains(&(kind_of(&t.app), t.id));
+        // Subtitles are only looked for where the audio is another one, whatever was thought.
+        if t.without_subtitles && t.found == Found::Language && t.language != "original" {
+            t.found = Found::Filmed;
+        }
     }
     titles.retain(|t| t.found != Found::Language || t.without_subtitles);
 }

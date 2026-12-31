@@ -132,6 +132,8 @@ pub struct Heard {
     /// Films or episodes that stayed although their audio does not say that it is the
     /// language, or the accent (R13).
     pub unconfirmed: BTreeSet<i64>,
+    /// Films or episodes that kept a file in another language, after enough refusals (R15).
+    pub wrong: BTreeSet<i64>,
 }
 
 /// What one look did, to say it.
@@ -282,6 +284,7 @@ fn note(heard: &mut Heard, unit: i64, asked: &Asked, verdict: Verdict) {
     } else {
         heard.unconfirmed.insert(unit);
     }
+    heard.wrong.remove(&unit);
 }
 
 /// Counts a refusal of each title, and says whether all of them have had enough (R15).
@@ -535,6 +538,7 @@ fn import(
             .is_some_and(|n| n + 1 >= ENOUGH)
     {
         count(heard, &[one.unit], looked);
+        heard.wrong.insert(one.unit);
         return Ok(());
     }
     // The file goes first: with it there, the app would not look for another one.
