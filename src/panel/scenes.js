@@ -38,6 +38,8 @@ export function when(at) {
 // A month keeps its capital in English: "Sep 12".
 const small_first = (s) => /^[A-Z][a-z]{2} \d/.test(s) ? s : s.charAt(0).toLocaleLowerCase() + s.slice(1);
 
+import { others } from "/language.js";
+
 export function scenes(k) {
   const { make, button, role } = k;
   const link = (to, label, kind = "") => make("a", { class: `button ${kind}`, href: to.startsWith("http") ? to : `#${to}` }, label);
@@ -149,15 +151,18 @@ export function scenes(k) {
     }
     return make("div", { class: "card solid" }, ...box.filter(Boolean));
   }
+  // The ways to the language of the films, where there are films.
+  const tongue_links = ({ s }) => (s.language ? [link("services/language", t.tongue.open), others(s).length ? link("services/other", t.tongue.count(others(s).length)) : null] : []);
   function services(f) {
     const { s } = f;
+    if (f.sign) return k.tongue.scene(f);
     if (!k.apps.size) return { top: [...title(t.isles_none, t.isles_none_why), buttons(link("add", t.at.add, "main"))], foot: [] };
     const foot = [k.classic ? table(f) : islands(f)];
     if (f.sub === "password") return { top: [...title(t.pass_title, t.pass_why), k.secret.box, buttons(k.secret.show, link("services", t.back))], foot };
     if (f.picked && !k.classic) return { top: [card(f)], foot };
-    if (f.group && !k.classic) return { top: [...title(t.films_in, t.films_in_why), buttons(link("services", t.films_out))], foot };
+    if (f.group && !k.classic) return { top: [...title(t.films_in, t.films_in_why), buttons(...tongue_links(f), link("services", t.films_out))], foot };
     const top = k.classic ? [make("div", { class: "head" }, make("h1", {}, t.at.services), link("add", t.at.add, f.picked ? "" : "main"))] : [...title(t.isles, t.isles_why)];
-    top.push(buttons(k.classic && seek(), button(t.pass_all, k.password), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name)))));
+    top.push(buttons(k.classic && seek(), button(t.pass_all, k.password), ...(k.classic ? tongue_links(f) : []), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name)))));
     if (s.busy) top.push(...going(f.doing.step ? `${f.doing.name} ${at_step(f.doing.step)}` : f.doing.name, f.doing.step));
     if (f.report?.manual.length && !s.busy) top.push(details(t.yours, make("p", { class: "soft" }, t.yours_why), rows(...f.report.manual.map((id) => row(id, "", button(t.release, k.want({ do: "release", id })))))));
     return { top, foot };

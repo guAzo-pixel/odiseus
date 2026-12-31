@@ -4,6 +4,7 @@ import { away, left } from "/away.js";
 import { files as folders, trash } from "/files.js";
 import { photos as gallery } from "/photos.js";
 import { sending } from "/send.js";
+import { languages, others, screens } from "/language.js";
 import { films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
 import { acts, brand, menu, route, shut, tool } from "/shell.js";
 import { grounds, hulls, sea, tones } from "/sea.js";
@@ -598,7 +599,7 @@ function status(apps, bar, codes, secret) {
     if (night) night = Math.max(0, nights.findIndex((n) => n.at === night_at));
     return {
       preparing, at_now, choosing, keep: choosing ? group_of(s) : null, s, bad, waits, gone, turned, turning, group, uses, sub, packs, offers, adding_now, o, b, boats, boat, picks, night, nights, picked, asks_off, states, cinema, back_failed: back_failed(s), first: bad[0], doing: doing(s), report: r, saving: saving(s),
-      owner, opening: opening(s), state: (a) => states.get(a), name_of: nameOf, plan: asked && s.plan?.package === asked ? s.plan : null,
+      owner, sign: s.language && at === "services" && screens.includes(sub) ? tongue.sign(s, sub) : null, opening: opening(s), state: (a) => states.get(a), name_of: nameOf, plan: asked && s.plan?.package === asked ? s.plan : null,
       islands: group ? cinema.map((a) => isle(a, role(a), [a])) : [...(cinema.length > 1 ? [isle("cinema", t.films, cinema)] : cinema.map((a) => isle(a, role(a), [a]))), ...rest.map((a) => isle(a, role(a), [a]))],
       failed: s.look_failed != null ? t.look_failed : work && !back_failed(s) ? (bad.length || !r ? t.work_failed : t.work_failed_fine) : "",
       // As in the terminal, with its own titles.
@@ -609,6 +610,9 @@ function status(apps, bar, codes, secret) {
   function ideas(f) {
     const { s, b, o } = f, go = (to, label) => goto([to, label]);
     const must = [
+      // Nothing of films changes until this is answered, and what is not in the language is seen here.
+      s.language && !s.language.language && !s.busy ? [t.tongue.ask, t.tongue.ask_why, go("services/language", t.tongue.choose)] : null,
+      s.language?.language && others(s).length ? [t.tongue.count(others(s).length), t.tongue.count_why, go("services/other", t.tongue.see)] : null,
       ...f.waits.slice(f.bad.length || !f.report ? 0 : 1).map((p) => [t.waits(who(p)), t.waits_why, button(t.wants_in_go, () => k.person(p))]),
       apps.size && b && !b.key ? [t.copy_none, t.no_copies_why, go("backups", t.copy_begin)] : null,
       b?.key && b.every === "never" ? [t.copies_off, t.no_copies_why, go("backups/where", t.copies_change)] : null,
@@ -662,6 +666,8 @@ function status(apps, bar, codes, secret) {
     tell: async (body, said) => { await call("/api/outside/who", body); if (said) say(said); drawn = ""; await refresh(); },
     make_key: makeKey, night: (i) => { night = i; night_at = facts.nights[i]?.at; again(); },
   };
+  const tongue = languages(k);
+  k.tongue = tongue;
   const say_all = scenes(k), trip = away(k);
   const visits = make("ul", { class: "list" });
   const look_visits = async () => {
@@ -698,10 +704,13 @@ function status(apps, bar, codes, secret) {
     led = true;
     const f = facts = know(s), { bad, waits, report: r, turned, o, b } = f;
     Object.assign(f, ideas(f));
+    // The island of the films, with the sign of what is being asked.
+    if (f.sign && apps.has("jellyfin")) f.islands = [{ id: "jellyfin", name: role("jellyfin"), sign: f.sign, x: 0.74, uses: [] }];
+    tongue.after(s);
     lost.hidden = !b?.photos?.last;
     // New apps are here: the page is another one now.
     if (!s.busy && ["install", "bring", "prepare"].includes(s.work?.order.do) && (s.work.state === "done" || s.work.order.do !== "install") && seen) {
-      location.hash = s.work.order.do === "install" ? "services" : "home";
+      location.hash = s.work.order.do !== "install" ? "home" : s.work.order.package === "multimedia" ? "services/language" : "services";
       over = true;
       return void start();
     }
