@@ -96,6 +96,10 @@ pub enum Order {
     },
     /// What was removed and what there is to delete of it. The output of the job is JSON.
     DataList {},
+    /// A backup with the photos or files of a removed package too.
+    CopyData {
+        package: String,
+    },
     /// Deletes for ever what is named, of a removed package.
     DeleteData {
         package: String,
@@ -291,6 +295,9 @@ impl Order {
                 vec!["remove".into(), official(package)?, "--plan".into()]
             }
             Order::DataList {} => vec!["data".into(), "list".into(), "--json".into()],
+            Order::CopyData { package } => {
+                vec!["data".into(), "copy".into(), official(package)?]
+            }
             Order::DeleteData { package, items } => {
                 // Each one is a name that was listed: it is compared, never used as a path.
                 if items.is_empty() || items.iter().any(|i| i.is_empty() || i.starts_with('-')) {
@@ -1286,6 +1293,8 @@ mod tests {
         let remove = args(r#"{"do":"remove","package":"photos"}"#).unwrap();
         assert_eq!(remove, ["remove", "photos", "--yes"]);
         assert!(args(r#"{"do":"remove","package":"/tmp/mine"}"#).is_err());
+        let copy = args(r#"{"do":"copydata","package":"photos"}"#).unwrap();
+        assert_eq!(copy, ["data", "copy", "photos"]);
         let delete =
             args(r#"{"do":"deletedata","package":"multimedia","items":["movies/A b","settings"]}"#);
         let expected = [
