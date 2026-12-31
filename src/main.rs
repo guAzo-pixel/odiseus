@@ -30,6 +30,7 @@ usage:
   odiseus prepare <package>...
   odiseus remove <package> [--yes | --plan]
   odiseus data list [--json]
+  odiseus data copy <package>
   odiseus data delete <package> <item>... [--yes]
   odiseus update <service>|all <package> [--yes] [--data-root <path>] [--rollback]
   odiseus backup key
@@ -68,6 +69,7 @@ fn main() -> ExitCode {
         Ok(Command::Remove(name, yes)) => or_fail(remove(name, yes)),
         Ok(Command::RemovePlan(name)) => or_fail(remove_plan(name)),
         Ok(Command::DataList(json)) => or_fail(data_list(json)),
+        Ok(Command::DataCopy(name)) => or_fail(data_copy(name)),
         Ok(Command::DataDelete(name, items, yes)) => or_fail(data_delete(name, &items, yes)),
         Ok(Command::Update(service, p, a)) => or_fail(update_app(service, p, a)),
         Ok(Command::Backup(dest)) => or_fail(backup_command(dest.map(Path::new))),
@@ -169,6 +171,7 @@ enum Command<'a> {
     Remove(&'a str, bool),
     RemovePlan(&'a str),
     DataList(bool),
+    DataCopy(&'a str),
     DataDelete(&'a str, Vec<String>, bool),
     Update(&'a str, &'a str, InstallArgs),
     /// To this folder, or to the one of the schedule.
@@ -242,6 +245,7 @@ impl<'a> Command<'a> {
             ["remove", name, "--plan"] if !name.starts_with('-') => Ok(Self::RemovePlan(name)),
             ["data", "list"] => Ok(Self::DataList(false)),
             ["data", "list", "--json"] => Ok(Self::DataList(true)),
+            ["data", "copy", name] if !name.starts_with('-') => Ok(Self::DataCopy(name)),
             ["data", "delete", name, rest @ ..] if !name.starts_with('-') => {
                 let yes = rest.last() == Some(&"--yes");
                 let items = &rest[..rest.len() - usize::from(yes)];
@@ -1253,6 +1257,82 @@ fn data_list(json: bool) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The folders of photos or files of a removed package that nothing installed uses.
+fn kept_of_removed(base: &Layout, one: &removed::Removed) -> Result<Vec<PathBuf>, String> {
+    let Some((gone, rest)) = gone_and_rest(base, one)? else {
+        return Ok(Vec::new());
+    };
+    let used = large::folders(base, &rest);
+    let mut mine = large::folders(base, &gone);
+    mine.retain(|f| !used.contains(f));
+    Ok(mine)
+}
+
+/// The folders of what was removed whose copy was asked for and has not ended well yet.
+fn copies_asked(base: &Layout) -> Result<Vec<(String, Vec<PathBuf>)>, String> {
+    let mut asked = Vec::new();
+    for one in removed::read(&base.state())? {
+        if one.copy && one.copied.is_none() {
+            let folders = kept_of_removed(base, &one)?;
+            if !folders.is_empty() {
+                asked.push((one.name, folders));
+            }
+        }
+    }
+    Ok(asked)
+}
+
+/// `odiseus data copy`: a backup that takes the photos or files of a removed package too, to
+/// make before deleting them (spec: remove, R11). It deletes nothing.
+fn data_copy(name: &str) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let state = base.state();
+    if !state.join("odiseus.db").exists() {
+        return Err("nothing is installed, or this needs sudo".into());
+    }
+    data_disk_is_there(&base)?;
+    let plan = saving::read(&state)?
+        .filter(|p| !p.recipient.is_empty())
+        .ok_or("backups are always encrypted, and there is no key yet: sudo odiseus backup key")?;
+    let to = saving::folder(&plan)?;
+    {
+        let _lock = lock::acquire(&state.join("lock")).map_err(|e| e.to_string())?;
+        if large::progress(&state).is_some() {
+            return Err("your files are being copied now. Wait until it ends".into());
+        }
+        let one = removed::read(&state)?.into_iter().find(|r| r.name == name);
+        let one = one.ok_or(format!("`{name}` is not in the list of what was removed"))?;
+        let folders = kept_of_removed(&base, &one)?;
+        let folders: Vec<PathBuf> = folders.into_iter().filter(|f| f.is_dir()).collect();
+        if folders.is_empty() {
+            return Err(format!(
+                "`{name}` has no photos or files that a backup can take"
+            ));
+        }
+        // What was never copied needs all of its room. Of the rest only what is new goes.
+        let known = plan.large.as_ref();
+        let new: Vec<PathBuf> = folders
+            .into_iter()
+            .filter(|f| !known.is_some_and(|l| l.sources.contains_key(f)))
+            .collect();
+        let needed = removed::size(&new);
+        let free = preflight::free_bytes(&to);
+        if needed > free {
+            return Err(format!(
+                "there is not enough room in {}: {} GB are needed and {} GB are free",
+                to.display(),
+                needed.div_ceil(1 << 30),
+                free >> 30
+            ));
+        }
+        removed::change(&state, name, |mut r| {
+            (r.copy, r.copied) = (true, None);
+            Some(r)
+        })?;
+    }
+    backup_command(None)
+}
+
 /// `odiseus data delete`: for ever (spec: remove, R10 to R15). The same words finish it.
 fn data_delete(name: &str, items: &[String], yes: bool) -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
@@ -1332,6 +1412,8 @@ fn data_delete(name: &str, items: &[String], yes: bool) -> Result<ExitCode, Stri
     removed::change(&base.state(), name, |mut r| {
         let more = items.iter().filter(|i| !r.deleting.contains(i));
         r.deleting.extend(more.cloned().collect::<Vec<_>>());
+        // A copy that did not end must not be tried on what goes.
+        r.copy &= r.copied.is_some();
         Some(r)
     })?;
     leftovers::delete(&base, &gone, &rest, items)?;
@@ -1423,6 +1505,8 @@ fn finish_removal(base: &Layout, state: &mut State) -> Result<(), String> {
             since,
             package: text,
             deleting: Vec::new(),
+            copy: false,
+            copied: None,
         };
         removed::add(&base.state(), one)?;
         state
@@ -1768,7 +1852,9 @@ fn photos_copy() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let pkg = installed::server(&places(&base).package_dir())
         .map_err(|_| "nothing is installed yet, or this needs sudo")?;
-    let folders = large::folders(&base, &pkg);
+    let mut folders = large::folders(&base, &pkg);
+    let asked = copies_asked(&base)?;
+    folders.extend(asked.iter().flat_map(|(_, f)| f.clone()));
     if folders.is_empty() {
         println!("The installed apps have no folder that needs this copy.");
         return Ok(ExitCode::SUCCESS);
@@ -1780,6 +1866,16 @@ fn photos_copy() -> Result<ExitCode, String> {
         update::check_own_folders(&runner(&base, pkg, Arc::clone(&secrets)), &there)
     });
     large::copy(&base, &secrets, &folders, ready, names::now)?;
+    if !asked.is_empty() {
+        let _lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+        for (name, _) in &asked {
+            removed::change(&base.state(), name, |mut r| {
+                // Not if it was asked for again meanwhile, or deleted.
+                r.copied = r.copy.then(names::now);
+                Some(r)
+            })?;
+        }
+    }
     println!("Done: what was new in your photos and files is copied.");
     Ok(ExitCode::SUCCESS)
 }
@@ -1869,6 +1965,7 @@ fn photos_moved() -> Result<ExitCode, String> {
 fn has_photos(base: &Layout) -> bool {
     let pkg = installed::server(&places(base).package_dir());
     pkg.is_ok_and(|p| !large::folders(base, &p).is_empty())
+        || copies_asked(base).is_ok_and(|a| !a.is_empty())
 }
 
 /// The secrets without which the apps of a backup would not work again.
@@ -2246,7 +2343,16 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
     }
     let ids = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
     // Before the apps that name them. A cut here starts again with nothing in place.
-    if !args.without_photos && !large::folders(&base, &found.package).is_empty() {
+    let with_removed = {
+        let mut all = vec![(found.package.clone(), String::new())];
+        for one in found.manifest.removed.iter().filter(|r| r.copy) {
+            let gone = package::check(&one.package)
+                .map_err(|_| format!("what the backup says of `{}` is damaged", one.name))?;
+            all.push((gone, String::new()));
+        }
+        installed::together(&all)
+    };
+    if !args.without_photos && !large::folders(&base, &with_removed).is_empty() {
         let moved = large::Moved {
             file,
             old_root: Path::new(old_data),
@@ -2254,7 +2360,7 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             new_user: ids,
         };
         let key = key.as_deref().unwrap_or_default();
-        if let Err(e) = large::bring_all(&base, &found.package, &moved, key, &|s| println!("{s}")) {
+        if let Err(e) = large::bring_all(&base, &with_removed, &moved, key, &|s| println!("{s}")) {
             backup::discard(&places);
             return Err(e);
         }
@@ -4941,6 +5047,40 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_of_what_was_removed_is_made_only_when_asked_for() {
+        let d = tempfile::tempdir().unwrap();
+        let mut base = Layout::standard(0, 0, "Etc/UTC");
+        base.root = d.path().to_owned();
+        std::fs::create_dir(base.state()).unwrap();
+        let text = package::official("multimedia").unwrap();
+        let one = (package::check(text).unwrap(), text.to_owned());
+        installed::save(&places(&base).package_dir(), &one).unwrap();
+        let one = removed::Removed {
+            name: "photos".into(),
+            since: 1,
+            package: package::official("photos").unwrap().to_owned(),
+            deleting: Vec::new(),
+            copy: false,
+            copied: None,
+        };
+        removed::add(&base.state(), one).unwrap();
+        assert!(copies_asked(&base).unwrap().is_empty());
+        let set = |copy, copied| {
+            removed::change(&base.state(), "photos", |mut r| {
+                (r.copy, r.copied) = (copy, copied);
+                Some(r)
+            })
+            .unwrap();
+        };
+        set(true, None);
+        let asked = copies_asked(&base).unwrap();
+        // Its photos, and nothing of the package that stays.
+        assert_eq!(asked[0].1, [base.data_root.join("photos")]);
+        set(true, Some(9));
+        assert!(copies_asked(&base).unwrap().is_empty());
+    }
+
+    #[test]
     fn what_stays_and_where_the_data_is_after_removing() {
         let d = tempfile::tempdir().unwrap();
         let mut base = Layout::standard(0, 0, "Etc/UTC");
@@ -4964,6 +5104,8 @@ mod tests {
             since: 1,
             package: text.to_owned(),
             deleting: Vec::new(),
+            copy: false,
+            copied: None,
         };
         removed::add(&base.state(), one).unwrap();
         std::fs::remove_file(base.state().join(REMOVING)).unwrap();

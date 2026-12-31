@@ -1625,6 +1625,8 @@ mod tests {
                     since: 1,
                     package: String::new(),
                     deleting: Vec::new(),
+                    copy: false,
+                    copied: None,
                 }]
             },
         ] {

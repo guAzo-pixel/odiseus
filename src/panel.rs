@@ -1140,6 +1140,10 @@ enum Want {
     },
     /// What there is left of what was removed.
     DataList {},
+    /// A backup with its photos or files too, before deleting them.
+    Copy {
+        package: String,
+    },
     /// Deletes it for ever. `word` is what the person wrote to say so.
     Delete {
         package: String,
@@ -1222,6 +1226,7 @@ impl From<Want> for Order {
             Want::Remove { package } => Order::Remove { package },
             Want::DataList {} => Order::DataList {},
             Want::Delete { package, items, .. } => Order::DeleteData { package, items },
+            Want::Copy { package } => Order::CopyData { package },
             Want::Prepare { packages } => Order::Prepare { packages },
             Want::Language {
                 language,
@@ -1394,7 +1399,9 @@ impl Panel {
                 .map(|p| p.name),
             // None: the list cannot be read, which is not the same as nothing.
             "removed": removed::read(&self.state).ok().map(|all| {
-                all.iter().map(|r| json!({ "package": r.name, "since": r.since })).collect::<Vec<_>>()
+                all.iter()
+                    .map(|r| json!({ "package": r.name, "since": r.since, "copy": r.copy, "copied": r.copied }))
+                    .collect::<Vec<_>>()
             }),
             "updates": self.updates(),
             "offers": self.offers(),
@@ -2311,7 +2318,8 @@ impl Panel {
         | Want::Install { package, .. }
         | Want::Update { package }
         | Want::Remove { package }
-        | Want::RemovePlan { package } = &w
+        | Want::RemovePlan { package }
+        | Want::Copy { package } = &w
             && !package::OFFICIAL.contains(&package.as_str())
         {
             return Err(No::Failed(format!(
