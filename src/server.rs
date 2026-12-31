@@ -3,6 +3,7 @@
 //! PR A covers the host adapter, folders, env files, qBittorrent's config, starting the
 //! containers and waiting until each app answers. Connections come in PR B.
 
+use crate::protection::{self, Gate};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -77,7 +78,10 @@ fn secs(n: u64) -> Duration {
 /// `01` if a container is in the network that it was made for, and `0` if it is not.
 macro_rules! in_its_network {
     () => {
-        "0{{range $n, $_ := .NetworkSettings.Networks}}{{if eq $n $.HostConfig.NetworkMode}}1{{end}}{{end}}"
+        concat!(
+            "0{{range $n, $_ := .NetworkSettings.Networks}}{{if eq $n $.HostConfig.NetworkMode}}1{{end}}{{end}}",
+            "{{if eq (printf \"%.10s\" .HostConfig.NetworkMode) \"container:\"}}1{{end}}"
+        )
     };
 }
 
@@ -126,6 +130,63 @@ pub fn reconnect(name: &str) -> Result<(), String> {
         true => tunnel::let_in(name),
         false => Ok(()),
     }
+}
+
+/// The address of a container. One that shares the network of another has that one's.
+pub fn address(name: &str) -> Option<String> {
+    let format =
+        "{{.HostConfig.NetworkMode}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}";
+    let args = ["inspect", "-f", format, name];
+    let o = system::run("docker", &args, None, secs(15)).ok()?;
+    let mut words = o.stdout.split_whitespace();
+    let mode = words.next()?;
+    if !o.ok() {
+        return None;
+    }
+    match mode.strip_prefix("container:") {
+        Some(other) => address(other),
+        // This server reaches all of its networks: any address is good.
+        None => words.next().map(str::to_owned),
+    }
+}
+
+/// Takes away a container of the downloads that has a network of its own. An error of Docker is
+/// not "there is none".
+pub fn stop_if_open(name: &str) -> Result<(), String> {
+    let exact = format!("name=^{name}$");
+    let args = ["ps", "-a", "-q", "--filter", &exact];
+    if crate::update::command("docker", &args, secs(15))?
+        .trim()
+        .is_empty()
+    {
+        return Ok(());
+    }
+    let args = ["inspect", "-f", "{{.HostConfig.NetworkMode}}", name];
+    let mode = crate::update::command("docker", &args, secs(15))?;
+    if !mode.trim().starts_with("container:") {
+        crate::update::command("docker", &["stop", "-t", "60", name], secs(120))?;
+        crate::update::command("docker", &["rm", name], secs(60))?;
+    }
+    Ok(())
+}
+
+/// Stops and takes away a container, if there is one.
+pub fn remove_container(name: &str) -> Result<(), String> {
+    let exact = format!("name=^{name}$");
+    let args = ["ps", "-a", "-q", "--filter", &exact];
+    if !crate::update::command("docker", &args, secs(15))?
+        .trim()
+        .is_empty()
+    {
+        crate::update::command("docker", &["stop", "-t", "60", name], secs(120))?;
+        crate::update::command("docker", &["rm", "-f", name], secs(60))?;
+    }
+    Ok(())
+}
+
+/// Takes away the VPN's container, if there is one.
+pub fn remove_gate() -> Result<(), String> {
+    remove_container(&compose::container(protection::SERVICE))
 }
 
 /// Is it running with folders that it must not see? Its container is older than them.
@@ -624,6 +685,17 @@ impl ServerRunner {
         system::run("docker", &a, None, limit).map_err(|e| e.to_string())
     }
 
+    /// Are the settings that Docker Compose will use still those that protect the downloads?
+    pub(crate) fn check_gate(&self, l: &Layout, service: &str) -> Result<(), String> {
+        // Without reading the env files: during a first install some are not made yet.
+        let args = ["config", "--format", "json", "--no-env-resolution"];
+        let o = self.compose(l, &args, secs(60))?;
+        if !o.ok() {
+            return Err("Docker Compose does not accept compose.yaml with your override".into());
+        }
+        protection::check_effective(&o.stdout, l.downloads, service)
+    }
+
     /// Starts one app as its settings are now: a container made from older ones is made again.
     pub fn up(&self, l: &Layout, service: &str) -> Result<Apply, String> {
         let app = self.package.services.iter().find(|s| s.name == service);
@@ -646,11 +718,32 @@ impl ServerRunner {
                 }
             }
         }
+        // The downloads that are not open need the container they are in first.
+        if app.is_some_and(|s| s.app == "qbittorrent") && l.downloads != Gate::Open {
+            // One that is still open stops first, whatever happens to the VPN after.
+            stop_if_open(&compose::container(service))?;
+            if let Err(why) = self.check_gate(l, service) {
+                return Ok(Apply::Refused(why));
+            }
+            let args = ["up", "-d", "--no-deps", "--quiet-pull", protection::SERVICE];
+            let o = self.compose(l, &args, secs(900))?;
+            if !o.ok() {
+                return Ok(Apply::Failed(self.secrets.redact(&format!(
+                    "the protection of the downloads did not start: {}",
+                    o.stderr.trim()
+                ))));
+            }
+        }
         let name = compose::container(service);
         reconnect(&name)?;
         let args = ["up", "-d", "--no-deps", "--quiet-pull", service];
         let o = self.compose(l, &args, secs(900))?;
         if o.ok() {
+            // With the downloads open again, the VPN's container has nothing to do, and its name
+            // for them would take some of their visitors.
+            if app.is_some_and(|s| s.app == "qbittorrent") && l.downloads == Gate::Open {
+                remove_gate()?;
+            }
             return Ok(Apply::Ok);
         }
         // Not the app's own log: it can hold passwords Odiseus does not know, and this text
@@ -662,21 +755,7 @@ impl ServerRunner {
     }
 
     fn container_ip(&self, service: &str) -> Option<String> {
-        let o = system::run(
-            "docker",
-            &[
-                "inspect",
-                "-f",
-                "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
-                &compose::container(service),
-            ],
-            None,
-            secs(15),
-        )
-        .ok()?;
-        // This server reaches all of its networks: any address is good.
-        let ip = o.stdout.split_whitespace().next()?.to_owned();
-        o.ok().then_some(ip)
+        address(&compose::container(service))
     }
 
     /// Reads a secret. Only applies may create one (`create`); checks never do, so a
@@ -1109,7 +1188,19 @@ impl ServerRunner {
                                 if !runs {
                                     return Ok(Check::Missing);
                                 }
-                                let (ports, _) = self.published(&service)?;
+                                let (ports, net) = self.published(&service)?;
+                                if svc.app == "qbittorrent"
+                                    && l.downloads != Gate::Open
+                                    && !net.starts_with("container:")
+                                {
+                                    return Ok(Check::Changed {
+                                        field: format!("network of {service}"),
+                                        current: net,
+                                        wanted: "only that of the VPN".into(),
+                                        secret: false,
+                                        observed: Known::default(),
+                                    });
+                                }
                                 let none = ports.is_null()
                                     || ports.as_object().is_some_and(|m| m.is_empty());
                                 if none {
@@ -1616,6 +1707,9 @@ pub struct Memory {
     pub told: subtitles::Told,
     /// What the panel says of each title, by app. An app that fails keeps what it had.
     pub shown: BTreeMap<String, Vec<shown::Title>>,
+    /// As `shown::Shown`: both keep what they had when an app does not answer.
+    pub nowhere: bool,
+    pub out_of_subtitles: bool,
 }
 
 /// Listening to what is downloaded (spec: your-language, R11 to R16).
@@ -1635,6 +1729,8 @@ impl ServerRunner {
             waiting,
             told,
             shown,
+            nowhere,
+            out_of_subtitles,
         } = memory;
         // Profiles changed for a search go back before anything reads them, and even when
         // qBittorrent does not answer.
@@ -1721,6 +1817,14 @@ impl ServerRunner {
         for titles in shown.values_mut() {
             shown::finish(titles, &without);
         }
+        match self.nowhere_to_search() {
+            Ok(none) => *nowhere = none,
+            Err(e) => all.problems.push(e),
+        }
+        match self.out_of_subtitles() {
+            Ok(out) => *out_of_subtitles = out,
+            Err(e) => all.problems.push(format!("bazarr: {e}")),
+        }
         Ok(all)
     }
 
@@ -1751,6 +1855,34 @@ impl ServerRunner {
                 shown::without_subtitles(&self.bazarr(&service)?)
             }
             _ => Ok(BTreeSet::new()),
+        }
+    }
+
+    /// Whether neither Radarr nor Sonarr has a site to search in (R31).
+    pub fn nowhere_to_search(&self) -> Result<bool, String> {
+        for name in ["radarr", "sonarr"] {
+            let Some(service) = self.service_for_app(name) else {
+                continue;
+            };
+            if self.off.contains(name) {
+                continue;
+            }
+            let none = self
+                .arr(&service, name)
+                .and_then(|arr| shown::nowhere(&arr));
+            if !none.map_err(|e| format!("{name}: {e}"))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn out_of_subtitles(&self) -> Result<bool, String> {
+        match self.service_for_app("bazarr") {
+            Some(service) if !self.off.contains("bazarr") => {
+                subtitles::out_for_today(&self.bazarr(&service)?)
+            }
+            _ => Ok(false),
         }
     }
 
@@ -2155,26 +2287,26 @@ impl ServerRunner {
                                     });
                                 }
                             }
-                            // Ask Seerr to test the connection; it answers with the profiles,
-                            // so the chosen profile must be among them.
+                            // Ask Seerr to test the connection.
                             let test = s.send(
                                 "POST",
                                 &format!("settings/{target}/test"),
                                 Some(json!({"hostname": tsvc, "port": port, "apiKey": key,
                                             "useSsl": false, "baseUrl": ""})),
                             );
-                            let profiles = match test {
-                                Ok(v) => v["profiles"].as_array().cloned().unwrap_or_default(),
-                                Err(e) => {
-                                    return Ok(Check::Changed {
-                                        field: format!("{target} connection test in Seerr"),
-                                        current: e,
-                                        wanted: format!("Seerr reaches {target}"),
-                                        secret: false,
-                                        observed: Known::default(),
-                                    });
-                                }
-                            };
+                            if let Err(e) = test {
+                                return Ok(Check::Changed {
+                                    field: format!("{target} connection test in Seerr"),
+                                    current: e,
+                                    wanted: format!("Seerr reaches {target}"),
+                                    secret: false,
+                                    observed: Known::default(),
+                                });
+                            }
+                            // The app itself is asked for its profiles: Seerr answers with
+                            // those it remembers, without one that was just created.
+                            let profiles = self.arr(&tsvc, target)?.get("qualityprofile")?;
+                            let profiles = profiles.as_array().ok_or("no list of profiles")?;
                             if !profiles.iter().any(|p| p["id"] == item["activeProfileId"]) {
                                 return Ok(Check::Changed {
                                     field: format!("{target} in Seerr: activeProfileId"),

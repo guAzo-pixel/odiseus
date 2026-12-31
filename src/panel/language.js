@@ -6,6 +6,8 @@ export const screens = ["language", "subtitles", "account", "other"];
 // The first ones offered, in the order of the approved screens.
 const offered = ["es-ES", "it", "fr-FR", "en", "de", "original"];
 const signed = { "es-ES": "es", it: "it", "fr-FR": "fr", en: "en", de: "de", original: "vo" };
+// Tried with invented titles only: nobody who speaks them has used them yet (R2).
+const unproven = ["it", "fr-FR", "de"];
 const site = "https://www.opensubtitles.com/";
 
 // Every title of which there is something to say.
@@ -57,13 +59,19 @@ export function languages(k) {
   // What was not changed because somebody else had (R29).
   const theirs = (s) => (s.language.changed_by_others?.length ? make("p", { class: "fine" }, `${w.theirs} ${s.language.changed_by_others.join(", ")}`) : null);
 
+  // With no site to search in, nothing else matters (R31). Which ones is the person's choice.
+  const sites = () => (k.apps.has("prowlarr") ? make("a", { class: "button", href: k.apps.get("prowlarr"), target: "_blank", rel: "noreferrer" }, w.nowhere_go) : null);
+  const nowhere = (s) => (s.language.nowhere ? make("div", { role: "status" }, make("p", { class: "bad" }, w.nowhere), make("p", { class: "fine" }, w.nowhere_why), buttons(sites())) : null);
+  // The day's subtitles ran out (R24).
+  const out = (s) => (s.language.out_of_subtitles ? make("p", { class: "fine", role: "status" }, w.out) : null);
+
   function question(s) {
     const id = chosen(s);
     const pick = (other) => make("button", { type: "button", "aria-pressed": String(other === id), onclick: () => { picked = other; k.again(); } },
-      w.names[other], other === "original" ? make("small", {}, w.with_subtitles) : null);
+      w.names[other], other === "original" ? make("small", {}, w.with_subtitles) : unproven.includes(other) ? make("small", {}, w.fresh) : null);
     return { top: [heading(w.question), make("div", { class: "tongues", role: "group", "aria-label": w.question }, ...offered.map(pick)),
       ...(working(s, "language") ?? [...failed(s, "language"), buttons(button(w.take(w.names[id]), () => choose(s, id), "main"))]),
-      make("p", { class: "fine" }, w.from_now), theirs(s)], foot: [] };
+      unproven.includes(id) ? make("p", { class: "fine" }, w.fresh_why) : null, make("p", { class: "fine" }, w.from_now), nowhere(s), theirs(s)], foot: [] };
   }
 
   function missing(s) {
@@ -121,7 +129,7 @@ export function languages(k) {
       }
     }
     const account = x.without_subtitles && !subtitled(s) && s.language.account !== "unchecked";
-    if (x.without_subtitles) said.push(account ? w.why_no_account : w.why_subtitles);
+    if (x.without_subtitles) said.push(account ? w.why_no_account : s.language.out_of_subtitles ? w.out : w.why_subtitles);
     const can = x.found !== "language" && x.found !== "unconfirmed" && !over(x) && waited(x);
     const ask = (search) => async () => { await k.want({ do: "title", app: x.app, id: x.id, search })(); };
     return make("div", { class: "reason" }, make("p", {}, said.join(" ")), buttons(
@@ -130,13 +138,15 @@ export function languages(k) {
   }
   function list(s) {
     const all = others(s);
-    if (!all.length) return { top: [heading(s.language.at ? w.all_well : w.not_looked_yet), make("p", { class: "first" }, s.language.at ? w.all_well_why : w.not_looked), buttons(link("services/films", t.back))], foot: [] };
+    // Nothing to list only because nothing can be found: not said to be all well.
+    if (!all.length && s.language.nowhere) return { top: [heading(w.nowhere), make("p", { class: "first" }, w.nowhere_why), out(s), buttons(sites(), link("services/films", t.back))].filter(Boolean), foot: [] };
+    if (!all.length) return { top: [heading(s.language.at ? w.all_well : w.not_looked_yet), make("p", { class: "first" }, s.language.at ? w.all_well_why : w.not_looked), out(s), buttons(link("services/films", t.back))], foot: [] };
     const row = (x, i) => {
       const key = `${x.app} ${x.id}`, open = opened.has(key) || (i === 0 && !opened.size);
       const toggle = make("button", { type: "button", "aria-expanded": String(open), "aria-label": `${w.why} ${x.name}`, onclick: () => { opened.add(key); k.again(); } }, w.why);
       return make("li", {}, make("b", {}, x.name), make("span", {}, how(s, x)), toggle, open ? why(s, x) : null);
     };
-    return { top: [heading(pending(s).length ? w.some(pending(s).length) : w.all_well), ...(s.work?.order.do === "languagetitle" ? working(s, "languagetitle") ?? failed(s, "languagetitle", w.half_done) : []), make("ul", { class: "titles" }, ...all.map(row)), theirs(s)].filter(Boolean), foot: [] };
+    return { top: [heading(pending(s).length ? w.some(pending(s).length) : w.all_well), ...(s.work?.order.do === "languagetitle" ? working(s, "languagetitle") ?? failed(s, "languagetitle", w.half_done) : []), nowhere(s), out(s), make("ul", { class: "titles" }, ...all.map(row)), theirs(s)].filter(Boolean), foot: [] };
   }
 
   const scene = (f) => {

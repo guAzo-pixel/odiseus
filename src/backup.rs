@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::installed;
 use crate::package::Package;
+use crate::removed::Removed;
 use crate::saving;
 use crate::system;
 use crate::update::{
@@ -31,6 +32,10 @@ const FORMAT: u32 = 1;
 const FORMAT_HIDDEN: u32 = 2;
 /// The one with `language`, for the same reason.
 const FORMAT_LANGUAGE: u32 = 3;
+/// The one with `removed`.
+const FORMAT_REMOVED: u32 = 4;
+/// The one with `downloads`: an older Odiseus would open them.
+const FORMAT_DOWNLOADS: u32 = 5;
 /// Name of the file while it is being written.
 const PARTIAL: (&str, &str) = (".odiseus-backup-", ".partial");
 const PARTS: [&str; 3] = ["package", "apps", "secrets"];
@@ -55,9 +60,16 @@ pub struct Manifest {
     /// backup has none, and its digest must still be right.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<String>,
+    /// What was removed and whose data stays.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<Removed>,
     /// The language chosen for films and series, as the state keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// What was chosen for the downloads, as `downloads.json` keeps it. Its keys are with the
+    /// secrets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<String>,
     /// Digest of this manifest (with this field empty) and of everything in `PARTS`.
     pub digest: String,
 }
@@ -293,6 +305,9 @@ impl Containers {
             .into_iter()
             .partition(|n| not.contains(n));
         let mut why = Vec::new();
+        // The downloads join the network of the VPN's container, which has to run first.
+        let mut names = names;
+        names.sort_by_key(|n| n != &crate::compose::container(crate::protection::SERVICE));
         for name in &names {
             let started = crate::server::reconnect(name)
                 .and_then(|()| command("docker", &["start", name], MINUTES));
@@ -512,9 +527,11 @@ pub struct About {
     pub made: Vec<Made>,
     pub data_root: String,
     pub hidden: Vec<String>,
+    pub removed: Vec<Removed>,
     pub language: Option<String>,
     /// What Odiseus remembers of the look of the player, as its file says it.
     pub look: Option<String>,
+    pub downloads: Option<String>,
 }
 
 /// Writes `<dest>/odiseus-backup-<created>.tar.age`, for the key of `recipient`, and returns
@@ -626,10 +643,12 @@ pub fn backup(
         tidy(&to.join(part), true)?;
     }
     let mut manifest = Manifest {
-        format: match (&about.language, about.hidden.is_empty()) {
-            (Some(_), _) => FORMAT_LANGUAGE,
-            (None, false) => FORMAT_HIDDEN,
-            (None, true) => FORMAT,
+        format: match (&about.downloads, &about.language, about.hidden.is_empty()) {
+            (Some(_), ..) => FORMAT_DOWNLOADS,
+            _ if !about.removed.is_empty() => FORMAT_REMOVED,
+            (None, Some(_), _) => FORMAT_LANGUAGE,
+            (None, None, false) => FORMAT_HIDDEN,
+            (None, None, true) => FORMAT,
         },
         odiseus: env!("CARGO_PKG_VERSION").into(),
         created: about.created,
@@ -640,7 +659,9 @@ pub fn backup(
         made: about.made,
         data_root: about.data_root,
         hidden: about.hidden,
+        removed: about.removed,
         language: about.language,
+        downloads: about.downloads,
         digest: String::new(),
     };
     manifest.digest = digest(to, &manifest)?;
@@ -735,12 +756,14 @@ pub fn only_the_door(places: &Places) -> bool {
 
 const DOOR: &str = "before-restore";
 /// What a restore writes in `state` besides the database. The way in finds its own again.
-const RECORDS: [&str; 5] = [
+const RECORDS: [&str; 7] = [
     RESTORED,
+    crate::protection::FILE,
     "data-root",
     "data-root-mount",
     "data-root-device",
     "hidden-folders",
+    crate::removed::FILE,
 ];
 const DATABASE: [&str; 4] = [
     "odiseus.db",
@@ -931,10 +954,16 @@ fn verify(file: &Path, to: &Path, key: Option<&str>) -> Result<Unpacked, String>
         .map_err(|_| not_ours("it has no manifest".into()))?;
     let format: serde_json::Value =
         serde_json::from_str(&json).map_err(|e| not_ours(e.to_string()))?;
-    let known = [FORMAT, FORMAT_HIDDEN, FORMAT_LANGUAGE];
+    let known = [
+        FORMAT,
+        FORMAT_HIDDEN,
+        FORMAT_LANGUAGE,
+        FORMAT_REMOVED,
+        FORMAT_DOWNLOADS,
+    ];
     if !known.iter().any(|f| format["format"] == *f) {
         return Err(format!(
-            "this backup has format {}, and this Odiseus knows up to {FORMAT_LANGUAGE}. Use a newer Odiseus",
+            "this backup has format {}, and this Odiseus knows up to {FORMAT_DOWNLOADS}. Use a newer Odiseus",
             format["format"]
         ));
     }
@@ -1167,8 +1196,10 @@ mod tests {
             made: Vec::new(),
             data_root: "/srv/odiseus/data".into(),
             hidden: vec![],
+            removed: vec![],
             language: None,
             look: None,
+            downloads: None,
         }
     }
 
@@ -1572,7 +1603,9 @@ mod tests {
             made: vec![],
             data_root: "/d".into(),
             hidden: vec![],
+            removed: vec![],
             language: None,
+            downloads: None,
             digest: String::new(),
         };
         let mut seen = vec![digest(d.path(), &manifest).unwrap()];
@@ -1586,6 +1619,14 @@ mod tests {
             |m: &mut Manifest| m.uid = 2,
             |m: &mut Manifest| m.hidden = vec!["photos".into()],
             |m: &mut Manifest| m.language = Some("{}".into()),
+            |m: &mut Manifest| {
+                m.removed = vec![Removed {
+                    name: "photos".into(),
+                    since: 1,
+                    package: String::new(),
+                    deleting: Vec::new(),
+                }]
+            },
         ] {
             let mut m = manifest.clone();
             change(&mut m);

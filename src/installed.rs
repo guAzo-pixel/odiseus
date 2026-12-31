@@ -217,10 +217,11 @@ pub fn sharing(there: &[One], but: &str, app: &str, image: &str) -> Result<Vec<O
     Ok(changed)
 }
 
-/// The package `name`, and all the others as one. The last one is not removed.
+/// The package `name`, and all the others as one. Without others, what is left is the server
+/// with only its name (spec: remove, R5).
 pub fn without(there: Vec<One>, name: &str) -> Result<(Package, Package), String> {
     let (gone, rest): (Vec<_>, Vec<_>) = there.into_iter().partition(|(p, _)| p.name == name);
-    let Some((gone, _)) = gone.into_iter().next() else {
+    let Some((gone, _)) = gone.into_iter().next().filter(|(p, _)| p.name != BASE) else {
         return Err(format!(
             "the package `{name}` is not installed. Installed: {}",
             rest.iter()
@@ -229,12 +230,11 @@ pub fn without(there: Vec<One>, name: &str) -> Result<(Package, Package), String
                 .join(", ")
         ));
     };
-    if rest.is_empty() {
-        return Err(format!(
-            "`{name}` is the only package. To turn its apps off: sudo odiseus stop <service>"
-        ));
-    }
-    Ok((gone, together(&rest)))
+    let rest = match rest.is_empty() {
+        true => package::check(package::EMPTY).map_err(|_| "the empty package is wrong")?,
+        false => together(&rest),
+    };
+    Ok((gone, rest))
 }
 
 /// Keeps one package among the installed ones, instead of the one with its name.
@@ -423,9 +423,12 @@ mod tests {
     }
 
     #[test]
-    fn the_last_package_is_not_removed() {
+    fn removing_the_last_package_leaves_the_server_without_apps() {
         let said = |there: &[One], name| without(there.to_vec(), name).unwrap_err();
-        assert!(said(&[multimedia()], "multimedia").contains("only package"));
+        let (_, rest) = without(vec![multimedia()], "multimedia").unwrap();
+        assert!(rest.services.is_empty() && rest.folders.is_empty());
+        let base = one(package::EMPTY);
+        assert!(said(&[base], BASE).contains("not installed"));
         assert!(said(&[multimedia()], "films").contains("not installed. Installed: multimedia"));
         let both = [multimedia(), films(OLD_RADARR)];
         let (gone, rest) = without(both.to_vec(), "films").unwrap();

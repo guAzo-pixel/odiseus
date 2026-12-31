@@ -31,7 +31,7 @@ use crate::door::{DEVICE, Door};
 use crate::files::{self, Files};
 use crate::photos::{self, How, Only, Photos, Trouble};
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
-use crate::{compose, installed, lost, names, notices, package, saving, tunnel};
+use crate::{compose, installed, lost, names, notices, package, removed, saving, tunnel};
 
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
@@ -1116,6 +1116,14 @@ enum Want {
         package: String,
         disk: Option<String>,
     },
+    /// What removing would do.
+    RemovePlan {
+        package: String,
+    },
+    /// Takes a package away. Its data stays.
+    Remove {
+        package: String,
+    },
     /// What to keep, the first time.
     Prepare {
         packages: Vec<String>,
@@ -1184,6 +1192,8 @@ impl From<Want> for Order {
                 package,
                 data_root: disk,
             },
+            Want::RemovePlan { package } => Order::RemovePlan { package },
+            Want::Remove { package } => Order::Remove { package },
             Want::Prepare { packages } => Order::Prepare { packages },
             Want::Language {
                 language,
@@ -1301,6 +1311,11 @@ impl Panel {
             }
             Some(said)
         });
+        let removal = jobs
+            .iter()
+            .rfind(|j| matches!(j.order, Order::RemovePlan { .. }));
+        let removal = removal.filter(|j| j.state == JobState::Done);
+        let removal = removal.and_then(|j| said_json(&output(j)));
         let work = jobs.iter().rfind(|j| j.order.touches_apps()).map(|j| {
             let said = output(j);
             json!({
@@ -1333,6 +1348,11 @@ impl Panel {
             "look_failed": failed.map(|l| tail(&output(l)).to_owned()),
             "work": work,
             "plan": plan,
+            "removal": removal,
+            // None: the list cannot be read, which is not the same as nothing.
+            "removed": removed::read(&self.state).ok().map(|all| {
+                all.iter().map(|r| json!({ "package": r.name, "since": r.since })).collect::<Vec<_>>()
+            }),
             "updates": self.updates(),
             "offers": self.offers(),
             "tight": self.tight(),
@@ -2135,12 +2155,16 @@ impl Panel {
     fn ask_for(&self, domain: &str, token: Option<&str>, w: Want, at: Instant) -> Result<(), No> {
         let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
         // It opens a way in, so only for who has just proved who they are.
-        if matches!(w, Want::Outside { on: true }) {
+        // And to take something away (remove, R6).
+        if matches!(w, Want::Outside { on: true } | Want::Remove { .. }) {
             Self::recent(&self.live_of(domain), token, at)?;
         }
         // Only what the page offers.
-        if let Want::Plan { package, .. } | Want::Install { package, .. } | Want::Update { package } =
-            &w
+        if let Want::Plan { package, .. }
+        | Want::Install { package, .. }
+        | Want::Update { package }
+        | Want::Remove { package }
+        | Want::RemovePlan { package } = &w
             && !package::OFFICIAL.contains(&package.as_str())
         {
             return Err(No::Failed(format!(
