@@ -1118,6 +1118,14 @@ enum Want {
     Remove {
         package: String,
     },
+    /// What there is left of what was removed.
+    DataList {},
+    /// Deletes it for ever. `word` is what the person wrote to say so.
+    Delete {
+        package: String,
+        items: Vec<String>,
+        word: String,
+    },
     /// What to keep, the first time.
     Prepare {
         packages: Vec<String>,
@@ -1188,6 +1196,8 @@ impl From<Want> for Order {
             },
             Want::RemovePlan { package } => Order::RemovePlan { package },
             Want::Remove { package } => Order::Remove { package },
+            Want::DataList {} => Order::DataList {},
+            Want::Delete { package, items, .. } => Order::DeleteData { package, items },
             Want::Prepare { packages } => Order::Prepare { packages },
             Want::Language {
                 language,
@@ -1310,6 +1320,12 @@ impl Panel {
             .rfind(|j| matches!(j.order, Order::RemovePlan { .. }));
         let removal = removal.filter(|j| j.state == JobState::Done);
         let removal = removal.and_then(|j| said_json(&output(j)));
+        // Only what was listed after the last change.
+        let left = jobs.iter().rfind(|j| matches!(j.order, Order::DataList {}));
+        let left = left.filter(|l| {
+            l.state == JobState::Done && !jobs.iter().any(|j| j.id > l.id && j.order.touches_apps())
+        });
+        let leftovers = left.and_then(|j| said_json(&output(j)));
         let work = jobs.iter().rfind(|j| j.order.touches_apps()).map(|j| {
             let said = output(j);
             json!({
@@ -1343,6 +1359,7 @@ impl Panel {
             "work": work,
             "plan": plan,
             "removal": removal,
+            "leftovers": leftovers,
             // None: the list cannot be read, which is not the same as nothing.
             "removed": removed::read(&self.state).ok().map(|all| {
                 all.iter().map(|r| json!({ "package": r.name, "since": r.since })).collect::<Vec<_>>()
@@ -2150,7 +2167,10 @@ impl Panel {
         let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
         // It opens a way in, so only for who has just proved who they are.
         // And to take something away (remove, R6).
-        if matches!(w, Want::Outside { on: true } | Want::Remove { .. }) {
+        if matches!(
+            w,
+            Want::Outside { on: true } | Want::Remove { .. } | Want::Delete { .. }
+        ) {
             Self::recent(&self.live_of(domain), token, at)?;
         }
         // Only what the page offers.
@@ -2164,6 +2184,13 @@ impl Panel {
             return Err(No::Failed(format!(
                 "{package:?} is not a package of Odiseus"
             )));
+        }
+        // Deleting is for ever, so the word is checked here too (remove, R10).
+        if let Want::Delete { package, word, .. } = &w
+            && (!package::OFFICIAL.contains(&package.as_str())
+                || !matches!(word.as_str(), "BORRAR" | "DELETE"))
+        {
+            return Err(No::Failed("that is not how one deletes".into()));
         }
         if let Want::Prepare { packages } = &w
             && (packages.is_empty() || packages.len() > package::OFFICIAL.len())
@@ -2924,6 +2951,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             file(
                 "text/javascript; charset=utf-8",
                 include_str!("panel/language.js"),
+            ),
+        )
+        .route(
+            "/removing.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/removing.js"),
             ),
         )
         .route(
@@ -3978,7 +4012,24 @@ mod tests {
         let outside = json!({ "do": "outside", "on": true });
         let got = b.send(&p, "/api/do", Some(outside)).await;
         assert_eq!(got, (403, NO("again")), "it opens a way in");
+        for taken in [
+            json!({ "do": "remove", "package": "photos" }),
+            json!({ "do": "delete", "package": "photos", "items": ["photos"], "word": "DELETE" }),
+        ] {
+            let got = b.send(&p, "/api/do", Some(taken)).await;
+            assert_eq!(got, (403, NO("again")), "it takes something away");
+        }
         assert_eq!(b.enter(&p).await.0, 200);
+        // Deleting is for ever: without the word, or of what is not a package, nothing is asked.
+        for (package, word) in [("photos", "delete it"), ("/srv", "DELETE")] {
+            let bad =
+                json!({ "do": "delete", "package": package, "items": ["photos"], "word": word });
+            assert_ne!(
+                b.send(&p, "/api/do", Some(bad)).await.0,
+                200,
+                "{package} {word}"
+            );
+        }
 
         // Removing a device closes the sessions of the others.
         let mut second = Browser::new();

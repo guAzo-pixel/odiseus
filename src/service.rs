@@ -92,6 +92,13 @@ pub enum Order {
     RemovePlan {
         package: String,
     },
+    /// What was removed and what there is to delete of it. The output of the job is JSON.
+    DataList {},
+    /// Deletes for ever what is named, of a removed package.
+    DeleteData {
+        package: String,
+        items: Vec<String>,
+    },
     /// Several packages one after another, so that the page can be closed meanwhile.
     Prepare {
         packages: Vec<String>,
@@ -203,7 +210,7 @@ impl Order {
     pub fn only_looks(&self) -> bool {
         matches!(
             self,
-            Order::Doctor {} | Order::Plan { .. } | Order::RemovePlan { .. }
+            Order::Doctor {} | Order::Plan { .. } | Order::RemovePlan { .. } | Order::DataList {}
         )
     }
 
@@ -264,6 +271,17 @@ impl Order {
             }
             Order::RemovePlan { package } => {
                 vec!["remove".into(), official(package)?, "--plan".into()]
+            }
+            Order::DataList {} => vec!["data".into(), "list".into(), "--json".into()],
+            Order::DeleteData { package, items } => {
+                // Each one is a name that was listed: it is compared, never used as a path.
+                if items.is_empty() || items.iter().any(|i| i.is_empty() || i.starts_with('-')) {
+                    return Err("that is nothing to delete".into());
+                }
+                let mut args = vec!["data".into(), "delete".into(), official(package)?];
+                args.extend(items.iter().cloned());
+                args.push("--yes".into());
+                args
             }
             Order::Prepare { packages } => {
                 let mut args = vec!["prepare".to_owned()];
@@ -1231,6 +1249,21 @@ mod tests {
         let remove = args(r#"{"do":"remove","package":"photos"}"#).unwrap();
         assert_eq!(remove, ["remove", "photos", "--yes"]);
         assert!(args(r#"{"do":"remove","package":"/tmp/mine"}"#).is_err());
+        let delete =
+            args(r#"{"do":"deletedata","package":"multimedia","items":["movies/A b","settings"]}"#);
+        let expected = [
+            "data",
+            "delete",
+            "multimedia",
+            "movies/A b",
+            "settings",
+            "--yes",
+        ];
+        assert_eq!(delete.unwrap(), expected);
+        for items in [r#"[]"#, r#"["--yes"]"#, r#"[""]"#] {
+            let said = format!(r#"{{"do":"deletedata","package":"photos","items":{items}}}"#);
+            assert!(args(&said).is_err(), "{said}");
+        }
         let outside = args(r#"{"do":"outside","on":false}"#).unwrap();
         assert_eq!(outside, ["outside", "off"]);
         for bad in [

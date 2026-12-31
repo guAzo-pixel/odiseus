@@ -5,6 +5,7 @@ import { files as folders, trash } from "/files.js";
 import { photos as gallery } from "/photos.js";
 import { sending } from "/send.js";
 import { languages, pending, screens } from "/language.js";
+import { removing } from "/removing.js";
 import { films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
 import { acts, brand, menu, route, shut, tool } from "/shell.js";
 import { grounds, hulls, sea, tones } from "/sea.js";
@@ -318,7 +319,7 @@ function status(apps, bar, codes, secret) {
         await new Promise((ok) => setTimeout(ok, 1000));
       }
     }
-    seen = !["look", "plan"].includes(order.do); tired = false;
+    seen = !["look", "plan", "removeplan", "datalist"].includes(order.do); tired = false;
     asks_off = null;
     await refresh();
   };
@@ -640,7 +641,7 @@ function status(apps, bar, codes, secret) {
     ask_off: (a) => { asks_off = a; again(); },
     password: () => { next = { secret: true }; if (here() === "services/password") secret.show.click(); else location.hash = "services/password"; },
     update: (name) => async () => { if (confirm([t.update_sure, "", ...last.updates.filter((u) => u.package === name).map((u) => `${nameOf(u.app)}: ${u.from} → ${u.to}`)].join("\n"))) await want({ do: "update", package: name })(); },
-    plan: (name, disk = null) => async () => { asked = name; await want({ do: "plan", package: name, disk })(); if (here() !== "add/") location.hash = "add"; },
+    plan: (name, disk = null) => async () => { asked = name; if (!apps.size) by_one = true; await want({ do: "plan", package: name, disk })(); if (here() !== "add/") location.hash = "add"; },
     // One more, or one less. When it does not fit with the others, it takes the place of what is needed.
     keep(name) {
       const less = keep.filter((n) => n !== name), stay = (c) => c.filter((n) => keep.includes(n)).length + (c.includes("files") ? 0.5 : 0);
@@ -663,12 +664,14 @@ function status(apps, bar, codes, secret) {
     look_at: (id) => { picked = id; again(); }, prove: (id) => trip.prove(id),
     // It says before if the one who closes it is left outside.
     close: async () => { if (!confirm(last.outside?.here ? t.away_off_here : t.away_off_sure)) return false; await want({ do: "outside", on: false })(); return true; },
-    sure, redraw, head, scene: (f) => say_all.devices(f),
+    sure, redraw, head, role, drawing: () => tell_drawing(), want_sure: (order) => () => sure(want(typeof order === "function" ? order() : order)), scene: (f) => say_all.devices(f),
     tell: async (body, said) => { await call("/api/outside/who", body); if (said) say(said); drawn = ""; await refresh(); },
     make_key: makeKey, night: (i) => { night = i; night_at = facts.nights[i]?.at; again(); },
   };
   const tongue = languages(k);
   k.tongue = tongue;
+  const removal = removing(k);
+  k.removing = removal;
   const say_all = scenes(k), trip = away(k);
   const visits = make("ul", { class: "list" });
   const look_visits = async () => {
@@ -684,10 +687,10 @@ function status(apps, bar, codes, secret) {
     const f = facts;
     if (!f) return drawing.tell({ hurt: 0, known: false });
     const { s, report: r, bad, b } = f, { at, sub } = route(), mending = s.busy && s.work?.order.do === "repair" && s.work.step, adding = f.adding_now;
-    const own = look.server.trim();
+    const own = look.server.trim(), taken = at === "services" ? removal.islands({ ...f, sub }) : null;
     drawing.tell({
       hurt: mending ? 1 - (mending.at - 1) / mending.of : !bad.length ? 0 : ["save", "copies", "kept", "update"].includes(bad[0].kind) ? 0.6 : 1, known: !gone && (!!mending || !!r),
-      islands: f.islands, group: f.group, picked,
+      islands: taken ?? f.islands, group: !taken && f.group, picked: taken ? null : picked,
       offers: f.keep || f.preparing ? firsts.map((id) => ({ id, name: t.firsts[id][0], tight: f.keep && !s.choices.some((c) => c.includes(id)), chosen: (f.keep ?? f.preparing.order.packages).includes(id), have: !!f.preparing && !s.offers.includes(id), step: f.at_now === id && s.offers.includes(id) ? (f.preparing.step.at - 0.5) / f.preparing.step.of : null })) : [...Object.keys(packages).map((id) => ({ id, name: t.packages[id].short, have: !f.offers.includes(id), tight: !!s.tight?.[id], step: adding?.order.package === id ? (adding.step ? (adding.step.at - 0.5) / adding.step.of : 0.02) : null })), ...Object.keys(t.later).map((id) => ({ id, name: t.later[id][0], later: true }))],
       tunnel: ["ready", "offline"].includes(f.o?.stage), nights: f.nights.map((n, i) => (i && i < 6 && new Date(n.at * 1000).toDateString() !== new Date(f.nights[i - 1].at * 1000).toDateString() ? when(n.at).split(",")[0] : when(n.at))), night, copying: f.saving || !!b?.photos?.running, photos: apps.has("immich"), empty: !apps.size,
       quiet: at === "mine" ? !!sub : !!views[at]?.quiet,
@@ -709,6 +712,12 @@ function status(apps, bar, codes, secret) {
     if (f.sign && apps.has("jellyfin")) f.islands = [{ id: "jellyfin", name: role("jellyfin"), sign: f.sign, x: 0.74, uses: [] }];
     tongue.after(s);
     lost.hidden = !b?.photos?.last;
+    // Removed: what there is to delete of it and how to have it back, on the page without it.
+    if (!s.busy && s.work?.order.do === "remove" && s.work.state === "done" && seen) {
+      location.hash = `services/gone-${s.work.order.package}`;
+      over = true;
+      return void start();
+    }
     // New apps are here: the page is another one now.
     if (!s.busy && ["install", "bring", "prepare"].includes(s.work?.order.do) && (s.work.state === "done" || s.work.order.do !== "install") && seen) {
       location.hash = s.work.order.do !== "install" ? "home" : s.work.order.package === "multimedia" ? "services/language" : "services";

@@ -153,16 +153,19 @@ export function scenes(k) {
   }
   // The ways to the language of the films, where there are films.
   const tongue_links = ({ s }) => (s.language ? [link("services/language", t.tongue.open), pending(s).length ? link("services/other", t.tongue.count(pending(s).length)) : null] : []);
+  // What was removed and is still there.
+  const taken = (s) => (s.removed?.length ? link("services/data", t.rm.see_data) : null);
   function services(f) {
     const { s } = f;
+    if (k.removing.owns(f.sub)) return k.removing.scene(f);
     if (f.sign) return k.tongue.scene(f);
-    if (!k.apps.size) return { top: [...title(t.isles_none, t.isles_none_why), buttons(link("add", t.at.add, "main"))], foot: [] };
+    if (!k.apps.size) return { top: [...title(t.isles_none, t.isles_none_why), buttons(link("add", t.at.add, "main"), taken(s))], foot: [] };
     const foot = [k.classic ? table(f) : islands(f)];
     if (f.sub === "password") return { top: [...title(t.pass_title, t.pass_why), k.secret.box, buttons(k.secret.show, link("services", t.back))], foot };
     if (f.picked && !k.classic) return { top: [card(f)], foot };
     if (f.group && !k.classic) return { top: [...title(t.films_in, t.films_in_why), buttons(...tongue_links(f), link("services", t.films_out))], foot };
     const top = k.classic ? [make("div", { class: "head" }, make("h1", {}, t.at.services), link("add", t.at.add, f.picked ? "" : "main"))] : [...title(t.isles, t.isles_why)];
-    top.push(buttons(k.classic && seek(), button(t.pass_all, k.password), ...(k.classic ? tongue_links(f) : []), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name)))));
+    top.push(buttons(k.classic && seek(), button(t.pass_all, k.password), ...(k.classic ? tongue_links(f) : []), ...f.packs.map((p) => button(t.update_some(p.apps.length, f.packs.length > 1 ? t.packages[p.name].short : ""), k.update(p.name))), s.busy ? null : link("services/quit", t.rm.quit_some), taken(s)));
     if (s.busy) top.push(...going(f.doing.step ? `${f.doing.name} ${at_step(f.doing.step)}` : f.doing.name, f.doing.step));
     if (f.report?.manual.length && !s.busy) top.push(details(t.yours, make("p", { class: "soft" }, t.yours_why), rows(...f.report.manual.map((id) => row(id, "", button(t.release, k.want({ do: "release", id })))))));
     return { top, foot };
@@ -179,7 +182,7 @@ export function scenes(k) {
     const foot = [make("ul", { class: "offers asked" }, ...firsts.map((id) => make("li", { "data-id": id, class: on(id) ? "" : "no" }, make("b", {}, t.firsts[id][0]), make("span", {}, t.firsts[id][1]), end(id))))];
     if (preparing) return { top: [...title(t.first_doing, t.close_ok), ...going(preparing.step ? `${f.at_now ? `${t.firsts[f.at_now][0]}. ` : ""}${at_step({ ...preparing.step, about: "" })}` : t.adding_now, preparing.step)], foot };
     const most = Math.max(...s.choices.map((c) => c.length));
-    return { top: [...title(t.first_what, t.first_fits[most - 1]), buttons(button(t.first_go, k.want({ do: "prepare", packages: keep }), "main"))],
+    return { top: [...title(t.first_what, t.first_fits[most - 1]), buttons(button(t.first_go, k.want({ do: "prepare", packages: keep }), "main"), taken(s))],
       foot: [...foot, make("p", { class: "small soft others" }, make("button", { type: "button", class: "plain", onclick: k.one_by_one(true) }, t.first_disk), word("add/back", t.had_before))] };
   }
   // The dotted island rises out of the water.
@@ -209,7 +212,7 @@ export function scenes(k) {
     }
     const none = !f.offers.length, tight = !none && f.offers.every((n) => s.tight?.[n]);
     return { top: [...title(!here ? t.start_what : tight ? t.tight_all : t.add_new, !here ? t.start_what_why : tight ? t.tight_all_why : none ? t.add_all : t.add_new_how),
-      s.busy ? make("p", { class: "soft" }, t.e_busy) : null, !here ? buttons(link("add/back", t.had_before), s.choices?.length ? button(t.first_all, k.one_by_one(false)) : null) : null], foot: [cat] };
+      s.busy ? make("p", { class: "soft" }, t.e_busy) : null, !here ? buttons(link("add/back", t.had_before), s.choices?.length ? button(t.first_all, k.one_by_one(false)) : null, taken(s)) : null], foot: [cat] };
   }
 
   // Who comes in from outside: each device by its name, and the one that is chosen, drawn.
