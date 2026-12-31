@@ -218,6 +218,12 @@ const words = {
       theirs: "I left this as it was, because somebody had changed it:", not_looked_yet: "I have not looked yet.", half_done: "It did not finish: something did not answer.", failed: "It could not be done.", ask: "In which language do you watch films?", ask_why: "So that what you ask for arrives that way.", choose: "Choose", open: "Language of the films", count: (n) => `${n} not in your language`, count_why: "Each one says why.", see: "See them",
     },
     doing: { protect: "Connecting the VPN…", unprotected: "Changing the downloads…", stopdownloads: "Stopping the downloads…", checkdownloads: "Checking the downloads…", prepare: "Getting it ready…", language: "Getting the language ready…", languagetitle: "Looking for it…", languageaccount: "Trying the account…", repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", save: "Making a backup…", resume: "Starting the apps again…", usekey: "Saving…", outside: "Preparing the access away from home…", every: "Saving…", install: "Installing…", bring: "Getting your backup back…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
+    theirs: {
+      open: "What I do not look after", title: "I did not put this here.", also: "It is also in your server. ", no_care: "I do not look after it, and it is not in my backups.", only_look: " I only show it to you.",
+      running: "Running", since_today: "since today", since_yesterday: "since yesterday", since: (d) => `since ${d}`, stopped: "Stopped", failing: "It does not manage to start", some: (a, b) => `${a} of ${b} running`, memory: (n) => `${n} of memory`,
+      theirs: "Who installed it changes it. For that person:", doors: (all) => `${all.length > 1 ? "doors" : "door"} ${all.join(", ")}`, only_here: (p) => `${p} (only inside the server)`, no_doors: "It opens no door.",
+      looking: "I am looking.", failed: "I could not look.", failed_why: "The part that knows it did not answer in time, so I cannot say if there is something else in your server.", again: "Look again", none: "There is nothing here that I did not put.",
+    },
     close_ok: "You can close this page: it goes on.",
     packages: {
       multimedia: { short: "Cinema at home", what: "Ask for a film or a series, and watch it.", where: "Films and downloads are kept in", ask: "Where to keep films and downloads" },
@@ -607,6 +613,12 @@ const words = {
       theirs: "He dejado esto como estaba, porque alguien lo había cambiado:", not_looked_yet: "Aún no lo he mirado.", half_done: "No ha terminado del todo: algo no ha respondido.", failed: "No se ha podido hacer.", ask: "¿En qué idioma veis las películas?", ask_why: "Para que lo que pidas llegue así.", choose: "Elegir", open: "Idioma de las películas", count: (n) => `${n} en otro idioma`, count_why: "Cada una dice por qué.", see: "Verlas",
     },
     doing: { protect: "Conectando la VPN…", unprotected: "Cambiando las descargas…", stopdownloads: "Parando las descargas…", checkdownloads: "Comprobando las descargas…", prepare: "Preparándolo…", language: "Preparando el idioma…", languagetitle: "Buscándola…", languageaccount: "Probando la cuenta…", repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", save: "Haciendo una copia de seguridad…", resume: "Encendiendo las aplicaciones…", usekey: "Guardando…", outside: "Preparando el acceso desde fuera de casa…", every: "Guardando…", install: "Instalando…", bring: "Recuperando tu copia…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
+    theirs: {
+      open: "Lo que no cuido", title: "Esto no lo puse yo.", also: "También está en tu servidor. ", no_care: "No lo cuido ni va en mis copias.", only_look: " Solo te lo enseño.",
+      running: "En marcha", since_today: "desde hoy", since_yesterday: "desde ayer", since: (d) => `desde el ${d}`, stopped: "Parado", failing: "No consigue arrancar", some: (a, b) => `${a} de ${b} en marcha`, memory: (n) => `${n} de memoria`,
+      theirs: "Lo cambia quien lo instaló. Para esa persona:", doors: (all) => `${all.length > 1 ? "puertas" : "puerta"} ${all.join(", ")}`, only_here: (p) => `${p} (solo dentro del servidor)`, no_doors: "No abre ninguna puerta.",
+      looking: "Estoy mirando.", failed: "No he podido mirar.", failed_why: "La parte que lo sabe no ha contestado a tiempo, así que no puedo decirte si hay algo más en tu servidor.", again: "Mirar otra vez", none: "Aquí no hay nada que no haya puesto yo.",
+    },
     close_ok: "Puedes cerrar esta página: el trabajo sigue.",
     packages: {
       multimedia: { short: "Cine en casa", what: "Pides una película o una serie, y la ves.", where: "Las películas y descargas se guardan en", ask: "Dónde guardar las películas" },

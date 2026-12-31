@@ -54,6 +54,8 @@ const REMEMBERED: usize = 64;
 const AT_ONCE: usize = 3;
 /// To save a new backup key and say how it ends.
 const KEY_LIFE: Duration = Duration::from_secs(30 * 60);
+/// Asking Docker takes some seconds, so it is not asked at each visit of the page.
+const OTHERS_LIFE: Duration = Duration::from_secs(20);
 const PATIENCE: Duration = Duration::from_secs(5);
 /// The small photos of a page, which come all at once, in a line of their own.
 const PHOTOS_AT_ONCE: usize = 6;
@@ -191,6 +193,8 @@ pub struct Panel {
     packed: Mutex<Vec<(String, Instant, Packed)>>,
     tunnel: Arc<Mutex<Watched>>,
     door: Arc<Door>,
+    /// What Odiseus did not make, as it was a moment ago.
+    others: Mutex<Option<(Instant, Value)>>,
 }
 
 type Packed = (Vec<String>, String);
@@ -441,6 +445,7 @@ impl Panel {
             chosen: Mutex::default(),
             packed: Mutex::default(),
             tunnel: Arc::default(),
+            others: Mutex::default(),
         }
     }
 
@@ -1664,6 +1669,24 @@ impl Panel {
     /// `/srv/odiseus`.
     fn root(&self) -> &Path {
         self.state.parent().unwrap_or(&self.state)
+    }
+
+    /// What is in the server and Odiseus did not make. There is nothing to do with it but to
+    /// see it (not-managed, R3).
+    fn others(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let mut last = self.others.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((when, said)) = &*last
+            && when.elapsed() < OTHERS_LIFE
+        {
+            return Ok(said.clone());
+        }
+        let said = match crate::others::look(self.root()) {
+            Ok(groups) => json!({ "groups": groups }),
+            Err(crate::others::Unknown) => json!({ "failed": true }),
+        };
+        *last = Some((Instant::now(), said.clone()));
+        Ok(said)
     }
 
     /// Shows a new key once. It is used when the same person says how it ends.
@@ -3081,6 +3104,13 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/others.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/others.js"),
+            ),
+        )
+        .route(
             "/downloads.js",
             file(
                 "text/javascript; charset=utf-8",
@@ -3213,6 +3243,14 @@ pub fn router(panel: Arc<Panel>) -> Router {
             post(|State(p): Shared, Extension(v): Who, Json(w): Json<Want>| {
                 apart(p, v, move |p, d, t| {
                     p.ask_for(d, t, w, Instant::now()).map(|()| done())
+                })
+            }),
+        )
+        .route(
+            "/api/others",
+            get(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.others(d, t, Instant::now())?).into_response())
                 })
             }),
         )
@@ -4449,6 +4487,12 @@ mod tests {
             stranger.send(&p, "/api/state", None).await,
             (401, NO("enter"))
         );
+        assert_eq!(
+            stranger.send(&p, "/api/others", None).await,
+            (401, NO("enter"))
+        );
+        // What Odiseus did not make is only seen: there is no order for it (not-managed, R3).
+        assert_eq!(b.send(&p, "/api/others", Some(json!({}))).await.0, 405);
         // The orders of the root's socket are not here.
         for path in ["/v1/jobs", "/v1/health", "/v1/panel/link"] {
             assert_eq!(b.send(&p, path, None).await.0, 404, "{path}");
