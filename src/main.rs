@@ -1011,7 +1011,7 @@ fn unfinished_work(base: &Layout) -> Result<(), String> {
         return Ok(());
     }
     let run_lock = passing_lock(base)?;
-    let state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    let state = State::open_to_look(&db, &run_lock).map_err(|e| e.to_string())?;
     match state.unfinished_update().map_err(|e| e.to_string())? {
         Some(u) => Err(update::unfinished_message(&u)),
         None => Ok(()),
@@ -4198,7 +4198,7 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
     })?;
     places.check_no_cut_restore()?;
     let opened = lock::acquire(&base.state().join("lock")).and_then(|l| {
-        let state = State::open(&db, &l).map_err(|e| lock::LockError::Io(e.to_string()))?;
+        let state = State::open_to_look(&db, &l).map_err(|e| lock::LockError::Io(e.to_string()))?;
         Ok((l, state))
     });
     let (_run_lock, state) = match opened {
@@ -4662,7 +4662,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Shows stored state only; opening an old DB can migrate it, so take the lock too.
+/// Shows stored state, or marks an operation as left to the user. Only the second changes the file.
 fn state_command(manual: Option<(&str, bool)>) -> ExitCode {
     let base = Layout::standard(0, 0, "Etc/UTC");
     let result = (|| -> Result<(), String> {
@@ -4679,7 +4679,11 @@ fn state_command(manual: Option<(&str, bool)>) -> ExitCode {
             Ok(_) => {}
         }
         let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-        let mut state = State::open(&path, &run_lock).map_err(|e| e.to_string())?;
+        let mut state = match manual {
+            Some(_) => State::open(&path, &run_lock),
+            None => State::open_to_look(&path, &run_lock),
+        }
+        .map_err(|e| e.to_string())?;
         if let Some((id, enabled)) = manual {
             state.set_manual(id, enabled).map_err(|e| e.to_string())?;
             if enabled {
