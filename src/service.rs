@@ -85,6 +85,9 @@ pub enum Order {
         /// Another disk for the films and downloads. Only before there are apps.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data_root: Option<String>,
+        /// If what it keeps goes in the second copy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second_copy: Option<bool>,
     },
     /// Takes away a package. Its data stays.
     Remove {
@@ -274,12 +277,23 @@ impl Order {
             ]
         };
         let args = match self {
-            Order::Install { package, data_root } | Order::Plan { package, data_root } => {
-                let how = match self {
-                    Order::Plan { .. } => "--plan",
-                    _ => "--yes",
-                };
-                let mut args = vec!["install".into(), official(package)?, how.into()];
+            Order::Install {
+                package,
+                data_root,
+                second_copy,
+            } => {
+                let mut args = vec!["install".into(), official(package)?, "--yes".into()];
+                if let Some(disk) = data_root {
+                    args.extend(["--data-root".into(), other_disk(disk)?]);
+                }
+                if let Some(keep) = second_copy {
+                    let keep = if *keep { "yes" } else { "no" };
+                    args.extend(["--second-copy".into(), keep.into()]);
+                }
+                args
+            }
+            Order::Plan { package, data_root } => {
+                let mut args = vec!["install".into(), official(package)?, "--plan".into()];
                 if let Some(disk) = data_root {
                     args.extend(["--data-root".into(), other_disk(disk)?]);
                 }

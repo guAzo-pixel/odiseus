@@ -135,6 +135,10 @@ impl Places {
     pub fn update_package_dir(&self) -> PathBuf {
         self.state().join("update-package")
     }
+    /// The apps of a backup that was unpacked and is not in place yet.
+    pub fn unpacked_apps(&self) -> PathBuf {
+        self.unpacked().join("apps")
+    }
     fn unpacked(&self) -> PathBuf {
         self.state().join("restore")
     }

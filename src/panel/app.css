@@ -64,6 +64,7 @@ section .main:focus-visible { outline-color: var(--on-main); }
 
 label { display: block; margin-bottom: 1rem; }
 input, select, textarea { display: block; width: 100%; max-width: 30rem; font: inherit; min-height: 46px; margin-top: .3rem; padding: .5rem .75rem; color: inherit; background: var(--ground); border: 1px solid var(--edge); }
+.field-of + .buttons { margin-top: 1rem; }
 input[type="checkbox"] { display: inline-block; width: 1.4rem; min-height: 1.4rem; margin: 0 .7rem 0 0; accent-color: var(--ring); }
 ::placeholder { color: var(--soft); opacity: 1; }
 label.pick { display: flex; align-items: center; min-height: 48px; margin: 0; }

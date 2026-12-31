@@ -389,6 +389,8 @@ struct InstallArgs {
     seen: Option<String>,
     /// Only for `install`: say what it would do, as JSON for the panel, and stop.
     plan: bool,
+    /// Only for `install`: if what the new package keeps goes in the second copy.
+    second_copy: Option<bool>,
     /// Only for `restore`: the user knows that the photos do not come.
     without_photos: bool,
     /// Only for `restore`: the file with the key, instead of asking for it.
@@ -409,6 +411,13 @@ impl InstallArgs {
                 "--finish" => a.finish = true,
                 "--without-copies" | "--without-photos" => a.without_photos = true,
                 "--plan" => a.plan = true,
+                "--second-copy" => {
+                    a.second_copy = match it.next() {
+                        Some(&"yes") => Some(true),
+                        Some(&"no") => Some(false),
+                        _ => return Err("--second-copy needs yes or no".into()),
+                    }
+                }
                 "--key-file" => {
                     a.key_file = Some(PathBuf::from(it.next().ok_or("--key-file needs a path")?))
                 }
@@ -654,6 +663,13 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         let plan = serde_json::json!({
             "apps": apps,
             "memory": odiseus::adapters::memory_alone(asked.services.iter().map(|s| s.app.as_str())),
+            // Before adding what has to be kept: if the disk of the copies has room (R14).
+            "second_copy": asked.folders.iter().any(|f| f.is_kept()).then(|| {
+                let plan = saving::read(&base.state()).ok().flatten();
+                let folder = plan.filter(|p| p.every != saving::Every::Never);
+                let folder = folder.and_then(|p| saving::folder(&p).ok());
+                serde_json::json!({ "free": folder.map(|f| preflight::free_bytes(&f)) })
+            }),
             "folder": base.data_root,
             "free": facts.free_bytes,
             "needed": facts.min_free(),
@@ -784,6 +800,10 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         .and_then(|()| check_reach(&base, &pkg, &state))
         // Before the package, so that a cut never leaves apps without their folder and disk.
         .and_then(|()| keep_data_root(&base, facts.device_now.filter(|_| first_apps)))
+        .and_then(|()| match (&new, args.second_copy) {
+            (Some((p, _)), Some(keep)) => large::keep_in_copies(&base.apps(), p, keep),
+            _ => Ok(()),
+        })
         .and_then(|()| match &before {
             Some(p) => note_folders(&mut state, p, &base),
             None => Ok(()),
@@ -1264,7 +1284,7 @@ fn kept_of_removed(base: &Layout, one: &removed::Removed) -> Result<Vec<PathBuf>
         return Ok(Vec::new());
     };
     let used = large::folders(base, &rest);
-    let mut mine = large::folders(base, &gone);
+    let mut mine = large::all_folders(base, &gone);
     mine.retain(|f| !used.contains(f));
     Ok(mine)
 }
@@ -2421,7 +2441,7 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             all.push((gone, String::new()));
         }
         let mut all = installed::together(&all);
-        let used = large::folders(&base, &found.package);
+        let used = large::all_folders(&base, &found.package);
         all.folders.retain(|f| {
             f.is_kept() && !used.contains(&base.data_root.join(f.default.trim_end_matches('/')))
         });
@@ -2438,8 +2458,10 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         };
         let key = key.as_deref().unwrap_or_default();
         let say = &|s: &str| println!("{s}");
-        if !large::folders(&base, &found.package).is_empty()
-            && let Err(e) = large::bring_all(&base, &found.package, &moved, key, say)
+        // What was left out of the copies is not in them.
+        let wanted = large::without(&found.package, &large::left_out(&places.unpacked_apps()));
+        if !large::folders(&base, &wanted).is_empty()
+            && let Err(e) = large::bring_all(&base, &wanted, &moved, key, say)
         {
             backup::discard(&places);
             return Err(e);
@@ -5290,6 +5312,7 @@ mod tests {
                     ask: false,
                     rollback: false,
                     finish: false,
+                    second_copy: None,
                     without_photos: false,
                     replace: None,
                     seen: None,

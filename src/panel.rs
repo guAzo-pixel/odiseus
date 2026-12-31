@@ -1138,6 +1138,9 @@ enum Want {
     Install {
         package: String,
         disk: Option<String>,
+        /// If what it keeps goes in the second copy. Nothing: as it was chosen before.
+        #[serde(default)]
+        copies: Option<bool>,
     },
     /// What removing would do.
     RemovePlan {
@@ -1227,9 +1230,14 @@ impl From<Want> for Order {
                 package,
                 data_root: disk,
             },
-            Want::Install { package, disk } => Order::Install {
+            Want::Install {
+                package,
+                disk,
+                copies,
+            } => Order::Install {
                 package,
                 data_root: disk,
+                second_copy: copies,
             },
             Want::RemovePlan { package } => Order::RemovePlan { package },
             Want::Remove { package } => Order::Remove { package },
@@ -1673,6 +1681,8 @@ impl Panel {
             "kept": saving::KEPT,
             "problem": plan.problem,
             "late": plan.late(now()),
+            // What was chosen to be left out of the second copy, so that it is said (R14).
+            "left_out": crate::large::left_out(&self.root().join("apps")),
             "photos": self.photos(&plan, running)
         }))
     }

@@ -41,6 +41,8 @@ import { pending } from "/language.js";
 
 export function scenes(k) {
   const { make, button, role } = k;
+  // What was chosen on the plan, kept while the page is drawn again.
+  const in_copies = {};
   const link = (to, label, kind = "") => make("a", { class: `button ${kind}`, href: to.startsWith("http") ? to : `#${to}` }, label);
   const word = (to, label) => make("a", { href: `#${to}` }, label);
   const site = (url, label, kind = "") => make("a", { class: `button ${kind}`, href: url, target: "_blank", rel: "noreferrer" }, label);
@@ -193,6 +195,15 @@ export function scenes(k) {
     return { top: [...title(t.first_what, t.first_fits[most - 1]), buttons(button(t.first_go, k.want({ do: "prepare", packages: keep }), "main"), taken(s))],
       foot: [...foot, make("p", { class: "small soft others" }, make("button", { type: "button", class: "plain", onclick: k.one_by_one(true) }, t.first_disk), word("add/back", t.had_before))] };
   }
+  // If what it will keep goes in the second copy, and if there is room for it (small-catalog, R14).
+  function second_copy(plan) {
+    const name = plan.package, on = in_copies[name] ?? true, free = plan.second_copy.free;
+    const said = () => (box.checked ? (free == null ? t.second_later : t.second_room(k.size(free))) : t.second_none);
+    const note = make("small", { class: "soft" });
+    const box = make("input", { type: "checkbox", checked: on, onchange: () => { in_copies[name] = box.checked; note.textContent = said(); } });
+    note.textContent = said();
+    return make("div", { class: "field-of" }, make("label", {}, box, t.second_keep), note);
+  }
   // The dotted island rises out of the water.
   function add(f) {
     if (f.keep || f.preparing) return first(f);
@@ -216,7 +227,8 @@ export function scenes(k) {
         first && plan.disks.length ? make("label", { class: "field-of" }, about.ask, pick, make("small", { class: "soft" }, t.where_fixed)) : null,
         tight ? make("p", { class: "bad" }, t.no_space(k.size(plan.free), k.size(plan.needed))) : stop ? make("p", { class: "bad" }, t.prevented) : null,
         stop && !tight ? make("ul", { class: "said" }, ...plan.problems.map((x) => make("li", {}, x))) : null,
-        buttons(!stop && button(t.confirm, k.want({ do: "install", package: plan.package, disk: first && plan.disks.some((d) => d.path === plan.folder) ? plan.folder : null }), "main"), button(t.cancel, k.unplan))], foot: [cat] };
+        !stop && plan.second_copy ? second_copy(plan) : null,
+        buttons(!stop && button(t.confirm, () => k.want({ do: "install", package: plan.package, disk: first && plan.disks.some((d) => d.path === plan.folder) ? plan.folder : null, copies: plan.second_copy ? in_copies[plan.package] ?? true : null })(), "main"), button(t.cancel, k.unplan))], foot: [cat] };
     }
     const none = !f.offers.length, tight = !none && f.offers.every((n) => s.tight?.[n]);
     return { top: [...title(!here ? t.start_what : tight ? t.tight_all : t.add_new, !here ? t.start_what_why : tight ? t.tight_all_why : none ? t.add_all : t.add_new_how),
@@ -291,6 +303,9 @@ export function scenes(k) {
     if (night && !k.classic) return { top, quiet: true };
     if (wrong) top.push(make("p", { class: "bad" }, wrong));
     for (const [is, text] of [[p?.damaged, t.photos_damaged], [p?.problem && !s.busy, t.photos_problem], [p && !p.last && off, t.photos_none], [b.own_disk && !off, t.copies_own]]) if (is) top.push(make("p", { class: "bad" }, text));
+    // What was chosen to be left out is said (small-catalog, R14).
+    const left = Object.entries({ "media.music": "music", "media.audiobooks": "audiobooks" }).filter(([role_of]) => b.left_out?.includes(role_of)).map(([, name]) => t.packages[name].short);
+    if (left.length) top.push(make("p", { class: "soft" }, t.second_left(all_of(left))));
     if (b.problem || p?.problem) top.push(details(t.details, make("pre", {}, [b.problem, p?.problem].filter(Boolean).join("\n"))));
     const kept = `${t.copies_keeps(b.kept)}${p?.last ? ` ${t.photos_at(small_first(when(p.last)), k.size(p.size))}` : ""}`, change = (to) => (s.busy ? null : link(to, t.copies_change));
     if (k.classic) return { top, foot: [f.nights.length ? sheet([t.col_night, t.col_holds, ""], f.nights.map((n) => [when(n.at), "", `${t.night_holds} (${k.size(n.size)})`, p?.last ? link("mine/recover", t.night_some) : null])) : null,
