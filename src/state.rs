@@ -522,6 +522,36 @@ impl State {
         Ok(())
     }
 
+    /// Takes away all that is written of an app whose data is deleted: nothing was made inside
+    /// it, and it may be installed in any version.
+    pub fn forget_app(&mut self, service: &str) -> Result<(), StateError> {
+        let prefix = format!("{service}.");
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "DELETE FROM operations WHERE substr(id, 1, ?2) = ?1",
+            params![prefix, prefix.len() as i64],
+        )?;
+        // What was updated once has a record that points at it.
+        tx.execute(
+            "DELETE FROM updates WHERE service = ?1 AND ended_at IS NOT NULL
+             AND service NOT IN (SELECT service FROM package_services)",
+            [service],
+        )?;
+        tx.execute(
+            "DELETE FROM services WHERE name = ?1
+             AND name NOT IN (SELECT service FROM package_services)",
+            [service],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn forget_setting(&mut self, name: &str) -> Result<(), StateError> {
+        self.db
+            .execute("DELETE FROM settings WHERE name = ?1", [name])?;
+        Ok(())
+    }
+
     pub fn unfinished_update(&self) -> Result<Option<Update>, StateError> {
         let row = self
             .db
@@ -1026,6 +1056,35 @@ mod tests {
         assert!(s.end_update(id, "rolled_back", "late").is_err());
         let next = s.begin_update(&request()).unwrap();
         assert_eq!(s.earlier_updates("sonarr", next).unwrap(), [id]);
+    }
+
+    #[test]
+    fn a_deleted_app_is_written_nowhere_and_the_others_stay() {
+        let (_d, mut s) = fresh();
+        s.add_service_use("a", "1", "immich", "immich", "i:2")
+            .unwrap();
+        s.add_service_use("b", "1", "files", "files", "f:1")
+            .unwrap();
+        s.register_operations(&["immich.start", "immich-db.start", "files.start"])
+            .unwrap();
+        let id = s
+            .begin_update(&Request {
+                service: "immich".into(),
+                package: "a".into(),
+                package_version: "2".into(),
+                old_image: "i:1".into(),
+                new_image: "i:2".into(),
+            })
+            .unwrap();
+        s.end_update(id, "cancelled", "").unwrap();
+        s.remove_package("a").unwrap();
+        s.set_setting("language", "x").unwrap();
+        s.forget_app("immich").unwrap();
+        s.forget_setting("language").unwrap();
+        let ids: Vec<String> = s.operations().unwrap().into_iter().map(|o| o.0).collect();
+        assert_eq!(ids, ["files.start", "immich-db.start"]);
+        assert_eq!(s.last_image("immich").unwrap(), None);
+        assert_eq!(s.setting("language").unwrap(), None);
     }
 
     #[test]

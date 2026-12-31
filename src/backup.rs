@@ -1591,6 +1591,7 @@ mod tests {
                     name: "photos".into(),
                     since: 1,
                     package: String::new(),
+                    deleting: Vec::new(),
                 }]
             },
         ] {
