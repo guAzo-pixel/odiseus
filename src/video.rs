@@ -413,6 +413,8 @@ pub fn prepare(base: &Layout, found: &Found, sound: bool, terminal: bool) -> Res
     if running(base) || unit_runs() {
         return Err(Why::Busy);
     }
+    // So that the care of an old one does not delete this one.
+    let _one = lock::acquire(&state_file(base, "video.lock")).map_err(|_| Why::Busy)?;
     let expected = if sound { found.sound } else { found.video };
     if !fits(expected, free(base)) {
         return Err(Why::Space);
@@ -548,10 +550,20 @@ pub fn stop(base: &Layout) -> Result<(), String> {
     } else if running(base) {
         return Err("it was started in a terminal: stop it there, with Ctrl+C".into());
     }
-    isolate::stop_worker();
+    // Forgotten first, with the care of the service waiting: it would begin it again.
+    let mut one = lock::acquire(&state_file(base, "video.lock"));
+    for _ in 0..20 {
+        if one.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        one = lock::acquire(&state_file(base, "video.lock"));
+    }
+    let _one = one.map_err(|e| e.to_string())?;
     if job(base).is_some_and(|j| j.state == State::Running) {
         let _ = fs::remove_file(state_file(base, "video-job.json"));
     }
+    isolate::stop_worker();
     remove_dir(&folder(base, "work"))
 }
 
