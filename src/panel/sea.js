@@ -573,15 +573,17 @@ export function sea(pick = () => {}) {
       // The one that is looked at stays out of the water, and the others sink a little.
       const tops = new Map(), one = all.find((s) => s.id === over || s.id === want.picked)?.id;
       all.forEach((s, i) => {
-        const c = place !== "services" ? null : s.x ? [wide * (small ? s.near ?? 0.5 : s.x), wide * (small ? (s.near ? 0.32 : 0.36) : s.span ?? 0.36)] : here(s.id), k = slow(`up ${s.id}`, s.updating ? 0.3 : one && one !== s.id ? 0.6 : 1, 0.75), x = x0 + (c ? c[0] : spread(n, i)), w = (c ? c[1] : wide * 0.94 / n) * (small ? 0.62 : 0.56), side = Math.max(w * 0.8, cell * 6);
+        // A screen can say where each one stands: `x` and `near` on a small screen, `span` how wide.
+        const c = place !== "services" ? null : s.x ? [wide * (small ? s.near ?? 0.5 : s.x), wide * (small ? (s.near ? 0.32 : 0.36) : s.span ?? 0.36)] : here(s.id), k = slow(`up ${s.id}`, s.sunk ? 0 : s.updating ? 0.3 : one && one !== s.id ? 0.6 : 1, 0.75), x = x0 + (c ? c[0] : spread(n, i)), w = (c ? c[1] : wide * 0.94 / n) * (small ? 0.62 : 0.56), side = Math.max(w * 0.8, cell * 6);
         const space = line(x) - roof(x - side, x + side, base) - cell * (small ? 15 : 16), fits = small || space > cell * 6 ? 1 : 0, there = slow(`fits ${s.id}`, fits, 1.6), alpha = slow(`on ${s.id}`, (s.off ? 0.42 : 1) * (want.known ? 1 : 0.6), 1.2);
         if (there < 0.03) return;
         if (k < 1 && k > 0.3 && Math.random() < 0.5) splash(x + (Math.random() - 0.5) * w, line(x), 2, foam, 0.6);
         const h0 = most * (s.x ? s.high ?? 1 : 0.38 + 0.62 * (heights[s.id] ?? 0.4)), lim = roof(x - cell * 11, x + cell * 11, base), h = slow(`h ${s.id}`, Math.min(h0, Math.max(cell * 5, base - lim - cell * (small ? 17 : 18))), small ? 200 : 320);
-        const lit = over === s.id || want.picked === s.id, up = island(x, w, h, line, s.id, { up: k * there, hurt: s.wrong ? is.hurt : 0, alpha, lit, edge: lit && k > 0.5 || s.changed ? "lit" : "", foreign: s.foreign });
+        // What is being deleted gets lower as it goes.
+        const lit = over === s.id || want.picked === s.id || !!s.lit, tall = h * (1 - (s.gone ?? 0)), up = island(x, w, tall, line, s.id, { up: k * there, hurt: s.wrong ? is.hurt : 0, alpha, lit, edge: s.sunk ? "dots" : lit && k > 0.5 || s.changed ? "lit" : "", foreign: s.foreign });
         tops.set(s.id, [x, up]);
         const blink = Math.sin(t * 7) > -0.3;
-        if (!small || !want.group) sign(s.sign ?? s.id, s.name, x, line(x) - up - cell * (small ? 3 : 4), k * there, s.wrong ? (blink ? red : "#8a2f20") : s.off ? "#5a6172" : lit ? (paper ? "#c8500f" : sun) : paper ? "#12307a" : "#f4f4ee");
+        if (!small || !want.group) sign(s.sign ?? s.id, s.name, x, line(x) - (s.sunk ? tall : up) - cell * (small ? 3 : 4), s.sunk ? there : k * there, s.wrong ? (blink ? red : "#8a2f20") : s.sunk ? (paper ? "#1a3bc4" : "#8fb0ff") : s.off ? "#5a6172" : lit ? (paper ? "#c8500f" : sun) : paper ? "#12307a" : "#f4f4ee");
         touch.push([x - w * 0.8, line(x) - Math.max(h, 60) - cell * 13, x + w * 0.8, line(x) + 60, s.still ? null : s.id]);
       });
       // Who needs whom, only around the one that is looked at.
