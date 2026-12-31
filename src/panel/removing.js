@@ -28,13 +28,22 @@ export function removing(k) {
   word.addEventListener("input", () => { if (armed) armed.disabled = word.value.toUpperCase() !== w.word; k.drawing(); });
 
   const owns = (sub) => /^(quit|gone|wipe|data)(-|$)/.test(sub);
+  function clear() {
+    confirming = false;
+    ticks.clear();
+    word.value = "";
+  }
   // Another screen starts with nothing asked, ticked or written.
   function at(sub) {
     if (sub === shown) return;
     shown = sub;
-    asked = confirming = false;
-    ticks.clear();
-    word.value = "";
+    asked = false;
+    clear();
+  }
+  // The list of what is left goes away when anything else is done, and then it is asked for again.
+  function list(s) {
+    if (s.leftovers) asked = false;
+    else ask(s, { do: "datalist" });
   }
   function ask(s, order) {
     if (asked || waiting || s.busy) return;
@@ -56,6 +65,11 @@ export function removing(k) {
     return d.toDateString() === new Date().toDateString() ? w.since_today : w.since(d.toLocaleDateString(lang, { day: "numeric", month: "long" }));
   };
 
+  const half = (s, p) => !s.busy && s.work?.order.do === "remove" && s.work.order.package === p && s.work.state !== "done" && !(s.removed ?? []).some((x) => x.package === p);
+  const unfinished = (s, p) => ({ top: [heading(w.half), first(w.half_why), make("details", {}, make("summary", {}, t.details), make("pre", {}, s.work.said)),
+    buttons(button(w.finish_remove, k.want_sure({ do: "remove", package: p }), "main"), back())], foot: [] });
+  const kept = (s, p) => (s.removed ?? []).some((x) => x.package === p);
+
   // Which one to remove.
   function which(s) {
     const all = installed(s);
@@ -65,7 +79,10 @@ export function removing(k) {
   function quit(s, p) {
     const run = working(s, "remove");
     if (run) return { top: [two(w.quit[p]), ...run], foot: [] };
-    if (!installed(s).includes(p)) return { top: [two(w.gone[p]), buttons(link(`services/gone-${p}`, w.see, "main"), back())], foot: [] };
+    if (!installed(s).includes(p)) {
+      if (half(s, p)) return unfinished(s, p);
+      return { top: kept(s, p) ? [two(w.gone[p]), buttons(link(`services/gone-${p}`, w.see, "main"), back())] : [heading(w.none), buttons(back())], foot: [] };
+    }
     ask(s, { do: "removeplan", package: p });
     const plan = !waiting && s.removal?.package === p ? s.removal : null;
     if (!plan) return { top: [two(w.quit[p]), ...looking(s)], foot: [] };
@@ -83,7 +100,9 @@ export function removing(k) {
 
   function gone(s, p) {
     if (installed(s).includes(p)) return { top: [heading(w.is_back(name(p))), buttons(back())], foot: [] };
-    if (!s.leftovers) ask(s, { do: "datalist" });
+    if (half(s, p)) return unfinished(s, p);
+    if (s.removed && !kept(s, p)) return { top: [two(w.gone[p]), first(w.nothing_kept), buttons(link("add", t.at.add, "main"), back())], foot: [] };
+    list(s);
     const one = left(s, p), size = one ? k.size(one.bytes) : null, rest = installed(s).map(name);
     return {
       top: [two(w.gone[p]), first(w.gone_why, size ? " " : "", size ? make("b", {}, w.still(size)) : ""),
@@ -95,7 +114,7 @@ export function removing(k) {
   function data(s) {
     const all = s.removed ?? [];
     if (!all.length) return { top: [heading(s.removed ? w.nothing_removed : w.not_looked), buttons(back())], foot: [] };
-    if (!s.leftovers) ask(s, { do: "datalist" });
+    list(s);
     const total = all.reduce((n, r) => n + (left(s, r.package)?.bytes ?? 0), 0), rest = installed(s).map(name);
     return {
       top: [heading(w.data_heading), first(w.data_why),
@@ -109,48 +128,63 @@ export function removing(k) {
   }
 
   const label = (x) => x.name ?? w.kinds[x.kind];
-  // Films and series are named one by one, so they are chosen. The rest goes as one (R13).
-  const chooses = (items) => items.some((x) => x.kind === "movie" || x.kind === "series");
+  // Films and series has several things, so they are chosen (R13). Photos and files go as one.
+  const chooses = (p) => p === "multimedia";
+  // What is said to be deleted.
+  const what = (p, chosen) => {
+    if (chosen.every((x) => x.kind === "settings")) return w.will_settings;
+    if (!chooses(p)) return w.will[1][p];
+    const films = chosen.some((x) => x.kind === "movie" || x.kind === "series"), settings = chosen.some((x) => x.kind === "settings");
+    return films ? (settings ? w.will_all : w.will[1].multimedia) : settings ? w.will_rest : w.will_downloads;
+  };
 
   function wipe(s, p) {
     const run = working(s, "deletedata");
     if (run) return { top: [heading(w.deleting), ...run], foot: [] };
-    if (!(s.removed ?? []).some((r) => r.package === p)) {
-      const done = s.work?.order.do === "deletedata" && s.work.order.package === p && s.work.state === "done" && s.work.recent;
+    if (half(s, p)) return unfinished(s, p);
+    if (!s.removed) return { top: [heading(w.not_looked), buttons(back())], foot: [] };
+    const done = s.work?.order.do === "deletedata" && s.work.order.package === p && s.work.state === "done" && s.work.recent;
+    if (!kept(s, p)) {
       return { top: [heading(done ? w.deleted : w.nothing_left), done ? first(w.deleted_why) : null, buttons(link("services", t.back, "main"), s.removed?.length ? link("services/data", w.see_data) : null)], foot: [] };
     }
-    if (!s.leftovers) ask(s, { do: "datalist" });
+    list(s);
     const one = left(s, p);
     if (!one) return { top: [heading(w.forever.join(" ")), ...looking(s)], foot: [] };
-    const items = one.items, list = chooses(items), chosen = list ? items.filter((x) => ticks.has(x.id)) : items;
-    const size = k.size(chosen.reduce((n, x) => n + x.bytes, 0));
-    const cut = one.deleting?.length ? make("p", { class: "bad", role: "alert" }, w.cut) : null;
+    const items = one.items, several = chooses(p), chosen = several ? items.filter((x) => ticks.has(x.id)) : items;
+    // What was cut is only finished if it is named again.
+    const cut = one.deleting ?? [], size = k.size(Math.min(one.bytes, chosen.reduce((n, x) => n + x.bytes, 0)));
     const rest = installed(s).map(name);
     const foot = facts([w.lost_title, w.lost[p]], [w.untouched_title, rest.length ? `${all_of(rest)}.` : w.stays_server], [w.copies_title, w.copies[p]]);
-    if (!items.length) return { top: [heading(w.nothing_left), buttons(link("services/data", w.see_data, "main"))], foot: [] };
-    if (list && !confirming) {
+    if (!items.length && !cut.length) return { top: [heading(w.nothing_left), buttons(link("services/data", w.see_data, "main"))], foot: [] };
+    const said = [cut.length ? make("p", { class: "bad", role: "alert" }, w.cut) : null, done ? make("p", { class: "fine", role: "status" }, w.deleted) : null, ...failed(s, "deletedata", p)];
+    if (confirming && !chosen.length && !cut.length) confirming = false;
+    if (several && !confirming && items.length) {
       const tick = (x) => make("li", {}, make("label", {},
         make("input", { type: "checkbox", checked: ticks.has(x.id), onchange: (e) => { if (e.target.checked) ticks.add(x.id); else ticks.delete(x.id); k.again(); } }),
         make("b", {}, label(x)), make("span", {}, k.size(x.bytes))));
-      const next = button(chosen.length ? w.delete_size(size) : w.delete, () => { confirming = true; word.value = ""; k.again(); }, "main");
-      next.disabled = !chosen.length;
-      return { top: [heading(w.which_delete), first(w.none_ticked), cut, ...failed(s, "deletedata", p), make("ul", { class: "ticks" }, ...items.map(tick)), buttons(next, link("services/data", w.delete_none)), make("p", { class: "fine" }, w.before(w.word))].filter(Boolean), foot };
+      const next = button(chosen.length ? w.delete_size(size) : cut.length ? w.finish : w.delete, () => { confirming = true; word.value = ""; k.again(); }, "main");
+      next.disabled = !chosen.length && !cut.length;
+      return { top: [heading(w.which_delete), first(w.none_ticked), ...said, make("ul", { class: "ticks" }, ...items.map(tick)), buttons(next, link("services/data", w.delete_none)), make("p", { class: "fine" }, w.before(w.word))].filter(Boolean), foot };
     }
-    armed = button(list ? w.delete_now(size) : w.delete_of[p], k.want_sure(() => ({ do: "delete", package: p, items: chosen.map((x) => x.id), word: w.word })), "main");
+    // The order is made with the touch, and from then on nothing stays ticked or written.
+    armed = button(!chosen.length ? w.finish : several ? w.delete_now(size) : w.delete_of[p], k.want_sure(() => {
+      const order = { do: "delete", package: p, items: [...new Set([...chosen.map((x) => x.id), ...cut])], word: w.word };
+      clear();
+      armed.disabled = true;
+      return order;
+    }), "main");
     armed.disabled = word.value.toUpperCase() !== w.word;
-    const settings = chosen.every((x) => x.kind === "settings");
     return {
-      top: [two(w.forever), first(w.will[0], make("b", {}, size), settings ? w.will_settings : w.will[1][p]), cut, ...failed(s, "deletedata", p),
+      top: [two(w.forever), chosen.length ? first(w.will[0], make("b", {}, size), what(p, chosen)) : first(w.finish_why), ...said,
         make("label", { class: "word" }, w.type[0], make("b", {}, w.word), w.type[1], word),
         s.busy ? make("p", { class: "fine" }, t.e_busy) : null,
-        buttons(s.busy ? null : armed, list ? button(t.cancel, () => { confirming = false; k.again(); }) : link("services/data", t.cancel))].filter(Boolean),
+        buttons(s.busy ? null : armed, several && items.length ? button(t.cancel, () => { confirming = false; k.again(); }) : link("services/data", t.cancel))].filter(Boolean),
       foot,
     };
   }
 
   function scene(f) {
     const [kind, p] = f.sub.split("-");
-    at(f.sub);
     const page = kind === "data" ? data(f.s) : !p ? which(f.s) : kind === "quit" ? quit(f.s, p) : kind === "gone" ? gone(f.s, p) : wipe(f.s, p);
     return { top: [make("div", { class: "half" }, ...page.top.filter(Boolean))], foot: page.foot };
   }
@@ -169,7 +203,7 @@ export function removing(k) {
     let gone = 0;
     if (kind === "wipe") {
       const items = left(s, p)?.items ?? [], total = items.reduce((n, x) => n + x.bytes, 0);
-      if (chooses(items) && !confirming) gone = total ? items.reduce((n, x) => n + (ticks.has(x.id) ? x.bytes : 0), 0) / total * 0.94 : 0;
+      if (chooses(p) && !confirming) gone = total ? items.reduce((n, x) => n + (ticks.has(x.id) ? x.bytes : 0), 0) / total * 0.94 : 0;
       else gone = written() / w.word.length * 0.94;
     }
     // The one that is spoken of stands in the middle.
@@ -178,5 +212,5 @@ export function removing(k) {
     return [...others.map((o, i) => isle(o, ...sides[i])), isle(p, 0.735, 0.5, 0.23, { lit: kind === "quit", gone })];
   }
 
-  return { owns, scene, islands };
+  return { owns, at, scene, islands };
 }

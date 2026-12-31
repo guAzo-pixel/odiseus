@@ -157,6 +157,8 @@ export function scenes(k) {
   const taken = (s) => (s.removed?.length ? link("services/data", t.rm.see_data) : null);
   function services(f) {
     const { s } = f;
+    // Told of every screen, so that nothing stays ticked or written on the way out.
+    k.removing.at(f.sub);
     if (k.removing.owns(f.sub)) return k.removing.scene(f);
     if (f.sign) return k.tongue.scene(f);
     if (!k.apps.size) return { top: [...title(t.isles_none, t.isles_none_why), buttons(link("add", t.at.add, "main"), taken(s))], foot: [] };
