@@ -291,7 +291,8 @@ const CLOSED: [&str; 9] = [
 /// smaller: some pages have their biggest one as an AVI, which is not taken in the end.
 const VIDEO: [&str; 6] = [
     "-f",
-    "bv*[height<=?1080][ext=mp4]+ba[ext=m4a]/b[height<=?1080][ext=mp4]/\
+    "bv*[height<=?1080][ext=mp4]+ba[ext=m4a]/bv*[height<=?1080][ext=mp4]+ba/\
+     b[height<=?1080][ext=mp4]/\
      bv*[height<=?1080]+ba/b[height<=?1080]",
     "-S",
     "vcodec:h264,res:1080,acodec:m4a",
@@ -863,7 +864,7 @@ mod tests {
     fn what_a_phone_plays_is_asked_for_first() {
         let all: Vec<&str> = VIDEO[1].split('/').collect();
         assert!(
-            all[..2].iter().all(|one| one.contains("[ext=mp4]")),
+            all[..3].iter().all(|one| one.contains("[ext=mp4]")),
             "{all:?}"
         );
         assert!(
