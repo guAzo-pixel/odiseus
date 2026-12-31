@@ -1134,3 +1134,18 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
   .compare thead { display: none; }
   .compare td::before { content: attr(data-of) ": "; font-weight: 600; }
 }
+
+/* What Odiseus did not make: it is only shown. */
+.theirs { list-style: none; margin: 16px 0 0; padding: 0; max-width: 34rem; }
+.theirs li { margin: 0; border-top: 1px solid var(--line); }
+.theirs li:first-child { border-top: 0; }
+[data-style] .top > .half.aside { max-width: 36rem; }
+@media (max-width: 759px) { [data-style] .top > .half.aside { max-width: none; } }
+.theirs summary { color: var(--ink); text-decoration: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 20px; align-items: center; padding: 11px 0; margin: 0; list-style: none; cursor: pointer; }
+.theirs summary::-webkit-details-marker { display: none; }
+.theirs b { overflow-wrap: anywhere; }
+.theirs summary b { font-size: 1.16rem; font-weight: 600; }
+.theirs summary span { grid-column: 1; color: var(--soft); }
+.theirs summary em { grid-area: 1 / 2 / 3 / 3; font-style: normal; }
+.theirs .reason { margin: 0 0 12px; background: light-dark(#e3e8f8, #131b3f); border-radius: 24px; }
+.theirs .reason p:last-child { margin: 0; }

@@ -246,6 +246,12 @@ const words = {
       cut: "The deleting was cut. Choose and write the word again to finish it.", deleting: "Deleting…", deleted: "Deleted.", deleted_why: "It takes no room any more.", nothing_left: "There is nothing left to delete here.",
       failed: { remove: "It could not be removed.", deletedata: "It could not all be deleted." },
     },
+    theirs: {
+      open: "What I do not look after", title: "I did not put this here.", also: "It is also in your server. ", no_care: "I do not look after it, and it is not in my backups.", only_look: " I only show it to you.",
+      running: "Running", since_today: "since today", since_yesterday: "since yesterday", since: (d) => `since ${d}`, stopped: "Stopped", failing: "It does not manage to start", some: (a, b) => `${a} of ${b} running`, memory: (n) => `${n} of memory`,
+      theirs: "Who installed it changes it. For that person:", doors: (all) => `${all.length > 1 ? "doors" : "door"} ${all.join(", ")}`, only_here: (p) => `${p} (only inside the server)`, no_doors: "It opens no door.",
+      looking: "I am looking.", failed: "I could not look.", failed_why: "The part that knows it did not answer in time, so I cannot say if there is something else in your server.", again: "Look again", none: "There is nothing here that I did not put.",
+    },
     doing: { copydata: "Making a backup…", remove: "Removing it…", removeplan: "Looking at what it will do…", datalist: "Looking at what there is…", deletedata: "Deleting…", protect: "Connecting the VPN…", unprotected: "Changing the downloads…", stopdownloads: "Stopping the downloads…", checkdownloads: "Checking the downloads…", prepare: "Getting it ready…", language: "Getting the language ready…", languagetitle: "Looking for it…", languageaccount: "Trying the account…", repair: "Repairing…", replace: "Putting it back…", restart: "Restarting…", keep: "Writing it down…", release: "Writing it down…", save: "Making a backup…", resume: "Starting the apps again…", usekey: "Saving…", outside: "Preparing the access away from home…", every: "Saving…", install: "Installing…", bring: "Getting your backup back…", stop: "Turning it off…", start: "Turning it on…", update: "Updating…", rollback: "Going back…", plan: "Looking at what it will do…", other: "Working…" },
     close_ok: "You can close this page: it goes on.",
     packages: {
@@ -663,6 +669,12 @@ const words = {
       copy_first: "Hacer una copia primero", copy_nowhere: "Aún no hay dónde hacer una copia.", copy_doing: "Copiando… Puede tardar horas.", copy_soon: "La copia empieza enseguida.", copy_done: (d) => `Hay una copia, hecha ${d}. Borrar no la toca.`, copy_failed: "La copia no ha salido. No se ha borrado nada.",
       cut: "El borrado se cortó. Elige y escribe la palabra otra vez para terminarlo.", deleting: "Borrando…", deleted: "Borrado.", deleted_why: "Ya no ocupa sitio.", nothing_left: "Aquí ya no queda nada que borrar.",
       failed: { remove: "No se ha podido quitar.", deletedata: "No se ha podido borrar todo." },
+    },
+    theirs: {
+      open: "Lo que no cuido", title: "Esto no lo puse yo.", also: "También está en tu servidor. ", no_care: "No lo cuido ni va en mis copias.", only_look: " Solo te lo enseño.",
+      running: "En marcha", since_today: "desde hoy", since_yesterday: "desde ayer", since: (d) => `desde el ${d}`, stopped: "Parado", failing: "No consigue arrancar", some: (a, b) => `${a} de ${b} en marcha`, memory: (n) => `${n} de memoria`,
+      theirs: "Lo cambia quien lo instaló. Para esa persona:", doors: (all) => `${all.length > 1 ? "puertas" : "puerta"} ${all.join(", ")}`, only_here: (p) => `${p} (solo dentro del servidor)`, no_doors: "No abre ninguna puerta.",
+      looking: "Estoy mirando.", failed: "No he podido mirar.", failed_why: "La parte que lo sabe no ha contestado a tiempo, así que no puedo decirte si hay algo más en tu servidor.", again: "Mirar otra vez", none: "Aquí no hay nada que no haya puesto yo.",
     },
     doing: { copydata: "Haciendo una copia de seguridad…", remove: "Quitándola…", removeplan: "Mirando qué va a hacer…", datalist: "Mirando qué hay…", deletedata: "Borrando…", protect: "Conectando la VPN…", unprotected: "Cambiando las descargas…", stopdownloads: "Parando las descargas…", checkdownloads: "Comprobando las descargas…", prepare: "Preparándolo…", language: "Preparando el idioma…", languagetitle: "Buscándola…", languageaccount: "Probando la cuenta…", repair: "Reparando…", replace: "Volviendo a ponerlo…", restart: "Reiniciando…", keep: "Apuntándolo…", release: "Apuntándolo…", save: "Haciendo una copia de seguridad…", resume: "Encendiendo las aplicaciones…", usekey: "Guardando…", outside: "Preparando el acceso desde fuera de casa…", every: "Guardando…", install: "Instalando…", bring: "Recuperando tu copia…", stop: "Apagándola…", start: "Encendiéndola…", update: "Actualizando…", rollback: "Volviendo atrás…", plan: "Mirando qué va a hacer…", other: "Trabajando…" },
     close_ok: "Puedes cerrar esta página: el trabajo sigue.",

@@ -644,7 +644,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 && facts
                     .ports_in_use
                     .get(p)
-                    .is_some_and(|prog| prog == "docker-proxy"))
+                    .is_some_and(|prog| preflight::is_caddy(prog)))
         })
         .collect();
     let problems = preflight::decide(&facts, &ports);
@@ -5134,6 +5134,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut base = Layout::standard(0, 0, "Etc/UTC");
         base.root = d.path().to_owned();
+        base.data_root = d.path().join("data");
         std::fs::create_dir(base.state()).unwrap();
         let text = package::official("multimedia").unwrap();
         let one = (package::check(text).unwrap(), text.to_owned());
