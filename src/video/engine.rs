@@ -23,6 +23,8 @@ const NAME: &str = "yt-dlp";
 /// Now it has 3 MB.
 const MOST: u64 = 50 * 1024 * 1024;
 const DAY: u64 = 24 * 3600;
+/// The one of when this was written: never an older one, also the first time.
+const OLDEST: &str = "2026.12.22";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -162,6 +164,9 @@ fn newer(
     // Never an older one, even signed.
     if there && numbers(&tag) <= numbers(current) {
         return Ok(None);
+    }
+    if numbers(&tag) < numbers(OLDEST) {
+        return Err(("download", format!("{tag} is too old")));
     }
     let sums = source
         .file(&tag, "SHA2-256SUMS", 100_000)

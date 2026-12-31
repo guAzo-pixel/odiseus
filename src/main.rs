@@ -190,7 +190,7 @@ fn video_command(what: VideoWhat) -> Result<ExitCode, String> {
                 println!("Nothing was downloaded.");
                 return Ok(ExitCode::from(1));
             }
-            video::prepare(&base, &found, sound).map_err(why)?;
+            video::prepare(&base, &found, sound, true).map_err(why)?;
             video::run(&base)?;
             let name = video::job(&base).and_then(|j| j.name).unwrap_or_default();
             match video::waiting(&base) {

@@ -54,7 +54,7 @@ export function video(k) {
     const failed = why || (j?.state === "failed" && j.ended !== left ? j.problem : "");
     if (failed) {
       const again = () => (url.value.trim() ? look(true) : (clear(), another()));
-      return page([w.button, w.account], h(w.not, ""), p(w.why[failed] ?? w.why.unsupported, " ", make("b", {}, w.nothing)), buttons(["unsupported", "engine", "novideo"].includes(failed) && url.value ? button(w.fix, again, "main") : null, button(w.other, () => { clear(); left = j?.ended ?? 0; k.again(); })));
+      return page([w.button, w.account], h(w.not, ""), p(w.why[failed] ?? w.why.unsupported, " ", make("b", {}, j?.here ? "" : w.nothing)), buttons(j?.here ? make("a", { class: "button main", href: "/api/video/file", download: j.name }, w.save) : null, ["unsupported", "engine", "novideo"].includes(failed) && url.value ? button(w.fix, again, "main") : null, button(w.other, () => { clear(); left = j?.ended ?? 0; k.again(); })));
     }
     if (j?.state === "done" && j.ended !== left) {
       const see = make("a", { class: "button main", href: j.here ? "/api/video/file" : "#files", ...(j.here ? { download: j.name } : {}) }, j.here ? w.save : w.see);
@@ -64,7 +64,7 @@ export function video(k) {
       const bytes = sound ? found.sound : found.video, short = bytes * 2 + is.reserve - found.free;
       const kind = (s, name, n) => button([name, ", ", mb(n)].join(""), () => { sound = s; k.again(); }, sound === s ? "main" : "");
       const time = found.seconds ? w.lasts(Math.floor(found.seconds / 60), found.seconds % 60) : "";
-      return page([where, [w.free, short > 0 ? w.short(k.size(short)) : w.fits(k.size(found.free))], w.leave], h(w.this_one), p(make("b", {}, found.title), make("br"), time), buttons(kind(false, w.video, found.video), kind(true, w.sound, found.sound)), buttons(short > 0 ? null : button(w.keep, () => send("/api/video/get", { sound }), "main"), button(w.not_it, () => { clear(); k.again(); })));
+      return page([where, [w.free, short > 0 ? w.short(k.size(short)) : w.fits(k.size(found.free))], w.leave], h(w.this_one), p(make("b", {}, found.title), make("br"), time), buttons(kind(false, w.video, found.video), kind(true, w.sound, found.sound)), buttons(short > 0 ? null : button(w.keep, () => send("/api/video/get", { url: found.url, sound }), "main"), button(w.not_it, () => { clear(); k.again(); })));
     }
     return page([w.what_keep, w.not_do, where], make("h1", {}, w.paste[0], make("br"), w.paste[1]), p(w.one), url, buttons(button(w.look, () => look(false), "main")), piece);
   }

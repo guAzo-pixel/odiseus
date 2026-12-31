@@ -70,6 +70,8 @@ One pastes the address of a page, chooses video or only sound, and keeps the fil
 - R10 to R12: the container is in a network of its own. The firewall drops all that goes from it to the server,
   to private and reserved addresses and to the networks of the server. It asks public resolvers (Quad9 and
   Cloudflare), as the one of the home is in the home.
+- R12, limit: the public address of the home is not in the list. A router that answers on it from inside can be
+  reached.
 - R14: the base is made on the server from three pinned images (Python, FFmpeg and Deno).
 - R15: the versions of each night are signed too, so those are used. The signature is checked with the key of
   yt-dlp that is in `src/video/yt-dlp.key`.

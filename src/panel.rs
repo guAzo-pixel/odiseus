@@ -1218,6 +1218,8 @@ struct Address {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VideoChoice {
+    /// The one that was shown, so that the yes is to it.
+    url: String,
     sound: bool,
 }
 
@@ -1799,11 +1801,11 @@ impl Panel {
             .seen_video
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(found) = seen.as_ref() else {
+        let Some(found) = seen.as_ref().filter(|f| f.url == c.url) else {
             return Ok(json!({ "error": video::Why::Address }));
         };
         let base = self.layout();
-        match video::prepare(&base, found, c.sound) {
+        match video::prepare(&base, found, c.sound, false) {
             Err(why) => Ok(json!({ "error": why })),
             Ok(()) => {
                 video::start(crate::service::PROGRAM).map_err(No::Failed)?;
@@ -4740,7 +4742,10 @@ mod tests {
             ("/api/backup/key", json!({})),
             ("/api/backup/photos/stop", json!({})),
             ("/api/video/look", json!({ "url": "https://example.org/" })),
-            ("/api/video/get", json!({ "sound": false })),
+            (
+                "/api/video/get",
+                json!({ "url": "https://example.org/", "sound": false }),
+            ),
             ("/api/video/stop", json!({})),
         ] {
             let got = stranger.send(&p, path, Some(body)).await;

@@ -12,7 +12,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -89,8 +88,10 @@ impl Why {
 }
 
 /// What yt-dlp complained about, as one of the things that can be said.
-fn why_of(said: &str) -> Why {
-    let said = said.to_lowercase();
+fn why_of(said: &str, url: &str) -> Why {
+    // The last error, without the address, whose words say nothing.
+    let last = said.lines().rev().find(|l| l.contains("ERROR:"));
+    let said = last.unwrap_or(said).replace(url, "").to_lowercase();
     let any = |all: &[&str]| all.iter().any(|a| said.contains(a));
     if any(&["no space left"]) {
         Why::Space
@@ -154,6 +155,11 @@ pub struct Job {
     pub ended: u64,
     #[serde(default)]
     pub tries: u8,
+    #[serde(default)]
+    pub started: u64,
+    /// It runs in a terminal: if it is cut, somebody cut it.
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 /// What an address has, before anything is downloaded (R3).
@@ -263,14 +269,9 @@ pub fn add(base: &Layout) -> Result<(), String> {
 /// Takes it away with all that is its own. What was saved in Files stays.
 pub fn remove(base: &Layout) -> Result<(), String> {
     stop(base)?;
-    isolate::remove_all();
+    isolate::remove_all()?;
     let _ = fs::remove_file(state_file(base, "video.json"));
     remove_dir(&base.root.join("video"))
-}
-
-fn run_docker(args: &[String], limit: u64) -> Result<system::Output, String> {
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    system::run("docker", &args, None, Duration::from_secs(limit)).map_err(|e| e.to_string())
 }
 
 /// What is always said to yt-dlp: none of its settings, additions, cookies or accounts.
@@ -366,16 +367,27 @@ pub fn look(base: &Layout, text: &str) -> Result<Found, Why> {
         name: None,
         user: user(),
         limit: 90,
+        largest: None,
     };
     let mut args = CLOSED.to_vec();
     args.extend(["--flat-playlist", "--dump-single-json"]);
     args.extend(&VIDEO[..4]);
-    args.extend(["--", &url]);
-    let out = run_docker(&run.args(&args), 120).map_err(|_| Why::Unreachable)?;
-    if !out.ok() {
-        return Err(why_of(&out.stderr));
+    // The address goes apart, not in the arguments that everyone on the server can see.
+    args.extend(["--batch-file", "-"]);
+    let since = Instant::now();
+    let watch = || match since.elapsed() > Duration::from_secs(120) {
+        true => Err(Why::Unreachable),
+        false => Ok(()),
+    };
+    let broke = |e: String| {
+        eprintln!("video: {e}");
+        Why::Engine
+    };
+    let out = isolate::capture(&run.args(&args), &format!("{url}\n"), watch, broke)?;
+    if !out.success {
+        return Err(why_of(&out.errors, &url));
     }
-    let said: Value = serde_json::from_str(&out.stdout).map_err(|_| Why::Unsupported)?;
+    let said: Value = serde_json::from_str(&out.out).map_err(|_| Why::Unsupported)?;
     let mut found = found_in(&said, url.clone())?;
     found.free = free(base);
     Ok(found)
@@ -396,7 +408,7 @@ fn running(base: &Layout) -> bool {
 }
 
 /// Writes down what to download. One at a time (R6).
-pub fn prepare(base: &Layout, found: &Found, sound: bool) -> Result<(), Why> {
+pub fn prepare(base: &Layout, found: &Found, sound: bool, terminal: bool) -> Result<(), Why> {
     if running(base) || unit_runs() {
         return Err(Why::Busy);
     }
@@ -422,6 +434,8 @@ pub fn prepare(base: &Layout, found: &Found, sound: bool) -> Result<(), Why> {
         here: false,
         ended: 0,
         tries: 0,
+        started: now(),
+        terminal,
     };
     save(base, &job).map_err(failed)
 }
@@ -486,6 +500,7 @@ fn download(base: &Layout, job: &mut Job) -> Result<(), Why> {
         name: Some(isolate::WORKER),
         user: user(),
         limit: LONGEST,
+        largest: Some(free(base).saturating_sub(RESERVE)),
     };
     let mut args = CLOSED.to_vec();
     args.extend(["--no-progress", "--no-mtime", "--continue"]);
@@ -496,27 +511,13 @@ fn download(base: &Layout, job: &mut Job) -> Result<(), Why> {
     } else {
         args.extend(VIDEO);
     }
-    args.extend(["--", &job.url]);
-    // Outside the folder that the container writes in.
-    let complaints = folder(base, "complaints");
-    let io = |e: std::io::Error| engine(e.to_string());
-    let into = File::create(&complaints).map_err(io)?;
-    let mut child = Command::new("docker")
-        .args(run.args(&args))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(into)
-        .spawn()
-        .map_err(io)?;
+    args.extend(["--batch-file", "-"]);
+    let url = format!("{}\n", job.url);
     let since = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(io)? {
-            break status;
-        }
+    let watch = || {
         let too_much = free(base) < RESERVE;
         if too_much || since.elapsed() > Duration::from_secs(LONGEST + 120) {
             isolate::stop_worker();
-            let _ = child.wait();
             return Err(if too_much { Why::Space } else { Why::Cut });
         }
         // What arrived, of what is expected. The rest is putting it together.
@@ -527,16 +528,12 @@ fn download(base: &Layout, job: &mut Job) -> Result<(), Why> {
             job.percent = percent;
             let _ = save(base, job);
         }
-        std::thread::sleep(Duration::from_secs(1));
+        Ok(())
     };
-    let mut said = String::new();
-    if let Ok(file) = File::open(&complaints) {
-        let _ = file.take(64 * 1024).read_to_string(&mut said);
-    }
-    let _ = fs::remove_file(&complaints);
-    match status.success() {
+    let said = isolate::capture(&run.args(&args), &url, watch, engine)?;
+    match said.success {
         true => Ok(()),
-        false => Err(why_of(&said)),
+        false => Err(why_of(&said.errors, &job.url)),
     }
 }
 
@@ -649,7 +646,17 @@ fn deliver(base: &Layout, job: &mut Job) -> Result<(), Why> {
     let work = folder(base, "work");
     let (made, extension) = result(&work, job.sound).ok_or(Why::Unsupported)?;
     let name = format!("{}.{extension}", clean(&job.title));
-    let taken = into_files(base, &made, &name);
+    // It may have holes, which take no disk until it is copied.
+    let data = fs::symlink_metadata(&made).map_err(|_| Why::Unsupported)?;
+    if data.blocks() * 512 + 1024 * 1024 < data.len() {
+        return Err(Why::Unsupported);
+    }
+    // Into Files it is copied: it has to fit once more.
+    let taken = if data.len().saturating_add(RESERVE) <= free(base) {
+        into_files(base, &made, &name)
+    } else {
+        Err("there is no room to copy it into Files".into())
+    };
     if let Ok(Some(called)) = &taken {
         job.name = Some(called.clone());
         return Ok(());
@@ -688,7 +695,6 @@ pub fn run(base: &Layout) -> Result<(), String> {
     job.problem = done.err();
     job.ended = now();
     // Half done is deleted (R7).
-    let _ = fs::remove_file(folder(base, "complaints"));
     remove_dir(&folder(base, "work"))?;
     save(base, &job)?;
     match done {
@@ -711,21 +717,31 @@ pub fn waiting(base: &Layout) -> Option<(PathBuf, String)> {
 /// For the service, now and then: takes up one that a restart cut, and deletes what waited
 /// for more than a day.
 pub fn care(base: &Layout, program: &str) {
+    if job(base).is_none() || unit_runs() {
+        return;
+    }
+    let Ok(lock) = lock::acquire(&state_file(base, "video.lock")) else {
+        return;
+    };
+    // Read again with nobody else changing it.
     let Some(mut job) = job(base) else {
         return;
     };
     if job.state == State::Running {
-        if running(base) || unit_runs() {
+        // One that was written down a moment ago is about to begin.
+        if now().saturating_sub(job.started) < 60 {
             return;
         }
         job.tries += 1;
-        if job.tries > TRIES {
+        if job.tries > TRIES || job.terminal {
             job.state = State::Failed;
             job.problem = Some(Why::Cut);
             job.ended = now();
             let _ = remove_dir(&folder(base, "work"));
         }
-        if save(base, &job).is_ok() && job.state == State::Running {
+        let saved = save(base, &job);
+        drop(lock);
+        if saved.is_ok() && job.state == State::Running {
             let _ = start(program);
         }
     } else if now().saturating_sub(job.ended) > WAITS {
@@ -773,7 +789,7 @@ mod tests {
             ("ERROR: Unable to extract player data", Why::Unsupported),
             ("ERROR: <urlopen error timed out>", Why::Unreachable),
         ] {
-            assert_eq!(why_of(said), why, "{said}");
+            assert_eq!(why_of(said, "https://x.org/"), why, "{said}");
         }
     }
 
