@@ -733,7 +733,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             "apps": apps,
             "memory": odiseus::adapters::memory_alone(asked.services.iter().map(|s| s.app.as_str())),
             // Before adding what has to be kept: if the disk of the copies has room (R14).
-            "second_copy": asked.folders.iter().any(|f| f.is_kept()).then(|| {
+            "second_copy": large::can_leave_out(asked).then(|| {
                 let plan = saving::read(&base.state()).ok().flatten();
                 let folder = plan.filter(|p| p.every != saving::Every::Never);
                 let folder = folder.and_then(|p| saving::folder(&p).ok());
@@ -1654,6 +1654,8 @@ fn finish_removal(base: &Layout, state: &mut State) -> Result<(), String> {
             failed: false,
         };
         removed::add(&base.state(), one)?;
+        // The choice was of what is added: added again, it is made again.
+        large::keep_in_copies(&base.apps(), &gone, true)?;
         state
             .remove_package(&gone.name)
             .map_err(|e| e.to_string())?;
@@ -2076,7 +2078,8 @@ fn lost_look() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let pkg = installed::server(&places(&base).package_dir())
         .map_err(|_| "nothing is installed yet, or this needs sudo")?;
-    let kept: Vec<PathBuf> = large::folders(&base, &pkg)
+    // Also what was left out since: older copies hold it, and it is still where it was.
+    let kept: Vec<PathBuf> = large::all_folders(&base, &pkg)
         .iter()
         .filter_map(|f| f.strip_prefix(&base.data_root).ok().map(Path::to_owned))
         .collect();
@@ -2528,7 +2531,21 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         let key = key.as_deref().unwrap_or_default();
         let say = &|s: &str| println!("{s}");
         // What was left out of the copies is not in them.
-        let wanted = large::without(&found.package, &large::left_out(&places.unpacked_apps()));
+        let off = large::left_out(&places.unpacked_apps());
+        for f in found
+            .package
+            .folders
+            .iter()
+            .filter(|f| off.contains(&f.role))
+        {
+            say(&format!(
+                "NOTE: {} was chosen to be left out of the copies, so it does not come back.",
+                base.data_root
+                    .join(f.default.trim_end_matches('/'))
+                    .display()
+            ));
+        }
+        let wanted = large::without(&found.package, &off);
         if !large::folders(&base, &wanted).is_empty()
             && let Err(e) = large::bring_all(&base, &wanted, &moved, key, say)
         {

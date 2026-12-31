@@ -107,10 +107,21 @@ pub fn left_out(apps: &Path) -> BTreeSet<String> {
     text.lines().map(str::to_owned).collect()
 }
 
+/// The only ones that can be left out: photos and files always go (photo-backups).
+pub const OPTIONAL: [&str; 2] = ["media.music", "media.audiobooks"];
+
+pub fn can_leave_out(pkg: &Package) -> bool {
+    let mut folders = pkg.folders.iter();
+    folders.any(|f| OPTIONAL.contains(&f.role.as_str()))
+}
+
 /// Puts the folders of `pkg` in these copies, or leaves them out.
 pub fn keep_in_copies(apps: &Path, pkg: &Package, keep: bool) -> Result<(), String> {
     let mut off = left_out(apps);
-    for f in pkg.folders.iter().filter(|f| f.is_kept()) {
+    for f in &pkg.folders {
+        if !OPTIONAL.contains(&f.role.as_str()) {
+            continue;
+        }
         match keep {
             true => off.remove(&f.role),
             false => off.insert(f.role.clone()),
@@ -846,6 +857,11 @@ mod tests {
                 .iter()
                 .all(|f| !f.is_kept())
         );
+        // Photos always go.
+        let photos = crate::package::official("photos").unwrap();
+        let photos = crate::package::check(photos).unwrap();
+        keep_in_copies(&apps, &photos, false).unwrap();
+        assert!(!left_out(&apps).contains("photos"));
         keep_in_copies(&apps, &music, true).unwrap();
         assert!(left_out(&apps).is_empty());
         assert!(!apps.join(OFF).exists());

@@ -1719,7 +1719,9 @@ impl Panel {
         let installed = installed::server(&self.state.join("package"));
         let asked =
             removed::read(&self.state).is_ok_and(|all| all.iter().any(|r| r.copy || r.failed));
-        if !asked && !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
+        let off = crate::large::left_out(&self.root().join("apps"));
+        let kept = |p: package::Package| crate::large::without(&p, &off).folders;
+        if !asked && !installed.is_ok_and(|p| kept(p).iter().any(|f| f.is_kept())) {
             return Value::Null;
         }
         let large = plan.large.clone().unwrap_or_default();

@@ -751,7 +751,7 @@ pub fn only_the_door(places: &Places) -> bool {
         all.iter()
             .all(|(p, _)| p.name == installed::BASE && p.services.is_empty())
     }) && only(places.apps(), &|name, path| match name {
-        "caddy" | "compose.yaml" => true,
+        "caddy" | "compose.yaml" | crate::large::OFF => true,
         "compose.override.yaml" => {
             fs::read_to_string(path).is_ok_and(|t| t == crate::server::EMPTY_OVERRIDE)
         }
