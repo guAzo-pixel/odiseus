@@ -228,8 +228,12 @@ fn service_block(package: &Package, s: &Service, layout: &Layout) -> String {
     match s.app.as_str() {
         // It sends nothing about this home to its authors.
         "navidrome" => y.push_str("      ND_ENABLEINSIGHTSCOLLECTOR: \"false\"\n"),
-        // Above 1024, where a user without privileges can listen.
-        "audiobookshelf" => y.push_str("      PORT: \"13378\"\n"),
+        // A port above 1024, where a user without privileges can listen. What it makes of
+        // each book goes beside its settings, in the only folder of its own.
+        "audiobookshelf" => {
+            y.push_str("      PORT: \"13378\"\n");
+            y.push_str("      METADATA_PATH: \"/config/metadata\"\n");
+        }
         // Nobody makes an account by themselves (small-catalog, R6).
         "mealie" => y.push_str("      ALLOW_SIGNUP: \"false\"\n"),
         _ => {}
@@ -248,16 +252,6 @@ fn service_block(package: &Package, s: &Service, layout: &Layout) -> String {
             p(&layout.app_config(&s.name))
         ))
     ));
-    if s.app == "audiobookshelf" {
-        // Covers and what it makes of each book, beside its settings.
-        y.push_str(&format!(
-            "      - {}\n",
-            q(&format!(
-                "{}:/metadata",
-                p(&layout.app_config(&s.name).join("metadata"))
-            ))
-        ));
-    }
     if let Some(folder) = own_folder(package, &s.app, layout) {
         // The music is only read (R11); books and podcasts are also downloaded into.
         let mode = if s.app == "navidrome" { ":ro" } else { "" };

@@ -685,7 +685,6 @@ impl ServerRunner {
             }
             "jellyfin" => (300..400).contains(&status) && location.contains("web"),
             "navidrome" => (300..400).contains(&status) && location.contains("app"),
-            "audiobookshelf" => (300..400).contains(&status) && location.contains("login"),
             _ => status == 200,
         };
         Some((status, right))

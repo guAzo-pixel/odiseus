@@ -22,7 +22,7 @@ use odiseus::{
 };
 
 const USAGE: &str =
-    "<package> is `multimedia`, `photos` or `files`, or a folder with a package.toml, such as ./my-package
+    "<package> is `multimedia`, `photos`, `files`, `music`, `audiobooks`, `recipes`, or a folder with a package.toml, such as ./my-package
 usage:
   odiseus --version
   odiseus package check <package>
