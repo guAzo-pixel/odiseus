@@ -1072,7 +1072,7 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 .titles li:first-child { border-top: 0; }
 .titles b { font-size: 1.16rem; font-weight: 600; overflow-wrap: anywhere; }
 .titles span { grid-column: 1; color: var(--soft); }
-.titles li > button { grid-area: 1 / 2 / 3 / 3; }
+.titles li > :is(button, .button) { grid-area: 1 / 2 / 3 / 3; }
 .titles li > button[aria-expanded="true"] { visibility: hidden; }
 .reason { grid-column: 1 / -1; margin: 10px 0 2px; padding: 14px 20px; border-radius: calc(var(--round, 0px) * .8 + 4px); background: var(--card); }
 .reason p { margin: 0 0 .6rem; }
@@ -1081,6 +1081,17 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 .facts p { margin: 0; color: var(--soft); }
 @media (max-width: 759px) { .facts { grid-template-columns: 1fr; gap: 1rem; } }
 [data-style] .top > .half > :is(.buttons, .fine) { margin-top: 14px; }
+/* What can be deleted, one by one, and the word that says so. */
+.ticks { list-style: none; margin: 16px 0 0; padding: 0; max-width: 34rem; }
+.ticks li { margin: 0; border-top: 1px solid var(--line); }
+.ticks li:first-child { border-top: 0; }
+[data-style] .ticks label { display: flex; align-items: center; gap: 14px; min-height: 44px; margin: 0; padding: 6px 0; }
+.ticks input { flex: none; width: 1.2rem; height: 1.2rem; margin: 0; }
+.ticks b { flex: 1; overflow-wrap: anywhere; }
+.ticks span { color: var(--soft); white-space: nowrap; }
+.half > .word { display: block; max-width: 20rem; }
+.half button:disabled { opacity: .45; cursor: default; }
+.ticks small { display: block; color: var(--soft); font-weight: 400; }
 
 /* Protected downloads. The choice and its comparison take the whole width. */
 [data-style] .top > .downs > * + * { margin-top: 14px; }
