@@ -1953,8 +1953,8 @@ impl ServerRunner {
 
     fn opensubtitles(&self) -> (Result<String, String>, Result<String, String>) {
         (
-            self.secret("opensubtitles.user", false),
-            self.secret("opensubtitles.password", false),
+            self.secret(subtitles::SECRETS[0], false),
+            self.secret(subtitles::SECRETS[1], false),
         )
     }
 

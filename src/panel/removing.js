@@ -166,6 +166,13 @@ export function removing(k) {
       why ? make("details", {}, make("summary", {}, t.details), make("pre", {}, why)) : null, again].filter(Boolean) };
   }
 
+  // Until when what is deleted is still in the backups (R15). Films and series are in none, their settings are.
+  function until(s, p, ids) {
+    if (!s.backup?.key || (chooses(p) && !ids.includes("settings"))) return "";
+    if (s.removed.find((x) => x.package === p)?.copied) return ` ${w.copy_stays}`;
+    return ` ${p === "recipes" ? w.until_recipes(s.backup.kept) : w.until(s.backup.kept)}`;
+  }
+
   function wipe(s, p) {
     const run = working(s, "deletedata");
     if (run) return { top: [heading(w.deleting), ...run], foot: [] };
@@ -184,7 +191,7 @@ export function removing(k) {
     const ended = cut.filter((id) => !items.some((x) => x.id === id));
     const size = k.size(Math.min(one.bytes, chosen.reduce((n, x) => n + x.bytes, 0)));
     const rest = installed(s).map(name);
-    const foot = facts([w.lost_title, w.lost[p]], [w.untouched_title, rest.length ? `${all_of(rest)}.` : w.stays_server], [w.copies_title, w.copies[p]]);
+    const foot = facts([w.lost_title, w.lost[p]], [w.untouched_title, rest.length ? `${all_of(rest)}.` : w.stays_server], [w.copies_title, `${w.copies[p]}${until(s, p, [...chosen.map((x) => x.id), ...cut])}`]);
     if (!items.length && !cut.length) return { top: [heading(w.nothing_left), buttons(link("services/data", w.see_data, "main"))], foot: [] };
     const said = [cut.length ? make("p", { class: "bad", role: "alert" }, w.cut) : null, done ? make("p", { class: "fine", role: "status" }, w.deleted) : null, ...failed(s, "deletedata", p)];
     if (confirming && !chosen.length && !cut.length) confirming = false;

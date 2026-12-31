@@ -123,6 +123,18 @@ impl Health {
     }
 }
 
+/// The downloads and their data are gone: nothing is remembered of how they were protected. The
+/// choice goes before the keys, which without one keep the downloads stopped.
+pub fn forget(state: &Path, secrets: &Path) -> Result<(), String> {
+    use crate::protection as p;
+    let state = [p::FILE, FILE, BEFORE].map(|f| state.join(f));
+    let keys = [p::PRIVATE_KEY, p::SHARED_KEY, p::CONF, p::RULES].map(|f| secrets.join(f));
+    for file in state.iter().chain(&keys) {
+        crate::leftovers::remove(file)?;
+    }
+    Ok(())
+}
+
 fn address_in(trace: &str) -> Option<Ipv4Addr> {
     let ip = trace.lines().find_map(|l| l.strip_prefix("ip="))?;
     ip.trim().parse().ok()

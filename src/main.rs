@@ -185,6 +185,15 @@ fn video_command(what: VideoWhat) -> Result<ExitCode, String> {
         VideoWhat::Remove => video::remove(&base)?,
         VideoWhat::Stop => video::stop(&base)?,
         VideoWhat::Run => video::run(&base)?,
+        VideoWhat::Answer => {
+            let ask = serde_json::from_reader(std::io::stdin().lock())
+                .map_err(|_| "that is not something to ask of the videos")?;
+            let said = video::answer(&base, ask, service::PROGRAM);
+            println!(
+                "{}",
+                serde_json::to_string(&said).map_err(|e| e.to_string())?
+            );
+        }
         VideoWhat::Look(url) => drop(look(url)?),
         VideoWhat::Get(url, sound) => {
             let found = look(url)?;
@@ -231,6 +240,8 @@ enum VideoWhat<'a> {
     Remove,
     Stop,
     Run,
+    /// What the panel asked for, by the input.
+    Answer,
     Look(&'a str),
     /// The address, and whether only the sound.
     Get(&'a str, bool),
@@ -405,6 +416,7 @@ impl<'a> Command<'a> {
             ["video", "stop"] => Ok(Self::Video(VideoWhat::Stop)),
             // What the unit runs.
             ["video", "run"] => Ok(Self::Video(VideoWhat::Run)),
+            ["video", "answer"] => Ok(Self::Video(VideoWhat::Answer)),
             ["video", "look", url] => Ok(Self::Video(VideoWhat::Look(url))),
             ["video", "get", url] => Ok(Self::Video(VideoWhat::Get(url, false))),
             ["video", "get", url, "--sound"] => Ok(Self::Video(VideoWhat::Get(url, true))),
@@ -1587,6 +1599,7 @@ fn data_delete(name: &str, items: &[String], yes: bool) -> Result<ExitCode, Stri
         state.forget_app(app).map_err(|e| e.to_string())?;
     }
     leftovers::forget_secrets(&base, &apps)?;
+    leftovers::forget_choices(&base, &gone, &apps, Path::new(player::OWN))?;
     // The profiles of the language are in the databases that are gone.
     if apps.iter().any(|a| a == "radarr" || a == "sonarr") {
         state
@@ -3752,8 +3765,8 @@ fn language_account(from: Option<&str>) -> Result<ExitCode, String> {
         let _lock = for_name(&base)?;
         let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
         for (name, value) in [
-            ("opensubtitles.user", &account.user),
-            ("opensubtitles.password", &account.password),
+            (odiseus::subtitles::SECRETS[0], &account.user),
+            (odiseus::subtitles::SECRETS[1], &account.password),
         ] {
             secrets.replace(name, value).map_err(|e| e.to_string())?;
         }

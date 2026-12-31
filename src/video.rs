@@ -9,9 +9,10 @@ pub mod engine;
 pub mod isolate;
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -163,7 +164,7 @@ pub struct Job {
 }
 
 /// What an address has, before anything is downloaded (R3).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
     pub url: String,
     pub title: String,
@@ -412,6 +413,8 @@ pub fn prepare(base: &Layout, found: &Found, sound: bool, terminal: bool) -> Res
     if running(base) || unit_runs() {
         return Err(Why::Busy);
     }
+    // So that the care of an old one does not delete this one.
+    let _one = lock::acquire(&state_file(base, "video.lock")).map_err(|_| Why::Busy)?;
     let expected = if sound { found.sound } else { found.video };
     if !fits(expected, free(base)) {
         return Err(Why::Space);
@@ -455,6 +458,86 @@ pub fn start(program: &str) -> Result<(), String> {
     }
 }
 
+/// What the panel asks for. Its service writes in no folder of the server, reaches no internet
+/// and has no hand in the firewall, so a process of its own does it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase")]
+pub enum Ask {
+    /// `again` looks first for a newer version of the piece (R8).
+    Look {
+        url: String,
+        again: bool,
+    },
+    /// The yes to what was shown.
+    Get {
+        found: Found,
+        sound: bool,
+    },
+    Stop {},
+    /// See `care`.
+    Care {},
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Said {
+    Found(Found),
+    Done,
+    No(Why),
+    /// Something broke. The reason is for the log.
+    Broke(String),
+}
+
+/// Does what was asked, in the process of its own.
+pub fn answer(base: &Layout, ask: Ask, program: &str) -> Said {
+    let ended = |r: Result<(), String>| r.map_or_else(Said::Broke, |()| Said::Done);
+    match ask {
+        Ask::Look { url, again } => {
+            if again && added(base) {
+                // Without a newer one, the one that is there is tried again.
+                let _ = refresh(base, true);
+            }
+            look(base, &url).map_or_else(Said::No, Said::Found)
+        }
+        Ask::Get { found, sound } => match prepare(base, &found, sound, false) {
+            Err(why) => Said::No(why),
+            Ok(()) => ended(start(program)),
+        },
+        Ask::Stop {} => ended(stop(base)),
+        Ask::Care {} => {
+            care(base, program);
+            Said::Done
+        }
+    }
+}
+
+/// Has it done by systemd, out of the limits of the service, and waits for the answer. What is
+/// asked goes by the input: everyone on the server can see the arguments.
+pub fn apart(ask: &Ask, program: &str) -> Result<Said, String> {
+    let ask = serde_json::to_vec(ask).map_err(|e| e.to_string())?;
+    let mut child = Command::new("systemd-run")
+        .args(["--quiet", "--pipe", "--wait", "--collect"])
+        .args(["--description=Odiseus: a video", "--setenv=HOME=/root"])
+        // The base may have to be made again, which takes some minutes.
+        .arg("--property=RuntimeMaxSec=40min")
+        .args([program, "video", "answer"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("systemd-run: {e}"))?;
+    if let Some(mut to) = child.stdin.take() {
+        // If it is not read, there is no answer, and that is said.
+        let _ = to.write_all(&ask);
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let errors = String::from_utf8_lossy(&out.stderr);
+    if !errors.trim().is_empty() {
+        eprintln!("{}", errors.trim());
+    }
+    serde_json::from_slice(&out.stdout).map_err(|_| "the videos gave no answer".into())
+}
+
 /// Stops the one that goes, and deletes what was half done.
 pub fn stop(base: &Layout) -> Result<(), String> {
     if unit_runs() {
@@ -467,10 +550,20 @@ pub fn stop(base: &Layout) -> Result<(), String> {
     } else if running(base) {
         return Err("it was started in a terminal: stop it there, with Ctrl+C".into());
     }
-    isolate::stop_worker();
+    // Forgotten first, with the care of the service waiting: it would begin it again.
+    let mut one = lock::acquire(&state_file(base, "video.lock"));
+    for _ in 0..20 {
+        if one.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        one = lock::acquire(&state_file(base, "video.lock"));
+    }
+    let _one = one.map_err(|e| e.to_string())?;
     if job(base).is_some_and(|j| j.state == State::Running) {
         let _ = fs::remove_file(state_file(base, "video-job.json"));
     }
+    isolate::stop_worker();
     remove_dir(&folder(base, "work"))
 }
 
@@ -714,7 +807,16 @@ pub fn waiting(base: &Layout) -> Option<(PathBuf, String)> {
         .then_some((path, name))
 }
 
-/// For the service, now and then: takes up one that a restart cut, and deletes what waited
+/// Is there anything for `care`? It changes nothing, so the service can look by itself.
+pub fn needs_care(base: &Layout) -> bool {
+    job(base).is_some_and(|j| match j.state {
+        // One that was written down a moment ago is about to begin.
+        State::Running => now().saturating_sub(j.started) >= 60 && !running(base) && !unit_runs(),
+        _ => now().saturating_sub(j.ended) > WAITS,
+    })
+}
+
+/// Now and then: takes up one that a restart cut, and deletes what waited
 /// for more than a day.
 pub fn care(base: &Layout, program: &str) {
     if job(base).is_none() || unit_runs() {
@@ -754,6 +856,85 @@ pub fn care(base: &Layout, program: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_panel_asks_and_hears_goes_as_text() {
+        let base = Layout {
+            root: "/nowhere".into(),
+            ..Layout::standard(0, 0, "Etc/UTC")
+        };
+        let ask: Ask = serde_json::from_str(
+            r#"{"do":"look","url":"https://example.org/ --exec \"x\"","again":false}"#,
+        )
+        .unwrap();
+        // Nobody added it, so nothing is asked of anybody.
+        assert_eq!(answer(&base, ask, "false"), Said::No(Why::Off));
+        for said in [Said::Done, Said::No(Why::List), Said::Broke("x".into())] {
+            let text = serde_json::to_string(&said).unwrap();
+            assert_eq!(serde_json::from_str::<Said>(&text).unwrap(), said, "{text}");
+        }
+        assert!(serde_json::from_str::<Ask>(r#"{"do":"run"}"#).is_err());
+    }
+
+    #[test]
+    fn the_service_only_calls_when_there_is_something_to_care_for() {
+        let d = tempfile::tempdir().unwrap();
+        let base = Layout {
+            root: d.path().to_owned(),
+            ..Layout::standard(0, 0, "Etc/UTC")
+        };
+        fs::create_dir(base.state()).unwrap();
+        assert!(!needs_care(&base));
+        let mut job: Job = serde_json::from_str(
+            r#"{"url":"u","sound":false,"title":"t","expected":0,"state":"running","percent":0,"problem":null,"name":null}"#,
+        )
+        .unwrap();
+        job.started = now();
+        save(&base, &job).unwrap();
+        assert!(!needs_care(&base), "it is about to begin");
+        job.started = 1;
+        save(&base, &job).unwrap();
+        assert!(needs_care(&base), "it was cut");
+        let running = lock::acquire(&state_file(&base, "video.lock")).unwrap();
+        assert!(!needs_care(&base), "it runs");
+        drop(running);
+        (job.state, job.ended) = (State::Done, now());
+        save(&base, &job).unwrap();
+        assert!(!needs_care(&base), "it waits to be taken");
+        job.ended = 1;
+        save(&base, &job).unwrap();
+        assert!(needs_care(&base), "nobody took it");
+    }
+
+    /// By hand, with systemd, Docker and the function added, and inside the limits of
+    /// `odiseus.service`: `ODISEUS_LAB_VIDEO=<address> <this test> lab_a_video -- --ignored`.
+    #[test]
+    #[ignore = "needs systemd, Docker and a page"]
+    fn lab_a_video_from_inside_the_service() {
+        let ask = |a: Ask| apart(&a, crate::service::PROGRAM).unwrap();
+        let url = std::env::var("ODISEUS_LAB_VIDEO").unwrap();
+        let found = match ask(Ask::Look { url, again: false }) {
+            Said::Found(found) => found,
+            other => panic!("{other:?}"),
+        };
+        let get = Ask::Get {
+            found,
+            sound: false,
+        };
+        let base = Layout::standard(0, 0, "Etc/UTC");
+        assert_eq!(ask(get.clone()), Said::Done);
+        assert_eq!(ask(get.clone()), Said::No(Why::Busy));
+        assert_eq!(ask(Ask::Stop {}), Said::Done);
+        assert!(job(&base).is_none());
+        assert_eq!(ask(get), Said::Done);
+        let until = Instant::now() + Duration::from_secs(120);
+        while job(&base).is_some_and(|j| j.state == State::Running) && Instant::now() < until {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let ended = job(&base).unwrap();
+        assert_eq!((ended.state, ended.here), (State::Done, true), "{ended:?}");
+        assert!(waiting(&base).is_some());
+    }
     use serde_json::json;
 
     #[test]

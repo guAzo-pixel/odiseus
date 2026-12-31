@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::system::{self, RunError};
-use crate::{compose, tunnel};
+use crate::{compose, tunnel, video};
 
 /// The containers of one Compose project, or one that is in none (R1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -57,6 +57,8 @@ pub struct Own {
     /// The containers that are written in it.
     names: BTreeSet<String>,
     tunnel: bool,
+    /// Downloading a video was added, whose containers come and go.
+    videos: bool,
 }
 
 impl Own {
@@ -68,11 +70,11 @@ impl Own {
         };
         let file = layout.compose_file();
         let text = std::fs::read_to_string(&file).unwrap_or_default();
-        Own::of(
-            file.display().to_string(),
-            &text,
-            !matches!(tunnel::read(root), Ok(None)),
-        )
+        let tunnel = !matches!(tunnel::read(root), Ok(None));
+        Own {
+            videos: video::added(&layout),
+            ..Own::of(file.display().to_string(), &text, tunnel)
+        }
     }
 
     fn of(file: String, text: &str, tunnel: bool) -> Self {
@@ -85,6 +87,7 @@ impl Own {
             file,
             names,
             tunnel,
+            videos: false,
         }
     }
 
@@ -94,6 +97,12 @@ impl Own {
         // The tunnel is started apart, and only while its settings are there.
         if name == tunnel::CONTAINER {
             return self.tunnel && !text(&c.made).is_empty();
+        }
+        if self.videos
+            && text(&c.video) == video::isolate::RUNS
+            && c.image.starts_with(video::isolate::IMAGES)
+        {
+            return true;
         }
         text(&c.project) == "odiseus"
             && text(&c.files).split(',').any(|f| f == self.file)
@@ -113,6 +122,7 @@ struct Found {
     project: Option<String>,
     files: Option<String>,
     made: Option<String>,
+    video: Option<String>,
     bound: Option<BTreeMap<String, Option<Vec<Bound>>>>,
     open: Option<BTreeMap<String, Option<Vec<Bound>>>>,
 }
@@ -130,6 +140,7 @@ const FIELDS: &str = concat!(
     r#""project":{{json (index .Config.Labels "com.docker.compose.project")}},"#,
     r#""files":{{json (index .Config.Labels "com.docker.compose.project.config_files")}},"#,
     r#""made":{{json (index .Config.Labels "odiseus.config")}},"#,
+    r#""video":{{json (index .Config.Labels "odiseus.video")}},"#,
     r#""bound":{{json .HostConfig.PortBindings}},"open":{{json .NetworkSettings.Ports}}}"#,
 );
 
@@ -444,6 +455,34 @@ mod tests {
         let tunnel = vec![found("t", "odiseus-tunnel", "running", r#","made":"abc""#)];
         let without = Own::of(FILE.into(), "", false);
         assert_eq!(list(&recorded(tunnel), &without).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_containers_of_a_video_are_ours_only_when_that_was_added() {
+        let one = |image: &str, label: &str| {
+            let line = found("v", "busy_curie", "running", label);
+            recorded(vec![line.replace("some/busy_curie:1", image)])
+        };
+        let run = r#","video":"run""#;
+        let with = Own {
+            videos: true,
+            ..own()
+        };
+        let ours = video::isolate::image();
+        assert_eq!(list(&one(&ours, run), &with), Ok(vec![]));
+        for (docker, own) in [
+            (one(&ours, run), own()),
+            (one("some/thing:1", run), with),
+            (
+                one(&ours, r#","video":"""#),
+                Own {
+                    videos: true,
+                    ..own()
+                },
+            ),
+        ] {
+            assert_eq!(list(&docker, &own).unwrap().len(), 1);
+        }
     }
 
     #[test]

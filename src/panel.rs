@@ -1230,6 +1230,15 @@ struct VideoChoice {
     sound: bool,
 }
 
+fn video_said(said: video::Said) -> Result<Value, No> {
+    match said {
+        video::Said::Done => Ok(json!({})),
+        video::Said::No(why) => Ok(json!({ "error": why })),
+        video::Said::Found(found) => Ok(json!({ "found": found })),
+        video::Said::Broke(e) => Err(No::Failed(e)),
+    }
+}
+
 /// An update that was cut goes on with the package it began with: this one only has to have
 /// the app.
 fn package_of(app: &str) -> String {
@@ -1797,27 +1806,24 @@ impl Panel {
         let Ok(_one) = self.looking_video.try_lock() else {
             return Err(No::Busy);
         };
-        let base = self.layout();
-        if a.again && video::added(&base) {
-            // Without a newer one, the one that is there is tried again.
-            let _ = video::refresh(&base, true);
-        }
+        let ask = video::Ask::Look {
+            url: a.url,
+            again: a.again,
+        };
         let seen = |f: Option<video::Found>| {
             *self
                 .seen_video
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = f;
         };
-        Ok(match video::look(&base, &a.url) {
-            Ok(found) => {
+        seen(None);
+        match video::apart(&ask, crate::service::PROGRAM).map_err(No::Failed)? {
+            video::Said::Found(found) => {
                 seen(Some(found.clone()));
-                json!({ "found": found })
+                Ok(json!({ "found": found }))
             }
-            Err(why) => {
-                seen(None);
-                json!({ "error": why })
-            }
-        })
+            said => video_said(said),
+        }
     }
 
     /// The yes to what was shown.
@@ -1833,22 +1839,21 @@ impl Panel {
             .seen_video
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // Held until it begins: a second yes finds the first one running.
         let Some(found) = seen.as_ref().filter(|f| f.url == c.url) else {
             return Ok(json!({ "error": video::Why::Address }));
         };
-        let base = self.layout();
-        match video::prepare(&base, found, c.sound, false) {
-            Err(why) => Ok(json!({ "error": why })),
-            Ok(()) => {
-                video::start(crate::service::PROGRAM).map_err(No::Failed)?;
-                Ok(json!({}))
-            }
-        }
+        let ask = video::Ask::Get {
+            found: found.clone(),
+            sound: c.sound,
+        };
+        video_said(video::apart(&ask, crate::service::PROGRAM).map_err(No::Failed)?)
     }
 
     fn stop_video(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<(), No> {
         Self::session(&self.live_of(domain), token, at)?;
-        video::stop(&self.layout()).map_err(No::Failed)
+        let ask = video::Ask::Stop {};
+        video_said(video::apart(&ask, crate::service::PROGRAM).map_err(No::Failed)?).map(drop)
     }
 
     /// Without Files, what was downloaded is saved on the device (R5).
