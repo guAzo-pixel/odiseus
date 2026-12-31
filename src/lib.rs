@@ -31,6 +31,7 @@ pub mod panel;
 pub mod photos;
 pub mod plan;
 pub mod preflight;
+pub mod protection;
 pub mod qbit;
 pub mod removed;
 pub mod saving;

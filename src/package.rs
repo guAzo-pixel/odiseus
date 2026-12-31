@@ -252,8 +252,9 @@ pub fn valid_service_name(name: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && name.len() <= 32
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        // Reserved for Odiseus's own reverse proxy.
+        // Reserved for Odiseus's own reverse proxy and for the VPN of the downloads.
         && name != crate::compose::CADDY
+        && name != crate::protection::SERVICE
 }
 
 /// The name of a package is the name of a file.
