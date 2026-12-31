@@ -1406,7 +1406,9 @@ impl Panel {
                 .map(|p| p.name),
             // None: the list cannot be read, which is not the same as nothing.
             "removed": removed::read(&self.state).ok().map(|all| {
-                all.iter().map(|r| json!({ "package": r.name, "since": r.since })).collect::<Vec<_>>()
+                // One from a folder has no screen: it is left to the terminal.
+                let drawn = all.iter().filter(|r| package::OFFICIAL.contains(&r.name.as_str()));
+                drawn.map(|r| json!({ "package": r.name, "since": r.since })).collect::<Vec<_>>()
             }),
             "updates": self.updates(),
             "offers": self.offers(),

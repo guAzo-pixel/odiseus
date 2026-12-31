@@ -367,8 +367,8 @@ fn words(problem: &str, spanish: bool) -> &'static str {
         }
         ("copies", false) => "The last backup failed, or it is too old.",
         ("copies", true) => "La última copia de seguridad ha fallado o es demasiado antigua.",
-        ("photos", false) => "The copy of your photos and files is not right.",
-        ("photos", true) => "La copia de tus fotos y archivos no está bien.",
+        ("photos", false) => "The second copy of your things is not right.",
+        ("photos", true) => "La segunda copia de tus cosas no está bien.",
         ("stopped", false) => "A backup was cut and the apps are still stopped.",
         ("stopped", true) => "Una copia se cortó y las aplicaciones siguen paradas.",
         ("downloads", false) => "The downloads are stopped: the protection is not connected.",

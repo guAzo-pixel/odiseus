@@ -200,7 +200,7 @@ export function scenes(k) {
     })) : make("ul", { class: "offers" }, ...Object.keys(packages).map((name) => {
       const have = !f.offers.includes(name), tight = s.tight?.[name], mine = going_on?.order.package === name;
       return make("li", { "data-id": name, class: tight ? "no" : "" }, make("b", {}, t.packages[name].short), make("span", {}, t.packages[name].what),
-        mine ? make("i", { class: "load" }, t.adding_now) : have ? link(name === "multimedia" ? "services/films" : "mine", t.have) : tight ? make("i", {}, t.tight_short(tight)) : s.busy ? null : button(t.at.add, k.plan(name)));
+        mine ? make("i", { class: "load" }, t.adding_now) : have ? link(name === "multimedia" ? "services/films" : name === "photos" || name === "files" ? "mine" : "services", t.have) : tight ? make("i", {}, t.tight_short(tight)) : s.busy ? null : button(t.at.add, k.plan(name)));
     }));
     if (going_on) return { top: [...title(t.adding(t.packages[going_on.order.package].short), t.close_ok), ...going(going_on.step ? at_step({ ...going_on.step, about: "" }) : t.adding_now, going_on.step)], foot: [cat] };
     if (plan) {
@@ -300,7 +300,7 @@ export function scenes(k) {
   function mine(sub, { photos, files, urls }) {
     const back = link("mine", t.back), store = (all) => all.map(([name, url]) => site(url, name)), copy = (url) => button(t.copy_url, async (b) => { await navigator.clipboard.writeText(url); b.textContent = t.copied_url; });
     const pass = button(t.pass_see, k.password);
-    if (!photos && !files) return [...title(t.mine_none, t.mine_none_why), buttons(link("add", t.at.add, "main"))];
+    if (!photos && !files && sub !== "recover") return [...title(t.mine_none, t.mine_none_why), buttons(link("add", t.at.add, "main"))];
     if (sub === "phone") return [...title(t.phone_title, t.phone_why),
       ...(photos ? [steps(t.phone_steps(urls.immich, "admin@odiseus.local").slice(0, 4)), buttons(...store(k.stores.immich), copy(urls.immich), pass, back), make("p", { class: "mind" }, t.phone_warn)] : []),
       ...(files ? [details(t.files_phone, steps(t.files_phone_steps(urls.opencloud)), buttons(...store(k.stores.opencloud), copy(urls.opencloud)), small(t.files_phone_note))] : []), photos ? null : buttons(pass, back)];

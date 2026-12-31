@@ -1757,7 +1757,7 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
                 large::UNIT
             ),
             // It is written down as pending, and the service tries it again.
-            Err(e) => println!("NOTE: the copy of your photos and files did not start: {e}"),
+            Err(e) => println!("NOTE: the second copy of your things did not start: {e}"),
         }
     }
     result
@@ -2049,7 +2049,7 @@ fn make_backup(
         && let Some(plan) = saving::read(&base.state())?
         && let Err(e) = large::prepare(&secrets, &plan)
     {
-        println!("NOTE: about the copy of your photos and files: {e}");
+        println!("NOTE: about the second copy of your things: {e}");
     }
     let pkg = Arc::new(pkg);
     let runner = ServerRunner {
@@ -2835,7 +2835,7 @@ fn photos_trouble(plan: &saving::Plan, running: bool) -> Vec<Cause> {
     let why = large.problem.as_ref().filter(|_| !running);
     let problem = why.map(|why| {
         cause(
-            format!("the copy of your photos and files: {why}"),
+            format!("the second copy of your things: {why}"),
             "make one now, and see what it says: sudo odiseus copies copy",
         )
     });

@@ -192,7 +192,7 @@ pub fn stop(base: &Layout) -> Result<(), String> {
     if !is_running() {
         return Err(match progress(&base.state()) {
             Some(_) => "this copy was started in a terminal: stop it there, with Ctrl+C",
-            None => "no copy of your photos and files is running",
+            None => "no second copy of your things is running",
         }
         .into());
     }
@@ -698,7 +698,7 @@ pub(crate) fn own_vault(base: &Layout) -> Result<Vault, String> {
     let known = plan.large.as_ref().map(|l| l.id.clone());
     let id = known
         .filter(|i| !i.is_empty())
-        .ok_or("there is no copy of your photos and files yet: sudo odiseus backup now")?;
+        .ok_or("there is no second copy of your things yet: sudo odiseus backup now")?;
     let vault = Vault::new(
         &saving::folder(&plan)?,
         &base.secrets().join(PASSWORD),
