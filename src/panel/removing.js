@@ -60,6 +60,10 @@ export function removing(k) {
     ? [make("p", { class: "bad", role: "alert" }, w.failed[kind]), make("details", {}, make("summary", {}, t.details), make("pre", {}, s.work.said))] : []);
 
   const left = (s, p) => s.leftovers?.removed.find((x) => x.package === p);
+  const day = (at) => {
+    const d = new Date(at * 1000);
+    return d.toDateString() === new Date().toDateString() ? w.today : w.on(d.toLocaleDateString(lang, { day: "numeric", month: "long" }));
+  };
   const since = (at) => {
     const d = new Date(at * 1000);
     return d.toDateString() === new Date().toDateString() ? w.since_today : w.since(d.toLocaleDateString(lang, { day: "numeric", month: "long" }));
@@ -146,6 +150,22 @@ export function removing(k) {
     return films ? (settings ? w.will_all : w.will[1].multimedia) : settings ? w.will_rest : w.will_downloads;
   };
 
+  // The backup that takes them too: offered, under way, made or gone wrong.
+  function copy(s, p) {
+    const b = s.backup, one = (s.removed ?? []).find((x) => x.package === p);
+    if (!b?.key) return { parts: [make("p", { class: "fine" }, w.copy_nowhere, " ", make("a", { href: "#backups" }, t.go_backups))] };
+    if (one.copied) return { parts: [make("p", { class: "fine", role: "status" }, w.copy_done(day(one.copied)))] };
+    const running = !!b.photos?.running || (s.busy && s.work?.order.do === "copydata");
+    if (running) return { running, parts: [make("p", { class: "load" }, w.copy_doing), make("progress"), make("p", { class: "fine" }, t.close_ok)] };
+    if (one.copy && b.photos?.soon) return { running: true, parts: [make("p", { class: "load" }, w.copy_soon)] };
+    const job = s.work?.order.do === "copydata" && s.work.order.package === p && s.work.state !== "done" && s.work.recent ? s.work.said : "";
+    // Asked for and neither made nor under way: it may still be pending, and then it says why.
+    const why = job || (one.failed || one.copy ? b.problem || b.photos?.problem || (one.failed ? w.copy_failed : "") : "");
+    const again = s.busy ? null : buttons(button(w.copy_first, k.want_sure({ do: "copy", package: p }), "main"));
+    return { offered: !s.busy, parts: [why ? make("p", { class: "bad", role: "alert" }, w.copy_failed) : null,
+      why ? make("details", {}, make("summary", {}, t.details), make("pre", {}, why)) : null, again].filter(Boolean) };
+  }
+
   function wipe(s, p) {
     const run = working(s, "deletedata");
     if (run) return { top: [heading(w.deleting), ...run], foot: [] };
@@ -177,18 +197,21 @@ export function removing(k) {
       return { top: [heading(w.which_delete), first(w.none_ticked), ...said, make("ul", { class: "ticks" }, ...items.map(tick)), buttons(next, link("services/data", w.delete_none)), make("p", { class: "fine" }, w.before(w.word))].filter(Boolean), foot };
     }
     // The order is made with the touch, and from then on nothing stays ticked or written.
+    // Photos and files can be copied first (R11). Films and series do not go in backups.
+    // Recipes have no files of their own: the backup of every night is theirs.
+    const first_copy = several || p === "recipes" ? null : copy(s, p);
     armed = button(!chosen.length ? w.finish : several ? w.delete_now(size) : w.delete_of[p], k.want_sure(() => {
       const order = { do: "delete", package: p, items: [...chosen.map((x) => x.id), ...ended], word: w.word };
       clear();
       armed.disabled = true;
       return order;
-    }), "main");
+    }), first_copy?.offered ? "" : "main");
     armed.disabled = word.value.toUpperCase() !== w.word;
     return {
-      top: [two(w.forever), chosen.length ? first(w.will[0], make("b", {}, size), what(p, chosen)) : first(w.finish_why), ...said,
+      top: [two(w.forever), chosen.length ? first(w.will[0], make("b", {}, size), what(p, chosen)) : first(w.finish_why), ...said, ...(first_copy?.parts ?? []),
         make("label", { class: "word" }, w.type[0], make("b", {}, w.word), w.type[1], word),
         s.busy ? make("p", { class: "fine" }, t.e_busy) : null,
-        buttons(s.busy ? null : armed, several && items.length ? button(t.cancel, () => { confirming = false; k.again(); }) : link("services/data", t.cancel))].filter(Boolean),
+        buttons(s.busy || first_copy?.running ? null : armed, several && items.length ? button(t.cancel, () => { confirming = false; k.again(); }) : link("services/data", t.cancel))].filter(Boolean),
       foot,
     };
   }

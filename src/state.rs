@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::backup::{Backup, StepResult};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::lock::RunLock;
 use crate::update::{Request, Verified};
@@ -243,6 +244,22 @@ impl State {
         let db = Connection::open(path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
+        db.pragma_update(None, "foreign_keys", "ON")?;
+        let mut s = State { db };
+        s.migrate()?;
+        Ok(s)
+    }
+
+    /// For what only looks. The file is not changed, not even to bring it up to date: an
+    /// older Odiseus, which may be the one installed, can still open it afterwards. What is
+    /// read is a copy in memory, brought up to date there, so nothing written to it is kept.
+    pub fn open_to_look(path: &Path, _lock: &RunLock) -> Result<Self, StateError> {
+        let file = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut db = Connection::open_in_memory()?;
+        // All at once, and no waiting for ever: only a program from outside can hold it.
+        if Backup::new(&file, &mut db)?.step(-1)? != StepResult::Done {
+            return Err(StateError::Db("another program has it locked".into()));
+        }
         db.pragma_update(None, "foreign_keys", "ON")?;
         let mut s = State { db };
         s.migrate()?;
@@ -773,6 +790,51 @@ mod tests {
     fn open_at(path: &Path) -> Result<State, StateError> {
         let lock = crate::lock::acquire(&path.with_extension("lock")).unwrap();
         State::open(path, &lock)
+    }
+
+    #[test]
+    fn who_only_looks_does_not_change_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("odiseus.db");
+        let lock = crate::lock::acquire(&dir.path().join("lock")).unwrap();
+        assert!(State::open_to_look(&path, &lock).is_err());
+        assert!(!path.exists(), "looking makes no database");
+        // As the version before left it, with something still only in the WAL.
+        let old = Connection::open(&path).unwrap();
+        old.pragma_update(None, "journal_mode", "WAL").unwrap();
+        for sql in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+            old.execute_batch(sql).unwrap();
+        }
+        let before = SCHEMA_VERSION - 1;
+        old.pragma_update(None, "user_version", before).unwrap();
+        old.execute_batch(
+            "INSERT INTO operations (id, state, changed_at) VALUES ('a.b', 'done', 1)",
+        )
+        .unwrap();
+        for open_elsewhere in [true, false] {
+            let s = State::open_to_look(&path, &lock).unwrap();
+            assert_eq!(s.operation("a.b").unwrap().unwrap().state, OpState::Done);
+            // What this version has and that one did not is there, and empty.
+            assert_eq!(s.setting("x").unwrap(), None);
+            let file = Connection::open(&path).unwrap();
+            let version: i64 = file
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, before, "{open_elsewhere}");
+        }
+        drop(old);
+        let kept = std::fs::read(&path).unwrap();
+        State::open_to_look(&path, &lock).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), kept);
+        // A newer one is still refused.
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        assert_eq!(
+            State::open_to_look(&path, &lock).err(),
+            Some(StateError::TooNew(SCHEMA_VERSION + 1))
+        );
     }
 
     #[test]

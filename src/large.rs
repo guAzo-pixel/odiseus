@@ -205,6 +205,16 @@ pub fn stop(base: &Layout) -> Result<(), String> {
     note(&plan.folder, base, stopped)
 }
 
+/// There is no folder left that needs a copy: nothing is owed, and nothing is wrong.
+pub fn nothing_to_copy(base: &Layout) -> Result<(), String> {
+    saving::change(&base.state(), |plan| {
+        if let Some(l) = plan.as_mut().and_then(|p| p.large.as_mut()) {
+            (l.owed, l.problem) = (None, None);
+        }
+        Ok(())
+    })
+}
+
 fn stopped(l: &mut Large) {
     // It may have ended just before.
     if l.problem.is_some() {
@@ -381,9 +391,13 @@ fn run(
         return Err(format!("part of the copies is damaged: {why}"));
     }
     // Both, the one before and this: a cut here leaves the one before as the good one.
+    // And the ones that are kept for what was removed, or deleted and added again, their photos
+    // would be thinned away.
+    let held = saving::read(&base.state())?.unwrap_or_default().held;
     let pairs: Vec<&str> = [&backup, &known.pair]
         .into_iter()
         .flatten()
+        .chain(held.values())
         .map(String::as_str)
         .collect();
     vault.forget_old(week, &pairs)?;
