@@ -21,6 +21,7 @@ pub mod large;
 pub mod leftovers;
 pub mod letters;
 pub mod library;
+pub mod lid;
 pub mod listening;
 pub mod lock;
 pub mod lost;
