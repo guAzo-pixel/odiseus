@@ -132,6 +132,7 @@ li.row { display: flex; gap: 1rem; align-items: center; justify-content: space-b
 li.row > span { overflow-wrap: anywhere; }
 li.row > button { flex: none; }
 .qr { display: block; width: 100%; max-width: 15rem; margin: 1rem 0; }
+.computer-address { font-size: 1.4rem; }
 .link { overflow-wrap: anywhere; }
 summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: .6rem; }
 summary::before { content: "+"; font-weight: 600; width: 1ch; }
