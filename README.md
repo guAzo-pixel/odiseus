@@ -18,6 +18,18 @@ sudo odiseus name set <name>.duckdns.org
 sudo odiseus panel link
 ```
 
+To check the installer before running it, download it and verify that GitHub built it from this
+repository, with the [GitHub CLI](https://cli.github.com) signed in (it can be done on another
+computer, and then compare the file):
+
+```sh
+curl -fsSLO https://github.com/guAzo-pixel/odiseus/releases/latest/download/install.sh
+gh attestation verify install.sh --repo guAzo-pixel/odiseus && sudo sh install.sh
+```
+
+The apps and the panel answer only to the networks of your home. `sudo odiseus network` shows them,
+and `sudo odiseus network allow <range>` adds one.
+
 The first command adds the `odiseus` program and starts its service; repeat it to update Odiseus.
 The second one gives the server its name, with HTTPS and without opening any port to the internet.
 The third one shows a link and a QR code to enter the panel from your phone or computer, at home.

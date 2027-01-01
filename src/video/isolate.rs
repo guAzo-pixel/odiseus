@@ -63,7 +63,7 @@ pub fn have_image() -> Result<(), String> {
 
 /// The addresses that the server itself has, with their networks: the home may use some
 /// that look like the internet.
-fn own_networks() -> Result<Vec<String>, String> {
+pub(crate) fn own_networks() -> Result<Vec<String>, String> {
     let all = ran("ip", &["-4", "-o", "addr", "show"], None, 10)?;
     Ok(all
         .lines()

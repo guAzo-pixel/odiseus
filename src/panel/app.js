@@ -525,7 +525,7 @@ function status(apps, bar, codes, secret) {
 
   // The server does not answer: nothing of what was known is said as if it were now.
   let gone = false, missed = 0;
-  const problems = ["disk", "space", "port", "backup", "update", "stopped", "silent", "missing", "unfinished", "gone", "changed", "name", "save", "kept", "copies", "outside", "newer", "unknown"];
+  const problems = ["disk", "space", "port", "network", "backup", "update", "stopped", "silent", "missing", "unfinished", "gone", "changed", "name", "save", "kept", "copies", "outside", "newer", "unknown"];
   // The last look, unless it says nothing about now.
   const seenNow = (s) => (!gone && s.look_failed == null && !(s.old && !s.busy) ? s.report : null);
   // Everything that is wrong, the most serious first. The backups know more than the last look.

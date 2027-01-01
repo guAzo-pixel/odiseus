@@ -50,7 +50,11 @@ pub const JOBS: &str = "/var/lib/odiseus/jobs";
 /// The place for local programs' units: a file or drop-in in /etc/systemd/system wins over it, so
 /// a person's changes are never overwritten.
 const UNITS_DIR: &str = "/usr/local/lib/systemd/system";
-const UNITS: [(&str, &str); 3] = [
+const UNITS: [(&str, &str); 4] = [
+    (
+        "odiseus-firewall.service",
+        include_str!("odiseus-firewall.service"),
+    ),
     ("odiseus.service", include_str!("odiseus.service")),
     ("odiseus-care.service", include_str!("odiseus-care.service")),
     ("odiseus-care.timer", include_str!("odiseus-care.timer")),
@@ -1126,7 +1130,11 @@ pub fn install() -> Result<(), String> {
         fs::symlink_metadata(Path::new(UNITS_DIR).join(SCREEN.0)).is_ok_and(|m| m.is_file());
     write_units(screen)?;
     crate::lid::keep_awake();
-    let on = ["odiseus.service", "odiseus-care.timer"];
+    let on = [
+        "odiseus-firewall.service",
+        "odiseus.service",
+        "odiseus-care.timer",
+    ];
     systemctl(&["daemon-reload"])?;
     systemctl(&[&["enable", "--quiet"][..], &on].concat())?;
     systemctl(&[&["restart"][..], &on].concat())?;
@@ -1153,6 +1161,7 @@ pub fn prepare() -> Result<(), String> {
     systemctl(&[
         "enable",
         "--quiet",
+        "odiseus-firewall.service",
         "odiseus.service",
         "odiseus-care.timer",
         SCREEN.0,
