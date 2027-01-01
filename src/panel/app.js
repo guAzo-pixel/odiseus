@@ -46,11 +46,14 @@ const modern = () => look.style === "modern";
 const show = (...parts) => {
   shut();
   document.body.className = "out";
+  drawing.tell({ rise: null });
   main.replaceChildren(...parts);
   if (modern()) document.body.prepend(drawing.canvas);
   else drawing.canvas.remove?.();
   drawing.at("door");
 };
+// The page of a number has the ship on the water instead of the door: `rise` says how much of it is out.
+const afloat = (rise) => { drawing.tell({ rise }); drawing.at("home"); };
 // `data-own`: a part that opens itself, by what the page remembers of it.
 // Draws a part again without taking the focus away from the button that somebody is on.
 function redraw(box, parts) {
@@ -195,15 +198,56 @@ const guessName = () => (/Android|iPhone|iPad|Mobile/.test(navigator.userAgent) 
 const day = (s) => new Date(s * 1000).toLocaleDateString(lang, { dateStyle: "medium" });
 const command = () => make("p", {}, make("code", {}, "sudo odiseus panel link"));
 
-function addPage(link) {
+const phone = () => /Android|iPhone|iPad|Mobile/.test(navigator.userAgent);
+
+// With a link, or with a number written on a computer: then the name comes already written.
+function addPage(link, computer = false) {
   const name = make("input", { value: guessName(), maxlength: 40, autocomplete: "off" });
+  const label = make("label", {}, t.name, name);
+  const pin = () => make("details", {}, make("summary", {}, t.no_unlock), ...t.pin_how.map((how) => make("p", { class: "soft" }, how)));
   show(make("section", {},
-    make("h1", {}, t.add_first), make("p", { class: "first" }, t.add_first_why),
-    make("label", {}, t.name, name),
-    button(t.add, async () => {
+    make("h1", {}, computer ? t.only_you : t.add_first), make("p", { class: "first" }, computer ? t.only_you_why : t.add_first_why),
+    computer ? make("details", {}, make("summary", {}, t.name_change), label) : label,
+    button(computer ? t.save_entry : t.add, async () => {
       const { codes } = await addDevice(name.value, link);
       return codes ? codesPage(codes) : start();
-    }, "main")));
+    }, "main"),
+    phone() ? null : pin()));
+  if (computer) afloat(1);
+}
+
+const spaced = (number) => `${number.slice(0, 3)} ${number.slice(3)}`.trim();
+
+// The first way in from a computer, and the next ones (start-on-a-computer, R7).
+function numberPage(ready) {
+  const field = make("input", { class: "number", inputmode: "numeric", autocomplete: "off", maxlength: 7, placeholder: "··· ···", "aria-label": t.number_name });
+  const go = button(t.enter, async () => {
+    const { link } = await call("/api/enter/number", { number: field.value.replace(/\D/g, "") });
+    addPage(link, true);
+  }, "main");
+  const written = () => {
+    const digits = field.value.replace(/\D/g, "").slice(0, 6);
+    field.value = spaced(digits);
+    afloat(digits.length / 6);
+    if (digits.length < 6) go.setAttribute("aria-disabled", "true");
+    else go.removeAttribute("aria-disabled");
+  };
+  field.addEventListener("input", written);
+  field.addEventListener("keydown", (e) => { if (e.key === "Enter" && field.value.length === 7) go.click(); });
+  show(make("section", {}, make("h1", {}, t.number_title), make("p", { class: "first" }, ready ? t.number_why : t.number_first),
+    make("label", {}, t.number_name, field), make("div", { class: "buttons" }, go, ready ? button(t.back, enterPage) : null),
+    ready ? null : make("details", {}, make("summary", {}, t.no_screen), make("p", { class: "soft" }, t.no_screen_why), command())));
+  written();
+  field.focus();
+}
+
+// The number for another computer, from a device that is in (start-on-a-computer, R12).
+async function numberShare() {
+  const { number, address } = await call("/api/device/number", {});
+  show(make("section", {}, make("h1", {}, t.other_title), make("p", { class: "first" }, t.share_open),
+    make("p", { class: "link" }, make("b", {}, address)), make("p", { class: "first" }, t.share_write),
+    make("p", { class: "big-number" }, spaced(number)), make("p", {}, t.share_warn),
+    make("div", { class: "buttons" }, button(t.back, start), button(t.share_phone, async () => otherPage(await sure(() => call("/api/device/link", {})))))));
 }
 
 function codesPage(codes) {
@@ -285,7 +329,7 @@ function otherPage(code) {
 function enterPage() {
   show(make("section", {},
     make("h1", {}, t.hello), make("p", { class: "first" }, t.enter_why),
-    make("div", { class: "buttons" }, button(t.enter, async () => { await enter(); await start(); }, "main"), button(t.lost, lostPage))));
+    make("div", { class: "buttons" }, button(t.enter, async () => { await enter(); await start(); }, "main"), button(t.have_number, () => numberPage(true)), button(t.lost, lostPage))));
 }
 
 function lostPage() {
@@ -894,9 +938,10 @@ function status(apps, bar, codes, secret) {
     go().catch((e) => { if (still()) fail(at, e, () => { sure_key = asked_key; return go(); }); });
   }
   Object.assign(acts, {
-    can: (what) => (what === "update" ? !!facts?.packs.length : what === "save" ? !!apps.size : what === look.style),
+    can: (what) => (what === "update" ? !!facts?.packs.length : what === "save" ? !!apps.size : what === "other" || what === look.style),
     update: () => { location.hash = "services"; const [p] = facts?.packs ?? []; if (p) k.update(p.name)().catch(failed); },
     save: () => { const b = last?.backup; location.hash = "backups"; if (b?.key && b.every !== "never" && !last.busy) want({ do: "save" })().catch(failed); },
+    other: () => { location.hash = "settings"; sure(numberShare).catch(failed); },
     guides: () => { change({ labels: look.labels === "yes" ? "no" : "yes" }); say(look.labels === "yes" ? t.guides_on : t.guides_off); },
   });
   function failed(e) { if (e.message === "enter") return void start(); say(t[`e_${e.message}`] ?? t.e_failed); }
@@ -1042,7 +1087,7 @@ function home(s) {
       s.apps.length ? how.notices : null,
       make("section", {}, make("h2", {}, t.settings_devices), make("ul", { class: "list" }, ...s.devices.map(device)),
         make("div", { class: "buttons" },
-          button(t.add_other, async () => otherPage(await call("/api/device/link", {}))),
+          button(t.add_other, numberShare),
           button(t.add_here, async () => { await addDevice(guessName()); await start(); }))),
       make("section", {}, make("h2", {}, t.codes_name), make("p", { class: s.codes < 3 ? "bad" : "" }, `${t.codes_left} ${s.codes}`),
         make("div", { class: "buttons" }, button(t.new_codes, async () => {
@@ -1137,7 +1182,7 @@ async function start() {
     if (s.entered && location.hash === "#look") location.replace("/look");
     else if (s.entered) home(s);
     else if (s.ready) enterPage();
-    else show(make("section", {}, make("h1", {}, t.not_ready), make("p", { class: "first" }, t.not_ready_why), command()));
+    else numberPage(false);
   } catch (e) {
     show(make("section", {}, make("p", { class: "bad", role: "alert" }, t[`e_${e.message}`] ?? t.e_failed)));
   }

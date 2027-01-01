@@ -6,8 +6,8 @@ const words = {
     'Look at the other screen.', 'Point the camera of your phone at the drawing on it.'],
   trying: ['Estoy probando el nombre.', 'Son unos segundos.',
     'I am trying the name.', 'It takes some seconds.'],
-  working: ['Ya tengo nombre.', 'Me estoy preparando. Tardo unos minutos, y al terminar habrá un dibujo nuevo en la otra pantalla.',
-    'I have a name.', 'I am getting ready. It takes some minutes, and at the end there will be a new drawing on the other screen.'],
+  working: ['Ya tengo nombre.', 'Me estoy preparando. Tardo unos minutos, y al terminar la otra pantalla te dice cómo seguir.',
+    'I have a name.', 'I am getting ready. It takes some minutes, and at the end the other screen says how to go on.'],
   'no-name': ['No encuentro ese nombre.', 'Mira que lo hayas escrito igual en los dos sitios. Hay un dibujo nuevo en la otra pantalla: apunta otra vez.',
     'I can\'t find that name.', 'Check that you wrote it the same in both places. There is a new drawing on the other screen: point at it again.'],
   'no-key': ['La clave no es esa.', 'Suele pasar si se copia a medias, o si el nombre es de otra persona. Hay un dibujo nuevo en la otra pantalla: apunta otra vez.',
@@ -18,8 +18,8 @@ const words = {
     'I could not finish.', 'The other screen says how to go on.'],
   old: ['Este dibujo ya no vale.', 'Dura 30 minutos y sirve una sola vez. Hay uno nuevo en la otra pantalla: apunta otra vez.',
     'This drawing no longer works.', 'It lasts 30 minutes and works once. There is a new one on the other screen: point at it again.'],
-  gone: ['Mira la otra pantalla.', 'Si hay un dibujo nuevo, apunta con la cámara.',
-    'Look at the other screen.', 'If there is a new drawing, point the camera at it.'],
+  gone: ['Mira la otra pantalla.', 'Ahí te digo cómo seguir.',
+    'Look at the other screen.', 'It says how to go on.'],
 };
 let sea;
 function say(step) {

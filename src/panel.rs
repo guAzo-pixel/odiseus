@@ -149,11 +149,40 @@ struct Link {
     sudo: bool,
 }
 
+/// Six digits that a person copies to a computer (start-on-a-computer, R7 to R10). Only its hash
+/// is kept, and it is never in a log.
+struct Number {
+    hash: String,
+    until: Instant,
+    /// As in `Link`.
+    sudo: bool,
+    wrong: u8,
+    state: NumberState,
+}
+
+/// What became of the last number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NumberState {
+    /// It is waiting to be written.
+    Alive,
+    Used,
+    /// Five wrong ones were written.
+    Cancelled,
+    /// Its time ended, another way in took its place, or there was none.
+    Gone,
+}
+
+/// From anybody.
+const WRONG: u8 = 5;
+
 #[derive(Default)]
 struct Live {
     /// All of this is for this name only.
     domain: String,
+    /// Only one of the two is alive at a time.
     link: Option<Link>,
+    number: Option<Number>,
     sessions: VecDeque<Session>,
     waiting: VecDeque<Waiting>,
     new_key: Option<NewKey>,
@@ -268,6 +297,7 @@ enum No {
     /// There is one, but the passkey is needed again.
     Again,
     Link,
+    Number,
     Code,
     /// Those are not the last characters of the new key.
     Key,
@@ -310,6 +340,7 @@ impl IntoResponse for No {
     fn into_response(self) -> Response {
         match self {
             No::Link => log("a link was refused: used, old or wrong"),
+            No::Number => log("a number was refused"),
             No::Code => log("a recovery code was refused"),
             No::Device => log("an entry or a new device was refused"),
             _ => {}
@@ -318,6 +349,7 @@ impl IntoResponse for No {
             No::Enter => (StatusCode::UNAUTHORIZED, "enter"),
             No::Again => (StatusCode::FORBIDDEN, "again"),
             No::Link => (StatusCode::FORBIDDEN, "link"),
+            No::Number => (StatusCode::FORBIDDEN, "number"),
             No::Code => (StatusCode::FORBIDDEN, "code"),
             No::Key => (StatusCode::CONFLICT, "key"),
             No::Device => (StatusCode::FORBIDDEN, "device"),
@@ -382,6 +414,24 @@ fn random(length: usize) -> Result<String, No> {
         .iter()
         .map(|b| letters[usize::from(b % 32)] as char)
         .collect())
+}
+
+/// Each of the million as likely as the others.
+fn six_digits() -> Result<String, No> {
+    use std::io::Read;
+    let mut source =
+        fs::File::open("/dev/urandom").map_err(|e| No::Failed(format!("/dev/urandom: {e}")))?;
+    loop {
+        let mut bytes = [0; 4];
+        source
+            .read_exact(&mut bytes)
+            .map_err(|e| No::Failed(format!("/dev/urandom: {e}")))?;
+        let n = u32::from_le_bytes(bytes);
+        // Above this, some numbers would come more often.
+        if n < u32::MAX / 1_000_000 * 1_000_000 {
+            return Ok(format!("{:06}", n % 1_000_000));
+        }
+    }
 }
 
 /// As a person may copy it by hand: spaces, small letters, O for 0.
@@ -514,9 +564,106 @@ impl Panel {
         link.map_err(|_| "cannot make the link".to_owned())
     }
 
+    /// The number that a person writes on a computer, and the address where (R12).
+    pub fn number(&self) -> Result<(String, String), String> {
+        let domain = self.domain()?.ok_or(
+            "the panel needs a name with HTTPS first: sudo odiseus name set <name>.duckdns.org",
+        )?;
+        let number = Self::new_number(&mut self.live_of(&domain), true, Instant::now())
+            .map_err(|_| "cannot make the number".to_owned())?;
+        log("a number to add a device was made with sudo");
+        Ok((number, format!("https://{domain}")))
+    }
+
+    /// What became of this number. Gone if another way in took its place.
+    pub fn number_state(&self, number: &str) -> Result<NumberState, String> {
+        let Some(domain) = self.domain()? else {
+            return Ok(NumberState::Gone);
+        };
+        let live = self.live_of(&domain);
+        let of_this = live.number.as_ref().filter(|n| n.hash == hash(number));
+        Ok(match of_this {
+            Some(n) if n.state == NumberState::Alive && Instant::now() >= n.until => {
+                NumberState::Gone
+            }
+            Some(n) => n.state,
+            None => NumberState::Gone,
+        })
+    }
+
+    /// The last way in is the only one that works.
+    fn new_number(live: &mut Live, sudo: bool, now: Instant) -> Result<String, No> {
+        let digits = six_digits()?;
+        Self::cancel_way_in(live, now);
+        live.number = Some(Number {
+            hash: hash(&digits),
+            until: now + LINK_LIFE,
+            sudo,
+            wrong: 0,
+            state: NumberState::Alive,
+        });
+        Ok(digits)
+    }
+
+    /// Whatever number or link is waiting stops working.
+    fn cancel_way_in(live: &mut Live, now: Instant) {
+        let number = live.number.take();
+        if number.is_some_and(|n| n.state == NumberState::Alive && now < n.until) {
+            log("the number before was cancelled");
+        }
+        if live.link.take().is_some_and(|l| now < l.until) {
+            log("the link before was cancelled");
+        }
+    }
+
+    /// The right number becomes a link that only this browser gets, with the time that was left
+    /// (R9). The wrong ones count for everybody (R8).
+    fn enter_number(&self, domain: &str, written: &str, now: Instant) -> Result<Value, No> {
+        let written: String = written.chars().filter(|c| !c.is_whitespace()).collect();
+        // What cannot be one does not count: it guesses nothing.
+        if written.len() != 6 || !written.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(No::Number);
+        }
+        let mut live = self.live_of(domain);
+        let alive = |n: &&mut Number| n.state == NumberState::Alive && now < n.until;
+        let Some(number) = live.number.as_mut().filter(alive) else {
+            return Err(No::Number);
+        };
+        if number.hash != hash(&written) {
+            number.wrong += 1;
+            if number.wrong >= WRONG {
+                number.state = NumberState::Cancelled;
+                log("the number was cancelled after five wrong ones");
+            } else {
+                log("a wrong number was written");
+            }
+            return Err(No::Number);
+        }
+        number.state = NumberState::Used;
+        let (until, sudo) = (number.until, number.sudo);
+        let secret = random(32)?;
+        live.link = Some(Link {
+            hash: hash(&secret),
+            until,
+            sudo,
+        });
+        log("the number was used");
+        Ok(json!({ "link": secret }))
+    }
+
+    /// For another computer, from a device that is in.
+    fn share_number(&self, domain: &str, token: Option<&str>, now: Instant) -> Result<Value, No> {
+        let mut live = self.live_of(domain);
+        Self::recent(&live, token, now)?;
+        let number = Self::new_number(&mut live, false, now)?;
+        log("a number to add a device was made in the panel");
+        Ok(json!({ "number": number, "address": format!("https://{domain}") }))
+    }
+
     /// The last link is the only one that works.
     fn new_link(live: &mut Live, domain: &str, sudo: bool, now: Instant) -> Result<String, No> {
         let secret = random(32)?;
+        Self::cancel_way_in(live, now);
         live.link = Some(Link {
             hash: hash(&secret),
             until: now + LINK_LIFE,
@@ -1055,6 +1202,8 @@ impl Panel {
         let mine = token.map(hash);
         live.sessions.retain(|s| Some(&s.token) == mine.as_ref());
         live.waiting.clear();
+        // Nor a way in that it asked for.
+        Self::cancel_way_in(&mut live, now);
         log(&format!("the device {:?} was removed", gone.name));
         Ok(())
     }
@@ -1080,6 +1229,7 @@ impl Panel {
             Self::recent(&live, token, now)?;
             live.sessions.clear();
             live.waiting.clear();
+            Self::cancel_way_in(&mut live, now);
             log("all the sessions were closed");
         } else {
             Self::end(&mut live, token);
@@ -2935,6 +3085,11 @@ struct Answer<T> {
 }
 
 #[derive(Deserialize)]
+struct Written {
+    number: String,
+}
+
+#[derive(Deserialize)]
 struct Code {
     code: String,
 }
@@ -4151,6 +4306,16 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/api/enter/number",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(n): Json<Written>| {
+                    apart(p, v, move |p, d, _| {
+                        Ok(Json(p.enter_number(d, &n.number, Instant::now())?).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
             "/api/enter/code",
             post(|State(p): Shared, Extension(v): Who, Json(c): Json<Code>| {
                 apart(p, v, move |p, d, t| {
@@ -4187,6 +4352,14 @@ pub fn router(panel: Arc<Panel>) -> Router {
             post(|State(p): Shared, Extension(v): Who| {
                 apart(p, v, |p, d, t| {
                     Ok(Json(p.share(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/device/number",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.share_number(d, t, Instant::now())?).into_response())
                 })
             }),
         )
@@ -5626,5 +5799,203 @@ mod tests {
         assert_eq!(random(20).unwrap_or_default().len(), 20);
         assert_eq!(device_name("a\nb\u{1b}[31m "), "ab[31m");
         assert_eq!(device_name(""), "?");
+    }
+
+    /// A number that is not the right one.
+    fn other_than(number: &str) -> String {
+        format!("{:06}", (number.parse::<u32>().unwrap() + 1) % 1_000_000)
+    }
+
+    async fn write_number(p: &Arc<Panel>, b: &mut Browser, number: &str) -> (u16, Value) {
+        b.send(p, "/api/enter/number", Some(json!({ "number": number })))
+            .await
+    }
+
+    #[tokio::test]
+    async fn the_right_number_adds_the_first_computer_once() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let (number, address) = p.number().unwrap();
+        assert_eq!(address, format!("https://{NAME}"));
+        assert_eq!(number.len(), 6);
+        assert!(number.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(p.number_state(&number), Ok(NumberState::Alive));
+
+        let mut b = Browser::new();
+        // As a person writes it, in two groups.
+        let written = format!("{} {}", &number[..3], &number[3..]);
+        let (status, got) = write_number(&p, &mut b, &written).await;
+        assert_eq!(status, 200, "{got}");
+        assert_eq!(p.number_state(&number), Ok(NumberState::Used));
+        // Not for another one, not even for the same browser again.
+        for who in [&mut b, &mut Browser::new()] {
+            assert_eq!(write_number(&p, who, &number).await, (403, NO("number")));
+        }
+        let link = got["link"].as_str().unwrap().to_owned();
+        let (status, got) = b.add(&p, Some(&link)).await;
+        assert_eq!(status, 200, "{got}");
+        // The number came from the server.
+        assert_eq!(got["codes"].as_array().unwrap().len(), CODES);
+        assert_eq!(b.look(&p).await["entered"], true);
+    }
+
+    #[tokio::test]
+    async fn five_wrong_numbers_from_anybody_cancel_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let (number, _) = p.number().unwrap();
+        let wrong = other_than(&number);
+        // What cannot be a number does not count.
+        for not in ["", "12345", "1234567", "abcdef", &"1".repeat(100)] {
+            write_number(&p, &mut Browser::new(), not).await;
+        }
+        let tries = (0..5).map(|_| {
+            let (p, wrong) = (Arc::clone(&p), wrong.clone());
+            tokio::spawn(async move { write_number(&p, &mut Browser::new(), &wrong).await })
+        });
+        for one in tries.collect::<Vec<_>>() {
+            assert_eq!(one.await.unwrap(), (403, NO("number")));
+        }
+        assert_eq!(p.number_state(&number), Ok(NumberState::Cancelled));
+        assert_eq!(
+            write_number(&p, &mut Browser::new(), &number).await,
+            (403, NO("number"))
+        );
+        // Another one is made when a person asks for it.
+        let (number, _) = p.number().unwrap();
+        assert_eq!(write_number(&p, &mut Browser::new(), &number).await.0, 200);
+    }
+
+    #[tokio::test]
+    async fn four_wrong_numbers_leave_the_right_one_alive() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let (number, _) = p.number().unwrap();
+        for _ in 0..4 {
+            write_number(&p, &mut Browser::new(), &other_than(&number)).await;
+        }
+        assert_eq!(write_number(&p, &mut Browser::new(), &number).await.0, 200);
+    }
+
+    #[test]
+    fn an_old_number_is_not_taken_and_the_link_keeps_the_time_left() {
+        let mut live = Live::default();
+        let began = Instant::now();
+        live.domain = NAME.into();
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let number = Panel::new_number(&mut live, true, began).unwrap();
+        *p.live() = live;
+        let late = began + LINK_LIFE;
+        assert_eq!(p.enter_number(NAME, &number, late), Err(No::Number));
+        let soon = late - Duration::from_secs(1);
+        assert!(p.enter_number(NAME, &number, soon).is_ok());
+        let live = p.live();
+        let link = live.link.as_ref().unwrap();
+        assert_eq!((link.until, link.sudo), (began + LINK_LIFE, true));
+    }
+
+    #[tokio::test]
+    async fn two_browsers_with_the_same_number_one_gets_in() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let (number, _) = p.number().unwrap();
+        let both = [0, 1].map(|_| {
+            let (p, number) = (Arc::clone(&p), number.clone());
+            tokio::spawn(async move { write_number(&p, &mut Browser::new(), &number).await.0 })
+        });
+        let mut got = [0, 0];
+        for (i, one) in both.into_iter().enumerate() {
+            got[i] = one.await.unwrap();
+        }
+        got.sort();
+        assert_eq!(got, [200, 403]);
+    }
+
+    #[tokio::test]
+    async fn only_one_way_in_is_alive() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        // A number cancels the link before it.
+        let link = secret(&p.link().unwrap());
+        let (number, _) = p.number().unwrap();
+        assert_eq!(Browser::new().add(&p, Some(&link)).await, (403, NO("link")));
+        // A link cancels the number before it, and the link that a number gave.
+        let (_, got) = write_number(&p, &mut Browser::new(), &number).await;
+        let from_number = got["link"].as_str().unwrap().to_owned();
+        let (number, _) = p.number().unwrap();
+        assert_eq!(
+            Browser::new().add(&p, Some(&from_number)).await,
+            (403, NO("link"))
+        );
+        p.link().unwrap();
+        assert_eq!(p.number_state(&number), Ok(NumberState::Gone));
+        assert_eq!(
+            write_number(&p, &mut Browser::new(), &number).await,
+            (403, NO("number"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_number_from_the_panel_asks_for_the_passkey_and_gives_no_codes() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        assert_eq!(
+            Browser::new()
+                .send(&p, "/api/device/number", Some(json!({})))
+                .await,
+            (401, NO("enter"))
+        );
+        let mut first = Browser::new();
+        let link = secret(&p.link().unwrap());
+        assert_eq!(first.add(&p, Some(&link)).await.0, 200);
+        let (status, got) = first.send(&p, "/api/device/number", Some(json!({}))).await;
+        assert_eq!(status, 200, "{got}");
+        let number = got["number"].as_str().unwrap().to_owned();
+        let mut second = Browser::new();
+        let (_, got) = write_number(&p, &mut second, &number).await;
+        let link = got["link"].as_str().unwrap().to_owned();
+        let (status, got) = second.add(&p, Some(&link)).await;
+        assert_eq!(status, 200, "{got}");
+        assert_eq!(got["codes"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_number_is_only_taken_from_the_page_of_the_panel() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let (number, _) = p.number().unwrap();
+        let mut neighbour = Browser::new();
+        neighbour.origin = format!("https://sonarr.{NAME}");
+        assert_eq!(write_number(&p, &mut neighbour, &number).await.0, 403);
+        assert_eq!(p.number_state(&number), Ok(NumberState::Alive));
+    }
+
+    #[tokio::test]
+    async fn closing_everything_or_removing_a_device_leaves_no_way_in() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut first = Browser::new();
+        let link = secret(&p.link().unwrap());
+        assert_eq!(first.add(&p, Some(&link)).await.0, 200);
+        let mut second = Browser::new();
+        let link = secret(&p.link().unwrap());
+        assert_eq!(second.add(&p, Some(&link)).await.0, 200);
+        let seen = second.look(&p).await;
+        let other = seen["devices"][0]["id"].clone();
+
+        let (number, _) = p.number().unwrap();
+        let removed = json!({ "id": other });
+        let got = second.send(&p, "/api/device/remove", Some(removed)).await;
+        assert_eq!(got.0, 200, "{got:?}");
+        assert_eq!(p.number_state(&number), Ok(NumberState::Gone));
+
+        let (number, _) = p.number().unwrap();
+        let all = json!({ "all": true });
+        assert_eq!(second.send(&p, "/api/leave", Some(all)).await.0, 200);
+        assert_eq!(
+            write_number(&p, &mut Browser::new(), &number).await,
+            (403, NO("number"))
+        );
     }
 }

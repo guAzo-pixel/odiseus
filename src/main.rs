@@ -56,7 +56,7 @@ usage:
   odiseus video add|remove|stop
   odiseus video look <address>
   odiseus video get <address> [--sound]
-  odiseus panel link
+  odiseus panel link [--phone]
   odiseus service install";
 
 fn main() -> ExitCode {
@@ -98,7 +98,7 @@ fn main() -> ExitCode {
         Ok(Command::ServiceInstall) => {
             or_fail(odiseus::service::install().map(|()| ExitCode::SUCCESS))
         }
-        Ok(Command::PanelLink) => or_fail(panel_link()),
+        Ok(Command::PanelLink { phone }) => or_fail(panel_link(phone)),
         Ok(Command::NameSet(name)) => or_fail(name_set(name)),
         Ok(Command::NameOff) => or_fail(name_off()),
         Ok(Command::NoticesTest(id)) => {
@@ -292,7 +292,9 @@ enum Command<'a> {
     Start(&'a str),
     Password,
     ServiceInstall,
-    PanelLink,
+    PanelLink {
+        phone: bool,
+    },
     NameSet(&'a str),
     NameOff,
     OutsideOn,
@@ -415,7 +417,8 @@ impl<'a> Command<'a> {
             ["doctor", service] if !service.starts_with('-') => Ok(Self::Doctor(Some(service))),
             ["password"] => Ok(Self::Password),
             ["service", "install"] => Ok(Self::ServiceInstall),
-            ["panel", "link"] => Ok(Self::PanelLink),
+            ["panel", "link"] => Ok(Self::PanelLink { phone: false }),
+            ["panel", "link", "--phone"] => Ok(Self::PanelLink { phone: true }),
             ["name", "set", name] if !name.starts_with('-') => Ok(Self::NameSet(name)),
             ["name", "off"] => Ok(Self::NameOff),
             ["name", "care"] => Ok(Self::NameCare),
@@ -3373,13 +3376,23 @@ fn can_change_name(base: &Layout, run_lock: &lock::RunLock) -> Result<(), String
     }
 }
 
-fn panel_link() -> Result<ExitCode, String> {
+fn panel_link(phone: bool) -> Result<ExitCode, String> {
     if !std::io::stdout().is_terminal() {
-        return Err("The link is only shown on a terminal, not in a redirected output.".into());
+        return Err("This is only shown on a terminal, not in a redirected output.".into());
+    }
+    if !phone {
+        let (number, address) = odiseus::service::panel_number()?;
+        let (first, last) = number.split_at(number.len().min(3));
+        println!(
+            "On your computer, open {address} and write this number:\n\n  {first} {last}\n\n\
+             It works once, for 15 minutes. Whoever uses it can see and change everything, so do not\n\
+             tell it to anyone. To use a phone instead: sudo odiseus panel link --phone"
+        );
+        return Ok(ExitCode::SUCCESS);
     }
     let link = odiseus::service::panel_link()?;
     println!(
-        "Open this on the phone or computer that you want to enter with. It works once, for 15\nminutes, and whoever opens it controls Odiseus, so do not send it to anyone:\n\n  {link}\n"
+        "Open this on the phone that you want to enter with. It works once, for 15 minutes, and\nwhoever uses it can see and change everything, so do not send it to anyone:\n\n  {link}\n"
     );
     print_code(&link);
     Ok(ExitCode::SUCCESS)

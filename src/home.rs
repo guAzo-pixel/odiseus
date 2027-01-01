@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::install::{HALF, WHOLE};
 use crate::letters::{Console, Drawing, Gone, Key, Page, Screen};
+use crate::panel::NumberState;
 use crate::stick::{Lang, choose, page, picked};
 use crate::system::run;
 use crate::welcome::{self, Asked, Naming, Step};
@@ -59,6 +60,10 @@ pub trait World {
     fn how(&mut self) -> How;
     /// The address that adds a device. All the others are told that it was asked for.
     fn link(&mut self) -> Result<String, String>;
+    /// The six digits that a computer writes to add itself. The same is told.
+    fn number(&mut self) -> Result<String, String>;
+    /// What became of this number.
+    fn number_state(&mut self, number: &str) -> NumberState;
     /// The address where the phone gives the name.
     fn code(&mut self, l: Lang) -> Result<String, String>;
     /// Whether the last one still works.
@@ -379,31 +384,84 @@ fn write(screen: &mut impl Screen, l: Lang) -> Result<Option<Asked>, Gone> {
     }
 }
 
-/// R25: the first device. `true` if an expert wants the terminal.
+/// One way in, as it was made and until when it works.
+enum Way {
+    Number(String),
+    Drawing(Vec<Vec<bool>>),
+}
+
+/// A number for a computer, or the drawing for a phone. Never both: the last one cancels the other.
+fn way(world: &mut impl World, phone: bool) -> Option<(Way, Instant)> {
+    let made = if phone {
+        world.link().and_then(|link| code(&link)).map(Way::Drawing)
+    } else {
+        world.number().map(Way::Number)
+    };
+    match made {
+        Ok(way) => Some((way, Instant::now() + LINK_LIFE)),
+        Err(why) => {
+            eprintln!("{why}");
+            None
+        }
+    }
+}
+
+/// The name of the server, and the number to write there, in two groups of three.
+fn number_words(l: Lang, how: &How, number: &str, on: String) -> [String; 10] {
+    let name = how.name.clone().unwrap_or_default();
+    let (first, last) = number.split_at(number.len().min(3));
+    [
+        on,
+        String::new(),
+        // With it, or a browser may go first without the padlock, where anybody answers.
+        format!("**https://{name}**"),
+        String::new(),
+        l.t("y escribe este número:", "and write this number:"),
+        String::new(),
+        format!("**{first} {last}**"),
+        String::new(),
+        l.t(
+            "Vale 15 minutos y una sola vez.",
+            "It works once, for 15 minutes.",
+        ),
+        l.t(
+            "**Quien lo use podrá verlo y cambiarlo todo.**",
+            "**Whoever uses it can see and change everything.**",
+        ),
+    ]
+}
+
+/// R25 of usb-install, and start-on-a-computer, R7 to R9: the first device. `true` if an expert
+/// wants the terminal.
 fn enter(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<bool, Gone> {
-    let options = [
-        l.t("Hacer otro dibujo", "Make another one"),
-        l.t("Para expertos", "For experts"),
-    ];
-    let mut shown: Option<(Vec<Vec<bool>>, Instant)> = None;
-    let mut wanted = true;
+    let (mut phone, mut wanted) = (false, true);
+    let mut shown: Option<(Way, Instant)> = None;
     loop {
         let how = world.how();
         if how.name.is_none() || how.devices || world.is_old() {
             return Ok(false);
         }
         if wanted {
-            shown = match world.link().and_then(|link| code(&link)) {
-                Ok(code) => Some((code, Instant::now() + LINK_LIFE)),
-                Err(why) => {
-                    eprintln!("{why}");
-                    None
-                }
-            };
+            shown = way(world, phone);
             wanted = shown.is_none();
         }
+        let options = [
+            if phone {
+                l.t("Hacer otro dibujo", "Make another one")
+            } else {
+                l.t("Hacer otro número", "Make another one")
+            },
+            if phone {
+                l.t("Prefiero el ordenador", "I prefer the computer")
+            } else {
+                l.t("Prefiero el móvil", "I prefer the phone")
+            },
+            l.t("Para expertos", "For experts"),
+        ];
+        let title = l.t("Ya tengo nombre.", "I have a name.");
+        let over = |words: String, title: String| page(l, title, [words], &options);
         let ask = match &shown {
-            Some((code, end)) if Instant::now() < *end => {
+            Some((Way::Drawing(code), end)) if Instant::now() < *end => {
                 let words = [
                     l.t(
                         "Para entrar por primera vez, apunta con la cámara a este dibujo.",
@@ -414,84 +472,161 @@ fn enter(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<bo
                         "It works once, for 15 minutes.",
                     ),
                 ];
-                let title = l.t("Ya tengo nombre.", "I have a name.");
                 drawing(l, code, title, words, &options)
             }
             // Not a new one by itself: whoever sees it can enter.
-            Some(_) => {
-                let words = [l.t(
+            Some((Way::Drawing(_), _)) => over(
+                l.t(
                     "Han pasado los 15 minutos y no ha entrado nadie.",
                     "The 15 minutes are over and nobody came in.",
-                )];
-                let title = l.t("Este dibujo ya no vale.", "This drawing no longer works.");
-                page(l, title, words, &options)
+                ),
+                l.t("Este dibujo ya no vale.", "This drawing no longer works."),
+            ),
+            Some((Way::Number(number), end)) => {
+                let gone = || l.t("Este número ya no vale.", "This number no longer works.");
+                match world.number_state(number) {
+                    NumberState::Alive if Instant::now() < *end => {
+                        let on = l.t("En tu ordenador, abre:", "On your computer, open:");
+                        page(l, title, number_words(l, &how, number, on), &options)
+                    }
+                    NumberState::Used if Instant::now() < *end => over(
+                        l.t(
+                            "Ya han escrito el número. Guarda allí tu entrada. Si no has sido tú, haz otro.",
+                            "The number was written. Save your way in there. If it was not you, make another one.",
+                        ),
+                        l.t("Sigue en tu ordenador.", "Go on at your computer."),
+                    ),
+                    NumberState::Cancelled => over(
+                        l.t(
+                            "Lo han escrito mal cinco veces.",
+                            "It was written wrong five times.",
+                        ),
+                        gone(),
+                    ),
+                    _ => over(
+                        l.t(
+                            "Han pasado los 15 minutos, o se ha pedido otra forma de entrar.",
+                            "The 15 minutes are over, or another way in was asked for.",
+                        ),
+                        gone(),
+                    ),
+                }
             }
-            None => {
-                let words = [l.t(
+            None => over(
+                l.t(
                     "Me falta un momento. Sigo probando yo solo.",
                     "I need a moment. I keep trying by myself.",
-                )];
-                page(
-                    l,
-                    l.t("Ya tengo nombre.", "I have a name."),
-                    words,
-                    &options,
-                )
-            }
+                ),
+                title,
+            ),
         };
         match screen.rest(&ask, LOOK)?.and_then(|key| picked(&ask, key)) {
             Some(Some(0)) => wanted = true,
+            Some(Some(1)) => (phone, wanted) = (!phone, true),
             Some(Some(_)) if expert(screen, l)? => return Ok(true),
             _ => {}
         }
     }
 }
 
-/// R29.
+/// R29 of usb-install, and start-on-a-computer, R12.
 fn add(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<(), Gone> {
+    let mut phone = false;
     loop {
-        let code = world.link().and_then(|link| code(&link));
-        let code = match code {
-            Ok(code) => code,
-            Err(why) => {
-                eprintln!("{why}");
-                let words = [l.t(
-                    "Ahora no puedo. Espera un minuto y prueba otra vez.",
-                    "I can't now. Wait a minute and try again.",
-                )];
-                let title = l.t("No he podido.", "I could not.");
-                choose(screen, &page(l, title, words, &[l.t("Volver", "Back")]))?;
-                return Ok(());
-            }
+        let Some((made, end)) = way(world, phone) else {
+            let words = [l.t(
+                "Ahora no puedo. Espera un minuto y prueba otra vez.",
+                "I can't now. Wait a minute and try again.",
+            )];
+            let title = l.t("No he podido.", "I could not.");
+            choose(screen, &page(l, title, words, &[l.t("Volver", "Back")]))?;
+            return Ok(());
         };
         let options = [
             l.t("Ya lo he hecho", "I have done it"),
-            l.t("Hacer otro dibujo", "Make another one"),
+            if phone {
+                l.t("Hacer otro dibujo", "Make another one")
+            } else {
+                l.t("Hacer otro número", "Make another one")
+            },
+            if phone {
+                l.t("Prefiero el ordenador", "I prefer the computer")
+            } else {
+                l.t("Prefiero el móvil", "I prefer the phone")
+            },
         ];
-        let words = [
-            l.t(
-                "Apunta con la cámara a este dibujo.",
-                "Point the camera at this drawing.",
-            ),
-            l.t(
-                "Vale 15 minutos y una sola vez. **Quien lo use podrá verlo y cambiarlo todo.**",
-                "It works once, for 15 minutes. **Whoever uses it can see and change everything.**",
-            ),
-        ];
-        let title = l.t("Coge el móvil.", "Take your phone.");
-        let ask = drawing(l, &code, title, words, &options);
-        let end = Instant::now() + LINK_LIFE;
-        let again = loop {
-            // An old one is not left there for a phone that will not manage to enter.
+        let next = loop {
+            let how = world.how();
+            let ask = match &made {
+                Way::Drawing(code) => {
+                    let words = [
+                        l.t(
+                            "Apunta con la cámara a este dibujo.",
+                            "Point the camera at this drawing.",
+                        ),
+                        l.t(
+                            "Vale 15 minutos y una sola vez. **Quien lo use podrá verlo y cambiarlo todo.**",
+                            "It works once, for 15 minutes. **Whoever uses it can see and change everything.**",
+                        ),
+                    ];
+                    let title = l.t("Coge el móvil.", "Take your phone.");
+                    drawing(l, code, title, words, &options)
+                }
+                Way::Number(number) => {
+                    let title = l.t("Añade un ordenador.", "Add a computer.");
+                    match world.number_state(number) {
+                        NumberState::Used => page(
+                            l,
+                            title,
+                            [l.t("Ya lo han escrito.", "It has been written.")],
+                            &options,
+                        ),
+                        NumberState::Cancelled => page(
+                            l,
+                            title,
+                            [l.t(
+                                "Lo han escrito mal cinco veces. Ya no vale.",
+                                "It was written wrong five times. It no longer works.",
+                            )],
+                            &options,
+                        ),
+                        NumberState::Gone => page(
+                            l,
+                            title,
+                            [l.t("Este número ya no vale.", "This number no longer works.")],
+                            &options,
+                        ),
+                        NumberState::Alive => {
+                            let on = l.t("En él, abre:", "There, open:");
+                            page(l, title, number_words(l, &how, number, on), &options)
+                        }
+                    }
+                }
+            };
+            // An old one is not left there for somebody who will not manage to enter.
             let left = end.saturating_duration_since(Instant::now());
-            match screen.rest(&ask, left)?.map(|key| picked(&ask, key)) {
-                None | Some(Some(None | Some(0))) => break false,
-                Some(Some(Some(_))) => break true,
-                Some(None) => {}
+            if left.is_zero() {
+                break None;
+            }
+            // The number is looked at again: five wrong ones cancel it.
+            let wait = match made {
+                Way::Number(_) => left.min(LOOK),
+                Way::Drawing(_) => left,
+            };
+            match screen.rest(&ask, wait)? {
+                None if matches!(made, Way::Number(_)) => {}
+                None => break None,
+                Some(key) => match picked(&ask, key) {
+                    Some(None | Some(0)) => break None,
+                    Some(Some(n)) => break Some(n),
+                    None => {}
+                },
             }
         };
-        if !again {
-            return Ok(());
+        match next {
+            None => return Ok(()),
+            Some(2) => phone = !phone,
+            Some(_) => {}
         }
     }
 }
@@ -570,6 +705,20 @@ impl Real {
             door: None,
         }
     }
+}
+
+/// Makes a way in, and tells all the devices that it was asked for (R29 of usb-install).
+fn telling(make: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+    if let Err(e) = notices::ask(Path::new(notices::DIR)) {
+        eprintln!("the devices will not be told: {e}");
+    }
+    let made = make()?;
+    // Its timer does it anyway, but later.
+    let tell = ["start", "--no-block", "odiseus-care.service"];
+    if let Err(e) = run("systemctl", &tell, None, MOMENT) {
+        eprintln!("{e}");
+    }
+    Ok(made)
 }
 
 /// What was seen long ago is not known now.
@@ -686,16 +835,16 @@ impl World for Real {
     }
 
     fn link(&mut self) -> Result<String, String> {
-        if let Err(e) = notices::ask(Path::new(notices::DIR)) {
-            eprintln!("the devices will not be told: {e}");
-        }
-        let link = service::panel_link()?;
-        // Its timer does it anyway, but later.
-        let tell = ["start", "--no-block", "odiseus-care.service"];
-        if let Err(e) = run("systemctl", &tell, None, MOMENT) {
-            eprintln!("{e}");
-        }
-        Ok(link)
+        telling(service::panel_link)
+    }
+
+    fn number(&mut self) -> Result<String, String> {
+        telling(|| service::panel_number().map(|(number, _)| number))
+    }
+
+    fn number_state(&mut self, number: &str) -> NumberState {
+        // A doubt does not take the number away from the screen.
+        service::panel_number_state(number).unwrap_or(NumberState::Alive)
     }
 
     fn is_old(&self) -> bool {
@@ -858,9 +1007,12 @@ mod tests {
     struct Fake {
         how: How,
         links: Vec<Result<String, String>>,
+        numbers: Vec<Result<String, String>>,
         made: usize,
         step: Option<Step>,
         begun: Vec<String>,
+        /// What became of the number; alive if nothing is said.
+        became: Option<NumberState>,
         /// What there is after it is asked for a name.
         then: Option<How>,
     }
@@ -872,6 +1024,13 @@ mod tests {
         fn link(&mut self) -> Result<String, String> {
             self.made += 1;
             self.links.remove(0)
+        }
+        fn number(&mut self) -> Result<String, String> {
+            self.made += 1;
+            self.numbers.remove(0)
+        }
+        fn number_state(&mut self, _: &str) -> NumberState {
+            self.became.unwrap_or(NumberState::Alive)
         }
         fn code(&mut self, _: Lang) -> Result<String, String> {
             self.made += 1;
@@ -906,8 +1065,21 @@ mod tests {
         }
     }
 
-    /// The pages seen, how many links were made, and whether it ended in the terminal.
+    fn number() -> Result<String, String> {
+        Ok("482719".into())
+    }
+
+    /// The pages seen, how many ways in were made, and whether it ended in the terminal.
     fn after(keys: &str, how: How, links: Vec<Result<String, String>>) -> (Vec<Page>, usize, bool) {
+        after_with(keys, how, links, vec![number(), number(), number()])
+    }
+
+    fn after_with(
+        keys: &str,
+        how: How,
+        links: Vec<Result<String, String>>,
+        numbers: Vec<Result<String, String>>,
+    ) -> (Vec<Page>, usize, bool) {
         let mut hands = Hands(
             keys.chars().map(|c| (c != '.').then_some(c)).collect(),
             vec![],
@@ -915,6 +1087,7 @@ mod tests {
         let mut world = Fake {
             how,
             links,
+            numbers,
             ..Fake::default()
         };
         let done = stay(&mut hands, &mut world, Lang::Es).is_ok();
@@ -975,6 +1148,12 @@ mod tests {
             fn link(&mut self) -> Result<String, String> {
                 unreachable!()
             }
+            fn number(&mut self) -> Result<String, String> {
+                unreachable!()
+            }
+            fn number_state(&mut self, _: &str) -> NumberState {
+                unreachable!()
+            }
             fn code(&mut self, _: Lang) -> Result<String, String> {
                 unreachable!()
             }
@@ -1021,31 +1200,111 @@ mod tests {
     }
 
     #[test]
-    fn a_link_is_only_made_when_it_is_asked_for() {
+    fn a_way_in_is_only_made_when_it_is_asked_for() {
         let well = || how(true, true, Some(true));
         // Nobody touches it.
         assert_eq!(after("...", well(), vec![]).1, 0);
-        let (seen, made, _) = after("1", well(), vec![link()]);
+        let (seen, made, _) = after("1", well(), vec![]);
+        let page = seen.last().unwrap();
+        assert_eq!((page.title.as_str(), made), ("Añade un ordenador.", 1));
+        assert!(page.words.contains(&"**482 719**".to_owned()), "{page:?}");
+        assert!(
+            page.words
+                .contains(&"**https://marea.duckdns.org**".to_owned())
+        );
+        // The drawing is for the phone, and then another one, and it is done.
+        let (seen, made, _) = after("132x1", well(), vec![link(), link()]);
         assert_eq!(
             (seen.last().unwrap().title.as_str(), made),
-            ("Coge el móvil.", 1)
+            ("Soy marea. Todo va bien.", 3)
         );
-        // Another drawing, a key that is nothing, and it is done.
-        let (seen, made, _) = after("12x1", well(), vec![link(), link()]);
+        let (seen, made, _) = after("13", well(), vec![link()]);
         assert_eq!(
             (seen.last().unwrap().title.as_str(), made),
-            ("Soy marea. Todo va bien.", 2)
+            ("Coge el móvil.", 2)
         );
-        // Its time ends.
-        let (seen, made, _) = after("1.", well(), vec![link()]);
-        assert_eq!(
-            (seen.last().unwrap().title.as_str(), made),
-            ("Soy marea. Todo va bien.", 1)
-        );
-        let (seen, ..) = after("1", well(), vec![Err("busy".into())]);
+        let (seen, ..) = after_with("1", well(), vec![], vec![Err("busy".into())]);
         assert_eq!(seen.last().unwrap().title, "No he podido.");
-        // Without a network there is no link to ask for.
+        // Without a network there is nothing to ask for.
         assert_eq!(after("1", how(false, false, None), vec![]).1, 0);
+    }
+
+    #[test]
+    fn the_pages_of_the_number_fit_in_both_languages() {
+        for l in [Lang::Es, Lang::En] {
+            for devices in [false, true] {
+                for became in [
+                    NumberState::Alive,
+                    NumberState::Used,
+                    NumberState::Cancelled,
+                    NumberState::Gone,
+                ] {
+                    let keys = if devices {
+                        vec![Some('1'), None]
+                    } else {
+                        vec![None]
+                    };
+                    // `Hands` fails if a page does not fit.
+                    let mut hands = Hands(keys, vec![]);
+                    let how = How {
+                        name: Some(format!("{}.duckdns.org", "m".repeat(32))),
+                        devices,
+                        ..how(true, true, Some(true))
+                    };
+                    let mut world = Fake {
+                        how,
+                        numbers: vec![number()],
+                        became: Some(became),
+                        ..Fake::default()
+                    };
+                    let _ = stay(&mut hands, &mut world, l);
+                    assert_eq!(world.made, 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn five_wrong_ones_and_the_screen_says_so() {
+        let mut hands = Hands(vec![Some('1'), None], vec![]);
+        let mut world = Fake {
+            how: how(true, true, Some(true)),
+            numbers: vec![number()],
+            became: Some(NumberState::Cancelled),
+            ..Fake::default()
+        };
+        let _ = stay(&mut hands, &mut world, Lang::Es);
+        let page = hands.1.last().unwrap();
+        assert!(page.words[0].contains("cinco veces"), "{page:?}");
+        // No other one by itself.
+        assert_eq!(world.made, 1);
+    }
+
+    #[test]
+    fn the_first_device_is_a_computer_with_a_number_unless_the_phone_is_chosen() {
+        let first = || How {
+            devices: false,
+            ..how(true, true, None)
+        };
+        let (seen, made, _) = after("..", first(), vec![]);
+        assert_eq!((seen[0].title.as_str(), made), ("Ya tengo nombre.", 1));
+        assert_eq!(seen[0].words[0], "En tu ordenador, abre:");
+        assert!(seen[0].words.contains(&"**482 719**".to_owned()));
+        // The phone, and back.
+        let (seen, made, _) = after("22", first(), vec![link()]);
+        assert_eq!(
+            (seen.last().unwrap().title.as_str(), made),
+            ("Ya tengo nombre.", 3)
+        );
+        assert!(
+            seen.last()
+                .unwrap()
+                .words
+                .contains(&"**482 719**".to_owned())
+        );
+        // It is made again by itself only if it could not.
+        let (_, made, _) = after_with("..", first(), vec![], vec![Err("busy".into()), number()]);
+        assert_eq!(made, 2);
     }
 
     #[test]
@@ -1063,8 +1322,8 @@ mod tests {
             devices: false,
             ..well()
         };
-        assert!(!after("2", empty(), vec![link()]).2);
-        assert!(after("22", empty(), vec![link()]).2);
+        assert!(!after("3", empty(), vec![]).2);
+        assert!(after("32", empty(), vec![]).2);
     }
 
     #[test]
@@ -1073,15 +1332,6 @@ mod tests {
         let (seen, made, _) = after("...", how(false, true, None), vec![]);
         assert_eq!((seen[0].title.as_str(), made), ("Coge el móvil.", 1));
         assert_eq!(after("1", how(false, true, None), vec![]).1, 2);
-        let first = How {
-            devices: false,
-            ..how(true, true, None)
-        };
-        let (seen, made, _) = after("..", first.clone(), vec![link()]);
-        assert_eq!((seen[0].title.as_str(), made), ("Ya tengo nombre.", 1));
-        // It is made again by itself only if it could not.
-        let (_, made, _) = after("..", first, vec![Err("busy".into()), link()]);
-        assert_eq!(made, 2);
     }
 
     #[test]

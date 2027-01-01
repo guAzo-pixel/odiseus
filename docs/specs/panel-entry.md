@@ -15,6 +15,8 @@ This step has no buttons that change the server: they come after the door.
   and for 15 minutes. Being able to use `sudo` is what proves who is the administrator, so the
   same command is the last way back in. A device that is in can make such a link for another one.
   Both show it as a QR code too. The command shows it only on a terminal, never in a file.
+  Since [start-on-a-computer](start-on-a-computer.md), the command gives a number of six digits, and the
+  link only with `--phone`.
 - R3 A device added with the `sudo` link gets ten recovery codes, shown once. Each works once. Getting
   new ones cancels the old ones. The server keeps only their hashes, like those of links and
   sessions. If the page is closed or the server is cut before they are read, new ones are made in

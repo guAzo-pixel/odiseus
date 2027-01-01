@@ -161,7 +161,7 @@ export function sea(pick = () => {}) {
   let paper = false, ground = rgb(grounds.black), [water, land, high_light] = seas.odyssey, inks = [...made, [90, 130, 255], ...patched()];
   const resting = () => rests(look), grown = new Map();
   // How things are now, on their way to how they have to be.
-  const is = { cam: 0, on: 1, long: 1, way: 1, from: null, hurt: 0, sure: 1, under: 0, night: 0, turn: 0, open: 0, tunnel: null, level: null, x: 0.7, b: 0.66, r: 0.3, d: 0.42 };
+  const is = { cam: 0, on: 1, long: 1, way: 1, from: null, hurt: 0, sure: 1, under: 0, night: 0, turn: 0, open: 0, rise: 1, tunnel: null, level: null, x: 0.7, b: 0.66, r: 0.3, d: 0.42 };
   const mouse = { x: -1e4, y: -1e4, to_x: 0, to_y: 0, a: 0, b: 0 };
 
   // ---- Cells
@@ -557,6 +557,8 @@ export function sea(pick = () => {}) {
     near("turn", speed > 0.12 && is.way < 0 ? 1 : 0, 3.4);
     near("under", place === "backups" ? 1 : 0, place === "backups" ? 2.4 : 6);
     near("open", place === "door" ? 0 : 1, 2.2);
+    // While a number is written, the ship comes out of the water (start-on-a-computer, R16).
+    near("rise", place === "home" ? want.rise ?? 1 : 1, 4);
     mouse.a += (mouse.to_x - mouse.a) * (1 - Math.exp(-dt * 3));
     mouse.b += (mouse.to_y - mouse.b) * (1 - Math.exp(-dt * 3));
     wipe();
@@ -640,7 +642,7 @@ export function sea(pick = () => {}) {
     const sx = is.x * wide + (1 - clamp(is.cam)) * wide * 1.1;
     if (r > 44 && is.x > -0.3 && is.x < 1.3 && base > -high * 0.2 && is.cam > 0.05) {
       const pitch = (line(sx + r * 0.5) - line(sx - r * 0.5)) / r * 0.3 + speed * 0.05 * (is.way > 0 ? 1 : -1);
-      vessel(sx, sea_at - r * 0.15, r, { turn: turn_of() - is.turn * 1.75, pitch, hurt: is.hurt, alpha: is.sure, oars: true, line: under > 0.3 ? null : line, state: under > 0.3 ? null : want.downloads });
+      vessel(sx, sea_at - r * 0.15 + (1 - is.rise) * r * 1.15, r, { turn: turn_of() - is.turn * 1.75, pitch, hurt: is.hurt, alpha: is.sure, oars: true, line: under > 0.3 ? null : line, state: under > 0.3 ? null : want.downloads });
       if (speed > 0.25) splash(sx + r * (is.way > 0 ? 0.95 : -0.95), sea_at, 2, [white, spray], 0.55);
       [is.sx, is.sy, is.size] = [sx, sea_at, r];
     }
