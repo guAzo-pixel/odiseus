@@ -30,8 +30,8 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowTextW,
     GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible,
-    MB_ICONINFORMATION, MB_OK, MessageBoxW, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetForegroundWindow, SetWindowPos, ShowWindow,
+    MB_ICONINFORMATION, MB_OK, MessageBoxW, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
 };
 use windows_sys::core::{BOOL, GUID};
 
@@ -200,9 +200,12 @@ fn tab(person: Option<&Person>, address: &str) -> Result<(), String> {
     done.map(drop).map_err(|e| e.to_string())
 }
 
-/// The window that shows our page: the title starts with our name, and it is not a folder that is called the same.
+/// The title of `src/drawn/index.html`. The page of the download and the panel are only `Odiseus`, and are often open.
+const TITLE: &str = "Odiseus USB";
+
+/// The window that shows our page, and not a folder that is called the same.
 fn is_ours(title: &str, class: &str) -> bool {
-    title.starts_with("Odiseus") && class != "CabinetWClass"
+    title.starts_with(TITLE) && class != "CabinetWClass"
 }
 
 unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
@@ -233,12 +236,13 @@ fn in_front() {
             EnumWindows(Some(look), &raw mut ours as LPARAM);
             if !ours.is_null() {
                 if IsIconic(ours) != 0 {
-                    ShowWindow(ours, SW_RESTORE);
+                    ShowWindowAsync(ours, SW_RESTORE);
                 }
                 SetForegroundWindow(ours);
-                // Windows does not always allow that. To be seen above the others, always.
+                // Nothing here waits for that window, which could be hung.
+                // Windows does not always give the focus. To be seen above the others, always.
                 if GetForegroundWindow() != ours {
-                    let only_order = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    let only_order = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
                     SetWindowPos(ours, HWND_TOPMOST, 0, 0, 0, 0, only_order);
                     SetWindowPos(ours, HWND_NOTOPMOST, 0, 0, 0, 0, only_order);
                 }
@@ -305,16 +309,23 @@ fn run(known: Known) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_ours;
+    use super::{TITLE, is_ours};
 
     #[test]
-    fn the_page_is_told_from_a_folder() {
+    fn our_page_is_told_from_the_others_and_from_a_folder() {
+        let page = include_str!("../../src/drawn/index.html");
+        assert!(page.contains(&format!("<title>{TITLE}</title>")));
         assert!(is_ours(
+            "Odiseus USB \u{2014} Mozilla Firefox",
+            "MozillaWindowClass"
+        ));
+        assert!(is_ours("Odiseus USB", "Chrome_WidgetWin_1"));
+        // The page of the download.
+        assert!(!is_ours(
             "Odiseus \u{2014} Mozilla Firefox",
             "MozillaWindowClass"
         ));
-        assert!(is_ours("Odiseus", "Chrome_WidgetWin_1"));
-        assert!(!is_ours("Odiseus", "CabinetWClass"));
+        assert!(!is_ours("Odiseus USB", "CabinetWClass"));
         assert!(!is_ours("My photos", "Chrome_WidgetWin_1"));
     }
 }
