@@ -31,7 +31,7 @@ use crate::door::{DEVICE, Door};
 use crate::files::{self, Files};
 use crate::photos::{self, How, Only, Photos, Trouble};
 use crate::service::{Job, JobState, Jobs, Order, Refused, now, write_json};
-use crate::{compose, installed, lost, names, notices, package, saving, tunnel};
+use crate::{compose, installed, lost, names, notices, package, removed, saving, tunnel, video};
 
 const LINK_LIFE: Duration = Duration::from_secs(15 * 60);
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
@@ -54,6 +54,9 @@ const REMEMBERED: usize = 64;
 const AT_ONCE: usize = 3;
 /// To save a new backup key and say how it ends.
 const KEY_LIFE: Duration = Duration::from_secs(30 * 60);
+/// Asking Docker takes some seconds, so it is not asked at each visit of the page.
+const OTHERS_LIFE: Duration = Duration::from_secs(60);
+const OTHERS_RETRY: Duration = Duration::from_secs(2);
 const PATIENCE: Duration = Duration::from_secs(5);
 /// The small photos of a page, which come all at once, in a line of their own.
 const PHOTOS_AT_ONCE: usize = 6;
@@ -183,10 +186,21 @@ pub struct Panel {
     held: Mutex<u64>,
     /// What somebody chose to download together: a browser only downloads an address.
     chosen: Mutex<Vec<(String, Instant, Vec<String>)>>,
+    /// Held while the look of the player is written.
+    styling: Mutex<()>,
+    /// For the player's settings file, which anyone asks for.
+    settings: Arc<Semaphore>,
     /// The same of the files, and how each zip is called.
     packed: Mutex<Vec<(String, Instant, Packed)>>,
     tunnel: Arc<Mutex<Watched>>,
     door: Arc<Door>,
+    /// What Odiseus did not make, as it was a moment ago.
+    others: Mutex<Option<(Instant, Value)>>,
+    /// One at a time asks Docker, so that a slow one does not hold the rest of the panel.
+    asking_others: Mutex<()>,
+    /// The last address that was looked at: only that one can be downloaded.
+    seen_video: Mutex<Option<video::Found>>,
+    looking_video: Mutex<()>,
 }
 
 type Packed = (Vec<String>, String);
@@ -286,6 +300,8 @@ enum No {
     Name,
     Taken,
     Inside,
+    /// Why the file of a VPN is not used.
+    Vpn(crate::protection::Refused),
     /// Something broke; the reason is in the log.
     Failed(String),
 }
@@ -321,6 +337,18 @@ impl IntoResponse for No {
             No::Name => (StatusCode::UNPROCESSABLE_ENTITY, "name"),
             No::Taken => (StatusCode::CONFLICT, "taken"),
             No::Inside => (StatusCode::CONFLICT, "inside"),
+            No::Vpn(why) => {
+                use crate::protection::Refused;
+                let why = match why {
+                    Refused::NotOne => "vpn_not_one",
+                    Refused::Orders => "vpn_orders",
+                    Refused::Incomplete(_) => "vpn_incomplete",
+                    Refused::Wrong(_) => "vpn_wrong",
+                    Refused::ManyServers => "vpn_servers",
+                    Refused::NoIpv4 => "vpn_ipv4",
+                };
+                (StatusCode::UNPROCESSABLE_ENTITY, why)
+            }
             No::Failed(e) => {
                 log(&format!("failed: {e}"));
                 (StatusCode::INTERNAL_SERVER_ERROR, "failed")
@@ -416,11 +444,17 @@ impl Panel {
             known: Arc::new(Semaphore::new(AT_ONCE)),
             seeing: Arc::new(Semaphore::new(PHOTOS_AT_ONCE)),
             photos: Photos::default(),
+            styling: Mutex::default(),
+            settings: Arc::new(Semaphore::new(4)),
             files: Files::default(),
             held: Mutex::default(),
             chosen: Mutex::default(),
             packed: Mutex::default(),
             tunnel: Arc::default(),
+            others: Mutex::default(),
+            asking_others: Mutex::default(),
+            seen_video: Mutex::default(),
+            looking_video: Mutex::default(),
         }
     }
 
@@ -1109,6 +1143,29 @@ enum Want {
     Install {
         package: String,
         disk: Option<String>,
+        /// If what it keeps goes in the second copy. Nothing: as it was chosen before.
+        #[serde(default)]
+        copies: Option<bool>,
+    },
+    /// What removing would do.
+    RemovePlan {
+        package: String,
+    },
+    /// Takes a package away. Its data stays.
+    Remove {
+        package: String,
+    },
+    /// What there is left of what was removed.
+    DataList {},
+    /// A backup with its photos or files too, before deleting them.
+    Copy {
+        package: String,
+    },
+    /// Deletes it for ever. `word` is what the person wrote to say so.
+    Delete {
+        package: String,
+        items: Vec<String>,
+        word: String,
     },
     /// What to keep, the first time.
     Prepare {
@@ -1131,12 +1188,55 @@ enum Want {
     Rollback {
         app: String,
     },
+    /// The language of films and series.
+    Language {
+        language: String,
+        subtitles: Option<String>,
+    },
+    /// Of one title that is not in the language: search it now, or leave it.
+    Title {
+        app: String,
+        id: i64,
+        search: bool,
+    },
     /// A backup now, where the schedule says.
     Save {},
+    /// The downloads without a VPN, stopped, or looked at now.
+    Unprotected {},
+    StopDownloads {},
+    CheckDownloads {},
+    /// Adds the function of downloading a video, or takes it away.
+    VideoAdd {},
+    VideoRemove {},
     /// The access from outside home.
     Outside {
         on: bool,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Address {
+    url: String,
+    #[serde(default)]
+    again: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VideoChoice {
+    /// The one that was shown, so that the yes is to it.
+    url: String,
+    sound: bool,
+}
+
+fn video_said(said: video::Said) -> Result<Value, No> {
+    match said {
+        video::Said::Done => Ok(json!({})),
+        video::Said::No(why) => Ok(json!({ "error": why })),
+        video::Said::Found(found) => Ok(json!({ "found": found })),
+        video::Said::Broke(e) => Err(No::Failed(e)),
+    }
 }
 
 /// An update that was cut goes on with the package it began with: this one only has to have
@@ -1163,12 +1263,35 @@ impl From<Want> for Order {
                 package,
                 data_root: disk,
             },
-            Want::Install { package, disk } => Order::Install {
+            Want::Install {
+                package,
+                disk,
+                copies,
+            } => Order::Install {
                 package,
                 data_root: disk,
+                second_copy: copies,
             },
+            Want::RemovePlan { package } => Order::RemovePlan { package },
+            Want::Remove { package } => Order::Remove { package },
+            Want::DataList {} => Order::DataList {},
+            Want::Delete { package, items, .. } => Order::DeleteData { package, items },
+            Want::Copy { package } => Order::CopyData { package },
             Want::Prepare { packages } => Order::Prepare { packages },
+            Want::Language {
+                language,
+                subtitles,
+            } => Order::Language {
+                language,
+                subtitles,
+            },
+            Want::Title { app, id, search } => Order::LanguageTitle { app, id, search },
             Want::Save {} => Order::Save {},
+            Want::Unprotected {} => Order::Unprotected {},
+            Want::StopDownloads {} => Order::StopDownloads {},
+            Want::CheckDownloads {} => Order::CheckDownloads {},
+            Want::VideoAdd {} => Order::VideoAdd {},
+            Want::VideoRemove {} => Order::VideoRemove {},
             Want::Outside { on } => Order::Outside { on },
             Want::Stop { app } => Order::Stop { app },
             Want::Start { app } => Order::Start { app },
@@ -1230,10 +1353,13 @@ fn step(output: &str) -> Option<Value> {
     })
 }
 
+/// What is asked about the first time, when the server is empty. The others are added one by one.
+const FIRST: [&str; 3] = ["multimedia", "photos", "files"];
+
 fn choices_in(memory: u64) -> Vec<Vec<&'static str>> {
-    (1..1 << package::OFFICIAL.len())
+    (1..1 << FIRST.len())
         .map(|n: usize| {
-            let there = package::OFFICIAL.iter().enumerate();
+            let there = FIRST.iter().enumerate();
             there
                 .filter(move |(i, _)| n >> i & 1 == 1)
                 .map(|(_, name)| *name)
@@ -1276,6 +1402,17 @@ impl Panel {
             }
             Some(said)
         });
+        let removal = jobs
+            .iter()
+            .rfind(|j| matches!(j.order, Order::RemovePlan { .. }));
+        let removal = removal.filter(|j| j.state == JobState::Done);
+        let removal = removal.and_then(|j| said_json(&output(j)));
+        // Only what was listed after the last change.
+        let left = jobs.iter().rfind(|j| matches!(j.order, Order::DataList {}));
+        let left = left.filter(|l| {
+            l.state == JobState::Done && !jobs.iter().any(|j| j.id > l.id && j.order.touches_apps())
+        });
+        let leftovers = left.and_then(|j| said_json(&output(j)));
         let work = jobs.iter().rfind(|j| j.order.touches_apps()).map(|j| {
             let said = output(j);
             json!({
@@ -1308,15 +1445,170 @@ impl Panel {
             "look_failed": failed.map(|l| tail(&output(l)).to_owned()),
             "work": work,
             "plan": plan,
+            "removal": removal,
+            "leftovers": leftovers,
+            // What a removal that has not ended is of, whatever was done since.
+            "removing": std::fs::read_to_string(self.state.join("removing.toml"))
+                .ok()
+                .and_then(|t| package::check(&t).ok())
+                .map(|p| p.name),
+            // None: the list cannot be read, which is not the same as nothing.
+            "removed": self.removed(),
             "updates": self.updates(),
             "offers": self.offers(),
             "tight": self.tight(),
             "choices": self.choices(),
             "users": self.users(),
+            "language": self.language(),
+            "downloads": self.downloads(),
+            "video": { "added": video::added(&self.layout()) },
             "backup": self.backup()?,
             "outside": self.outside(domain, device)?,
             "notices": notices::list(self.folder()).unwrap_or_default()
         }))
+    }
+
+    /// What is said of the language of films and series, where there are films and series.
+    fn language(&self) -> Option<Value> {
+        let there = installed::read(&self.state.join("package")).unwrap_or_default();
+        there.iter().any(|(p, _)| p.name == "multimedia").then(|| {
+            // Nobody has answered while there is no such file.
+            let said = fs::read(self.state.join(crate::shown::FILE)).ok();
+            said.and_then(|text| serde_json::from_slice(&text).ok())
+                .unwrap_or_else(|| json!(crate::shown::Shown::default()))
+        })
+    }
+
+    /// How the downloads are protected, where there are downloads. Nothing of the keys, and
+    /// nothing of the file of the VPN.
+    fn downloads(&self) -> Option<Value> {
+        let there = installed::read(&self.state.join("package")).unwrap_or_default();
+        let has = there
+            .iter()
+            .any(|(p, _)| p.services.iter().any(|s| s.app == "qbittorrent"));
+        has.then(|| {
+            use crate::protection::Choice;
+            let health = crate::downloads::Health::read(&self.state);
+            let fresh = !health.is_old(crate::names::now());
+            let (choice, company) = match Choice::read(&self.state) {
+                Ok(Choice::Unasked) => ("unasked", None),
+                Ok(Choice::Open) => ("open", None),
+                Ok(Choice::Vpn(v)) => ("vpn", Some(v.company)),
+                // One that cannot be read keeps the downloads stopped.
+                Ok(Choice::Held) | Err(_) => ("held", None),
+            };
+            json!({
+                "choice": choice,
+                "company": company,
+                "protected": choice == "vpn" && fresh && health.protected(),
+                "problem": health.problem.filter(|_| fresh || choice == "held"),
+                "since": health.since,
+                "outside": health.outside,
+                "home": health.home,
+                "port": health.port,
+            })
+        })
+    }
+
+    /// Leaves the file of a VPN for the job that reads it. It is checked before, so that what is
+    /// wrong with it is said at once.
+    fn protect(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        v: VpnFile,
+        file: &Path,
+        at: Instant,
+    ) -> Result<(), No> {
+        let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
+        // Who changes the VPN that is in place chooses where the downloads go.
+        self.confirm_if_protected(domain, token, at)?;
+        if v.config.len() > 16 * 1024 {
+            return Err(No::Vpn(crate::protection::Refused::NotOne));
+        }
+        crate::protection::read(&v.config).map_err(No::Vpn)?;
+        let order = Order::Protect {
+            company: v.company,
+            port: v.port,
+        };
+        order.args().map_err(No::Failed)?;
+        // One at a time: the file of a job that runs is not replaced.
+        let _one = self.bringing.lock().unwrap_or_else(PoisonError::into_inner);
+        let jobs = self.jobs.list();
+        if jobs.iter().any(|j| j.state == JobState::Running) {
+            return Err(No::Busy);
+        }
+        crate::names::put(file, v.config, None).map_err(No::Failed)?;
+        log(&format!("{who:?} gave the file of a VPN"));
+        self.jobs.begin(order).map(drop).map_err(|e| {
+            let _ = fs::remove_file(file);
+            match e {
+                Refused::Busy(_) => No::Busy,
+                Refused::Invalid(e) | Refused::Failed(e) => No::Failed(e),
+            }
+        })
+    }
+
+    /// Taking the protection off, or changing it, asks for the passkey (protected-downloads,
+    /// R14).
+    fn confirm_if_protected(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        at: Instant,
+    ) -> Result<(), No> {
+        use crate::protection::{Choice, FILE, PRIVATE_KEY};
+        // As the engine reads it: keys without a choice are of one that was lost. And one that
+        // cannot be read may be a VPN.
+        let lost = !self.state.join(FILE).exists()
+            && self
+                .state
+                .with_file_name("secrets")
+                .join(PRIVATE_KEY)
+                .exists();
+        let open = matches!(
+            Choice::read(&self.state),
+            Ok(Choice::Unasked | Choice::Open | Choice::Held)
+        );
+        if lost || !open {
+            Self::recent(&self.live_of(domain), token, at)?;
+        }
+        Ok(())
+    }
+
+    /// Leaves the account of OpenSubtitles.com for the job that keeps it.
+    fn account(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        a: Account,
+        file: &Path,
+        at: Instant,
+    ) -> Result<(), No> {
+        let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
+        let short = |text: &str| !text.trim().is_empty() && text.len() <= 200;
+        if !short(&a.user) || !short(&a.password) {
+            return Err(No::Failed("that is not an account".into()));
+        }
+        // One at a time: the account of a job that runs is not replaced.
+        let _one = self.bringing.lock().unwrap_or_else(PoisonError::into_inner);
+        let jobs = self.jobs.list();
+        if jobs.iter().any(|j| j.state == JobState::Running) {
+            return Err(No::Busy);
+        }
+        let text = json!({ "user": a.user.trim(), "password": a.password }).to_string();
+        crate::names::put(file, text, None).map_err(No::Failed)?;
+        log(&format!("{who:?} gave the account for the subtitles"));
+        self.jobs
+            .begin(Order::LanguageAccount {})
+            .map(drop)
+            .map_err(|e| {
+                let _ = fs::remove_file(file);
+                match e {
+                    Refused::Busy(_) => No::Busy,
+                    Refused::Invalid(e) | Refused::Failed(e) => No::Failed(e),
+                }
+            })
     }
 
     /// Which apps have a step that needs each app: what one is told before turning it off.
@@ -1425,6 +1717,8 @@ impl Panel {
             "kept": saving::KEPT,
             "problem": plan.problem,
             "late": plan.late(now()),
+            // What was chosen to be left out of the second copy, so that it is said (R14).
+            "left_out": crate::large::left_out(&self.root().join("apps")),
             "photos": self.photos(&plan, running)
         }))
     }
@@ -1432,7 +1726,11 @@ impl Panel {
     /// The second copy of the photos. Nothing if no app keeps any.
     fn photos(&self, plan: &saving::Plan, running: Option<crate::vault::Progress>) -> Value {
         let installed = installed::server(&self.state.join("package"));
-        if !installed.is_ok_and(|p| p.folders.iter().any(|f| f.is_kept())) {
+        let asked =
+            removed::read(&self.state).is_ok_and(|all| all.iter().any(|r| r.copy || r.failed));
+        let off = crate::large::left_out(&self.root().join("apps"));
+        let kept = |p: package::Package| crate::large::without(&p, &off).folders;
+        if !asked && !installed.is_ok_and(|p| kept(p).iter().any(|f| f.is_kept())) {
             return Value::Null;
         }
         let large = plan.large.clone().unwrap_or_default();
@@ -1450,9 +1748,159 @@ impl Panel {
         })
     }
 
+    /// What was taken away and still has data. Nothing if the list cannot be read.
+    fn removed(&self) -> Option<Vec<Value>> {
+        let plan = saving::read(&self.state).ok().flatten();
+        let id = plan.and_then(|p| p.large).map(|l| l.id);
+        let all = removed::read(&self.state).ok()?;
+        let one = |r: &removed::Removed| {
+            // A copy on other disks than the ones of now is not one to count on.
+            let copied = r.copied.filter(|_| r.copied_in == id);
+            json!({ "package": r.name, "since": r.since, "copy": r.copy, "copied": copied, "failed": r.failed })
+        };
+        // One from a folder has no screen: it is left to the terminal.
+        let drawn = all
+            .iter()
+            .filter(|r| package::OFFICIAL.contains(&r.name.as_str()));
+        Some(drawn.map(one).collect())
+    }
+
     /// `/srv/odiseus`.
     fn root(&self) -> &Path {
         self.state.parent().unwrap_or(&self.state)
+    }
+
+    fn layout(&self) -> compose::Layout {
+        compose::Layout {
+            root: self.root().to_path_buf(),
+            ..compose::Layout::standard(0, 0, "Etc/UTC")
+        }
+    }
+
+    /// The function of downloading a video: the one that goes or the last one, and which
+    /// version of the piece there is (video-download, R17).
+    fn video(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let base = self.layout();
+        let files = installed::server(&self.state.join("package"))
+            .is_ok_and(|p| p.services.iter().any(|s| s.app == "opencloud"));
+        Ok(json!({
+            "added": video::added(&base),
+            "files": files,
+            "engine": video::engine::read(&video::isolate::engine_folder(&base.root)),
+            "job": video::job(&base),
+            "reserve": video::RESERVE,
+        }))
+    }
+
+    /// What the address has, before anything is downloaded. `again` looks first for a newer
+    /// version of the piece (R8).
+    fn look_video(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        a: Address,
+        at: Instant,
+    ) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let Ok(_one) = self.looking_video.try_lock() else {
+            return Err(No::Busy);
+        };
+        let ask = video::Ask::Look {
+            url: a.url,
+            again: a.again,
+        };
+        let seen = |f: Option<video::Found>| {
+            *self
+                .seen_video
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = f;
+        };
+        seen(None);
+        match video::apart(&ask, crate::service::PROGRAM).map_err(No::Failed)? {
+            video::Said::Found(found) => {
+                seen(Some(found.clone()));
+                Ok(json!({ "found": found }))
+            }
+            said => video_said(said),
+        }
+    }
+
+    /// The yes to what was shown.
+    fn get_video(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        c: VideoChoice,
+        at: Instant,
+    ) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let seen = self
+            .seen_video
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Held until it begins: a second yes finds the first one running.
+        let Some(found) = seen.as_ref().filter(|f| f.url == c.url) else {
+            return Ok(json!({ "error": video::Why::Address }));
+        };
+        let ask = video::Ask::Get {
+            found: found.clone(),
+            sound: c.sound,
+        };
+        video_said(video::apart(&ask, crate::service::PROGRAM).map_err(No::Failed)?)
+    }
+
+    fn stop_video(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<(), No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let ask = video::Ask::Stop {};
+        video_said(video::apart(&ask, crate::service::PROGRAM).map_err(No::Failed)?).map(drop)
+    }
+
+    /// Without Files, what was downloaded is saved on the device (R5).
+    fn video_file(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Response, No> {
+        static PLACES: Semaphore = Semaphore::const_new(2);
+        Self::session(&self.live_of(domain), token, at)?;
+        let Some((path, name)) = video::waiting(&self.layout()) else {
+            return Ok(StatusCode::NOT_FOUND.into_response());
+        };
+        let Ok(turn) = PLACES.try_acquire() else {
+            return Err(No::Many);
+        };
+        let file = fs::File::open(&path).map_err(|e| No::Failed(e.to_string()))?;
+        let mut headers = HeaderMap::new();
+        let plain = HeaderValue::from_static("application/octet-stream");
+        headers.insert(header::CONTENT_TYPE, plain);
+        if let Ok(data) = file.metadata() {
+            headers.insert(header::CONTENT_LENGTH, data.len().into());
+        }
+        if let Ok(name) = HeaderValue::from_str(&attachment(&name)) {
+            headers.insert(header::CONTENT_DISPOSITION, name);
+        }
+        Ok((headers, in_pieces(file, turn)).into_response())
+    }
+
+    /// What is in the server and Odiseus did not make. There is nothing to do with it but to
+    /// see it (not-managed, R3).
+    fn others(&self, domain: &str, token: Option<&str>, at: Instant) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let last = || self.others.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = last().clone();
+        if let Some((when, said)) = &old {
+            // A failure is soon asked again: somebody may be waiting to look once more.
+            let failed = said["failed"] == true;
+            if when.elapsed() < if failed { OTHERS_RETRY } else { OTHERS_LIFE } {
+                return Ok(said.clone());
+            }
+        }
+        let Ok(_asking) = self.asking_others.try_lock() else {
+            return Ok(old.map_or_else(|| json!({ "looking": true }), |(_, said)| said));
+        };
+        let said = match crate::others::look(self.root()) {
+            Ok(groups) => json!({ "groups": groups }),
+            Err(crate::others::Unknown) => json!({ "failed": true }),
+        };
+        *last() = Some((Instant::now(), said.clone()));
+        Ok(said)
     }
 
     /// Shows a new key once. It is used when the same person says how it ends.
@@ -2025,6 +2473,74 @@ impl Panel {
         ))
     }
 
+    /// The folder of the music or of the audiobooks, if that app is here.
+    fn library(&self, app: &str) -> Result<PathBuf, No> {
+        let role = crate::library::LIBRARIES.iter().find(|l| l.0 == app);
+        let there = installed::server(&self.state.join("package")).map_err(No::Failed)?;
+        let folder = role.and_then(|(app, role)| {
+            there.services.iter().find(|s| s.app == *app)?;
+            there.folders.iter().find(|f| f.role == *role)
+        });
+        let disk = fs::read_to_string(self.state.join("data-root"));
+        let disk = disk.map_or_else(|_| self.root().join("data"), PathBuf::from);
+        folder
+            .map(|f| disk.join(f.default.trim_end_matches('/')))
+            .ok_or_else(|| No::Failed("there is no such library here".into()))
+    }
+
+    /// How much there is in a library (R12).
+    fn in_library(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        app: &str,
+        at: Instant,
+    ) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        let songs = crate::library::sounds(&self.library(app)?);
+        Ok(json!({ "songs": songs }))
+    }
+
+    /// Only to know if the server answers, without looking through the whole library.
+    fn has_library(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        app: &str,
+        at: Instant,
+    ) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), token, at)?;
+        self.library(app)?;
+        Ok(json!({}))
+    }
+
+    /// One file more for a library (R9, R10).
+    fn add_to_library(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        (app, path, size): &(String, String, u64),
+        from: impl std::io::Read,
+        at: Instant,
+    ) -> Result<Response, No> {
+        use crate::library::Took;
+        Self::session(&self.live_of(domain), token, at)?;
+        let library = self.library(app)?;
+        let _held = self.hold(*size)?;
+        let path = crate::library::within(app, path);
+        let answer = crate::library::send(&library, &path, *size, from).map_err(No::Failed)?;
+        match answer.took {
+            Took::New | Took::Same => Ok(Json(
+                json!({ "name": answer.name, "new": answer.took == Took::New }),
+            )
+            .into_response()),
+            Took::Kind => Err(No::Kind),
+            Took::Full => Err(No::Full),
+            Took::Name => Err(No::Name),
+            Took::Cut => Err(No::Failed("a file did not arrive whole".into())),
+        }
+    }
+
     /// Room for one that begins now, kept until it ends.
     fn hold(&self, size: u64) -> Result<Held<'_>, No> {
         let mut all = self.held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2063,17 +2579,35 @@ impl Panel {
     fn ask_for(&self, domain: &str, token: Option<&str>, w: Want, at: Instant) -> Result<(), No> {
         let who = Self::session(&self.live_of(domain), token, at)?.who.clone();
         // It opens a way in, so only for who has just proved who they are.
-        if matches!(w, Want::Outside { on: true }) {
+        // And to take something away (remove, R6).
+        if matches!(
+            w,
+            Want::Outside { on: true } | Want::Remove { .. } | Want::Delete { .. }
+        ) {
             Self::recent(&self.live_of(domain), token, at)?;
         }
+        if matches!(w, Want::Unprotected {} | Want::StopDownloads {}) {
+            self.confirm_if_protected(domain, token, at)?;
+        }
         // Only what the page offers.
-        if let Want::Plan { package, .. } | Want::Install { package, .. } | Want::Update { package } =
-            &w
+        if let Want::Plan { package, .. }
+        | Want::Install { package, .. }
+        | Want::Update { package }
+        | Want::Remove { package }
+        | Want::RemovePlan { package }
+        | Want::Copy { package } = &w
             && !package::OFFICIAL.contains(&package.as_str())
         {
             return Err(No::Failed(format!(
                 "{package:?} is not a package of Odiseus"
             )));
+        }
+        // Deleting is for ever, so the word is checked here too (remove, R10).
+        if let Want::Delete { package, word, .. } = &w
+            && (!package::OFFICIAL.contains(&package.as_str())
+                || !matches!(word.as_str(), "BORRAR" | "DELETE"))
+        {
+            return Err(No::Failed("that is not how one deletes".into()));
         }
         if let Want::Prepare { packages } = &w
             && (packages.is_empty() || packages.len() > package::OFFICIAL.len())
@@ -2140,6 +2674,12 @@ fn cookie(headers: &HeaderMap) -> Option<String> {
 /// For every request: only for this name, orders only from its own page, and headers that
 /// leave other pages and other sites out.
 async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next) -> Response {
+    // Asked by the player through Caddy, with its own name: it says nothing but the button.
+    if request.uri().path() == crate::compose::PLAYER_SETTINGS {
+        return next.run(request).await;
+    }
+    // The sample of the player's look goes inside its page, with the styles it brings.
+    let sample = request.uri().path().starts_with("/look/sample/");
     // A PDF opens inside the page. The page itself goes inside nothing.
     let inside = request.uri().path().starts_with("/api/files/see/");
     let headers = request.headers();
@@ -2171,7 +2711,9 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
     for (name, value) in [
         (
             "content-security-policy",
-            if inside {
+            if sample {
+                "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+            } else if inside {
                 "default-src 'none'; frame-ancestors 'self'"
             } else {
                 "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self'; frame-ancestors 'none'"
@@ -2411,6 +2953,23 @@ struct Bring {
     file: PathBuf,
     disk: Option<String>,
     key: String,
+}
+
+/// Not `Debug`: it has a password.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Account {
+    user: String,
+    password: String,
+}
+
+/// Not `Debug`: it has the keys of the VPN.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VpnFile {
+    config: String,
+    company: String,
+    port: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -2734,6 +3293,21 @@ fn squeezed(all: &[u8]) -> Bytes {
         .into()
 }
 
+/// A file of code or of style without its indentation, its empty lines and the lines that are
+/// only a comment, so that it weighs less as it travels (panel-design, R26). No text of the panel
+/// goes over several lines, which a test keeps.
+fn lean(text: &str) -> String {
+    let whole = |l: &str| l.starts_with("//") || (l.starts_with("/*") && l.ends_with("*/"));
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines().map(str::trim) {
+        if !line.is_empty() && !whole(line) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn takes_gzip(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::ACCEPT_ENCODING)
@@ -2748,20 +3322,28 @@ fn takes_gzip(headers: &HeaderMap) -> bool {
         })
 }
 
+#[path = "panel_look.rs"]
+mod look_page;
+
 /// What Caddy reaches. Nothing of the root's socket is here (R8).
 pub fn router(panel: Arc<Panel>) -> Router {
     let file = |kind: &'static str, text: &'static str| {
-        let small: Arc<OnceLock<Bytes>> = Arc::default();
+        let small: Arc<OnceLock<(Bytes, Bytes)>> = Arc::default();
         get(move |headers: HeaderMap| async move {
             let said = [
                 (header::CONTENT_TYPE, kind),
                 (header::VARY, "Accept-Encoding"),
             ];
+            let (text, small) = small.get_or_init(|| {
+                let code = kind.starts_with("text/javascript") || kind.starts_with("text/css");
+                let text = if code { lean(text) } else { text.to_owned() };
+                let small = squeezed(text.as_bytes());
+                (text.into(), small)
+            });
             if !takes_gzip(&headers) {
-                return (said, text).into_response();
+                return (said, text.clone()).into_response();
             }
-            let small = small.get_or_init(|| squeezed(text.as_bytes())).clone();
-            (said, [(header::CONTENT_ENCODING, "gzip")], small).into_response()
+            (said, [(header::CONTENT_ENCODING, "gzip")], small.clone()).into_response()
         })
     };
     let picture = |all: &'static [u8]| {
@@ -2808,6 +3390,41 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .route(
+            "/vpn.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/vpn.js"),
+            ),
+        )
+        .route(
+            "/video.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/video.js"),
+            ),
+        )
+        .route(
+            "/library.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/library.js"),
+            ),
+        )
+        .route(
+            "/others.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/others.js"),
+            ),
+        )
+        .route(
+            "/downloads.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/downloads.js"),
+            ),
+        )
+        .route(
             "/sea.js",
             file(
                 "text/javascript; charset=utf-8",
@@ -2819,6 +3436,20 @@ pub fn router(panel: Arc<Panel>) -> Router {
             file(
                 "text/javascript; charset=utf-8",
                 include_str!("panel/away.js"),
+            ),
+        )
+        .route(
+            "/language.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/language.js"),
+            ),
+        )
+        .route(
+            "/removing.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("panel/removing.js"),
             ),
         )
         .route(
@@ -2927,6 +3558,56 @@ pub fn router(panel: Arc<Panel>) -> Router {
                 apart(p, v, move |p, d, t| {
                     p.ask_for(d, t, w, Instant::now()).map(|()| done())
                 })
+            }),
+        )
+        .route(
+            "/api/others",
+            get(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.others(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/video",
+            get(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.video(d, t, Instant::now())?).into_response())
+                })
+            }),
+        )
+        .route(
+            "/api/video/look",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(a): Json<Address>| {
+                    apart(p, v, move |p, d, t| {
+                        Ok(Json(p.look_video(d, t, a, Instant::now())?).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/video/get",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(c): Json<VideoChoice>| {
+                    apart(p, v, move |p, d, t| {
+                        Ok(Json(p.get_video(d, t, c, Instant::now())?).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/video/stop",
+            post(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    p.stop_video(d, t, Instant::now()).map(|()| done())
+                })
+            }),
+        )
+        .route(
+            "/api/video/file",
+            get(|State(p): Shared, Extension(v): Who| {
+                seeing(p, v, |p, d, t| p.video_file(d, t, Instant::now()))
             }),
         )
         .route(
@@ -3049,6 +3730,28 @@ pub fn router(panel: Arc<Panel>) -> Router {
                     apart(p, v, move |p, d, t| {
                         let key = Path::new(crate::service::KEY);
                         p.bring(d, t, b, key, Instant::now()).map(|()| done())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/language/account",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(a): Json<Account>| {
+                    apart(p, v, move |p, d, t| {
+                        let file = Path::new(crate::service::ACCOUNT);
+                        p.account(d, t, a, file, Instant::now()).map(|()| done())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/downloads",
+            post(
+                |State(p): Shared, Extension(v): Who, Json(f): Json<VpnFile>| {
+                    apart(p, v, move |p, d, t| {
+                        let file = Path::new(crate::service::DOWNLOADS);
+                        p.protect(d, t, f, file, Instant::now()).map(|()| done())
                     })
                 },
             ),
@@ -3235,6 +3938,39 @@ pub fn router(panel: Arc<Panel>) -> Router {
                             p.fits(new.size)?;
                         }
                         Ok(or_gone(there.map(|name| json!({ "name": name }))))
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/library/{app}",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(app): UrlPath<String>| {
+                    apart(p, v, move |p, d, t| {
+                        p.in_library(d, t, &app, Instant::now())
+                            .map(|v| Json(v).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/library/{app}/here",
+            get(
+                |State(p): Shared, Extension(v): Who, UrlPath(app): UrlPath<String>| {
+                    apart(p, v, move |p, d, t| {
+                        p.has_library(d, t, &app, Instant::now())
+                            .map(|v| Json(v).into_response())
+                    })
+                },
+            ),
+        )
+        .route(
+            "/api/library/{app}/add",
+            post(
+                |State(p): Shared, Extension(v): Who, UrlPath(app): UrlPath<String>, r: Request| {
+                    let what = |h: &HeaderMap| sent(h).map(|(path, size)| (app, path, size));
+                    coming(p, v, r, what, |p, (d, t), new, from| {
+                        p.add_to_library(d, t, new, from, Instant::now())
                     })
                 },
             ),
@@ -3478,6 +4214,7 @@ pub fn router(panel: Arc<Panel>) -> Router {
                 },
             ),
         )
+        .merge(look_page::routes())
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(Arc::clone(&panel), guard))
         .with_state(panel)
@@ -3590,6 +4327,82 @@ mod tests {
         ))
     }
 
+    #[tokio::test]
+    async fn the_look_of_the_player_is_only_for_who_is_in() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut b = Browser::new();
+        let choices = json!({"choices": {}, "lang": "en"});
+        for (path, body) in [
+            ("/api/player", json!({})),
+            ("/api/player/preview", choices.clone()),
+            ("/api/player/save", choices.clone()),
+            ("/api/player/remove", json!({})),
+        ] {
+            assert_eq!(
+                b.send(&p, path, Some(body)).await,
+                (401, NO("enter")),
+                "{path}"
+            );
+        }
+        let link = secret(&p.link().unwrap());
+        assert_eq!(b.add(&p, Some(&link)).await.0, 200);
+        // No player installed here.
+        let (status, said) = b.send(&p, "/api/player", Some(json!({}))).await;
+        assert_eq!((status, said), (200, json!({"trouble": "none"})));
+        let (status, said) = b.send(&p, "/api/player/preview", Some(choices)).await;
+        assert_eq!(status, 200);
+        assert!(said["css"].as_str().unwrap().starts_with("/* Odiseus"));
+        let odd = json!({"choices": {"ground": "green"}, "lang": "en"});
+        let (status, _) = b.send(&p, "/api/player/preview", Some(odd)).await;
+        assert_eq!(status, 422);
+        let odd = json!({"choices": {"name": "a\"}"}, "lang": "en"});
+        let (_, said) = b.send(&p, "/api/player/preview", Some(odd)).await;
+        assert_eq!(said, json!({"trouble": "bad_name"}));
+    }
+
+    #[tokio::test]
+    async fn the_page_of_the_look_and_its_samples() {
+        use tower::ServiceExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let get = |path: &str, host: &str| {
+            let request = axum::http::Request::get(path)
+                .header("host", host)
+                .header("accept-encoding", "gzip")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            router(Arc::clone(&p)).oneshot(request)
+        };
+        for path in [
+            "/look",
+            "/look/page.js",
+            "/look/page.css",
+            "/look/frame.js",
+            "/look/logo-n.svg",
+            "/look/logo-p.svg",
+        ] {
+            assert_eq!(get(path, NAME).await.unwrap().status(), 200, "{path}");
+        }
+        for device in ["pc", "movil", "tele"] {
+            for screen in ["inicio", "peli", "pelis", "ver", "entrada"] {
+                let path = format!("/look/sample/{device}-{screen}.html");
+                let r = get(&path, NAME).await.unwrap();
+                assert_eq!(r.status(), 200, "{path}");
+                let policy = r.headers()["content-security-policy"].to_str().unwrap();
+                assert!(policy.contains("frame-ancestors 'self'"), "{path}");
+            }
+        }
+        let other = get("/look/sample/..%2F..%2Fsecrets.html", NAME)
+            .await
+            .unwrap();
+        assert_eq!(other.status(), 404);
+        assert_eq!(get("/look", "other").await.unwrap().status(), 421);
+        // The player asks with its own name. With no player there is nothing to give.
+        let r = get("/web/config.json", "jellyfin.home").await.unwrap();
+        assert_eq!(r.status(), 502);
+    }
+
     fn secret(link: &str) -> String {
         link.split_once("#link=").unwrap().1.to_owned()
     }
@@ -3609,6 +4422,101 @@ mod tests {
     }
 
     const NO: fn(&str) -> Value = |why| json!({ "error": why });
+
+    #[tokio::test]
+    async fn the_downloads_are_told_without_keys_and_taking_the_vpn_off_asks_who_it_is() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        assert_eq!(p.downloads(), None);
+        std::fs::create_dir_all(d.path().join("package")).unwrap();
+        let media = package::official("multimedia").unwrap();
+        std::fs::write(d.path().join("package/multimedia.toml"), media).unwrap();
+        assert_eq!(p.downloads().unwrap()["choice"], "unasked");
+        let vpn = json!({ "mode": "vpn", "company": "proton", "public_key": "PUBLIC", "addresses": ["10.2.0.2/32"],
+            "host": "vpn.example", "ip": "198.51.100.7", "port": 51820, "stamp": 0 });
+        std::fs::write(d.path().join(crate::protection::FILE), vpn.to_string()).unwrap();
+        let told = p.downloads().unwrap();
+        assert_eq!(
+            (&told["choice"], &told["company"]),
+            (&json!("vpn"), &json!("proton"))
+        );
+        // Not checked yet, so it is not said to be protected.
+        assert_eq!(told["protected"], false);
+        assert!(!told.to_string().contains("PUBLIC"));
+
+        let mut b = Browser::new();
+        b.add(&p, Some(&secret(&p.link().unwrap()))).await;
+        age(&p, RECENT);
+        for what in ["stopdownloads", "unprotected"] {
+            let got = b.send(&p, "/api/do", Some(json!({ "do": what }))).await;
+            assert_eq!(got, (403, NO("again")), "{what}");
+        }
+        let file = json!({ "config": "[Interface]", "company": "other", "port": null });
+        let got = b.send(&p, "/api/downloads", Some(file)).await;
+        assert_eq!(got, (403, NO("again")));
+        // What is wrong with a file is said, with nothing of the file.
+        std::fs::remove_file(d.path().join(crate::protection::FILE)).unwrap();
+        let file = json!({ "config": "PrivateKey = x\nPostUp = rm", "company": "other" });
+        let got = b.send(&p, "/api/downloads", Some(file)).await;
+        assert_eq!(got.0, 422);
+        assert!(
+            got.1["error"].as_str().unwrap().starts_with("vpn_"),
+            "{}",
+            got.1
+        );
+        // Looking again changes nothing, and asks nothing.
+        let got = b
+            .send(&p, "/api/do", Some(json!({ "do": "checkdownloads" })))
+            .await;
+        assert_ne!(got.0, 403, "{}", got.1);
+    }
+
+    #[test]
+    fn the_orders_of_the_downloads_are_the_commands_of_a_terminal() {
+        let args = |want: Value| {
+            Order::from(serde_json::from_value::<Want>(want).unwrap())
+                .args()
+                .unwrap()
+                .join(" ")
+        };
+        assert_eq!(args(json!({ "do": "stopdownloads" })), "downloads stop");
+        assert_eq!(
+            args(json!({ "do": "unprotected" })),
+            "downloads unprotected"
+        );
+        assert_eq!(args(json!({ "do": "checkdownloads" })), "downloads check");
+        assert_eq!(args(json!({ "do": "videoadd" })), "video add");
+        assert_eq!(args(json!({ "do": "videoremove" })), "video remove");
+        let protect = |company: &str| {
+            Order::Protect {
+                company: company.into(),
+                port: Some(4000),
+            }
+            .args()
+        };
+        assert_eq!(
+            protect("airvpn").unwrap().join(" "),
+            "downloads protect /run/odiseus/vpn.conf --company airvpn --port 4000"
+        );
+        assert!(protect("--yes").is_err());
+        // The file of a VPN is not one of the things that can be asked for in an order.
+        assert!(
+            serde_json::from_value::<Want>(json!({ "do": "protect", "company": "other" })).is_err()
+        );
+    }
+
+    #[test]
+    fn the_language_is_asked_and_told_as_the_page_says_it() {
+        let order = |want: Value| Order::from(serde_json::from_value::<Want>(want).unwrap());
+        let chosen = order(json!({ "do": "language", "language": "es-ES" }));
+        assert_eq!(chosen.args().unwrap().join(" "), "language set es-ES");
+        let left = order(json!({ "do": "title", "app": "sonarr", "id": 3, "search": false }));
+        assert_eq!(left.args().unwrap().join(" "), "language leave sonarr 3");
+        // A password is not one of the things that can be asked for in an order.
+        assert!(serde_json::from_value::<Want>(json!({ "do": "languageaccount" })).is_err());
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(panel(d.path()).language(), None);
+    }
 
     #[tokio::test]
     async fn a_link_adds_the_first_device_and_then_it_enters() {
@@ -3849,7 +4757,24 @@ mod tests {
         let outside = json!({ "do": "outside", "on": true });
         let got = b.send(&p, "/api/do", Some(outside)).await;
         assert_eq!(got, (403, NO("again")), "it opens a way in");
+        for taken in [
+            json!({ "do": "remove", "package": "photos" }),
+            json!({ "do": "delete", "package": "photos", "items": ["photos"], "word": "DELETE" }),
+        ] {
+            let got = b.send(&p, "/api/do", Some(taken)).await;
+            assert_eq!(got, (403, NO("again")), "it takes something away");
+        }
         assert_eq!(b.enter(&p).await.0, 200);
+        // Deleting is for ever: without the word, or of what is not a package, nothing is asked.
+        for (package, word) in [("photos", "delete it"), ("/srv", "DELETE")] {
+            let bad =
+                json!({ "do": "delete", "package": package, "items": ["photos"], "word": word });
+            assert_ne!(
+                b.send(&p, "/api/do", Some(bad)).await.0,
+                200,
+                "{package} {word}"
+            );
+        }
 
         // Removing a device closes the sessions of the others.
         let mut second = Browser::new();
@@ -3962,6 +4887,12 @@ mod tests {
             ("/api/outside/who", json!({ "what": "startover" })),
             ("/api/backup/key", json!({})),
             ("/api/backup/photos/stop", json!({})),
+            ("/api/video/look", json!({ "url": "https://example.org/" })),
+            (
+                "/api/video/get",
+                json!({ "url": "https://example.org/", "sound": false }),
+            ),
+            ("/api/video/stop", json!({})),
         ] {
             let got = stranger.send(&p, path, Some(body)).await;
             assert_eq!(got, (401, NO("enter")), "{path}");
@@ -3970,6 +4901,15 @@ mod tests {
             stranger.send(&p, "/api/state", None).await,
             (401, NO("enter"))
         );
+        assert_eq!(
+            stranger.send(&p, "/api/others", None).await,
+            (401, NO("enter"))
+        );
+        for path in ["/api/video", "/api/video/file"] {
+            assert_eq!(stranger.send(&p, path, None).await.0, 401, "{path}");
+        }
+        // What Odiseus did not make is only seen: there is no order for it (not-managed, R3).
+        assert_eq!(b.send(&p, "/api/others", Some(json!({}))).await.0, 405);
         // The orders of the root's socket are not here.
         for path in ["/v1/jobs", "/v1/health", "/v1/panel/link"] {
             assert_eq!(b.send(&p, path, None).await.0, 404, "{path}");
@@ -4229,7 +5169,8 @@ mod tests {
             let all = to_bytes(r.into_body(), usize::MAX).await.unwrap();
             (how, all)
         };
-        let whole = include_str!("panel/app.js").as_bytes();
+        let whole = lean(include_str!("panel/app.js")).into_bytes();
+        let whole = whole.as_slice();
         for takes in ["gzip", "br, GZIP;q=0.5", "deflate, gzip, zstd"] {
             let (how, all) = ask("/app.js", Some(takes)).await;
             assert_eq!(how.unwrap(), "gzip", "{takes}");
@@ -4265,9 +5206,11 @@ mod tests {
             }
             // As it travels: a letter or a picture is small already and goes as it is.
             let whole = fs::read(file.path()).unwrap();
-            let as_it_is = name.ends_with(".woff2") || name.ends_with(".png");
-            all += if as_it_is {
+            let code = name.ends_with(".js") || name.ends_with(".css");
+            all += if name.ends_with(".woff2") || name.ends_with(".png") {
                 whole.len()
+            } else if code {
+                squeezed(lean(std::str::from_utf8(&whole).unwrap()).as_bytes()).len()
             } else {
                 squeezed(&whole).len()
             };
@@ -4282,9 +5225,13 @@ mod tests {
                 ] {
                     assert!(!code.contains(bad), "{name}: {bad}");
                 }
+                // A text over several lines would lose its spaces in `lean`.
+                for line in lean(&code).lines() {
+                    assert!(line.matches('`').count() % 2 == 0, "{name}: {line}");
+                }
             }
         }
-        assert!(all < 200 * 1024, "{all}");
+        assert!(all < 230 * 1024, "{all}");
     }
 
     /// Nobody has to know an app to understand the panel (docs/specs/plain-names.md).
@@ -4473,7 +5420,7 @@ mod tests {
             json!({ "do": "restart", "app": "--help" }),
             json!({ "do": "prepare", "packages": [] }),
             json!({ "do": "prepare", "packages": ["files", "/tmp/mine"] }),
-            json!({ "do": "prepare", "packages": ["files", "files", "files", "files"] }),
+            json!({ "do": "prepare", "packages": vec!["files"; package::OFFICIAL.len() + 1] }),
             json!({ "do": "stop", "app": "../x" }),
             json!({ "do": "install", "package": "photos", "disk": "/etc" }),
         ] {
@@ -4489,7 +5436,7 @@ mod tests {
         assert!(small.contains(&vec!["multimedia", "files"]));
         assert!(small.contains(&vec!["photos", "files"]));
         assert!(!small.contains(&vec!["multimedia", "photos"]));
-        assert!(!small.contains(&package::OFFICIAL.to_vec()));
+        assert!(!small.contains(&FIRST.to_vec()));
         assert_eq!(choices_in(7400).len(), 7);
 
         // Only while there are no apps: its name alone leaves a package without any.
@@ -4535,7 +5482,10 @@ mod tests {
         let films = package::check(films).unwrap();
         let dir = d.path().join("package");
         crate::backup::save_package(&dir, package::official("photos").unwrap()).unwrap();
-        assert_eq!(p.offers(), ["multimedia", "files"]);
+        assert_eq!(
+            p.offers(),
+            ["multimedia", "files", "music", "audiobooks", "recipes"]
+        );
         let there = installed::read(&dir).unwrap();
         let tight = p.tight_in(3900, &there);
         let films_need = json!({ "has": 4, "needs": 8, "with": true });

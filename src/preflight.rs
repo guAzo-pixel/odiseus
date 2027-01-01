@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::system;
+use crate::{compose, others, system};
 
 /// What preflight needs to know about the machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,6 +288,23 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
     p
 }
 
+/// The program of Docker that holds the ports of the containers.
+const PROXY: &str = "docker-proxy";
+
+/// Is this what holds a port of Odiseus's own Caddy? Docker may not have said which one.
+pub fn is_caddy(program: &str) -> bool {
+    program == PROXY || program == format!("the container `{}`", compose::container(compose::CADDY))
+}
+
+/// Which container it is says more than the program of Docker (not-managed, R9).
+fn name_containers(used: &mut BTreeMap<u16, String>, containers: &BTreeMap<u16, String>) {
+    for (port, program) in used.iter_mut() {
+        if let (PROXY, Some(name)) = (program.as_str(), containers.get(port)) {
+            *program = format!("the container `{name}`");
+        }
+    }
+}
+
 /// Parses `ss -Hltnp` output into port -> program.
 pub fn parse_ss(out: &str) -> BTreeMap<u16, String> {
     let mut m = BTreeMap::new();
@@ -386,9 +403,12 @@ pub fn gather(
     let arch = system::run("uname", &["-m"], None, Duration::from_secs(5))
         .map(|o| o.stdout.trim().to_owned())
         .unwrap_or_default();
-    let ports_in_use = system::run("ss", &["-Hltnp"], None, Duration::from_secs(10))
+    let mut ports_in_use = system::run("ss", &["-Hltnp"], None, Duration::from_secs(10))
         .map(|o| parse_ss(&o.stdout))
         .unwrap_or_default();
+    if ports_in_use.values().any(|p| p == PROXY) {
+        name_containers(&mut ports_in_use, &others::publishers());
+    }
     let link = std::fs::symlink_metadata(data_root).ok();
     let compose = system::run(
         "docker",
@@ -457,6 +477,24 @@ mod tests {
             taken: None,
             fits_alone: false,
         }
+    }
+
+    #[test]
+    fn a_port_of_a_container_names_it() {
+        let mut used = BTreeMap::from([
+            (22, "sshd".to_owned()),
+            (80, PROXY.into()),
+            (443, PROXY.into()),
+        ]);
+        name_containers(
+            &mut used,
+            &BTreeMap::from([(80, "blog".into()), (22, "x".into())]),
+        );
+        assert_eq!(used[&22], "sshd");
+        assert_eq!(used[&80], "the container `blog`");
+        assert_eq!(used[&443], PROXY);
+        assert!(is_caddy(PROXY) && is_caddy("the container `odiseus-caddy`"));
+        assert!(!is_caddy(&used[&80]));
     }
 
     #[test]

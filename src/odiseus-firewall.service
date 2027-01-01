@@ -1,0 +1,18 @@
+# Written by Odiseus, which replaces it on every update.
+[Unit]
+Description=Odiseus lets only the networks of the home reach its apps
+Documentation=https://github.com/guAzo-pixel/odiseus
+After=network-online.target
+Wants=network-online.target
+# Before Docker opens the ports.
+Before=docker.service
+RequiresMountsFor=/srv/odiseus
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# A failure leaves the ports as they were; `odiseus doctor` says it.
+ExecStart=-/usr/local/bin/odiseus network apply
+
+[Install]
+WantedBy=multi-user.target

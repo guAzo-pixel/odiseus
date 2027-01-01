@@ -1,7 +1,6 @@
 //! Command line entry point.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,30 +9,35 @@ use std::sync::Arc;
 use odiseus::backup::{self, Containers, Places};
 use odiseus::compose::{self, Layout};
 use odiseus::doctor::{self, Action, Cause, Kind};
+use odiseus::downloads;
 use odiseus::engine::{self, Apply, Check, Choice, Drift, Known, Outcome, Runner, Timing};
+use odiseus::protection;
 use odiseus::server::{self, ServerRunner};
 use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
 use odiseus::vault::Back;
 use odiseus::{
-    adapters, choice, installed, large, lock, lost, names, notices, package, plan, preflight,
-    saving, secrets::SecretStore, state::State, tunnel,
+    adapters, choice, installed, large, leftovers, lock, lost, names, notices, package, plan,
+    player, preflight, removed, saving, secrets::SecretStore, service, state::State, tunnel,
 };
 
 const USAGE: &str =
-    "<package> is `multimedia`, `photos` or `files`, or a folder with a package.toml, such as ./my-package
+    "<package> is `multimedia`, `photos`, `files`, `music`, `audiobooks`, `recipes`, or a folder with a package.toml, such as ./my-package
 usage:
   odiseus --version
   odiseus package check <package>
   odiseus install <package> [--yes] [--data-root <path>]
   odiseus prepare <package>...
-  odiseus remove <package> [--yes]
+  odiseus remove <package> [--yes | --plan]
+  odiseus data list [--json]
+  odiseus data copy <package>
+  odiseus data delete <package> <item>... [--yes]
   odiseus update <service>|all <package> [--yes] [--data-root <path>] [--rollback]
   odiseus backup key
   odiseus backup <folder>|now
   odiseus backup every day|week [<disk>]
   odiseus backup off
-  odiseus restore <file> [--yes] [--data-root <path>] [--key-file <path>] [--without-copies]
+  odiseus restore <file> [--yes] [--data-root <path>] [--key-file <path>] [--without-copies] [--unencrypted]
   odiseus copies
   odiseus copies stop
   odiseus copies get <copy> <file or folder> <new folder>
@@ -45,6 +49,13 @@ usage:
   odiseus name set <name>.duckdns.org|<name>.<your domain at Cloudflare>
   odiseus name off
   odiseus outside on|off
+  odiseus network [allow|remove <range>]
+  odiseus downloads
+  odiseus downloads protect <wireguard file> [--company proton|airvpn|mullvad|other] [--port <n>]
+  odiseus downloads unprotected|stop|check
+  odiseus video add|remove|stop
+  odiseus video look <address>
+  odiseus video get <address> [--sound]
   odiseus panel link
   odiseus service install";
 
@@ -60,6 +71,10 @@ fn main() -> ExitCode {
         Ok(Command::Install(p, a)) => install(p, a),
         Ok(Command::Prepare(names)) => or_fail(prepare(names)),
         Ok(Command::Remove(name, yes)) => or_fail(remove(name, yes)),
+        Ok(Command::RemovePlan(name)) => or_fail(remove_plan(name)),
+        Ok(Command::DataList(json)) => or_fail(data_list(json)),
+        Ok(Command::DataCopy(name)) => or_fail(data_copy(name)),
+        Ok(Command::DataDelete(name, items, yes)) => or_fail(data_delete(name, &items, yes)),
         Ok(Command::Update(service, p, a)) => or_fail(update_app(service, p, a)),
         Ok(Command::Backup(dest)) => or_fail(backup_command(dest.map(Path::new))),
         Ok(Command::BackupUseKey(recipient)) => or_fail(backup_use_key(recipient)),
@@ -96,8 +111,11 @@ fn main() -> ExitCode {
         Ok(Command::NameCare) => {
             // Again, as somebody may have chosen otherwise since the service was installed.
             odiseus::lid::keep_awake();
+            // The networks of the server may have changed.
+            let _ = or_fail(network_apply().map(|()| ExitCode::SUCCESS));
             // First, because the others can take long or fail.
             let _ = or_fail(notices_care());
+            let _ = or_fail(downloads_care());
             let name = or_fail(name_care());
             let outside = or_fail(outside_care());
             files_care();
@@ -109,9 +127,21 @@ fn main() -> ExitCode {
             }
         }
         Ok(Command::OutsideOn) => or_fail(outside_on()),
+        Ok(Command::Network) => or_fail(network_show()),
+        Ok(Command::NetworkAllow(range)) => or_fail(network_change(range, true)),
+        Ok(Command::NetworkRemove(range)) => or_fail(network_change(range, false)),
+        Ok(Command::NetworkApply) => or_fail(network_apply().map(|()| ExitCode::SUCCESS)),
+        Ok(Command::Downloads) => or_fail(downloads_status()),
+        Ok(Command::DownloadsProtect(file, company, port)) => {
+            or_fail(downloads_protect(Path::new(file), company, port))
+        }
+        Ok(Command::DownloadsOpen(open)) => or_fail(downloads_open(open)),
+        Ok(Command::DownloadsCheck) => or_fail(downloads_care().and_then(|_| downloads_status())),
         Ok(Command::OutsideOff) => or_fail(outside_off()),
+        Ok(Command::Video(what)) => or_fail(video_command(what)),
         Ok(Command::Serve) => or_fail(odiseus::service::serve().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Job(id)) => or_fail(run_job(id)),
+        Ok(Command::Take(dir, size, path)) => or_fail(take(Path::new(dir), size, path)),
         Ok(Command::ServicePrepare) => {
             or_fail(odiseus::service::prepare().map(|()| ExitCode::SUCCESS))
         }
@@ -139,11 +169,91 @@ fn stick_look() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn video_command(what: VideoWhat) -> Result<ExitCode, String> {
+    use odiseus::video;
+    let base = layout(None)?.0;
+    let why = |w: video::Why| w.said().to_owned();
+    let size = |bytes: u64| match bytes {
+        0 => "size not known".into(),
+        n => format!("about {} MB", n.div_ceil(1_000_000)),
+    };
+    let look = |url: &str| {
+        let found = video::look(&base, url).map_err(why)?;
+        println!(
+            "{}\n{} min {} s. Video: {}. Only sound: {}.",
+            found.title,
+            found.seconds / 60,
+            found.seconds % 60,
+            size(found.video),
+            size(found.sound)
+        );
+        Ok::<_, String>(found)
+    };
+    match what {
+        VideoWhat::Add => video::add(&base)?,
+        VideoWhat::Remove => video::remove(&base)?,
+        VideoWhat::Stop => video::stop(&base)?,
+        VideoWhat::Run => video::run(&base)?,
+        VideoWhat::Answer => {
+            let ask = serde_json::from_reader(std::io::stdin().lock())
+                .map_err(|_| "that is not something to ask of the videos")?;
+            let said = video::answer(&base, ask, service::PROGRAM);
+            println!(
+                "{}",
+                serde_json::to_string(&said).map_err(|e| e.to_string())?
+            );
+        }
+        VideoWhat::Look(url) => drop(look(url)?),
+        VideoWhat::Get(url, sound) => {
+            let found = look(url)?;
+            println!("Keep only what you have permission to keep.");
+            if std::io::stdin().is_terminal() && !confirm() {
+                println!("Nothing was downloaded.");
+                return Ok(ExitCode::from(1));
+            }
+            video::prepare(&base, &found, sound, true).map_err(why)?;
+            video::run(&base)?;
+            let name = video::job(&base).and_then(|j| j.name).unwrap_or_default();
+            match video::waiting(&base) {
+                Some((path, _)) => println!("Saved: {}. It is deleted in a day.", path.display()),
+                None => println!("Saved in Files, in the folder Videos: {name}"),
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One file into a library (src/library.rs). The panel reads the answer.
+fn take(dir: &Path, size: u64, path: &str) -> Result<ExitCode, String> {
+    use odiseus::{library, preflight};
+    let room = (preflight::free_bytes(dir), preflight::MIN_FREE_INSTALLED);
+    let answer = library::take(dir, path, size, room, std::io::stdin().lock())
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    println!(
+        "{}",
+        serde_json::to_string(&answer).map_err(|e| e.to_string())?
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn or_fail(r: Result<ExitCode, String>) -> ExitCode {
     r.unwrap_or_else(|e| {
         eprintln!("{e}");
         ExitCode::from(1)
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum VideoWhat<'a> {
+    Add,
+    Remove,
+    Stop,
+    Run,
+    /// What the panel asked for, by the input.
+    Answer,
+    Look(&'a str),
+    /// The address, and whether only the sound.
+    Get(&'a str, bool),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -153,6 +263,10 @@ enum Command<'a> {
     Install(&'a str, InstallArgs),
     Prepare(Vec<&'a str>),
     Remove(&'a str, bool),
+    RemovePlan(&'a str),
+    DataList(bool),
+    DataCopy(&'a str),
+    DataDelete(&'a str, Vec<String>, bool),
     Update(&'a str, &'a str, InstallArgs),
     /// To this folder, or to the one of the schedule.
     Backup(Option<&'a str>),
@@ -185,6 +299,20 @@ enum Command<'a> {
     OutsideOff,
     /// For the timer: corrects the address, renews the certificates and minds the tunnel.
     NameCare,
+    /// Who reaches the apps and the panel.
+    Network,
+    NetworkAllow(&'a str),
+    NetworkRemove(&'a str),
+    /// For systemd, before Docker opens the ports.
+    NetworkApply,
+    /// How the downloads are protected.
+    Downloads,
+    /// With the file of the VPN, its company and the port opened on its page.
+    DownloadsProtect(&'a str, protection::Company, Option<u16>),
+    /// Without protection (`true`), or stopped until it is chosen again.
+    DownloadsOpen(bool),
+    DownloadsCheck,
+    Video(VideoWhat<'a>),
     /// Listens to the new downloads of titles that ask for a language.
     LanguageCheck,
     /// The app, the id and whether to search now or to leave it as it was filmed.
@@ -198,6 +326,8 @@ enum Command<'a> {
     /// For systemd, not for people: the service, and one of its jobs.
     Serve,
     Job(u64),
+    /// The folder of a library, the size and the name of what comes by the input.
+    Take(&'a str, u64, &'a str),
     /// Only for a server installed with the stick: its units, and what is on its screen.
     ServicePrepare,
     Screen,
@@ -215,15 +345,31 @@ impl<'a> Command<'a> {
             ["package", "check", dir] => Ok(Self::PackageCheck(dir)),
             ["remove", name] if !name.starts_with('-') => Ok(Self::Remove(name, false)),
             ["remove", name, "--yes"] if !name.starts_with('-') => Ok(Self::Remove(name, true)),
+            ["remove", name, "--plan"] if !name.starts_with('-') => Ok(Self::RemovePlan(name)),
+            ["data", "list"] => Ok(Self::DataList(false)),
+            ["data", "list", "--json"] => Ok(Self::DataList(true)),
+            ["data", "copy", name] if !name.starts_with('-') => Ok(Self::DataCopy(name)),
+            ["data", "delete", name, rest @ ..] if !name.starts_with('-') => {
+                let yes = rest.last() == Some(&"--yes");
+                let items = &rest[..rest.len() - usize::from(yes)];
+                match items.is_empty() {
+                    true => Err("say what to delete; `odiseus data list` names it".into()),
+                    false => Ok(Self::DataDelete(
+                        name,
+                        items.iter().map(|i| (*i).to_owned()).collect(),
+                        yes,
+                    )),
+                }
+            }
             ["prepare", names @ ..]
                 if !names.is_empty() && names.iter().all(|n| package::official(n).is_some()) =>
             {
                 Ok(Self::Prepare(names.to_vec()))
             }
             ["install", dir, rest @ ..] => match InstallArgs::parse(rest)? {
-                a if a.key_file.is_some() || a.without_photos => {
-                    Err("--key-file and --without-copies are only for restore".into())
-                }
+                a if a.key_file.is_some() || a.without_photos || a.unencrypted => Err(
+                    "--key-file, --without-copies and --unencrypted are only for restore".into(),
+                ),
                 a if a.rollback || a.finish => Err("that is only for update".into()),
                 a => Ok(Self::Install(dir, a)),
             },
@@ -273,6 +419,26 @@ impl<'a> Command<'a> {
             ["name", "set", name] if !name.starts_with('-') => Ok(Self::NameSet(name)),
             ["name", "off"] => Ok(Self::NameOff),
             ["name", "care"] => Ok(Self::NameCare),
+            ["network"] => Ok(Self::Network),
+            ["network", "allow", range] => Ok(Self::NetworkAllow(range)),
+            ["network", "remove", range] => Ok(Self::NetworkRemove(range)),
+            ["network", "apply"] => Ok(Self::NetworkApply),
+            ["downloads"] => Ok(Self::Downloads),
+            ["downloads", "protect", file, rest @ ..] if !file.starts_with('-') => {
+                protect_args(file, rest).ok_or_else(|| USAGE.to_owned())
+            }
+            ["downloads", "unprotected"] => Ok(Self::DownloadsOpen(true)),
+            ["downloads", "stop"] => Ok(Self::DownloadsOpen(false)),
+            ["downloads", "check"] => Ok(Self::DownloadsCheck),
+            ["video", "add"] => Ok(Self::Video(VideoWhat::Add)),
+            ["video", "remove"] => Ok(Self::Video(VideoWhat::Remove)),
+            ["video", "stop"] => Ok(Self::Video(VideoWhat::Stop)),
+            // What the unit runs.
+            ["video", "run"] => Ok(Self::Video(VideoWhat::Run)),
+            ["video", "answer"] => Ok(Self::Video(VideoWhat::Answer)),
+            ["video", "look", url] => Ok(Self::Video(VideoWhat::Look(url))),
+            ["video", "get", url] => Ok(Self::Video(VideoWhat::Get(url, false))),
+            ["video", "get", url, "--sound"] => Ok(Self::Video(VideoWhat::Get(url, true))),
             ["language", "check"] => Ok(Self::LanguageCheck),
             ["language", "leave", app, id] => Ok(Self::LanguageTitle(app, id, false)),
             ["language", "search", app, id] => Ok(Self::LanguageTitle(app, id, true)),
@@ -291,6 +457,10 @@ impl<'a> Command<'a> {
             ["stick", "look"] => Ok(Self::StickLook),
             ["stick", "start"] => Ok(Self::StickStart),
             ["job", id] => id.parse().map(Self::Job).map_err(|_| "not a job".into()),
+            ["take", dir, size, "--", path] => size
+                .parse()
+                .map(|size| Self::Take(dir, size, path))
+                .map_err(|_| "not a size".into()),
             ["status"] => Ok(Self::Status),
             ["manual", id, "on"] if !id.is_empty() => Ok(Self::Manual(id, true)),
             ["manual", id, "off"] if !id.is_empty() => Ok(Self::Manual(id, false)),
@@ -339,8 +509,12 @@ struct InstallArgs {
     seen: Option<String>,
     /// Only for `install`: say what it would do, as JSON for the panel, and stop.
     plan: bool,
+    /// Only for `install`: if what the new package keeps goes in the second copy.
+    second_copy: Option<bool>,
     /// Only for `restore`: the user knows that the photos do not come.
     without_photos: bool,
+    /// Only for `restore`: a backup without encryption is wanted.
+    unencrypted: bool,
     /// Only for `restore`: the file with the key, instead of asking for it.
     key_file: Option<PathBuf>,
 }
@@ -359,6 +533,14 @@ impl InstallArgs {
                 "--finish" => a.finish = true,
                 "--without-copies" | "--without-photos" => a.without_photos = true,
                 "--plan" => a.plan = true,
+                "--unencrypted" => a.unencrypted = true,
+                "--second-copy" => {
+                    a.second_copy = match it.next() {
+                        Some(&"yes") => Some(true),
+                        Some(&"no") => Some(false),
+                        _ => return Err("--second-copy needs yes or no".into()),
+                    }
+                }
                 "--key-file" => {
                     a.key_file = Some(PathBuf::from(it.next().ok_or("--key-file needs a path")?))
                 }
@@ -534,6 +716,13 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // Half deleted, it must not come back as if its data were whole (remove, R14).
+    if let Some((p, _)) = &new
+        && let Err(e) = not_half_deleted(&base, &p.name)
+    {
+        eprintln!("{e}");
+        return ExitCode::from(1);
+    }
     let pkg = installed::together(&all);
     let before = installed::server(&places(&base).package_dir()).ok();
     let is_there = |app: &str| {
@@ -551,7 +740,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     // Preflight: reads only (installer R1, R2).
     let device_file = base.state().join("data-root-device");
     let device_before = std::fs::read(&device_file).ok();
-    let first_apps = !pkg.services.is_empty() && no_apps_yet(&base);
+    let first_apps = !pkg.services.is_empty() && no_data_yet(&base);
     let recorded = std::fs::read_to_string(&device_file)
         .ok()
         .filter(|_| !first_apps)
@@ -587,7 +776,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 && facts
                     .ports_in_use
                     .get(p)
-                    .is_some_and(|prog| prog == "docker-proxy"))
+                    .is_some_and(|prog| preflight::is_caddy(prog)))
         })
         .collect();
     let problems = preflight::decide(&facts, &ports);
@@ -596,6 +785,14 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         let apps: Vec<&str> = asked.services.iter().map(|s| s.name.as_str()).collect();
         let plan = serde_json::json!({
             "apps": apps,
+            "memory": odiseus::adapters::memory_alone(asked.services.iter().map(|s| s.app.as_str())),
+            // Before adding what has to be kept: if the disk of the copies has room (R14).
+            "second_copy": large::can_leave_out(asked).then(|| {
+                let plan = saving::read(&base.state()).ok().flatten();
+                let folder = plan.filter(|p| p.every != saving::Every::Never);
+                let folder = folder.and_then(|p| saving::folder(&p).ok());
+                serde_json::json!({ "free": folder.map(|f| preflight::free_bytes(&f)) })
+            }),
             "folder": base.data_root,
             "free": facts.free_bytes,
             "needed": facts.min_free(),
@@ -683,13 +880,29 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
         }
     };
     let places = places(&base);
+    let mut base = base;
+    // A new server downloads nothing until it is chosen how (protected-downloads, R1). One that
+    // already did keeps doing it (R3).
+    let new_downloads = adds
+        && pkg
+            .services
+            .iter()
+            .any(|s| s.app == "qbittorrent" && !is_there(&s.name))
+        && !base.state().join(protection::FILE).exists();
+    if new_downloads {
+        if let Err(e) = protection::Choice::Held.save(&base.state()) {
+            eprintln!("{e}");
+            return ExitCode::from(1);
+        }
+        base.downloads = protection::Gate::Held;
+    }
     let ready = same_name(&base)
         .and_then(|()| check_none_is_lost(&base, &state, &all))
         .and_then(|()| check_no_update_needed(&state, &pkg))
         .and_then(|()| {
             // Another install may have ended while the person was being asked.
             let same = to_install(name, &base)?.0 == all
-                && first_apps == (!pkg.services.is_empty() && no_apps_yet(&base))
+                && first_apps == (!pkg.services.is_empty() && no_data_yet(&base))
                 && device_before == std::fs::read(&device_file).ok()
                 && layout(args.data_root.as_ref())?.0.data_root == base.data_root;
             match same {
@@ -701,20 +914,40 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             true => Ok(()),
             false => data_disk_is_there(&base),
         })
+        // Again under the lock: a deletion may have begun while the person was being asked.
+        .and_then(|()| match &new {
+            Some((p, _)) => not_half_deleted(&base, &p.name),
+            None => Ok(()),
+        })
         .and_then(|()| finish_interrupted(&base))
         .and_then(|()| check_reach(&base, &pkg, &state))
         // Before the package, so that a cut never leaves apps without their folder and disk.
         .and_then(|()| keep_data_root(&base, facts.device_now.filter(|_| first_apps)))
+        .and_then(|()| match (&new, args.second_copy) {
+            (Some((p, _)), Some(keep)) => large::keep_in_copies(&base.apps(), p, keep),
+            _ => Ok(()),
+        })
         .and_then(|()| match &before {
             Some(p) => note_folders(&mut state, p, &base),
             None => Ok(()),
         })
         .and_then(|()| match &new {
-            Some(new) => installed::save(&places.package_dir(), new),
+            // Whatever it adds, nobody opens from outside until it is chosen (remove, R8).
+            Some(new) => {
+                let added = new.0.services.iter().map(|s| s.name.as_str());
+                let added: Vec<&str> = added.filter(|app| !is_there(app)).collect();
+                service::forget_outside(&added)?;
+                installed::save(&places.package_dir(), new)
+            }
             None => Ok(()),
         })
         .and_then(|()| finish_removal(&base, &mut state))
-        .and_then(|()| note_packages(&mut state, &all));
+        .and_then(|()| note_packages(&mut state, &all))
+        // What is here again is not of something removed.
+        .and_then(|()| {
+            let here: Vec<&str> = all.iter().map(|(p, _)| p.name.as_str()).collect();
+            removed::forget(&base.state(), &here)
+        });
     if let Err(e) = ready {
         eprintln!("{e}");
         return ExitCode::from(1);
@@ -730,6 +963,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let ops = plan::plan(&pkg);
     let pkg = Arc::new(pkg);
     let installed = base.state().join(preflight::INSTALLED);
+    let held = base.downloads == protection::Gate::Held;
     let runner: Arc<dyn Runner> = Arc::new(ServerRunner {
         package: Arc::clone(&pkg),
         base,
@@ -828,6 +1062,11 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
             } else if !args.quiet {
                 println!("Done: all {total} steps are in place.");
                 finish_message(&pkg, &secrets);
+                if held {
+                    println!(
+                        "\nNothing is downloaded until you choose how. With a VPN, recommended:\n  sudo odiseus downloads protect <its WireGuard file>\nOr without protection, so that others see the address of your home:\n  sudo odiseus downloads unprotected"
+                    );
+                }
             }
             ExitCode::SUCCESS
         }
@@ -869,32 +1108,31 @@ fn is_about(edited: &str, app: &str) -> bool {
     })
 }
 
-/// Takes a package away, but for the apps that another one uses. Its data stays (spec:
-/// several-packages, R6). Repeating it carries on.
-fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
-    let (base, _) = layout(None)?;
-    let places = places(&base);
-    let dir = places.package_dir();
-    let going = base.state().join(REMOVING);
-    let db = base.state().join("odiseus.db");
-    if !db.exists() {
-        return Err("nothing is installed, or this needs sudo".into());
+/// What removing a package would take away and what would stay.
+struct Removal {
+    gone: package::Package,
+    rest: package::Package,
+}
+
+impl Removal {
+    fn look(base: &Layout, name: &str) -> Result<Removal, String> {
+        let (gone, rest) = installed::without(there(base)?, name)?;
+        Ok(Removal { gone, rest })
     }
-    let look = || -> Result<_, String> { installed::without(there(&base)?, name) };
-    // Installed again after a removal that was cut, it is there and nothing is half done.
-    let is_there = |name: &str| Ok::<_, String>(there(&base)?.iter().any(|(p, _)| p.name == name));
-    let half = removing(&base);
-    if half.is_some_and(|p| p.name == name) && !is_there(name)? {
-        println!("Going on with what was left of removing `{name}`.");
-    } else {
-        let (gone, rest) = look()?;
-        let mine = apps_of(&gone, &[&rest]);
-        let shared: Vec<&str> = gone
-            .services
-            .iter()
-            .map(|s| s.name.as_str())
-            .filter(|n| !mine.contains(n))
-            .collect();
+
+    /// The apps that are taken away, and the ones that stay because another package uses them.
+    fn apps(&self) -> (Vec<&str>, Vec<&str>) {
+        let mine = apps_of(&self.gone, &[&self.rest]);
+        let shared = self.gone.services.iter().map(|s| s.name.as_str());
+        let shared = shared.filter(|n| !mine.contains(n)).collect();
+        (mine, shared)
+    }
+
+    /// What stops it before anything changes (spec: remove, R7).
+    fn check(&self, base: &Layout) -> Result<(), String> {
+        if large::progress(&base.state()).is_some() {
+            return Err("your files are being copied to the other disk. Wait until it ends, or stop it: sudo odiseus photos stop".into());
+        }
         let edited = match std::fs::read_to_string(base.override_file()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!(
@@ -904,14 +1142,78 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
             }
             text => text.unwrap_or_default(),
         };
-        for app in &mine {
-            if is_about(&edited, app) {
-                return Err(format!(
-                    "your {} has settings for `{app}`. Take them out first, or Docker would refuse all the apps. Nothing was changed.",
-                    base.override_file().display()
-                ));
-            }
+        match self.apps().0.iter().find(|app| is_about(&edited, app)) {
+            Some(app) => Err(format!(
+                "your {} has settings for `{app}`. Take them out first, or Docker would refuse all the apps. Nothing was changed.",
+                base.override_file().display()
+            )),
+            None => Ok(()),
         }
+    }
+}
+
+/// Something else that is running, such as a backup, or an update that was cut.
+fn unfinished_work(base: &Layout) -> Result<(), String> {
+    let db = base.state().join("odiseus.db");
+    if !db.exists() {
+        return Ok(());
+    }
+    let run_lock = passing_lock(base)?;
+    let state = State::open_to_look(&db, &run_lock).map_err(|e| e.to_string())?;
+    match state.unfinished_update().map_err(|e| e.to_string())? {
+        Some(u) => Err(update::unfinished_message(&u)),
+        None => Ok(()),
+    }
+}
+
+/// What removing would do, as data for the panel. It changes nothing (spec: remove, R2).
+fn remove_plan(name: &str) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let removal = Removal::look(&base, name)?;
+    let (mine, shared) = removal.apps();
+    // Without its disk, the size below would say that there is almost nothing.
+    let stops = data_disk_is_there(&base).and_then(|()| removal.check(&base));
+    let problem = stops.and_then(|()| unfinished_work(&base)).err();
+    let data = removed::places(&base, &removal.gone, &removal.rest);
+    let stays: Vec<String> = there(&base)?
+        .into_iter()
+        .map(|(p, _)| p.name)
+        .filter(|n| n != name && n != installed::BASE)
+        .collect();
+    let plan = serde_json::json!({
+        "package": name,
+        "goes": mine,
+        "shared": shared,
+        "stays": stays,
+        "bytes": removed::size(&data),
+        "folder": base.data_root,
+        "problem": problem,
+    });
+    println!("{plan}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Takes a package away, but for the apps that another one uses. Its data stays (spec:
+/// several-packages, R6, and remove). Repeating it carries on.
+fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let places = places(&base);
+    let dir = places.package_dir();
+    let going = base.state().join(REMOVING);
+    let db = base.state().join("odiseus.db");
+    if !db.exists() {
+        return Err("nothing is installed, or this needs sudo".into());
+    }
+    // Installed again after a removal that was cut, it is there and nothing is half done.
+    let is_there = |name: &str| Ok::<_, String>(there(&base)?.iter().any(|(p, _)| p.name == name));
+    let half = removing(&base);
+    if half.is_some_and(|p| p.name == name) && !is_there(name)? {
+        println!("Going on with what was left of removing `{name}`.");
+    } else {
+        let removal = Removal::look(&base, name)?;
+        removal.check(&base)?;
+        let (gone, rest) = (&removal.gone, &removal.rest);
+        let (mine, shared) = removal.apps();
         println!("Odiseus will remove `{name}`:");
         if !mine.is_empty() {
             println!("  - take away {}", mine.join(", "));
@@ -961,8 +1263,15 @@ fn remove(name: &str, yes: bool) -> Result<ExitCode, String> {
                 dir.display()
             ));
         }
-        if look()? != (gone.clone(), rest.clone()) {
+        let now = Removal::look(&base, name)?;
+        if (&now.gone, &now.rest) != (gone, rest) {
             return Err("this server changed meanwhile. Run the same command again".into());
+        }
+        now.check(&base)?;
+        // Without any package left, the server still has its name and its way in (R5). It is
+        // written first, and does not count while there is another one.
+        if rest.services.is_empty() {
+            save_no_apps(&dir, rest)?;
         }
         // Its photos and files stay, and are still out of reach of the other apps.
         keep_hidden(&base, &kept)?;
@@ -995,6 +1304,352 @@ fn apps_of<'a>(gone: &'a package::Package, rest: &[&package::Package]) -> Vec<&'
     let has = |n: &str| rest.iter().any(|p| p.services.iter().any(|r| r.name == n));
     let names = gone.services.iter().map(|s| s.name.as_str());
     names.filter(|n| !has(n)).collect()
+}
+
+/// Writes down that the server has no apps, beside what is there: the only package of an old
+/// server has the name that `save_package` writes.
+fn save_no_apps(dir: &Path, rest: &package::Package) -> Result<(), String> {
+    installed::save(dir, &(rest.clone(), package::EMPTY.to_owned()))
+}
+
+fn not_half_deleted(base: &Layout, name: &str) -> Result<(), String> {
+    let all = removed::read(&base.state())?;
+    match all
+        .iter()
+        .find(|r| r.name == name && !r.deleting.is_empty())
+    {
+        Some(r) => Err(format!(
+            "deleting the data of `{name}` did not end. First: sudo odiseus data delete {name} {}",
+            r.deleting
+                .iter()
+                .map(|i| format!("'{}'", i.replace('\'', "'\\''")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )),
+        None => Ok(()),
+    }
+}
+
+/// A package that was removed, and what is installed now, as one. None if it is installed
+/// again, or its list says nothing that can be read.
+fn gone_and_rest(
+    base: &Layout,
+    one: &removed::Removed,
+) -> Result<Option<(package::Package, package::Package)>, String> {
+    let there = there(base)?;
+    if there.iter().any(|(p, _)| p.name == one.name) {
+        return Ok(None);
+    }
+    let gone = package::check(&one.package)
+        .map_err(|_| format!("what is written of `{}` is damaged", one.name))?;
+    let rest = match there.is_empty() {
+        true => package::check(package::EMPTY).map_err(|_| "the empty package is wrong")?,
+        false => installed::together(&there),
+    };
+    Ok(Some((gone, rest)))
+}
+
+/// `odiseus data list`: what was removed, since when, and what there is to delete of it.
+fn data_list(json: bool) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    if !base.state().join("odiseus.db").exists() {
+        return Err("nothing is installed, or this needs sudo".into());
+    }
+    data_disk_is_there(&base)?;
+    let mut list = Vec::new();
+    for one in removed::read(&base.state())? {
+        let Some((gone, rest)) = gone_and_rest(&base, &one)? else {
+            continue;
+        };
+        let items = leftovers::items(&base, &gone, &rest)?;
+        let bytes = removed::size(&removed::places(&base, &gone, &rest));
+        list.push(serde_json::json!({
+            "package": one.name,
+            "since": one.since,
+            "bytes": bytes,
+            "items": items,
+            "deleting": one.deleting,
+        }));
+    }
+    if json {
+        println!("{}", serde_json::json!({ "removed": list }));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if list.is_empty() {
+        println!("Nothing that was removed has data here.");
+    }
+    for one in &list {
+        println!(
+            "{} ({} MB)",
+            one["package"].as_str().unwrap_or_default(),
+            one["bytes"].as_u64().unwrap_or_default() / 1_000_000
+        );
+        if one["deleting"].as_array().is_some_and(|d| !d.is_empty()) {
+            let name = one["package"].as_str().unwrap_or_default();
+            if let Err(e) = not_half_deleted(&base, name) {
+                println!("  {e}");
+            }
+        }
+        for item in one["items"].as_array().into_iter().flatten() {
+            println!(
+                "  {}  ({} MB)",
+                item["id"].as_str().unwrap_or_default(),
+                item["bytes"].as_u64().unwrap_or_default() / 1_000_000
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The folders of photos or files of a removed package that nothing installed uses.
+fn kept_of_removed(base: &Layout, one: &removed::Removed) -> Result<Vec<PathBuf>, String> {
+    let Some((gone, rest)) = gone_and_rest(base, one)? else {
+        return Ok(Vec::new());
+    };
+    let used = large::folders(base, &rest);
+    let mut mine = large::all_folders(base, &gone);
+    mine.retain(|f| !used.contains(f));
+    Ok(mine)
+}
+
+/// The folders of what was removed whose copy was asked for and has not ended well yet.
+fn copies_asked(base: &Layout) -> Result<Vec<(String, Vec<PathBuf>)>, String> {
+    let mut asked = Vec::new();
+    for one in removed::read(&base.state())? {
+        if one.copy && one.copied.is_none() {
+            let folders = kept_of_removed(base, &one)?;
+            if !folders.is_empty() && folders.iter().all(|f| f.is_dir()) {
+                asked.push((one.name, folders));
+            }
+        }
+    }
+    Ok(asked)
+}
+
+/// Writes down how the copy of what was removed ended. It is a copy only if it has the files and
+/// the backup of the apps that goes with them. One that failed is not tried again on its own: it
+/// could leave no room for the copies of what is installed.
+fn settle_copies(
+    base: &Layout,
+    asked: &[(String, Vec<PathBuf>)],
+    copied: bool,
+    // The backup that asked for this copy, if one did; in it, its file, if it was made.
+    owed: Option<Option<String>>,
+) -> Result<(), String> {
+    let state = base.state();
+    // An update or an install may be running after hours of copying.
+    let mut tries = 0;
+    let _lock = loop {
+        match lock::acquire(&state.join("lock")) {
+            Ok(l) => break l,
+            Err(_) if tries < 4320 => std::thread::sleep(std::time::Duration::from_secs(5)),
+            Err(e) => return Err(e.to_string()),
+        }
+        tries += 1;
+    };
+    let failed = !copied || owed == Some(None);
+    let backup = owed.flatten();
+    let mut held = None;
+    saving::change(&state, |plan| {
+        let Some(plan) = plan else { return Ok(()) };
+        let large = plan.large.clone().unwrap_or_default();
+        let paired = backup
+            .as_deref()
+            .filter(|b| !failed && large.pair.as_deref() == Some(*b));
+        if let Some(backup) = paired {
+            for (name, _) in asked {
+                plan.held.insert(name.clone(), backup.to_owned());
+            }
+            held = Some(large.id);
+        }
+        Ok(())
+    })?;
+    for (name, _) in asked {
+        removed::change(&state, name, |mut r| {
+            // Not if it was deleted meanwhile.
+            if r.copy {
+                match &held {
+                    Some(id) => (r.copied, r.copied_in) = (Some(names::now()), Some(id.clone())),
+                    None if failed => (r.copy, r.failed) = (false, true),
+                    // It ended long after its backup: the next backup makes the two go together.
+                    None => {}
+                }
+            }
+            Some(r)
+        })?;
+    }
+    Ok(())
+}
+
+/// `odiseus data copy`: a backup that takes the photos or files of a removed package too, to
+/// make before deleting them (spec: remove, R11). It deletes nothing.
+fn data_copy(name: &str) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let state = base.state();
+    if !state.join("odiseus.db").exists() {
+        return Err("nothing is installed, or this needs sudo".into());
+    }
+    data_disk_is_there(&base)?;
+    let plan = saving::read(&state)?
+        .filter(|p| !p.recipient.is_empty())
+        .ok_or("backups are always encrypted, and there is no key yet: sudo odiseus backup key")?;
+    let to = saving::folder(&plan)?;
+    {
+        let _lock = lock::acquire(&state.join("lock")).map_err(|e| e.to_string())?;
+        if large::progress(&state).is_some() {
+            return Err("your files are being copied now. Wait until it ends".into());
+        }
+        let one = removed::read(&state)?.into_iter().find(|r| r.name == name);
+        let one = one.ok_or(format!("`{name}` is not in the list of what was removed"))?;
+        let folders = kept_of_removed(&base, &one)?;
+        let folders: Vec<PathBuf> = folders.into_iter().filter(|f| f.is_dir()).collect();
+        if folders.is_empty() {
+            return Err(format!("`{name}` has no files that a backup can take"));
+        }
+        // What these copies have already takes no more room: only what is new goes.
+        let there = large::list(&base).unwrap_or_default();
+        let new: Vec<PathBuf> = folders
+            .into_iter()
+            .filter(|f| !there.iter().any(|c| c.paths.contains(f)))
+            .collect();
+        let needed = removed::size(&new);
+        let free = preflight::free_bytes(&to);
+        if needed > free {
+            return Err(format!(
+                "there is not enough room in {}: {} GB are needed and {} GB are free",
+                to.display(),
+                needed.div_ceil(1 << 30),
+                free >> 30
+            ));
+        }
+        removed::change(&state, name, |mut r| {
+            (r.copy, r.copied, r.copied_in, r.failed) = (true, None, None, false);
+            Some(r)
+        })?;
+    }
+    backup_command(None)
+}
+
+/// `odiseus data delete`: for ever (spec: remove, R10 to R15). The same words finish it.
+fn data_delete(name: &str, items: &[String], yes: bool) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let db = base.state().join("odiseus.db");
+    if !db.exists() {
+        return Err("nothing is installed, or this needs sudo".into());
+    }
+    let find = || -> Result<_, String> {
+        let all = removed::read(&base.state())?;
+        let one = all.into_iter().find(|r| r.name == name);
+        let one = one.ok_or(format!("`{name}` is not in the list of what was removed"))?;
+        let both = gone_and_rest(&base, &one)?;
+        let (gone, rest) = both.ok_or(format!("`{name}` is installed: its data is in use"))?;
+        let there = leftovers::items(&base, &gone, &rest)?;
+        let known = |i: &String| there.iter().any(|t| t.id == *i) || one.deleting.contains(i);
+        match items.iter().find(|i| !known(i)) {
+            Some(i) => Err(format!(
+                "there is no `{i}` to delete; `sudo odiseus data list` names what there is"
+            )),
+            None => Ok((one, gone, rest)),
+        }
+    };
+    find()?;
+    if !yes {
+        println!("This deletes for ever, from this server:");
+        for i in items {
+            println!("  - {i}");
+        }
+        println!("The copies that there are in your backups are not deleted.");
+        print!("To go on, type DELETE: ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let read = std::io::stdin().lock().read_line(&mut line);
+        if read.is_err() || !matches!(line.trim(), "DELETE" | "BORRAR") {
+            println!("Nothing was deleted.");
+            return Ok(ExitCode::from(1));
+        }
+    }
+    let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+    finish_interrupted(&base)?;
+    data_disk_is_there(&base)?;
+    if large::progress(&base.state()).is_some() {
+        return Err("your files are being copied to the other disk. Wait until it ends".into());
+    }
+    if base.state().join(REMOVING).exists() {
+        return Err(format!(
+            "a removal did not end. First: sudo odiseus install {}",
+            places(&base).package_dir().display()
+        ));
+    }
+    let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        return Err(update::unfinished_message(&u));
+    }
+    let (_, gone, rest) = find()?;
+    // No app of it may be running while its files go.
+    let running = Containers::new(places(&base)).all()?;
+    let mine = apps_of(&gone, &[&rest]);
+    if let Some(app) = mine
+        .iter()
+        .find(|a| running.contains(&compose::container(a)))
+    {
+        return Err(format!(
+            "`{app}` is still there. First: sudo odiseus install"
+        ));
+    }
+    let owner = server::odiseus_ids()
+        .ok_or("the odiseus user is not there")?
+        .0;
+    if let Some(f) = leftovers::not_ours(&base, &gone, &rest, owner).first() {
+        return Err(format!(
+            "{} has files of somebody else, so Odiseus did not make it: nothing was deleted",
+            f.display()
+        ));
+    }
+    leftovers::look(&base, &gone, &rest, items)?;
+    removed::change(&base.state(), name, |mut r| {
+        let more = items.iter().filter(|i| !r.deleting.contains(i));
+        r.deleting.extend(more.cloned().collect::<Vec<_>>());
+        // A copy that did not end must not be tried on what goes.
+        r.copy &= r.copied.is_some();
+        Some(r)
+    })?;
+    leftovers::delete(&base, &gone, &rest, items)?;
+    let apps = leftovers::apps_that_go(&gone, &rest, items);
+    // Before their records, which say that there were some.
+    leftovers::forget_copies(&base, &apps)?;
+    for app in &apps {
+        state.forget_app(app).map_err(|e| e.to_string())?;
+    }
+    leftovers::forget_secrets(&base, &apps)?;
+    leftovers::forget_choices(&base, &gone, &apps, Path::new(player::OWN))?;
+    // The profiles of the language are in the databases that are gone.
+    if apps.iter().any(|a| a == "radarr" || a == "sonarr") {
+        state
+            .forget_setting(choice::SETTING)
+            .map_err(|e| e.to_string())?;
+        for file in [
+            odiseus::shown::FILE,
+            "heard.json",
+            "subtitles.json",
+            "waiting.json",
+        ] {
+            match std::fs::remove_file(base.state().join(file)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("cannot remove {file}: {e}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    let nothing = leftovers::items(&base, &gone, &rest)?.is_empty();
+    // On the disks before the mark goes, or a power cut could bring files back without one.
+    rustix::fs::sync();
+    removed::change(&base.state(), name, |mut r| {
+        r.deleting.retain(|i| !items.contains(i));
+        (!nothing || !r.deleting.is_empty()).then_some(r)
+    })?;
+    println!("Deleted.");
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Takes away the containers of a package that is not one of the installed ones any more.
@@ -1030,8 +1685,32 @@ fn finish_removal(base: &Layout, state: &mut State) -> Result<(), String> {
             state.set_manual(&start, false).map_err(|e| e.to_string())?;
         }
     }
+    let downloads = |p: &package::Package| p.services.iter().any(|s| s.app == "qbittorrent");
+    if downloads(&gone) && !there.iter().any(|(p, _)| downloads(p)) {
+        server::remove_gate()?;
+        downloads::Health::forget(&base.state());
+    }
     // Unless it is being installed again already.
     if !there.iter().any(|(p, _)| p.name == gone.name) {
+        // Nobody opens from outside what is not here, also if it is added again (R8).
+        let rest: Vec<_> = there.iter().map(|(p, _)| p).collect();
+        service::forget_outside(&apps_of(&gone, &rest))?;
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let one = removed::Removed {
+            name: gone.name.clone(),
+            since,
+            package: text,
+            deleting: Vec::new(),
+            copy: false,
+            copied: None,
+            copied_in: None,
+            failed: false,
+        };
+        removed::add(&base.state(), one)?;
+        // The choice was of what is added: added again, it is made again.
+        large::keep_in_copies(&base.apps(), &gone, true)?;
         state
             .remove_package(&gone.name)
             .map_err(|e| e.to_string())?;
@@ -1068,12 +1747,20 @@ fn no_apps_yet(base: &Layout) -> bool {
     installed::server(&places(base).package_dir()).is_ok_and(|p| p.services.is_empty())
 }
 
+/// There is no data yet: no apps, nothing that is being removed, and nothing that was removed
+/// left any behind.
+fn no_data_yet(base: &Layout) -> bool {
+    no_apps_yet(base)
+        && !base.state().join(REMOVING).exists()
+        && removed::read(&base.state()).is_ok_and(|r| r.is_empty())
+}
+
 /// The folders of this server. The data folder is the one given, or the one it was
 /// installed with; the second value says that it is not the default.
 fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
     let mut base = Layout::standard(0, 0, &timezone());
     // Without apps there is no data yet, so its folder can still be chosen.
-    let installed = base.state().join("data-root-device").exists() && !no_apps_yet(&base);
+    let installed = base.state().join("data-root-device").exists() && !no_data_yet(&base);
     let recorded = match std::fs::read_to_string(base.state().join("data-root")) {
         Ok(p) if installed => Some(PathBuf::from(p)),
         _ => None,
@@ -1098,6 +1785,7 @@ fn layout(data_root: Option<&PathBuf>) -> Result<(Layout, bool), String> {
         // One that cannot be read is on: Caddy stays as it is, and `outside off` still works.
         base.outside = base.domain.is_some() && !matches!(tunnel::read(&base.root), Ok(None));
         base.hidden = hidden(&base)?;
+        base.downloads = downloads_choice(&base)?.gate();
     }
     Ok((base, other))
 }
@@ -1355,7 +2043,7 @@ fn backup_command(dest: Option<&Path>) -> Result<ExitCode, String> {
                 large::UNIT
             ),
             // It is written down as pending, and the service tries it again.
-            Err(e) => println!("NOTE: the copy of your photos and files did not start: {e}"),
+            Err(e) => println!("NOTE: the second copy of your things did not start: {e}"),
         }
     }
     result
@@ -1366,8 +2054,11 @@ fn photos_copy() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let pkg = installed::server(&places(&base).package_dir())
         .map_err(|_| "nothing is installed yet, or this needs sudo")?;
-    let folders = large::folders(&base, &pkg);
+    let mut folders = large::folders(&base, &pkg);
+    let asked = copies_asked(&base)?;
+    folders.extend(asked.iter().flat_map(|(_, f)| f.clone()));
     if folders.is_empty() {
+        large::nothing_to_copy(&base)?;
         println!("The installed apps have no folder that needs this copy.");
         return Ok(ExitCode::SUCCESS);
     }
@@ -1377,7 +2068,18 @@ fn photos_copy() -> Result<ExitCode, String> {
     let ready = data_disk_is_there(&base).and_then(|()| {
         update::check_own_folders(&runner(&base, pkg, Arc::clone(&secrets)), &there)
     });
-    large::copy(&base, &secrets, &folders, ready, names::now)?;
+    // Not a failure of the one that runs, which says how it ends.
+    if large::progress(&base.state()).is_some() {
+        return Err("the folders are being copied already".into());
+    }
+    // Who asked for this copy, and the backup of the apps if it was made.
+    let owed = saving::read(&base.state())?.and_then(|p| p.large?.owed);
+    let owed = owed.map(|o| o.backup);
+    let result = large::copy(&base, &secrets, &folders, ready, names::now);
+    if !asked.is_empty() {
+        settle_copies(&base, &asked, result.is_ok(), owed)?;
+    }
+    result?;
     println!("Done: what was new in your photos and files is copied.");
     Ok(ExitCode::SUCCESS)
 }
@@ -1431,7 +2133,8 @@ fn lost_look() -> Result<ExitCode, String> {
     let (base, _) = layout(None)?;
     let pkg = installed::server(&places(&base).package_dir())
         .map_err(|_| "nothing is installed yet, or this needs sudo")?;
-    let kept: Vec<PathBuf> = large::folders(&base, &pkg)
+    // Also what was left out since: older copies hold it, and it is still where it was.
+    let kept: Vec<PathBuf> = large::all_folders(&base, &pkg)
         .iter()
         .filter_map(|f| f.strip_prefix(&base.data_root).ok().map(Path::to_owned))
         .collect();
@@ -1467,6 +2170,7 @@ fn photos_moved() -> Result<ExitCode, String> {
 fn has_photos(base: &Layout) -> bool {
     let pkg = installed::server(&places(base).package_dir());
     pkg.is_ok_and(|p| !large::folders(base, &p).is_empty())
+        || copies_asked(base).is_ok_and(|a| !a.is_empty())
 }
 
 /// The secrets without which the apps of a backup would not work again.
@@ -1493,11 +2197,22 @@ fn needed_secrets(pkg: &package::Package, made: impl Fn(&str) -> bool) -> Vec<St
             needed.push(format!("{}.env", s.name));
         }
     }
-    // These two take the password before their login counts as done.
+    for s in pkg.services.iter().filter(|s| s.app == "navidrome") {
+        if made("navidrome.ready") {
+            needed.extend([
+                format!("{}.encryption_key", s.name),
+                format!("{}.env", s.name),
+            ]);
+        }
+    }
+    // These take the password before their login counts as done.
     let first = [
         "qbittorrent.config",
         "jellyfin.first_run",
         "immich.first_run",
+        "navidrome.first_run",
+        "audiobookshelf.first_run",
+        "mealie.first_run",
     ];
     if first.iter().chain(adapters::LOGINS).any(|id| made(id)) {
         needed.push("admin.password".into());
@@ -1578,7 +2293,14 @@ fn make_backup(
         made,
         data_root: base.data_root.display().to_string(),
         hidden: base.hidden.clone(),
+        removed: removed::read(&base.state())?,
         language: state.setting(choice::SETTING).map_err(|e| e.to_string())?,
+        look: match std::fs::read_to_string(player::OWN) {
+            Ok(look) => Some(look),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{}: {e}", player::OWN)),
+        },
+        downloads: kept_choice(&downloads_choice(&base)?)?,
         created: date.stdout.trim().to_owned(),
         uid,
         gid,
@@ -1614,6 +2336,7 @@ fn make_backup(
                     let db = pkg.services.iter().find(|s| s.app == "immich-db");
                     secrets.get(&format!("{}.password", db.map_or("immich-db", |s| &s.name)))
                 }
+                Some("navidrome") => secrets.get(&format!("{service}.encryption_key")),
                 _ => secrets.get(&format!("{service}.api_key")),
             };
             if !key.is_ok_and(|k| !k.trim().is_empty() && text.contains(k.trim())) {
@@ -1624,11 +2347,11 @@ fn make_backup(
             }
         }
     }
-    if !large::folders(&base, &pkg).is_empty()
+    if (!large::folders(&base, &pkg).is_empty() || copies_asked(&base).is_ok_and(|a| !a.is_empty()))
         && let Some(plan) = saving::read(&base.state())?
         && let Err(e) = large::prepare(&secrets, &plan)
     {
-        println!("NOTE: about the copy of your photos and files: {e}");
+        println!("NOTE: about the second copy of your things: {e}");
     }
     let pkg = Arc::new(pkg);
     let runner = ServerRunner {
@@ -1728,6 +2451,21 @@ fn logins_already_set(
     logins.filter(|id| held.contains(id)).filter(set).collect()
 }
 
+/// A file without encryption is taken only when it is asked for by name.
+fn may_restore(encrypted: bool, should_be: bool, unencrypted: bool) -> Result<(), &'static str> {
+    match (encrypted, should_be, unencrypted) {
+        (true, _, _) => Ok(()),
+        // Somebody may have put it in the place of the good one.
+        (false, true, _) => {
+            Err("should be encrypted and it is not: it is not a backup that Odiseus made.")
+        }
+        (false, false, false) => Err(
+            "is not encrypted. Only the first version of Odiseus made backups like that, and whoever could change the file controls this server afterwards. If you trust where it has been, add --unencrypted.",
+        ),
+        (false, false, true) => Ok(()),
+    }
+}
+
 /// Brings a backup to a server without Odiseus, then runs the normal install on it.
 fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
     // From the panel. Whatever happens next, it does not stay there.
@@ -1742,6 +2480,11 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
     let (base, given) = layout(args.data_root.as_ref())?;
     let places = places(&base);
     if backup::is_in_place(&places, file) {
+        // Going on needs no look at the file, but one without encryption is still asked for.
+        if matches!(saving::is_encrypted(file), Ok(false)) {
+            may_restore(false, args.key_file.is_some(), args.unencrypted)
+                .map_err(|why| format!("{} {why}", file.display()))?;
+        }
         println!("The files of that backup are in place already. Going on with its apps.");
         let package = places.package_dir();
         return Ok(install(
@@ -1760,6 +2503,15 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         )),
     };
     check(&facts, &[])?;
+    let named_age = file.extension().is_some_and(|e| e == "age");
+    let encrypted = saving::is_encrypted(file)?;
+    // Said before asking anything.
+    may_restore(
+        encrypted,
+        named_age || args.key_file.is_some(),
+        args.unencrypted,
+    )
+    .map_err(|why| format!("{} {why}\nNothing was put in place.", file.display()))?;
     println!(
         "Odiseus will restore the apps, settings and passwords in {}, and your photos and files if they are beside it.\nFilms, series and downloads are not in a backup. Copy them to {} BEFORE going on: apps can forget files they do not find.",
         file.display(),
@@ -1769,18 +2521,10 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         println!("Nothing was changed.");
         return Ok(ExitCode::from(1));
     }
-    let named_age = file.extension().is_some_and(|e| e == "age");
-    let key = match (saving::is_encrypted(file)?, &args.key_file) {
-        // Somebody may have put it in the place of the good one.
-        (false, key) if named_age || key.is_some() => {
-            return Err(format!(
-                "{} should be encrypted and it is not: it is not a backup that Odiseus made.\nNothing was put in place.",
-                file.display()
-            ));
-        }
+    let key = match (encrypted, &args.key_file) {
         (false, _) => {
             println!(
-                "WARNING: this file is not encrypted, as in the first version of Odiseus. Whoever could change it can put anything in this server."
+                "WARNING: this file is not encrypted, as in the first version of Odiseus. Whoever could change it controls this server afterwards."
             );
             if !args.yes && !confirm() {
                 println!("Nothing was changed.");
@@ -1837,7 +2581,23 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
     }
     let ids = server::odiseus_ids().ok_or("the odiseus user does not exist")?;
     // Before the apps that name them. A cut here starts again with nothing in place.
-    if !args.without_photos && !large::folders(&base, &found.package).is_empty() {
+    let removed_folders = {
+        let mut all = vec![(found.package.clone(), String::new())];
+        for one in found.manifest.removed.iter().filter(|r| r.copy) {
+            let gone = package::check(&one.package)
+                .map_err(|_| format!("what the backup says of `{}` is damaged", one.name))?;
+            all.push((gone, String::new()));
+        }
+        let mut all = installed::together(&all);
+        let used = large::all_folders(&base, &found.package);
+        all.folders.retain(|f| {
+            f.is_kept() && !used.contains(&base.data_root.join(f.default.trim_end_matches('/')))
+        });
+        all
+    };
+    // What did not come whole of what was removed is not copied again as if it had.
+    let mut lost = false;
+    if !args.without_photos {
         let moved = large::Moved {
             file,
             old_root: Path::new(old_data),
@@ -1845,9 +2605,36 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
             new_user: ids,
         };
         let key = key.as_deref().unwrap_or_default();
-        if let Err(e) = large::bring_all(&base, &found.package, &moved, key, &|s| println!("{s}")) {
+        let say = &|s: &str| println!("{s}");
+        // What was left out of the copies is not in them.
+        let off = large::left_out(&places.unpacked_apps());
+        for f in found
+            .package
+            .folders
+            .iter()
+            .filter(|f| off.contains(&f.role))
+        {
+            say(&format!(
+                "NOTE: {} was chosen to be left out of the copies, so it does not come back.",
+                base.data_root
+                    .join(f.default.trim_end_matches('/'))
+                    .display()
+            ));
+        }
+        let wanted = large::without(&found.package, &off);
+        if !large::folders(&base, &wanted).is_empty()
+            && let Err(e) = large::bring_all(&base, &wanted, &moved, key, say)
+        {
             backup::discard(&places);
             return Err(e);
+        }
+        // Apart, and it never stops the restore: nothing installed needs it.
+        if !large::folders(&base, &removed_folders).is_empty()
+            && let Err(e) = large::bring_all(&base, &removed_folders, &moved, key, say)
+        {
+            println!("NOTE: what had been removed did not come back whole: {e}");
+            println!("The rest is restored. Its copies stay on the disk of the backups.");
+            lost = true;
         }
     }
     let plan = plan::plan(&found.package);
@@ -1910,15 +2697,34 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         for id in &manual {
             state.set_manual(id, true).map_err(|e| e.to_string())?;
         }
+        let keys = base.secrets().join(protection::PRIVATE_KEY).exists();
+        restored_choice(found.manifest.downloads.as_deref(), keys)?.save(&base.state())?;
         if let Some(language) = &found.manifest.language {
             state
                 .set_setting(choice::SETTING, language)
                 .map_err(|e| e.to_string())?;
         }
+        // The record of the player's look follows the data of the player that came.
+        player::bring(
+            &places.root.join("apps").join(player::BACKED),
+            std::path::Path::new(player::OWN),
+        )?;
         // What `install` knows of an installed server, so that whatever runs next goes on with
         // this folder and these versions.
         keep_data_root(&base, facts.device_now)?;
         keep_hidden(&base, &found.manifest.hidden)?;
+        for one in &found.manifest.removed {
+            // What was half deleted was on the other server.
+            let mut one = one.clone();
+            one.deleting.clear();
+            // Nor were these disks: the next backup copies again what came.
+            (one.copied, one.copied_in, one.failed) = (None, None, false);
+            one.copy &= !lost;
+            one.copy &= kept_of_removed(&base, &one)?
+                .iter()
+                .all(|f| std::fs::read_dir(f).is_ok_and(|mut d| d.next().is_some()));
+            removed::add(&base.state(), one)?;
+        }
         note_packages(&mut state, &found.packages)?;
         backup::note_in_place(&places, file)
     });
@@ -2401,7 +3207,7 @@ fn photos_trouble(plan: &saving::Plan, running: bool) -> Vec<Cause> {
     let why = large.problem.as_ref().filter(|_| !running);
     let problem = why.map(|why| {
         cause(
-            format!("the copy of your photos and files: {why}"),
+            format!("the second copy of your things: {why}"),
             "make one now, and see what it says: sudo odiseus copies copy",
         )
     });
@@ -2819,7 +3625,11 @@ fn language_set(language: &str, subtitles: Option<&str>) -> Result<ExitCode, Str
     state
         .set_setting(choice::SETTING, &text)
         .map_err(|e| e.to_string())?;
-    let shown = kept(&base.state().join(odiseus::shown::FILE))?;
+    let mut shown: odiseus::shown::Shown = kept(&base.state().join(odiseus::shown::FILE))?;
+    // Said at once, not only at the next check.
+    if done.is_ok() {
+        shown.nowhere = runner.nowhere_to_search().unwrap_or(shown.nowhere);
+    }
     say_shown(&base, &after, shown)?;
     done?;
     for changed in &choice.changed_by_others {
@@ -2856,6 +3666,8 @@ fn language_check() -> Result<ExitCode, String> {
         waiting: kept(&file(WAITING))?,
         told: kept(&file(TOLD))?,
         shown: std::mem::take(&mut shown.apps),
+        nowhere: shown.nowhere,
+        out_of_subtitles: shown.out_of_subtitles,
     };
     let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
     let runner = runner(&base, pkg, Arc::new(secrets));
@@ -2877,6 +3689,8 @@ fn language_check() -> Result<ExitCode, String> {
     let kept_told = keep(&file(TOLD), &memory.told);
     shown.account = runner.account_state(&memory.told);
     shown.apps = memory.shown;
+    shown.nowhere = memory.nowhere;
+    shown.out_of_subtitles = memory.out_of_subtitles;
     shown.at = now.seconds;
     say_shown(&base, &choice, shown)?;
     kept_heard.and(kept_waiting).and(kept_told)?;
@@ -2994,8 +3808,8 @@ fn language_account(from: Option<&str>) -> Result<ExitCode, String> {
         let _lock = for_name(&base)?;
         let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
         for (name, value) in [
-            ("opensubtitles.user", &account.user),
-            ("opensubtitles.password", &account.password),
+            (odiseus::subtitles::SECRETS[0], &account.user),
+            (odiseus::subtitles::SECRETS[1], &account.password),
         ] {
             secrets.replace(name, value).map_err(|e| e.to_string())?;
         }
@@ -3028,7 +3842,427 @@ fn language_care() -> Result<ExitCode, String> {
     }
 }
 
+fn protect_args<'a>(file: &'a str, mut rest: &[&str]) -> Option<Command<'a>> {
+    use protection::Company;
+    let (mut company, mut port) = (Company::Other, None);
+    while let [flag, value, more @ ..] = rest {
+        match *flag {
+            "--company" => {
+                company = match *value {
+                    "proton" => Company::Proton,
+                    "airvpn" => Company::Airvpn,
+                    "mullvad" => Company::Mullvad,
+                    "other" => Company::Other,
+                    _ => return None,
+                }
+            }
+            "--port" => port = Some(value.parse().ok().filter(|p| *p > 0)?),
+            _ => return None,
+        }
+        rest = more;
+    }
+    rest.is_empty()
+        .then_some(Command::DownloadsProtect(file, company, port))
+}
+
+/// What a backup keeps of the choice. Nothing while nobody chose.
+fn kept_choice(choice: &protection::Choice) -> Result<Option<String>, String> {
+    match choice {
+        protection::Choice::Unasked => Ok(None),
+        _ => serde_json::to_string(choice)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+/// The choice of a server that is brought back. A backup without one is from before there was a
+/// choice, of a server that downloaded: nothing is cut, unless it has the keys of a VPN.
+fn restored_choice(kept: Option<&str>, keys: bool) -> Result<protection::Choice, String> {
+    match kept {
+        Some(text) => serde_json::from_str(text)
+            .map_err(|e| format!("the choice for the downloads in this backup: {e}")),
+        None if keys => Ok(protection::Choice::Held),
+        None => Ok(protection::Choice::Unasked),
+    }
+}
+
+/// The choice for the downloads. Keys without it are of a choice that was lost: nothing is
+/// downloaded until it is made again, rather than openly.
+fn downloads_choice(base: &Layout) -> Result<protection::Choice, String> {
+    let choice = protection::Choice::read(&base.state())?;
+    let lost = !base.state().join(protection::FILE).exists()
+        && base.secrets().join(protection::PRIVATE_KEY).exists();
+    Ok(match lost {
+        true => protection::Choice::Held,
+        false => choice,
+    })
+}
+
+/// The package of this server and the service of its downloads.
+fn downloads_service(base: &Layout) -> Result<(package::Package, String), String> {
+    let pkg = installed::server(&places(base).package_dir())
+        .map_err(|_| "cannot read the installed package, or this needs sudo".to_owned())?;
+    let service = pkg.services.iter().find(|s| s.app == "qbittorrent");
+    let name = service.map(|s| s.name.clone()).ok_or(
+        "there are no downloads on this server. They come with: sudo odiseus install multimedia",
+    )?;
+    Ok((pkg, name))
+}
+
+/// How the step that starts the downloads is.
+fn downloads_start(base: &Layout, lock: &lock::RunLock) -> Result<Option<OpState>, String> {
+    let state = State::open(&base.state().join("odiseus.db"), lock).map_err(|e| e.to_string())?;
+    if let Some(u) = state.unfinished_update().map_err(|e| e.to_string())? {
+        return Err(update::unfinished_message(&u));
+    }
+    let start = state
+        .operation("qbittorrent.start")
+        .map_err(|e| e.to_string())?;
+    Ok(start.map(|r| r.state))
+}
+
+/// Reads the file of a VPN, keeps its keys with the secrets and puts the downloads behind it.
+fn downloads_protect(
+    file: &Path,
+    company: protection::Company,
+    open_port: Option<u16>,
+) -> Result<ExitCode, String> {
+    let text =
+        std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+    // The one of the panel waited only to be read.
+    if file == Path::new(service::DOWNLOADS) {
+        let _ = std::fs::remove_file(file);
+    }
+    let text = text?;
+    let w = protection::read(&text).map_err(|e| e.to_string())?;
+    let mut vpn = protection::Vpn {
+        company,
+        public_key: w.public_key,
+        addresses: w.addresses,
+        ip: protection::address_of(&w.host, w.port)?,
+        host: w.host,
+        port: w.port,
+        stamp: 0,
+        open_port,
+    };
+    let keys = (w.private_key, w.shared_key);
+    let code = choose(|secrets| {
+        secrets_of(secrets, &mut vpn, Some(&keys))?;
+        Ok(protection::Choice::Vpn(vpn))
+    })?;
+    if code != ExitCode::SUCCESS {
+        return Ok(code);
+    }
+    println!("Looking where the downloads go out. It can take a minute.");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let _ = downloads_care()?;
+        let (base, _) = layout(None)?;
+        let health = downloads::Health::read(&base.state());
+        if health.problem == Some(downloads::Problem::HomeAddress) {
+            return Err("with this file the downloads go out with the address of your home, so they stay stopped. It is not the file of a VPN outside your home".into());
+        }
+        if health.protected() || std::time::Instant::now() > until {
+            return downloads_status();
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+}
+
+/// Writes what Gluetun reads, from the keys given or the ones kept.
+fn secrets_of(
+    secrets: &SecretStore,
+    vpn: &mut protection::Vpn,
+    given: Option<&(String, Option<String>)>,
+) -> Result<(), String> {
+    let said = |e: odiseus::secrets::SecretError| e.to_string();
+    let (private, shared) = match given {
+        Some((private, shared)) => {
+            secrets
+                .replace(protection::PRIVATE_KEY, private)
+                .map_err(said)?;
+            match shared {
+                Some(k) => secrets.replace(protection::SHARED_KEY, k),
+                None => secrets.remove(protection::SHARED_KEY),
+            }
+            .map_err(said)?;
+            (private.clone(), shared.clone())
+        }
+        None => (
+            secrets.get(protection::PRIVATE_KEY).map_err(said)?,
+            secrets.get(protection::SHARED_KEY).ok(),
+        ),
+    };
+    let conf = protection::conf(vpn, &private, shared.as_deref());
+    vpn.stamp = protection::stamp(&conf);
+    secrets.replace(protection::CONF, &conf).map_err(said)?;
+    secrets
+        .replace(protection::RULES, &protection::rules(vpn))
+        .map_err(said)
+}
+
+fn downloads_open(open: bool) -> Result<ExitCode, String> {
+    if open {
+        println!(
+            "Without a VPN, everyone who shares the same file sees the address of your home on the\ninternet, and your internet company can see that you use this kind of download."
+        );
+        if std::io::stdin().is_terminal() && !confirm() {
+            println!("Nothing was changed.");
+            return Ok(ExitCode::from(1));
+        }
+    }
+    let code = choose(|secrets| {
+        for name in [
+            protection::PRIVATE_KEY,
+            protection::SHARED_KEY,
+            protection::CONF,
+            protection::RULES,
+        ] {
+            secrets.remove(name).map_err(|e| e.to_string())?;
+        }
+        Ok(match open {
+            true => protection::Choice::Open,
+            false => protection::Choice::Held,
+        })
+    })?;
+    if code == ExitCode::SUCCESS {
+        match open {
+            true => println!("The downloads are not protected."),
+            false => println!("The downloads are stopped until you choose again."),
+        }
+    }
+    Ok(code)
+}
+
+/// Writes a new choice and applies it.
+fn choose(
+    make: impl FnOnce(&SecretStore) -> Result<protection::Choice, String>,
+) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let lock = for_name(&base)?;
+    let (_, service) = downloads_service(&base)?;
+    if downloads_start(&base, &lock)? == Some(OpState::Manual) {
+        return Err(format!(
+            "the downloads are turned off. First: sudo odiseus start {service}"
+        ));
+    }
+    let secrets = SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?;
+    // While they still answer: what the port of the company changed goes back.
+    if let Ok(password) = secrets.get("admin.password")
+        && let Err(e) = downloads::restore_port(&base.state(), &service, &password)
+    {
+        println!("NOTE: the port of the downloads stays as the VPN had it: {e}");
+    }
+    let choice = make(&secrets)?;
+    choice.save(&base.state())?;
+    downloads::Health::forget(&base.state());
+    // Open ones stop now: whatever fails from here, they do not go on as they were.
+    if choice.gate() != protection::Gate::Open {
+        server::stop_if_open(&compose::container(&service))?;
+    }
+    drop(lock);
+    let (base, _) = layout(None)?;
+    let mut code = apply_name(&base)?;
+    if code != ExitCode::SUCCESS {
+        // Just after their network changes, the apps that use the downloads can fail to reach
+        // them for a moment.
+        println!("Trying once more in a moment.");
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        let (base, _) = layout(None)?;
+        code = apply_name(&base)?;
+    }
+    if code != ExitCode::SUCCESS {
+        eprintln!("The choice is kept. When the above is solved: sudo odiseus install multimedia");
+    }
+    Ok(code)
+}
+
+fn downloads_status() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let (_, service) = downloads_service(&base)?;
+    match downloads_choice(&base)? {
+        protection::Choice::Unasked | protection::Choice::Open => {
+            println!("Downloads: not protected.");
+        }
+        protection::Choice::Held => {
+            println!("Downloads: stopped until you choose how.");
+            let health = downloads::Health::read(&base.state());
+            if health.problem == Some(downloads::Problem::HomeAddress) {
+                println!("  The last VPN let them out with the address of the home.");
+            }
+        }
+        protection::Choice::Vpn(vpn) => {
+            let health = downloads::Health::read(&base.state());
+            let seen =
+                |a: Option<std::net::Ipv4Addr>| a.map_or("not known".to_owned(), |a| a.to_string());
+            let old = health.is_old(names::now());
+            if !old && health.protected() && downloads::joined(&service) {
+                println!("Downloads: protected.");
+            } else if !old && let Some(problem) = health.problem {
+                println!(
+                    "Downloads stopped: the protection is not connected ({}).",
+                    problem.words()
+                );
+            } else {
+                println!("Downloads: behind the VPN, not checked lately.");
+            }
+            println!("  VPN server: {}", vpn.host);
+            println!("  Address others see: {}", seen(health.outside));
+            println!("  Address of the home: {}", seen(health.home));
+            match health.port {
+                Some(port) => println!("  Open port: {port}"),
+                None => println!("  No open port: downloads work, sometimes slower."),
+            }
+            println!("Searches still go out from the home.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Starts again downloads that lost the network of the VPN, puts the port the company opened in
+/// them, and looks where they go out (R10, R13).
+fn downloads_care() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    if base.downloads == protection::Gate::Open {
+        downloads::Health::forget(&base.state());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Ok((pkg, service)) = downloads_service(&base) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    // Something else is running: next time.
+    let Ok(lock) = passing_lock(&base) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    // Only downloads that were installed to the end and are on: an installation that stopped
+    // half way, or an update to finish, is not for this look.
+    match downloads_start(&base, &lock) {
+        Ok(Some(OpState::Done)) => {}
+        Ok(Some(OpState::Manual)) => {
+            // Off because the user says so: nothing is wrong.
+            downloads::Health::forget(&base.state());
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => return Ok(ExitCode::SUCCESS),
+    }
+    // Nothing is started over a disk that is not there.
+    data_disk_is_there(&base)?;
+    same_data_disk(&base)?;
+    // Read again under the lock.
+    let (base, _) = layout(None)?;
+    let choice = downloads_choice(&base)?;
+    let secrets = Arc::new(SecretStore::open(&base.secrets(), 0).map_err(|e| e.to_string())?);
+    if !downloads::joined(&service) {
+        server::remove_container(&compose::container(&service))?;
+        let runner = runner(&base, pkg, Arc::clone(&secrets));
+        let l = runner.layout().ok_or("the odiseus user does not exist")?;
+        match runner.up(&l, &service)? {
+            Apply::Ok => {}
+            Apply::Failed(why) | Apply::Refused(why) | Apply::RestartFailed(why) => {
+                eprintln!("odiseus: {why}");
+            }
+            Apply::Interrupted => eprintln!("odiseus: the downloads were not started"),
+        }
+    }
+    let protection::Choice::Vpn(mut vpn) = choice else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let runs = downloads::joined(&service);
+    let outside = runs.then(|| downloads::outside_address(&service)).flatten();
+    let port = match vpn.company {
+        protection::Company::Proton => downloads::forwarded_port(),
+        _ => vpn.open_port,
+    };
+    if runs && let Some(port) = port {
+        let password = secrets.get("admin.password").map_err(|e| e.to_string())?;
+        if let Err(e) = downloads::set_port(&base.state(), &service, &password, port) {
+            eprintln!("odiseus: the port could not be put in the downloads: {e}");
+        }
+    }
+    let health = downloads::Health::after(
+        &downloads::Health::read(&base.state()),
+        names::now(),
+        runs,
+        outside,
+        downloads::home_address(),
+        port,
+    );
+    health.save(&base.state())?;
+    // The firewall does not see this: a VPN whose server is in the home. They stop until another
+    // choice is made.
+    if health.problem == Some(downloads::Problem::HomeAddress) {
+        eprintln!("odiseus: the downloads went out with the address of the home, so they stop");
+        protection::Choice::Held.save(&base.state())?;
+        server::remove_container(&compose::container(&service))?;
+        drop(lock);
+        let (base, _) = layout(None)?;
+        return apply_name(&base);
+    }
+    // A company can move its server to another address.
+    if health.problem == Some(downloads::Problem::NoAnswer)
+        && let Ok(ip) = protection::address_of(&vpn.host, vpn.port)
+        && ip != vpn.ip
+    {
+        vpn.ip = ip;
+        secrets_of(&secrets, &mut vpn, None)?;
+        protection::Choice::Vpn(vpn).save(&base.state())?;
+        drop(lock);
+        let (base, _) = layout(None)?;
+        return apply_name(&base);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Looks without the lock, which others need; takes it only to do something.
+/// The ports that Caddy publishes on this server.
+fn published(base: &Layout) -> Result<Vec<u16>, String> {
+    let dir = places(base).package_dir();
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let package = installed::server(&dir)
+        .map_err(|_| format!("what is installed cannot be read in {}", dir.display()))?;
+    Ok(compose::published_ports(&package, base.domain.as_deref()))
+}
+
+fn network_apply() -> Result<(), String> {
+    let (base, _) = layout(None)?;
+    odiseus::lan::apply(&base.state(), &published(&base)?)
+}
+
+fn network_show() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    println!(
+        "The apps and the panel answer only to the networks of the home:\n  private addresses, and the ones of a VPN such as Tailscale on this server"
+    );
+    for net in odiseus::lan::connected()? {
+        println!("  {net}   this server is connected to it");
+    }
+    for net in odiseus::lan::added(&base.state())? {
+        println!("  {net}   added by you");
+    }
+    println!("To let another one in: sudo odiseus network allow <range>");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn network_change(range: &str, allow: bool) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let range: odiseus::lan::Range = range.parse()?;
+    if allow {
+        make_state_dir(&base.state())?;
+        odiseus::lan::allow(&base.state(), range)?;
+    } else if !odiseus::lan::remove(&base.state(), range)? {
+        println!("{range} was not added: nothing was changed.");
+        return Ok(ExitCode::from(1));
+    }
+    network_apply()?;
+    match allow {
+        true => println!("{range} reaches the apps and the panel now."),
+        false => println!("{range} was taken away."),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn name_care() -> Result<ExitCode, String> {
     let (mut base, _) = layout(None)?;
     let Some(name) = names::read(&base.state())? else {
@@ -3220,14 +4454,23 @@ fn notices_care() -> Result<ExitCode, String> {
 /// The same signs as doctor, but only of what protects the data: this is looked at often.
 fn unsafe_data(base: &Layout, now: u64) -> notices::Signs {
     let mut signs = notices::Signs::default();
+    if matches!(base.downloads, protection::Gate::Vpn { .. })
+        && downloads::Health::read(&base.state()).long_broken(now)
+    {
+        signs.there.insert("downloads");
+    }
     if preflight::mount_of(&base.data_root).is_none() {
-        signs.unsure = BTreeSet::from(["disk", "space", "stopped", "copies", "photos"]);
+        signs
+            .unsure
+            .extend(["disk", "space", "stopped", "copies", "photos"]);
         return signs;
     }
     if data_disk_is_there(base).is_err() {
         // Then the space and the folders are of another disk.
         signs.there.insert("disk");
-        signs.unsure = BTreeSet::from(["space", "stopped", "copies", "photos"]);
+        signs
+            .unsure
+            .extend(["space", "stopped", "copies", "photos"]);
         return signs;
     }
     let free = [&base.root, &base.data_root].map(|f| preflight::free_bytes_if_known(f));
@@ -3376,7 +4619,7 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
     })?;
     places.check_no_cut_restore()?;
     let opened = lock::acquire(&base.state().join("lock")).and_then(|l| {
-        let state = State::open(&db, &l).map_err(|e| lock::LockError::Io(e.to_string()))?;
+        let state = State::open_to_look(&db, &l).map_err(|e| lock::LockError::Io(e.to_string()))?;
         Ok((l, state))
     });
     let (_run_lock, state) = match opened {
@@ -3506,6 +4749,15 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
         format!("PROBLEM  the folder with the apps' passwords cannot be read: {e}\nBring back {} from a backup; `install` would not know the old passwords.", base.secrets().display())
     })?;
     let secrets = Arc::new(secrets);
+    let published = compose::published_ports(&pkg, base.domain.as_deref());
+    if let Err(e) = odiseus::lan::check(&base.state(), &published) {
+        facts.first.push(Cause {
+            kind: Kind::Network,
+            fact: format!("the rule that keeps the apps for the home is not right: {e}"),
+            remedy: "sudo odiseus network apply".into(),
+            action: Action::Words,
+        });
+    }
     let ports = odiseus::compose::web_ports(&pkg);
     let plan = plan::plan(&pkg);
     let off = state.off().map_err(|e| e.to_string())?;
@@ -3840,7 +5092,7 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Shows stored state only; opening an old DB can migrate it, so take the lock too.
+/// Shows stored state, or marks an operation as left to the user. Only the second changes the file.
 fn state_command(manual: Option<(&str, bool)>) -> ExitCode {
     let base = Layout::standard(0, 0, "Etc/UTC");
     let result = (|| -> Result<(), String> {
@@ -3857,7 +5109,11 @@ fn state_command(manual: Option<(&str, bool)>) -> ExitCode {
             Ok(_) => {}
         }
         let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
-        let mut state = State::open(&path, &run_lock).map_err(|e| e.to_string())?;
+        let mut state = match manual {
+            Some(_) => State::open(&path, &run_lock),
+            None => State::open_to_look(&path, &run_lock),
+        }
+        .map_err(|e| e.to_string())?;
         if let Some((id, enabled)) = manual {
             state.set_manual(id, enabled).map_err(|e| e.to_string())?;
             if enabled {
@@ -4049,6 +5305,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_backup_never_opens_downloads_that_had_a_vpn() {
+        use protection::Choice;
+        for choice in [Choice::Held, Choice::Open] {
+            let kept = kept_choice(&choice).unwrap();
+            assert_eq!(restored_choice(kept.as_deref(), false), Ok(choice));
+        }
+        assert_eq!(kept_choice(&Choice::Unasked), Ok(None));
+        assert_eq!(restored_choice(None, false), Ok(Choice::Unasked));
+        assert_eq!(restored_choice(None, true), Ok(Choice::Held));
+        assert!(restored_choice(Some("{"), false).is_err());
+    }
+
+    #[test]
+    fn the_file_of_a_vpn_takes_its_company_and_its_port() {
+        use protection::Company;
+        let parse = |a: &[&'static str]| Command::parse(a);
+        assert!(matches!(
+            parse(&["downloads", "protect", "a.conf"]),
+            Ok(Command::DownloadsProtect("a.conf", Company::Other, None))
+        ));
+        assert!(matches!(
+            parse(&[
+                "downloads",
+                "protect",
+                "a.conf",
+                "--port",
+                "4000",
+                "--company",
+                "airvpn"
+            ]),
+            Ok(Command::DownloadsProtect(
+                "a.conf",
+                Company::Airvpn,
+                Some(4000)
+            ))
+        ));
+        for bad in [
+            &["downloads", "protect"][..],
+            &["downloads", "protect", "a.conf", "--port", "0"],
+            &["downloads", "protect", "a.conf", "--company", "x"],
+            &["downloads", "protect", "a.conf", "--port"],
+        ] {
+            assert!(Command::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn an_update_that_was_finished_does_not_bring_back_a_removed_package() {
         let d = tempfile::tempdir().unwrap();
         let mut base = Layout::standard(0, 0, "Etc/UTC");
@@ -4081,6 +5384,104 @@ mod tests {
         std::fs::remove_file(base.state().join(REMOVING)).unwrap();
         settle_package(&base, Some(&run_lock)).unwrap();
         assert_eq!(names(), ["multimedia", "other"]);
+    }
+
+    #[test]
+    fn the_copy_of_what_was_removed_is_made_only_when_asked_for() {
+        let d = tempfile::tempdir().unwrap();
+        let mut base = Layout::standard(0, 0, "Etc/UTC");
+        base.root = d.path().to_owned();
+        base.data_root = d.path().join("data");
+        std::fs::create_dir(base.state()).unwrap();
+        let text = package::official("multimedia").unwrap();
+        let one = (package::check(text).unwrap(), text.to_owned());
+        installed::save(&places(&base).package_dir(), &one).unwrap();
+        let one = removed::Removed {
+            name: "photos".into(),
+            since: 1,
+            package: package::official("photos").unwrap().to_owned(),
+            deleting: Vec::new(),
+            copy: false,
+            copied: None,
+            copied_in: None,
+            failed: false,
+        };
+        removed::add(&base.state(), one).unwrap();
+        assert!(copies_asked(&base).unwrap().is_empty());
+        let set = |copy, copied| {
+            removed::change(&base.state(), "photos", |mut r| {
+                (r.copy, r.copied) = (copy, copied);
+                Some(r)
+            })
+            .unwrap();
+        };
+        set(true, None);
+        // Not without its folder: there is nothing to copy.
+        assert!(copies_asked(&base).unwrap().is_empty());
+        std::fs::create_dir_all(base.data_root.join("photos")).unwrap();
+        let asked = copies_asked(&base).unwrap();
+        // Its photos, and nothing of the package that stays.
+        assert_eq!(asked[0].1, [base.data_root.join("photos")]);
+        set(true, Some(9));
+        assert!(copies_asked(&base).unwrap().is_empty());
+        // Copied, but no backup of the apps went with it: it is not a copy, and it is told.
+        set(true, None);
+        let asked = copies_asked(&base).unwrap();
+        settle_copies(&base, &asked, true, Some(None)).unwrap();
+        let one = &removed::read(&base.state()).unwrap()[0];
+        assert!(!one.copy && one.failed && one.copied.is_none());
+        // With none asking for it, it stays pending.
+        set(true, None);
+        settle_copies(&base, &asked, true, None).unwrap();
+        assert!(removed::read(&base.state()).unwrap()[0].copy);
+    }
+
+    #[test]
+    fn what_stays_and_where_the_data_is_after_removing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut base = Layout::standard(0, 0, "Etc/UTC");
+        base.root = d.path().to_owned();
+        std::fs::create_dir(base.state()).unwrap();
+        let dir = places(&base).package_dir();
+        let text = package::official("multimedia").unwrap();
+        installed::save(&dir, &(package::check(text).unwrap(), text.to_owned())).unwrap();
+
+        // The last one: what is left is the server without apps.
+        let removal = Removal::look(&base, "multimedia").unwrap();
+        let (goes, shared) = removal.apps();
+        assert_eq!((goes.len(), shared.len()), (7, 0));
+        save_no_apps(&dir, &removal.rest).unwrap();
+        // Cut here, it is still there; and cut after the next line, its data is still known.
+        assert!(!no_data_yet(&base));
+        installed::take_out(&dir, "multimedia", &base.state().join(REMOVING)).unwrap();
+        assert!(no_apps_yet(&base) && !no_data_yet(&base));
+        let one = removed::Removed {
+            name: "multimedia".into(),
+            since: 1,
+            package: text.to_owned(),
+            deleting: Vec::new(),
+            copy: false,
+            copied: None,
+            copied_in: None,
+            failed: false,
+        };
+        removed::add(&base.state(), one).unwrap();
+        std::fs::remove_file(base.state().join(REMOVING)).unwrap();
+        assert!(!no_data_yet(&base));
+    }
+
+    #[test]
+    fn the_only_package_of_an_old_server_is_not_written_over() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, going) = (d.path().join("package"), d.path().join(REMOVING));
+        let text = package::official("multimedia").unwrap();
+        backup::save_package(&dir, text).unwrap();
+        let (_, rest) = installed::without(installed::read(&dir).unwrap(), "multimedia").unwrap();
+        save_no_apps(&dir, &rest).unwrap();
+        assert_eq!(installed::read(&dir).unwrap()[0].1, text);
+        installed::take_out(&dir, "multimedia", &going).unwrap();
+        assert_eq!(std::fs::read_to_string(&going).unwrap(), text);
+        assert!(installed::server(&dir).unwrap().services.is_empty());
     }
 
     #[test]
@@ -4131,7 +5532,9 @@ mod tests {
                     ask: false,
                     rollback: false,
                     finish: false,
+                    second_copy: None,
                     without_photos: false,
+                    unencrypted: false,
                     replace: None,
                     seen: None,
                     plan: false,
@@ -4176,6 +5579,7 @@ mod tests {
             vec!["install", "pkg", "--key-file", "/k"],
             vec!["restore"],
             vec!["restore", "f.tar", "--rollback"],
+            vec!["install", "dir", "--unencrypted"],
             vec!["update", "radarr"],
             vec!["update", "--yes", "pkg"],
         ] {
@@ -4335,5 +5739,14 @@ mod tests {
         assert!(photos_trouble(&plan, true).is_empty());
         plan.large.as_mut().unwrap().damaged = true;
         assert_eq!(photos_trouble(&plan, true).len(), 1);
+    }
+
+    #[test]
+    fn a_backup_without_encryption_has_to_be_asked_for() {
+        assert!(may_restore(true, true, false).is_ok());
+        assert!(may_restore(false, false, false).is_err());
+        assert!(may_restore(false, false, true).is_ok());
+        // Not even then, if it should have been encrypted.
+        assert!(may_restore(false, true, true).is_err());
     }
 }

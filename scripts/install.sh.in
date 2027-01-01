@@ -13,6 +13,29 @@ fail() {
     exit 1
 }
 
+# A newer program may not be able to finish an app update that an older one left half done: the
+# installed one is asked first. ODISEUS_ANYWAY=1 skips this.
+half_done() {
+    [ "${ODISEUS_ANYWAY:-}" != 1 ] || return 0
+    [ -x /usr/local/bin/odiseus ] && [ -e /srv/odiseus/state/odiseus.db ] || return 0
+    again="To update Odiseus without this check, which may leave an app turned off:
+  curl -fsSL https://github.com/guAzo-pixel/odiseus/releases/latest/download/install.sh | sudo env ODISEUS_ANYWAY=1 sh"
+    said=$(/usr/local/bin/odiseus status 9>&- 2>&1) || fail "the version you have cannot say if something is half done:
+  $said
+Nothing was changed. If Odiseus is busy, wait until it ends and run this again.
+$again"
+    app=$(printf '%s\n' "$said" | sed -n 's/^! UNFINISHED: the update of `\([a-z0-9-]*\)`.*/\1/p')
+    [ -n "$app" ] || return 0
+    fix="sudo odiseus update $app /srv/odiseus/state/update-package"
+    fail "the update of $app did not finish, and only the version you have can surely finish it.
+Nothing was changed. First finish it:
+  $fix
+or put the app back as it was:
+  $fix --rollback
+Then run this installer again.
+$again"
+}
+
 # Everything is in a function, so that a download cut halfway runs nothing.
 main() {
     [ "$(id -u)" = 0 ] || fail 'run it with sudo'
@@ -24,6 +47,7 @@ main() {
     # One at a time.
     exec 9>/run/odiseus-install.lock
     flock -n 9 || fail 'it is already being installed in another place'
+    half_done
     tmp=$(mktemp -d)
     new=/usr/local/bin/.odiseus.new
     trap 'rm -rf "$tmp" "$new"' EXIT

@@ -5,6 +5,7 @@
 import { cells } from "/kinds.js";
 import { rests } from "/look.js";
 import { inks as made, moving, points, sails, whole } from "/ship.js";
+import { colours } from "/vpn.js";
 
 const hash = (x, y) => {
   let h = (x * 374761393 + y * 668265263) | 0;
@@ -53,12 +54,29 @@ const signs = {
   prowlarr: "..####...|.#....#..|.#....#..|.#....#..|..####...|.....##..|......##.|.......#.",
   qbittorrent: "...###...|...###...|.#######.|..#####..|...###...|....#....|#########",
   bazarr: "#########|#.......#|#.......#|#.##.##.#|#.####..#|#########",
+  own: "#########|#.......#|#..###..#|#..#.#..#|#..###..#|#.......#|#########",
   music: "...######|...#....#|...#....#|...#....#|.###..###|####.####|.##...##.",
-  books: ".###.###.|#...#...#|#...#...#|#...#...#|#...#...#|.###.###.|....#....",
+  audiobooks: "..#####..|.#.....#.|#.......#|##.###.##|##.###.##|##.###.##|...###...",
+  recipes: "...###...|#########|.#######.|##.....##|##.....##|.#.....#.|.#######.",
+  video: ".##..##..|####.###.|.##..##..|######..#|######.##|######.##|######..#",
+  none: ".",
 };
+// The language that is being chosen for the films.
+Object.assign(signs, {
+  subs: "#########|#.......#|#.......#|#.......#|#.#####.#|#.......#|#########",
+  es: "####.####|#....#...|###..####|#.......#|####.####",
+  it: "###.#####|.#....#..|.#....#..|.#....#..|###...#..",
+  fr: "####.###.|#....#..#|###..###.|#....#.#.|#....#..#",
+  en: "####.#..#|#....##.#|###..#.##|#....#..#|####.#..#",
+  de: "###..####|#..#.#...|#..#.###.|#..#.#...|###..####",
+  vo: "#..#.####|#..#.#..#|#..#.#..#|#..#.#..#|.##..####",
+});
 signs.jellyfin = signs.multimedia = signs.cinema;
 signs.photos = signs.immich;
 signs.files = signs.opencloud;
+signs.navidrome = signs.music;
+signs.audiobookshelf = signs.audiobooks;
+signs.mealie = signs.recipes;
 for (const k of Object.keys(signs)) signs[k] = signs[k].split("|");
 // The rock of each one, from the shadow to the light. Its top is the same evening light for them all, the
 // one of the land. An app that is not here has the land of the sea that was chosen.
@@ -66,14 +84,20 @@ const rocks = {
   jellyfin: ["#2a1550", "#4d2a8c", "#7d4fd0", "#a987f0"], immich: ["#4a150f", "#8f2a18", "#d8492c", "#ff7d4f"], opencloud: ["#062f2c", "#0d5a50", "#1f9480", "#5cc9ad"],
   seerr: ["#3d1038", "#74245f", "#b8468f", "#e883bb"], sonarr: ["#0b2f42", "#155a78", "#2b8fb5", "#74c4dd"], radarr: ["#45290a", "#80500f", "#bd7f1f", "#e8ad4a"],
   prowlarr: ["#4a1d0a", "#8c3d12", "#cf6a24", "#f79a55"], qbittorrent: ["#1c2350", "#35438c", "#5a6cc8", "#98a6ee"], bazarr: ["#2b3410", "#53651f", "#879c3a", "#bccb74"],
+  video: ["#3d1038", "#74245f", "#b8468f", "#e883bb"],
 };
+rocks.clip = rocks.video;
 rocks.cinema = rocks.multimedia = rocks.jellyfin;
 rocks.photos = rocks.immich;
 rocks.files = rocks.opencloud;
+rocks.music = rocks.navidrome = rocks.radarr;
+rocks.audiobooks = rocks.audiobookshelf = rocks.sonarr;
+rocks.recipes = rocks.mealie = rocks.bazarr;
+const greys = ["#2a3048", "#454d6b", "#68718f", "#8a93ae", "#b3bacd", "#dfe2ea"];
 // In the other seas each one takes a part of the color of their land, so that they go together.
 const blend = (a, b, k) => { const to = rgb(b); return `#${rgb(a).map((v, i) => Math.round(mixed(v, to[i], k)).toString(16).padStart(2, "0")).join("")}`; };
 // How high the island of each one is.
-const heights = { cinema: 1, jellyfin: 0.88, qbittorrent: 0.66, immich: 0.6, radarr: 0.42, opencloud: 0.4, sonarr: 0.38, seerr: 0.25, prowlarr: 0.2, bazarr: 0.18 };
+const heights = { cinema: 1, jellyfin: 0.88, qbittorrent: 0.66, immich: 0.6, radarr: 0.42, opencloud: 0.4, sonarr: 0.38, seerr: 0.25, prowlarr: 0.2, bazarr: 0.18, navidrome: 0.5, audiobookshelf: 0.34, mealie: 0.22, video: 0.45 };
 
 // Eight by six cells of an invented picture.
 const pictures = [
@@ -120,6 +144,9 @@ const beside = { files: "mine", photos: "mine", trip: "devices" };
 // What the pointer does by itself, so that the drawing does not take it.
 const busy = "a, button, input, select, textarea, summary, label, dialog, form, [data-id], .settings, .solid, .top > *, .foot > *";
 
+// The inks of what the downloads do to the ship: the hole, its torn edge, the boards and their seams.
+const patched = (state) => [[30, 33, 50], [120, 104, 78], ...colours(state?.company)];
+
 export function sea(pick = () => {}) {
   const canvas = document.createElement("canvas");
   canvas.className = "sea";
@@ -131,7 +158,7 @@ export function sea(pick = () => {}) {
   let now = 6, before = 0, asked = 0, place = "door", touch = [], over = null, was = null, slowness = 1, pace = 0.016, eased = 0, stirred = 0, ticked = 0;
   let want = { hurt: 0, known: true, islands: [], offers: [], nights: [], night: 0, tunnel: true, photos: false, guides: {} };
   let look = { sail: "eye", motion: "auto", labels: "yes" };
-  let paper = false, ground = rgb(grounds.black), [water, land, high_light] = seas.odyssey, inks = made;
+  let paper = false, ground = rgb(grounds.black), [water, land, high_light] = seas.odyssey, inks = [...made, [90, 130, 255], ...patched()];
   const resting = () => rests(look), grown = new Map();
   // How things are now, on their way to how they have to be.
   const is = { cam: 0, on: 1, long: 1, way: 1, from: null, hurt: 0, sure: 1, under: 0, night: 0, turn: 0, open: 0, tunnel: null, level: null, x: 0.7, b: 0.66, r: 0.3, d: 0.42 };
@@ -208,7 +235,7 @@ export function sea(pick = () => {}) {
     const inside = document.body.classList.contains("in"), here = inside ? document.querySelector(".at:not([hidden])") : document.getElementById("main"), top = inside ? here?.querySelector(":scope > .top") : here, foot = here?.querySelector(":scope > .foot");
     // While one travels, only what stays has its place.
     if (is.on > 0.5 && top) [...top.children].forEach(leaves);
-    top_end = top ? Math.max(90, ...[...top.children].filter((e) => e !== canvas && e.offsetWidth).map((e) => rect(e.getBoundingClientRect())[3])) : 0;
+    top_end = top ? Math.max(90, ...[...top.children].filter((e) => e !== canvas && e.offsetWidth && !(innerWidth >= 900 && e.matches(".aside"))).map((e) => rect(e.getBoundingClientRect())[3])) : 0;
     foot_top = foot?.offsetHeight ? rect(foot.getBoundingClientRect())[1] : 0;
     centers = new Map();
     if (foot) for (const e of foot.querySelectorAll("li, h2, p")) {
@@ -262,13 +289,21 @@ export function sea(pick = () => {}) {
   }
 
   // ---- The ship, turned a little: each cell is what is nearest. `line` is where the water covers it
-  function vessel(cx, cy, r, { line = null, turn = -0.72, pitch = 0, hurt = 0, alpha = 1, there = 1, tint = null, dim = 1, shift = 0, oars = false, step = 1 }) {
-    ship ??= points(look.sail === "letter" ? initial(look.server || "Odiseus") : sails[look.sail]);
+  // `state`: what the downloads do to it. The ships of the nights that are kept have none.
+  function vessel(cx, cy, r, { line = null, turn = -0.72, pitch = 0, hurt = 0, alpha = 1, there = 1, tint = null, dim = 1, shift = 0, oars = false, step = 1, state = null }) {
+    const { side = "", cut = false } = state ?? {}, key = `${side} ${cut}`, sail = () => (look.sail === "letter" ? initial(look.server || "Odiseus") : sails[look.sail]);
+    // Two are kept: the one of now and the whole one of the nights.
+    ship ??= {};
+    const built = ship[key] ??= points(sail(), !cut, side);
+    // How much of the side is still open, from all of it to none.
+    const open = side === "leak" ? 1 : side.length > 5 ? 1 - +side.slice(5) : 0, leaks = open > 0;
+    if (cut) oars = false;
     const i0 = Math.max(0, Math.floor((cx - r * 1.6) / cell)), i1 = Math.min(cols - 1, Math.ceil((cx + r * 1.7) / cell)), j0 = Math.max(0, Math.floor((cy - r * 1.6) / cell)), j1 = Math.min(rows - 1, Math.ceil((cy + r * 0.8) / cell));
     if (i1 <= i0 || j1 <= j0) return;
     for (let j = j0; j <= j1; j++) depth.fill(-9, j * cols + i0, j * cols + i1 + 1);
     const t = now + shift, by = (a) => [Math.cos(a), Math.sin(a)];
-    const [ca, sa] = by(turn + Math.sin(t * 0.23) * 0.08), [cr, sr] = by(Math.sin(t * 0.8) * 0.045), [cp, sp] = by(-(Math.sin(t * 0.62 + 1) * 0.04 + pitch)), [ct, st] = by(0.07 + mouse.b * 0.12);
+    // Open on one side, it leans to it.
+    const [ca, sa] = by(turn + Math.sin(t * 0.23) * 0.08), [cr, sr] = by(Math.sin(t * 0.8) * (cut ? 0.022 : 0.045) - 0.24 * open), [cp, sp] = by(-(Math.sin(t * 0.62 + 1) * 0.04 + pitch - 0.05 * open)), [ct, st] = by(0.07 + mouse.b * 0.12);
     const mark = (x, y, z, m, lit, nx, ny, nz) => {
       let a = x * cp - y * sp, b = x * sp + y * cp;
       x = a; y = b * cr - z * sr; z = b * sr + z * cr;
@@ -285,8 +320,9 @@ export function sea(pick = () => {}) {
       if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
       light[q] = Math.max(0.16, 0.24 + 0.86 * (nx * 0.24 + ny * 0.42 + nz * 0.84));
     };
-    for (let i = 0; i < ship.length; i += 7 * step) mark(ship[i], ship[i + 1], ship[i + 2], ship[i + 6], 0, ship[i + 3], ship[i + 4], ship[i + 5]);
-    if (oars) moving(t, Math.ceil(r / cell * 1.2), mark);
+    for (let i = 0; i < built.length; i += 7 * step) mark(built[i], built[i + 1], built[i + 2], built[i + 6], 0, built[i + 3], built[i + 4], built[i + 5]);
+    // No oars where the side is open.
+    if (oars) moving(t, Math.ceil(r / cell * 1.2), (x, y, z, ...rest) => { if (!(leaks && z > 0 && x > -0.45)) mark(x, y, z, ...rest); });
     g.globalAlpha = alpha;
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const q = j * cols + i, x = i * cell, y = j * cell, m = tint ?? matter[q];
@@ -301,10 +337,35 @@ export function sea(pick = () => {}) {
       put(plank(m, l, Math.floor(hash(i, j + (l << 4)) * 3)), x, y);
     }
     g.globalAlpha = 1;
+    if (leaks && line) {
+      // From the middle of the hole, turned as the ship is.
+      let x = 0.03 + 0.25 * (1 - open), y = -0.1, z = 0.24, a = x * cp - y * sp, b = x * sp + y * cp;
+      x = a; y = b * cr - z * sr; z = b * sr + z * cr;
+      a = x * ca + z * sa; z = -x * sa + z * ca; x = a;
+      a = y * ct - z * st; z = y * st + z * ct; y = a;
+      const k = r / (1 - z * 0.16);
+      spill(cx + x * k, cy - y * k, r, line, t, open);
+    }
     if (line) for (let i = Math.max(0, Math.floor((cx - r) / cell)); i < Math.min(cols, (cx + r) / cell); i++) {
       const u = Math.abs(i * cell - cx) / r, v = Math.abs(i * cell - cx - r * 0.05) / r;
       shade[i] = v < 0.42 ? 1 : 2;
       tall[i] = r * (v < 0.42 ? 0.95 : 0.35 * (1.1 - u));
+    }
+  }
+
+  // What gets out by the breach: yours while it is written, of the sea when it touches it.
+  function spill(x0, y0, r, line, t, flow) {
+    const n = Math.round(r / cell * 4.2 * flow);
+    for (let i = 0; i < n; i++) {
+      const a = hash(i, 11), b = hash(i, 12), q = (t * (0.1 + 0.05 * b) + a) % 1, fall = 0.2, c = ["#ffd83d", "#ff6a4d", paper ? "#12307a" : "#f4f4ee"][i % 3];
+      const from = x0 + (b - 0.5) * r * 0.5, end = line(from) + cell;
+      if (q < fall) {
+        const f = q / fall, x = from - f * r * 0.05, y = mixed(y0, end, f * f);
+        if (room(x, y, cell) >= 1) written(c, snap(x), snap(y), 0.5);
+        continue;
+      }
+      const f = (q - fall) / (1 - fall), x = from - r * 0.05 - f * r * (1.5 + b * 0.9), y = line(x) + cell * (1 + Math.floor(hash(i, 13) * 5) * (0.4 + 0.6 * f)), size = Math.round(9 - 7 * f);
+      if (size > 1 && x > -cell && room(x, y, cell) >= 1) put(square(c, size), snap(x), snap(y));
     }
   }
 
@@ -318,8 +379,8 @@ export function sea(pick = () => {}) {
     return (u) => (Math.abs(u) >= 1 ? 0 : tops.reduce((h, [c, w, a]) => Math.max(h, a * Math.max(0, 1 - (Math.abs(u - c) / w / 1.7) ** 1.25)), 0.09 * (1 - u ** 4)));
   })();
   // `edge`: how its outline is drawn, "lit" the one that is looked at, "dots" the one that is not here yet.
-  function island(x, half, h, line, id, { up = 1, hurt = 0, alpha = 1, lit = false, edge = "" }) {
-    const of = rock(id), at = shape(id), n = seed(id), height = (X) => at((X - x) / half) * h * (0.9 + 0.2 * noise(X / cell * 0.45 + n, 2)), beat = Math.floor(now * 7);
+  function island(x, half, h, line, id, { up = 1, hurt = 0, alpha = 1, lit = false, edge = "", foreign = false }) {
+    const of = foreign ? greys : rock(id), at = shape(id), n = seed(id), height = (X) => at((X - x) / half) * h * (0.9 + 0.2 * noise(X / cell * 0.45 + n, 2)), beat = Math.floor(now * 7);
     g.globalAlpha = alpha;
     for (let i = Math.max(0, Math.floor((x - half) / cell)); i <= Math.min(cols - 1, Math.ceil((x + half) / cell)); i++) {
       const X = i * cell, a = height(X), b = height(X + cell), c = height(X - cell), foot = line(X) + cell * 2;
@@ -337,7 +398,9 @@ export function sea(pick = () => {}) {
           if (hurt > 0.02 && (X - x) / half > 0.12 && hash(i >> 1, j >> 1) < hurt * 0.8) { loose(i, j, X, Y, foot, of[3]); continue; }
           const e = (foot - Y + a * (1 - up)) / h, slope = clamp((c - b) / (cell * 2.6), -1, 1);
           const v = clamp(0.9 + e * 2.7 + slope * 1.15 + (noise(i * 0.33 + n, j * 0.55) - 0.5) * 1.1 + (dither(i, j) - 0.5) * 0.75 + (lit ? 0.7 : 0), 0, 5.4);
-          written(of[Math.floor(v)], X, Y);
+          // What Odiseus did not make has no letters: nothing of it was written by Odiseus.
+          if (foreign) put(square(of[Math.floor(v)], Math.round(4 + v)), X, Y);
+          else written(of[Math.floor(v)], X, Y);
         }
       }
       if (!edge) continue;
@@ -462,9 +525,11 @@ export function sea(pick = () => {}) {
 
   // ---- One picture of the whole window. The camera travels from a place to another
   const turn_of = () => -0.72 + mouse.a * 0.42;
+  // The pages of the downloads are of the services, and have the ship of Home beside them.
+  const spot = () => spots[place === "services" && want.boat ? "home" : place];
   function level(small) {
     // A long page does not make a bigger sea.
-    const page = Math.min(high, innerHeight * 1.2), [, l, , d] = spots[place];
+    const page = Math.min(high, innerHeight * 1.2), [, l, , d] = spot();
     if (small) return (top_end + wide * (place === "backups" ? 0.42 : 0.52)) / high;
     // Two heights in the whole panel: one thing at a time, or many. Only words that do not fit lower it.
     if (place !== "backups" && place !== "door") return Math.max((place === "mine" ? 0.82 : 0.64) * innerHeight, top_end + 24) / high;
@@ -472,7 +537,7 @@ export function sea(pick = () => {}) {
   }
   const wipe = () => { g.setTransform(dense, 0, 0, dense, 0, 0); g.clearRect(0, 0, wide, high); };
   function draw(dt) {
-    const small = innerWidth < 900, [spot_x, , spot_r, spot_d] = spots[place], t = now, page = Math.min(high, innerHeight * 1.2), still = resting();
+    const small = innerWidth < 900, [spot_x, , spot_r, spot_d] = spot(), t = now, page = Math.min(high, innerHeight * 1.2), still = resting();
     if (measured++ > 10) measure();
     shade.fill(0);
     touch = [];
@@ -515,20 +580,22 @@ export function sea(pick = () => {}) {
 
     const here = (id) => (small ? null : centers.get(id)), spread = (n, i, a = 0.03, b = 0.97) => wide * mixed(a, b, (i + 0.5) / n), foam = [spray, white, "#3f7bff"];
     if (close("services")) {
-      const x0 = left("services"), all = want.islands.slice(0, small && !want.group ? 5 : 99), n = all.length, most = Math.max(small ? wide * 0.14 : 90, Math.min(base - (small ? 0 : want.picked ? page * 0.4 : page * 0.3), small ? wide * 0.42 : page * 0.36));
+      const x0 = left("services"), all = want.islands.slice(0, small && !want.group ? 7 : 99), n = all.length, most = Math.max(small ? wide * 0.14 : 90, Math.min(base - (small ? 0 : want.picked ? page * 0.4 : page * 0.3), small ? wide * 0.42 : page * 0.36));
       // The one that is looked at stays out of the water, and the others sink a little.
       const tops = new Map(), one = all.find((s) => s.id === over || s.id === want.picked)?.id;
       all.forEach((s, i) => {
-        const c = place === "services" ? here(s.id) : null, k = slow(`up ${s.id}`, s.updating ? 0.3 : one && one !== s.id ? 0.6 : 1, 0.75), x = x0 + (c ? c[0] : spread(n, i)), w = (c ? c[1] : wide * 0.94 / n) * (small ? 0.62 : 0.56), side = Math.max(w * 0.8, cell * 6);
+        // A screen can say where each one stands: `x` and `near` on a small screen, `span` how wide.
+        const c = place !== "services" ? null : s.x ? [wide * (small ? s.near ?? 0.5 : s.x), wide * (small ? s.thin ?? (s.near ? 0.32 : 0.36) : s.span ?? 0.36)] : here(s.id), k = slow(`up ${s.id}`, s.sunk ? 0 : s.updating ? 0.3 : one && one !== s.id ? 0.6 : 1, 0.75), x = x0 + (c ? c[0] : spread(n, i)), w = (c ? c[1] : wide * 0.94 / n) * (small ? 0.62 : 0.56), side = Math.max(w * 0.8, cell * 6);
         const space = line(x) - roof(x - side, x + side, base) - cell * (small ? 15 : 16), fits = small || space > cell * 6 ? 1 : 0, there = slow(`fits ${s.id}`, fits, 1.6), alpha = slow(`on ${s.id}`, (s.off ? 0.42 : 1) * (want.known ? 1 : 0.6), 1.2);
         if (there < 0.03) return;
         if (k < 1 && k > 0.3 && Math.random() < 0.5) splash(x + (Math.random() - 0.5) * w, line(x), 2, foam, 0.6);
-        const h0 = most * (0.38 + 0.62 * (heights[s.id] ?? 0.4)), lim = roof(x - cell * 11, x + cell * 11, base), h = slow(`h ${s.id}`, Math.min(h0, Math.max(cell * 5, base - lim - cell * (small ? 17 : 18))), small ? 200 : 320);
-        const lit = over === s.id || want.picked === s.id, up = island(x, w, h, line, s.id, { up: k * there, hurt: s.wrong ? is.hurt : 0, alpha, lit, edge: lit && k > 0.5 || s.changed ? "lit" : "" });
+        const h0 = most * (s.x ? s.high ?? 1 : 0.38 + 0.62 * (heights[s.id] ?? 0.4)), lim = roof(x - cell * 11, x + cell * 11, base), h = slow(`h ${s.id}`, Math.min(h0, Math.max(cell * 5, base - lim - cell * (small ? 17 : 18))), small ? 200 : 320);
+        // What is being deleted gets lower as it goes.
+        const lit = over === s.id || want.picked === s.id || !!s.lit, tall = h * (1 - (s.gone ?? 0)), up = island(x, w, tall, line, s.id, { up: k * there, hurt: s.wrong ? is.hurt : 0, alpha, lit, edge: s.sunk ? "dots" : lit && k > 0.5 || s.changed ? "lit" : "", foreign: s.foreign });
         tops.set(s.id, [x, up]);
         const blink = Math.sin(t * 7) > -0.3;
-        if (!small || !want.group) sign(s.id, s.name, x, line(x) - up - cell * (small ? 3 : 4), k * there, s.wrong ? (blink ? red : "#8a2f20") : s.off ? "#5a6172" : lit ? (paper ? "#c8500f" : sun) : paper ? "#12307a" : "#f4f4ee");
-        touch.push([x - w * 0.8, line(x) - Math.max(h, 60) - cell * 13, x + w * 0.8, line(x) + 60, s.id]);
+        if (!small || !want.group) sign(s.sign ?? s.id, s.name, x, line(x) - (s.sunk ? tall : up) - cell * (small ? 3 : 4), s.sunk ? there : k * there, s.wrong ? (blink ? red : "#8a2f20") : s.sunk ? (paper ? "#1a3bc4" : "#8fb0ff") : s.off ? "#5a6172" : lit ? (paper ? "#c8500f" : sun) : paper ? "#12307a" : "#f4f4ee");
+        touch.push([x - w * 0.8, line(x) - Math.max(h, 60) - cell * 13, x + w * 0.8, line(x) + 60, s.still ? null : s.id]);
       });
       // Who needs whom, only around the one that is looked at.
       if (want.group) for (const s of all) for (const [q, u] of (s.uses ?? []).entries()) {
@@ -565,7 +632,7 @@ export function sea(pick = () => {}) {
 
     // ---- The ship, after the gate
     const sea_at = line(is.x * wide);
-    let r = small ? (place === "add" ? 0 : wide * (place === "home" || place === "door" ? 0.31 : 0.21)) : Math.min(wide * 0.2, page * is.r, (sea_at - 88) / 1.52);
+    let r = small ? (place === "add" ? 0 : wide * (place === "home" || place === "door" || want.boat ? 0.31 : 0.21)) : Math.min(wide * 0.2, page * is.r, (sea_at - 88) / 1.52);
     if (place === "add" && wide < 1180) r = 0;
     if (place === "backups") r = mixed(r, small_ship, under);
     const gx = (small ? 0.5 : 0.7) * wide + left("door"), gr = small ? wide * 0.3 : Math.min(page * 0.33, wide * 0.2), gy = small ? sea_at - gr * 0.7 : page * 0.46;
@@ -573,7 +640,7 @@ export function sea(pick = () => {}) {
     const sx = is.x * wide + (1 - clamp(is.cam)) * wide * 1.1;
     if (r > 44 && is.x > -0.3 && is.x < 1.3 && base > -high * 0.2 && is.cam > 0.05) {
       const pitch = (line(sx + r * 0.5) - line(sx - r * 0.5)) / r * 0.3 + speed * 0.05 * (is.way > 0 ? 1 : -1);
-      vessel(sx, sea_at - r * 0.15, r, { turn: turn_of() - is.turn * 1.75, pitch, hurt: is.hurt, alpha: is.sure, oars: true, line: under > 0.3 ? null : line });
+      vessel(sx, sea_at - r * 0.15, r, { turn: turn_of() - is.turn * 1.75, pitch, hurt: is.hurt, alpha: is.sure, oars: true, line: under > 0.3 ? null : line, state: under > 0.3 ? null : want.downloads });
       if (speed > 0.25) splash(sx + r * (is.way > 0 ? 0.95 : -0.95), sea_at, 2, [white, spray], 0.55);
       [is.sx, is.sy, is.size] = [sx, sea_at, r];
     }
@@ -755,7 +822,7 @@ export function sea(pick = () => {}) {
       const cx = place === "trip" ? is.sail : to;
       if (Math.abs(to - cx) > 12) splash(cx + r * Math.sign(to - cx) * 0.9, line(cx), 1, [white, spray], 0.5);
       rooms = place === "trip" ? [] : rooms.filter((q) => q[0] > ship_at.right);
-      vessel(cx, line(cx) - r * 0.15, r, { line, oars: true, turn: turn_of() });
+      vessel(cx, line(cx) - r * 0.15, r, { line, oars: true, turn: turn_of(), state: want.downloads });
     }
     for (const e of document.querySelectorAll("[data-thing]")) {
       const r = e.getBoundingClientRect();
@@ -789,7 +856,7 @@ export function sea(pick = () => {}) {
     is.sure = want.known ? 1 : 0.45;
     wipe();
     for (let i = 0; i < 40; i++) put(point(hash(i, 4) > 0.8 && Math.sin(now * 1.5 + i) > -0.6 ? spray : "#46568c"), snap(x0 + hash(i, 1) * (wide - x0)), snap(hash(i, 2) * base * 0.92));
-    vessel(x1, base - r * 0.08, r, { line, hurt: is.hurt, alpha: is.sure, oars: true });
+    vessel(x1, base - r * 0.08, r, { line, hurt: is.hurt, alpha: is.sure, oars: true, state: want.downloads });
     for (let i = Math.floor(x0 / cell); i < cols; i++) {
       const x = i * cell, y0 = line(x), edge = narrow ? 1 : smooth((x - x0) / (wide * 0.16));
       for (let j = Math.floor(y0 / cell); j < rows; j++) {
@@ -872,11 +939,17 @@ export function sea(pick = () => {}) {
       [water, land, high_light] = seas[now_look.tone];
       stone = {};
       if (paper) water = [between(ground, rgb(water[1]), 0.34), ...water.slice(1, 4), "#d9e4ff"];
-      inks = [...made.map((c, i) => (i === 1 ? rgb(hulls[now_look.hull][0]) : i === 3 ? rgb(hulls[now_look.hull][1]) : c)), [90, 130, 255]];
+      inks = [...made.map((c, i) => (i === 1 ? rgb(hulls[now_look.hull][0]) : i === 3 ? rgb(hulls[now_look.hull][1]) : c)), [90, 130, 255], ...patched(want.downloads)];
       tiles = {};
       moved();
     },
-    tell(news) { want = { ...want, ...news }; moved(); },
+    tell(news) {
+      const company = want.downloads?.company;
+      want = { ...want, ...news };
+      // Boards of another colour.
+      if (want.downloads?.company !== company) { inks = [...inks.slice(0, 9), ...patched(want.downloads)]; tiles = {}; }
+      moved();
+    },
     // `travel`: the camera goes there. Without it, one is there already.
     at(name, travel = false) {
       const to = placed(name);

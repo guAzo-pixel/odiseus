@@ -5,9 +5,17 @@
 //! installer (#7). Facts here come from docs/research/multimedia-wiring.md.
 
 /// Folder roles a package may declare.
-pub const FOLDER_ROLES: &[&str] = &["media.movies", "media.tv", "downloads", "photos", "files"];
+pub const FOLDER_ROLES: &[&str] = &[
+    "media.movies",
+    "media.tv",
+    "media.music",
+    "media.audiobooks",
+    "downloads",
+    "photos",
+    "files",
+];
 /// Of them, what cannot be downloaded again, so it always has a second copy.
-pub const KEPT_ROLES: &[&str] = &["photos", "files"];
+pub const KEPT_ROLES: &[&str] = &["photos", "files", "media.music", "media.audiobooks"];
 
 /// How a secret reaches its app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +133,9 @@ pub const LOGINS: &[&str] = &[
     "seerr.initialize",
     "immich.ready",
     "opencloud.ready",
+    "navidrome.ready",
+    "audiobookshelf.ready",
+    "mealie.ready",
 ];
 
 /// Its sign-in only works by a name with HTTPS, so it is not installed without one.
@@ -137,6 +148,8 @@ pub fn own_folder(app: &str) -> Option<&'static str> {
     match app {
         "immich" => Some("photos"),
         "opencloud" => Some("files"),
+        "navidrome" => Some("media.music"),
+        "audiobookshelf" => Some("media.audiobooks"),
         _ => None,
     }
 }
@@ -167,10 +180,16 @@ fn memory_of(app: &str) -> u64 {
         "immich-db" => 700,
         "immich-ml" => 800,
         "immich-cache" => 50,
-        "opencloud" => 500,
+        "opencloud" | "mealie" => 500,
+        "navidrome" => 200,
         "seerr" | "prowlarr" | "bazarr" => 300,
         _ => 250,
     }
+}
+
+/// What these apps need by themselves, in MB, without the part of the system.
+pub fn memory_alone<'a>(apps: impl Iterator<Item = &'a str>) -> u64 {
+    apps.map(memory_of).sum()
 }
 
 /// The memory a machine needs for these apps, in MB. The system has its own part.
@@ -736,6 +755,105 @@ pub static ADAPTERS: &[Adapter] = &[
                 START,
             ),
             op("opencloud.ready", &["opencloud.start"], &[], READY),
+        ],
+        connections: &[],
+    },
+    Adapter {
+        app: "navidrome",
+        tested_images: &[
+            "docker.io/deluan/navidrome:0.66.0@sha256:3df0fca81d2b81d3ccff31ab654dff091f87925aaf88ff1724fc4a6baed2e04f",
+        ],
+        folders: &["media.music"],
+        secrets: &[Secret {
+            name: "navidrome.encryption_key",
+            delivery: SecretDelivery::EnvVar("ND_PASSWORDENCRYPTIONKEY"),
+        }],
+        stores_copies_of: &[],
+        operations: &[
+            op("navidrome.folders", &["host.layout"], &[], FOLDERS),
+            op("navidrome.env", &["host.layout"], &["password"], ENV),
+            op(
+                "navidrome.start",
+                &["navidrome.folders", "navidrome.env", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op(
+                "navidrome.first_run",
+                &["navidrome.start"],
+                &["admin account"],
+                "the app says it has an administrator",
+            ),
+            op("navidrome.ready", &["navidrome.first_run"], &[], READY),
+        ],
+        connections: &[],
+    },
+    Adapter {
+        app: "audiobookshelf",
+        tested_images: &[
+            "docker.io/advplyr/audiobookshelf:2.39.0@sha256:2a75a62a6f03133ec03a9464f925269fb97c9ccc2d044a469641d79297cf10ed",
+        ],
+        folders: &["media.audiobooks"],
+        secrets: &[],
+        stores_copies_of: &[],
+        operations: &[
+            op("audiobookshelf.folders", &["host.layout"], &[], FOLDERS),
+            op(
+                "audiobookshelf.start",
+                &["audiobookshelf.folders", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op(
+                "audiobookshelf.first_run",
+                &["audiobookshelf.start"],
+                &["admin account"],
+                "the app says it has an administrator",
+            ),
+            op(
+                "audiobookshelf.library.books",
+                &["audiobookshelf.first_run"],
+                &["folder"],
+                "the library of `/audiobooks/books`",
+            ),
+            op(
+                "audiobookshelf.library.podcasts",
+                &["audiobookshelf.library.books"],
+                &["folder"],
+                "the library of `/audiobooks/podcasts`",
+            ),
+            op(
+                "audiobookshelf.ready",
+                &["audiobookshelf.library.podcasts"],
+                &[],
+                READY,
+            ),
+        ],
+        connections: &[],
+    },
+    Adapter {
+        app: "mealie",
+        tested_images: &[
+            "ghcr.io/mealie-recipes/mealie:v3.33.0@sha256:43e341f29ce3929e90ba3492e6f72046793bb18833d81138b0b0149903882392",
+        ],
+        folders: &[],
+        secrets: &[],
+        stores_copies_of: &[],
+        operations: &[
+            op("mealie.folders", &["host.layout"], &[], FOLDERS),
+            op(
+                "mealie.start",
+                &["mealie.folders", "host.compose_file"],
+                &["image"],
+                START,
+            ),
+            op(
+                "mealie.first_run",
+                &["mealie.start"],
+                &["admin account"],
+                "the app says it has an administrator",
+            ),
+            op("mealie.ready", &["mealie.first_run"], &[], READY),
         ],
         connections: &[],
     },

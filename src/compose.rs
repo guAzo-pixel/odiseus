@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::package::{Package, Service};
+use crate::protection::{self, Gate};
 use std::collections::BTreeSet;
 
 /// Where things live on the server.
@@ -22,6 +23,8 @@ pub struct Layout {
     pub hidden: Vec<String>,
     /// It opens away from home too, through the tunnel. Only with a name.
     pub outside: bool,
+    /// What the downloads are behind (protected-downloads).
+    pub downloads: Gate,
 }
 
 impl Layout {
@@ -36,6 +39,7 @@ impl Layout {
             domain: None,
             hidden: Vec::new(),
             outside: false,
+            downloads: Gate::Open,
         }
     }
     pub fn apps(&self) -> PathBuf {
@@ -85,7 +89,7 @@ pub fn container(service: &str) -> String {
 pub fn uses_env_file(app: &str) -> bool {
     matches!(
         app,
-        "sonarr" | "radarr" | "prowlarr" | "immich" | "immich-db" | "opencloud"
+        "sonarr" | "radarr" | "prowlarr" | "immich" | "immich-db" | "opencloud" | "navidrome"
     )
 }
 
@@ -97,6 +101,8 @@ pub fn config_mount(app: &str) -> &'static str {
         "immich-db" => "/var/lib/postgresql/data",
         "immich-cache" => "/data",
         "opencloud" => "/var/lib/opencloud",
+        "navidrome" => "/data",
+        "mealie" => "/app/data",
         _ => "/config",
     }
 }
@@ -123,7 +129,10 @@ fn p(path: &Path) -> String {
 
 /// Does this app get the whole data folder?
 fn has_data(app: &str) -> bool {
-    !matches!(app, "seerr" | "prowlarr" | "opencloud") && !app.starts_with("immich")
+    !matches!(
+        app,
+        "seerr" | "prowlarr" | "opencloud" | "navidrome" | "audiobookshelf" | "mealie"
+    ) && !app.starts_with("immich")
 }
 
 /// Where an app with the whole data folder must find nothing: what cannot be downloaded again,
@@ -151,6 +160,8 @@ pub fn own_mount(app: &str) -> &'static str {
     match app {
         // Apart from its data, or Docker would make the folder above it as root.
         "opencloud" => "/files",
+        "navidrome" => "/music",
+        "audiobookshelf" => "/audiobooks",
         _ => "/data",
     }
 }
@@ -165,8 +176,17 @@ fn names_inside(package: &Package, layout: &Layout) -> Vec<String> {
     services.map(|s| format!("{}.{domain}", s.name)).collect()
 }
 
+/// What a container says is kept in two files of 5 MB at most, or an app that repeats the same
+/// error fills the disk. Another `logging` in compose.override.yaml wins over this one.
+const LOGS: &str =
+    "    logging: {driver: \"json-file\", options: {max-size: \"5m\", max-file: \"2\"}}\n";
+
 /// One service's settings, without its label.
 fn service_block(package: &Package, s: &Service, layout: &Layout) -> String {
+    app_block(package, s, layout) + LOGS
+}
+
+fn app_block(package: &Package, s: &Service, layout: &Layout) -> String {
     if s.app.starts_with("immich") {
         return immich_block(package, s, layout);
     }
@@ -177,22 +197,55 @@ fn service_block(package: &Package, s: &Service, layout: &Layout) -> String {
     let ids = format!("{}:{}", layout.uid, layout.gid);
     y.push_str(&format!("    container_name: {}\n", q(&container(&s.name))));
     y.push_str(&format!("    image: {}\n", q(&s.image)));
-    y.push_str("    restart: unless-stopped\n    networks: [apps]\n");
+    y.push_str("    restart: unless-stopped\n");
+    // Downloads that are not open have no network of their own: that of the VPN, and they do
+    // not start before it is closed.
+    let wait = match s.app.as_str() {
+        "qbittorrent" => protection::wait_for(layout.downloads),
+        _ => None,
+    };
+    match &wait {
+        Some(wait) => {
+            y.push_str(&format!(
+                "    network_mode: {}\n",
+                q(&format!("service:{}", protection::SERVICE))
+            ));
+            y.push_str("    entrypoint: [\"/bin/sh\", \"-c\"]\n");
+            y.push_str(&format!("    command: [{}]\n", q(wait)));
+        }
+        None => y.push_str("    networks: [apps]\n"),
+    }
     y.push_str("    security_opt: [\"no-new-privileges:true\"]\n");
     let config_mount = config_mount(&s.app);
-    if s.app == "seerr" {
-        // Seerr's image takes no PUID/PGID: run it as the odiseus user directly.
+    // These images take no PUID/PGID: run them as the odiseus user directly.
+    let as_user = matches!(s.app.as_str(), "seerr" | "navidrome" | "audiobookshelf");
+    if as_user {
         y.push_str(&format!("    user: {}\n", q(&ids)));
+    }
+    if s.app == "seerr" {
         y.push_str("    init: true\n");
     }
     y.push_str("    environment:\n");
-    if s.app != "seerr" {
+    if !as_user {
         y.push_str(&format!("      PUID: {}\n", q(&layout.uid.to_string())));
         y.push_str(&format!("      PGID: {}\n", q(&layout.gid.to_string())));
     }
     y.push_str(&format!("      TZ: {}\n", q(&layout.tz)));
     if s.app == "qbittorrent" {
         y.push_str("      WEBUI_PORT: \"8080\"\n");
+    }
+    match s.app.as_str() {
+        // It sends nothing about this home to its authors.
+        "navidrome" => y.push_str("      ND_ENABLEINSIGHTSCOLLECTOR: \"false\"\n"),
+        // A port above 1024, where a user without privileges can listen. What it makes of
+        // each book goes beside its settings, in the only folder of its own.
+        "audiobookshelf" => {
+            y.push_str("      PORT: \"13378\"\n");
+            y.push_str("      METADATA_PATH: \"/config/metadata\"\n");
+        }
+        // Nobody makes an account by themselves (small-catalog, R6).
+        "mealie" => y.push_str("      ALLOW_SIGNUP: \"false\"\n"),
+        _ => {}
     }
     if uses_env_file(&s.app) {
         y.push_str(&format!(
@@ -208,6 +261,15 @@ fn service_block(package: &Package, s: &Service, layout: &Layout) -> String {
             p(&layout.app_config(&s.name))
         ))
     ));
+    if let Some(folder) = own_folder(package, &s.app, layout) {
+        // The music is only read (R11); books and podcasts are also downloaded into.
+        let mode = if s.app == "navidrome" { ":ro" } else { "" };
+        let mount = own_mount(&s.app);
+        y.push_str(&format!(
+            "      - {}\n",
+            q(&format!("{}:{mount}{mode}", p(&folder)))
+        ));
+    }
     if has_data(&s.app) {
         // One shared mount for downloads and media, so hard links work.
         y.push_str(&format!(
@@ -355,10 +417,29 @@ fn opencloud_block(package: &Package, s: &Service, layout: &Layout) -> String {
 /// The user of Immich's database, and the database itself.
 pub const IMMICH_DB: &str = "immich";
 
+/// The container that the downloads are in, when they are not open, and its settings.
+fn gate_block(package: &Package, layout: &Layout) -> Option<String> {
+    let downloads = package.services.iter().find(|s| s.app == "qbittorrent")?;
+    let block = protection::block(
+        layout.downloads,
+        &downloads.name,
+        &layout.secrets(),
+        &layout.tz,
+    );
+    block.map(|b| b + LOGS)
+}
+
 /// Fingerprint of a service's settings, stored as the container label
 /// `odiseus.config` so a check can tell a container made from other settings.
 pub fn service_fingerprint(package: &Package, s: &Service, layout: &Layout) -> String {
-    fingerprint(&service_block(package, s, layout))
+    let mut block = service_block(package, s, layout);
+    // Downloads in the VPN's network are made again when its container changes.
+    if s.app == "qbittorrent"
+        && let Some(gate) = gate_block(package, layout)
+    {
+        block.push_str(&gate);
+    }
+    fingerprint(&block)
 }
 
 /// Generates `compose.yaml`. The same package and layout always give the same text.
@@ -384,6 +465,14 @@ pub fn generate(package: &Package, layout: &Layout) -> String {
         y.push_str(&format!(
             "    labels: {{\"odiseus.config\": {}}}\n",
             q(&service_fingerprint(package, s, layout))
+        ));
+    }
+    if let Some(block) = gate_block(package, layout) {
+        y.push_str(&format!("  {}:\n", protection::SERVICE));
+        y.push_str(&block);
+        y.push_str(&format!(
+            "    labels: {{\"odiseus.config\": {}}}\n",
+            q(&fingerprint(&block))
         ));
     }
     // Always, also without apps: it is the way in to the panel.
@@ -529,6 +618,7 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
             q(&format!("{0}:{0}:ro", crate::service::PANEL_DIR))
         ));
     }
+    y.push_str(LOGS);
     y
 }
 
@@ -698,6 +788,14 @@ pub fn caddy_config(package: &Package, domain: Option<&str>, outside: bool) -> S
             }]);
         }
     }
+    if domain.is_some() {
+        for svc in web_ports(package).into_iter().map(|(svc, _)| svc) {
+            let app = package.services.iter().find(|s| s.name == svc);
+            if app.is_some_and(|s| s.app == "jellyfin") {
+                add_look_button(&mut servers, &svc);
+            }
+        }
+    }
     apps.insert("http".into(), serde_json::json!({"servers": servers}));
     let cfg = serde_json::json!({
         "admin": {"listen": "localhost:2019"},
@@ -710,6 +808,62 @@ fn needing_name(package: &Package) -> impl Iterator<Item = &str> {
     let services = package.services.iter();
     let services = services.filter(|s| crate::adapters::needs_name(&s.app));
     services.map(|s| s.name.as_str())
+}
+
+/// The settings file of Jellyfin's web client: the only one the panel answers for it.
+pub const PLAYER_SETTINGS: &str = "/web/config.json";
+/// Asked with it, the player answers for itself. So the panel reads what the image brings.
+pub const PLAIN: &str = "Odiseus-Plain";
+
+/// The button "Customize" of the player (spec: player-look, R1 and R3). Caddy asks the panel
+/// for that one file, which is the player's with the button added. When the panel does not
+/// answer, Caddy asks the player, and it opens all the same, without the button.
+fn add_look_button(servers: &mut serde_json::Map<String, serde_json::Value>, svc: &str) {
+    for server in servers.values_mut() {
+        let Some(routes) = server["routes"].as_array_mut() else {
+            continue;
+        };
+        for route in routes {
+            let Some(handle) = route["handle"].as_array_mut() else {
+                continue;
+            };
+            let dial = handle.last().map(|h| h["upstreams"][0]["dial"].clone());
+            let Some(dial) = dial.filter(|d| {
+                d.as_str()
+                    .is_some_and(|d| d.starts_with(&format!("{svc}:")))
+            }) else {
+                continue;
+            };
+            let button = serde_json::json!({
+                "handler": "subroute",
+                "routes": [{
+                    "match": [{"path": [PLAYER_SETTINGS], "not": [{"header": {PLAIN: ["*"]}}]}],
+                    "handle": [{
+                        "handler": "reverse_proxy",
+                        "upstreams": [
+                            {"dial": format!("unix/{}/panel.sock", crate::service::PANEL_DIR)},
+                            {"dial": dial}
+                        ],
+                        "load_balancing": {"selection_policy": {"policy": "first"}, "retries": 1},
+                        "health_checks": {"passive": {"fail_duration": "5s"}},
+                        // A panel that hangs, or an older one that says no, does not stop it.
+                        "transport": {"protocol": "http", "response_header_timeout": "3s"},
+                        "handle_response": [{
+                            "match": {"status_code": [4, 5]},
+                            "routes": [{"handle": [{
+                                "handler": "reverse_proxy",
+                                "upstreams": [{"dial": dial}]
+                            }]}]
+                        }],
+                        "headers": {"request": {"delete": [crate::door::DEVICE]}}
+                    }],
+                    "terminal": true
+                }]
+            });
+            // After who asks the door, which goes first from outside.
+            handle.insert(handle.len() - 1, button);
+        }
+    }
 }
 
 /// The port the app listens on inside its container.
@@ -808,6 +962,31 @@ mod tests {
     }
 
     #[test]
+    fn no_container_writes_logs_without_limit() {
+        let all = [
+            "multimedia",
+            "photos",
+            "files",
+            "music",
+            "audiobooks",
+            "recipes",
+        ]
+        .map(|name| {
+            let text = crate::package::official(name).unwrap();
+            (crate::package::check(text).unwrap(), text.to_owned())
+        });
+        let all = crate::installed::together(&all);
+        let mut l = layout();
+        for downloads in [Gate::Open, Gate::Held] {
+            l.downloads = downloads;
+            let y = generate(&all, &l);
+            let containers = y.matches("    container_name: ").count();
+            assert!(containers > all.services.len());
+            assert_eq!(y.matches(LOGS).count(), containers);
+        }
+    }
+
+    #[test]
     fn no_published_ports_and_no_secrets() {
         let a = generate(&multimedia(), &layout());
         assert_eq!(a.matches("ports:").count(), 1, "only Caddy publishes ports");
@@ -843,6 +1022,55 @@ mod tests {
         assert_ne!(fingerprint("a"), fingerprint("b"));
         assert_eq!(fingerprint("a"), fingerprint("a"));
     }
+
+    /// The official package, with the downloads behind `gate`.
+    fn behind(gate: Gate) -> String {
+        let text = include_str!("../packages/multimedia/package.toml");
+        let package = crate::package::check(text).expect("official package");
+        let mut l = layout();
+        l.downloads = gate;
+        generate(&package, &l)
+    }
+
+    #[test]
+    fn open_downloads_are_as_they_were() {
+        let open = behind(Gate::Open);
+        assert!(!open.contains("network_mode") && !open.contains("odiseus-vpn"));
+    }
+
+    #[test]
+    fn downloads_that_are_not_open_have_only_the_network_of_the_vpn() {
+        for gate in [
+            Gate::Held,
+            Gate::Vpn {
+                forwards: true,
+                open_port: None,
+                stamp: 1,
+            },
+        ] {
+            let y = behind(gate);
+            let service = |name: &str| {
+                let from = y.split(&format!("\n  {name}:\n")).nth(1).expect(name);
+                from.split("\n    labels:").next().unwrap().to_owned()
+            };
+            let qbit = service("qbittorrent");
+            assert!(qbit.contains("network_mode: \"service:vpn\""), "{qbit}");
+            assert!(!qbit.contains("networks:"), "{qbit}");
+            assert!(qbit.contains("exec /init"), "{qbit}");
+            let vpn = service("vpn");
+            assert!(vpn.contains("aliases: [\"qbittorrent\"]"), "{vpn}");
+            assert!(vpn.contains("cap_add: [\"NET_ADMIN\"]"), "{vpn}");
+            assert!(vpn.contains("@sha256:"), "pinned");
+            assert!(
+                !vpn.contains("ports:") && !vpn.contains("network_mode"),
+                "{vpn}"
+            );
+            assert!(!vpn.contains("PRIVATE_KEY"), "no key in compose.yaml");
+            assert_eq!(y.matches("NET_ADMIN").count(), 1);
+        }
+        let held = behind(Gate::Held);
+        assert!(held.contains("ip route del default") && !held.contains("/dev/net/tun"));
+    }
 }
 
 #[cfg(test)]
@@ -867,6 +1095,38 @@ mod caddy_tests {
             caddy_config(&pkg, None, false),
             caddy_config(&pkg, None, false)
         );
+    }
+
+    #[test]
+    fn with_a_name_the_settings_of_the_player_go_through_the_panel() {
+        let pkg =
+            crate::package::check(include_str!("../packages/multimedia/package.toml")).unwrap();
+        assert!(!caddy_config(&pkg, None, true).contains(PLAYER_SETTINGS));
+        let cfg: serde_json::Value =
+            serde_json::from_str(&caddy_config(&pkg, Some("h.duckdns.org"), true)).unwrap();
+        let servers = &cfg["apps"]["http"]["servers"];
+        for (server, route) in [("jellyfin", 0), ("by_name", 0), ("by_tunnel", 0)] {
+            let handle = servers[server]["routes"][route]["handle"]
+                .as_array()
+                .unwrap();
+            let [.., button, proxy] = handle.as_slice() else {
+                panic!("{server}: {handle:?}")
+            };
+            assert_eq!(proxy["upstreams"][0]["dial"], "jellyfin:8096", "{server}");
+            let proxy = &button["routes"][0]["handle"][0];
+            assert_eq!(button["routes"][0]["match"][0]["path"][0], PLAYER_SETTINGS);
+            // The panel first, and the player if it does not answer.
+            assert_eq!(
+                proxy["upstreams"][0]["dial"],
+                "unix//run/odiseus-panel/panel.sock"
+            );
+            assert_eq!(proxy["upstreams"][1]["dial"], "jellyfin:8096");
+        }
+        // From outside, who knows what the device opens goes first.
+        let outside = &servers["by_tunnel"]["routes"][0]["handle"];
+        assert_eq!(outside.as_array().unwrap().len(), 3);
+        // Only the player's.
+        assert_eq!(cfg.to_string().matches("subroute").count(), 3);
     }
 
     #[test]
@@ -907,6 +1167,23 @@ mod caddy_tests {
         assert_eq!(port[0]["handle"][0]["handler"], "static_response");
     }
 
+    /// A route, or each route of a server, without the player's button.
+    fn without_button_in(route: &serde_json::Value) -> serde_json::Value {
+        let mut route = route.clone();
+        if let Some(handle) = route["handle"].as_array_mut() {
+            handle.retain(|h| h["handler"] != "subroute");
+        }
+        route
+    }
+
+    fn without_button(server: &serde_json::Value) -> serde_json::Value {
+        let mut server = server.clone();
+        for route in server["routes"].as_array_mut().into_iter().flatten() {
+            *route = without_button_in(route);
+        }
+        server
+    }
+
     #[test]
     fn a_name_adds_https_and_keeps_the_rest() {
         let pkg =
@@ -917,7 +1194,7 @@ mod caddy_tests {
         let (without, with) = (read(None), read(Some("h.duckdns.org")));
         let servers = &with["apps"]["http"]["servers"];
         for (name, server) in without["apps"]["http"]["servers"].as_object().unwrap() {
-            assert_eq!(&servers[name], server);
+            assert_eq!(&without_button(&servers[name]), server);
         }
         let first = &servers["by_name"]["routes"][0];
         assert_eq!(first["match"][0]["host"][0], "jellyfin.h.duckdns.org");
@@ -962,6 +1239,7 @@ mod caddy_tests {
         let mut routes = door["routes"].as_array().unwrap().clone();
         let mut asked = Vec::new();
         for route in &mut routes {
+            *route = without_button_in(route);
             let handle = route["handle"].as_array_mut().unwrap();
             if handle.len() == 2 {
                 let ask = handle.remove(0);
@@ -983,7 +1261,10 @@ mod caddy_tests {
                 asked.push((app.as_str().unwrap().to_owned(), host.to_owned()));
             }
         }
-        assert_eq!(serde_json::json!(routes), servers["by_name"]["routes"]);
+        assert_eq!(
+            serde_json::json!(routes),
+            without_button(&servers["by_name"])["routes"]
+        );
         assert_eq!(asked.len(), routes.len() - 1);
         for (app, host) in asked {
             let own = format!("{app}.h.duckdns.org");
