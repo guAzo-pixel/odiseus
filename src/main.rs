@@ -2480,6 +2480,11 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
     let (base, given) = layout(args.data_root.as_ref())?;
     let places = places(&base);
     if backup::is_in_place(&places, file) {
+        // Going on needs no look at the file, but one without encryption is still asked for.
+        if matches!(saving::is_encrypted(file), Ok(false)) {
+            may_restore(false, args.key_file.is_some(), args.unencrypted)
+                .map_err(|why| format!("{} {why}", file.display()))?;
+        }
         println!("The files of that backup are in place already. Going on with its apps.");
         let package = places.package_dir();
         return Ok(install(

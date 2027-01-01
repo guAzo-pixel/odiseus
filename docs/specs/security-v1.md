@@ -15,8 +15,8 @@ restored by accident, and who wants to can check the installer before running it
   VPN such as Tailscale installed on the server itself), the server itself, and every network that the
   server is directly connected to. Everything else is dropped.
 - R2 It holds from before the ports open, after a restart of the server or of Docker, and for an
-  existing install as soon as it is updated. If the server's networks change, the list follows within
-  ten minutes.
+  existing install as soon as it is updated. If the server's networks change, the list follows at
+  the next round of the timer of Odiseus (about every ten minutes).
 - R3 `sudo odiseus network allow <range>` adds a network, `sudo odiseus network remove <range>` takes
   it away, and `sudo odiseus network` lists what is allowed.
 - R4 If the rule cannot be put, the ports stay as they are today and `odiseus doctor` and the panel
