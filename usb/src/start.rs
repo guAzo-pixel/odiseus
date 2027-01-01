@@ -10,7 +10,7 @@ use odiseus_usb::drawn::Drawn;
 use odiseus_usb::real::{Known, Real, of_system};
 use odiseus_usb::record::Image;
 use odiseus_usb::{served, talk};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
 use windows_sys::Win32::Security::{
     DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
     TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY, TokenPrimary,
@@ -28,9 +28,12 @@ use windows_sys::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetShellWindow, GetWindowThreadProcessId, MB_ICONINFORMATION, MB_OK, MessageBoxW,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible,
+    MB_ICONINFORMATION, MB_OK, MessageBoxW, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
 };
-use windows_sys::core::GUID;
+use windows_sys::core::{BOOL, GUID};
 
 const TO_OPEN: u32 = TOKEN_ASSIGN_PRIMARY
     | TOKEN_DUPLICATE
@@ -197,6 +200,60 @@ fn tab(person: Option<&Person>, address: &str) -> Result<(), String> {
     done.map(drop).map_err(|e| e.to_string())
 }
 
+/// The title of `src/drawn/index.html`. The page of the download and the panel are only `Odiseus`, and are often open.
+const TITLE: &str = "Odiseus USB";
+
+/// The window that shows our page, and not a folder that is called the same.
+fn is_ours(title: &str, class: &str) -> bool {
+    title.starts_with(TITLE) && class != "CabinetWClass"
+}
+
+unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
+    let (mut title, mut class) = ([0u16; 64], [0u16; 64]);
+    // SAFETY: both have the room that is said, and `found` is the one of `in_front`, that waits for this to end.
+    unsafe {
+        let long = GetWindowTextW(window, title.as_mut_ptr(), 64).max(0) as usize;
+        let wide = GetClassNameW(window, class.as_mut_ptr(), 64).max(0) as usize;
+        let (title, class) = (&title[..long], &class[..wide]);
+        let ours = is_ours(
+            &String::from_utf16_lossy(title),
+            &String::from_utf16_lossy(class),
+        );
+        if ours && IsWindowVisible(window) != 0 {
+            *(found as *mut HWND) = window;
+            return 0;
+        }
+    }
+    1
+}
+
+/// Our page can open in a browser that was behind other windows, and then it seems that nothing has happened.
+fn in_front() {
+    for _ in 0..20 {
+        let mut ours: HWND = std::ptr::null_mut();
+        // SAFETY: `ours` lives until it ends, and a window that closes meanwhile only makes the calls fail.
+        unsafe {
+            EnumWindows(Some(look), &raw mut ours as LPARAM);
+            if !ours.is_null() {
+                if IsIconic(ours) != 0 {
+                    ShowWindowAsync(ours, SW_RESTORE);
+                }
+                SetForegroundWindow(ours);
+                // Nothing here waits for that window, which could be hung.
+                // Windows does not always give the focus. To be seen above the others, always.
+                if GetForegroundWindow() != ours {
+                    let only_order = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                    SetWindowPos(ours, HWND_TOPMOST, 0, 0, 0, 0, only_order);
+                    SetWindowPos(ours, HWND_NOTOPMOST, 0, 0, 0, 0, only_order);
+                }
+                return;
+            }
+        }
+        // The title comes a little after the page.
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
 pub fn start() {
     // What Windows loads from now on does not come from the folder of the downloads.
     // SAFETY: it only changes where they are looked for.
@@ -226,6 +283,9 @@ fn run(known: Known) -> Result<(), String> {
         tab(person.as_ref(), &address)?;
     }
     let came = drawn.wait(Duration::from_secs(120));
+    if came {
+        in_front();
+    }
     if came && talk::talk(&mut drawn, &mut Real::new(known)).is_ok() {
         drawn.stay();
     }
@@ -244,5 +304,28 @@ fn run(known: Known) -> Result<(), String> {
         Ok(())
     } else {
         Err("the browser did not come".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TITLE, is_ours};
+
+    #[test]
+    fn our_page_is_told_from_the_others_and_from_a_folder() {
+        let page = include_str!("../../src/drawn/index.html");
+        assert!(page.contains(&format!("<title>{TITLE}</title>")));
+        assert!(is_ours(
+            "Odiseus USB \u{2014} Mozilla Firefox",
+            "MozillaWindowClass"
+        ));
+        assert!(is_ours("Odiseus USB", "Chrome_WidgetWin_1"));
+        // The page of the download.
+        assert!(!is_ours(
+            "Odiseus \u{2014} Mozilla Firefox",
+            "MozillaWindowClass"
+        ));
+        assert!(!is_ours("Odiseus USB", "CabinetWClass"));
+        assert!(!is_ours("My photos", "Chrome_WidgetWin_1"));
     }
 }
