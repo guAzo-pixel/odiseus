@@ -29,6 +29,22 @@ done
 if sudo flock /run/odiseus-install.lock env ODISEUS_URL="$good" sh dist/install.sh; then echo 'two at once'; exit 1; fi
 [ ! -e /usr/local/bin/odiseus ]
 
+# With an app update half done, the installed program stays. Only where there is no server.
+if [ ! -e /srv/odiseus/state/odiseus.db ]; then
+    sudo mkdir -p /srv/odiseus/state
+    sudo touch /srv/odiseus/state/odiseus.db
+    printf '#!/bin/sh\necho "! UNFINISHED: the update of `radarr` to x did not finish."\n' > "$bad/old"
+    sudo install -m 755 "$bad/old" /usr/local/bin/odiseus
+    if said=$(sudo env ODISEUS_URL="$good" sh dist/install.sh 2>&1); then echo 'updated over half'; exit 1; fi
+    echo "$said" | grep -q 'sudo odiseus update radarr /srv/odiseus/state/update-package --rollback'
+    sudo cmp -s "$bad/old" /usr/local/bin/odiseus
+    printf '#!/bin/sh\necho busy >&2\nexit 1\n' > "$bad/old"
+    sudo install -m 755 "$bad/old" /usr/local/bin/odiseus
+    if sudo env ODISEUS_URL="$good" sh dist/install.sh; then echo 'updated while busy'; exit 1; fi
+    sudo env ODISEUS_ANYWAY=1 ODISEUS_URL="$good" sh dist/install.sh
+    sudo rm /srv/odiseus/state/odiseus.db /usr/local/bin/odiseus
+fi
+
 # As the README says, and again over the old one.
 sudo env ODISEUS_URL="$good" sh < dist/install.sh
 sudo env ODISEUS_URL="$good" sh < dist/install.sh
