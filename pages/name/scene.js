@@ -12,6 +12,8 @@ const pack = ([r, g, b]) => (0xff000000 | b << 16 | g << 8 | r) >>> 0;
 export function scene(canvas, measure) {
   const pen = canvas.getContext('2d', { alpha: false }), still = matchMedia('(prefers-reduced-motion: reduce)');
   let wide = 0, high = 0, cell = 0, dots = 0, across = 0, down = 0, image, pixels, ink, light, depth, letters, line = null, last = 0;
+  // How much of the ship is out of the water.
+  let out = null;
 
   function fit() {
     if (innerWidth === wide && innerHeight === high) return;
@@ -43,10 +45,10 @@ export function scene(canvas, measure) {
     for (let y = 0, at = (j * dots + edge) * row + i * dots + edge; y < s; y++, at += row) pixels.fill(colour, at, at + s);
   }
 
-  function place(t, size, water, at) {
+  function place(t, size, water, at, sunk) {
     const now = { turn: -0.72 + Math.sin(t * 0.23) * 0.08, roll: Math.sin(t * 0.8) * 0.045, pitch: -Math.sin(t * 0.62 + 1) * 0.04, row: t };
     vessel(size, now, (x, y, near, k, lit) => {
-      const a = Math.floor(across * at + x), b = Math.floor(water - size * 0.15 - y), n = b * across + a;
+      const a = Math.floor(across * at + x), b = Math.floor(water - size * 0.15 - y + sunk * size * 1.15), n = b * across + a;
       if (a < 0 || a >= across || b < 0 || b >= down || near <= depth[n]) return;
       depth[n] = near;
       ink[n] = k;
@@ -56,14 +58,15 @@ export function scene(canvas, measure) {
 
   function draw(t) {
     fit();
-    const { above, below, afloat, at = 0.5 } = measure(), room = (below - 44 - above) / cell;
+    const { above, below, afloat, at = 0.5, rise = 1 } = measure(), room = (below - 44 - above) / cell;
     // The ship needs some 1.5 times its size of height, and air. With less, only the water.
     const size = Math.min(across * (wide < 760 ? 0.31 : 0.2), (room - 3) / 1.5), sails = afloat && size >= 13;
     const wanted = Math.max(below - (sails ? 44 : 14), above + 14) / cell;
     line = line === null || still.matches ? wanted : line + (wanted - line) * 0.16;
     ink.fill(-1);
     depth.fill(-9);
-    if (sails) place(t, size, Math.round(line), at);
+    out = out === null || still.matches ? rise : out + (rise - out) * 0.16;
+    if (sails) place(t, size, Math.round(line), at, 1 - out);
     pixels.fill(pack(night));
     const row = across * dots;
     for (let i = 0; i < across; i++) {
@@ -112,13 +115,17 @@ export function under(main) {
   const canvas = document.createElement('canvas');
   canvas.setAttribute('aria-hidden', 'true');
   document.body.prepend(canvas);
+  const wide = matchMedia('(min-width: 900px) and (min-height: 560px)');
   return scene(canvas, () => {
     const parts = [...main.querySelectorAll('h1, p, input')].filter((it) => !it.closest('.end') && it.offsetHeight);
-    const end = main.querySelector('.end');
+    const end = main.querySelector('.end'), rise = Number(main.dataset.rise ?? 1), afloat = main.dataset.ship !== 'no';
+    // On a computer the ship is beside the words, as in the page of the download.
+    if (main.dataset.computer !== undefined && wide.matches && end) return { above: 60, below: Math.max(innerHeight * 0.72, end.getBoundingClientRect().bottom + 30) + 44, at: 0.74, afloat, rise };
     return {
       above: Math.max(0, ...parts.map((it) => it.getBoundingClientRect().bottom)),
       below: end ? end.getBoundingClientRect().top : innerHeight * 0.84,
-      afloat: main.dataset.ship !== 'no',
+      afloat,
+      rise,
     };
   });
 }

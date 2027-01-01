@@ -23,3 +23,19 @@ button, a { display: block; width: 100%; font: inherit; font-size: 1.1rem; font-
   background: #ffd83d; color: #14120a; text-align: center; text-decoration: none; cursor: pointer; }
 .second { background: #1b2030; color: #f6f6ee; font-size: 1rem; font-weight: 400; padding: 12px 20px; }
 :is(button, a):focus-visible { outline: 3px solid #ffd83d; outline-offset: 3px; }
+
+/* A code is read from another screen and copied. */
+.field input.code { font: 700 1.25rem "JetBrains Mono", ui-monospace, Consolas, monospace; letter-spacing: .04em; text-transform: uppercase; }
+button:disabled { opacity: .5; cursor: default; }
+.label { margin: 10px 0 0; }
+@media (min-width: 900px) and (min-height: 560px) {
+  main[data-computer] { width: min(100% - 96px, 1240px); padding: 34px 0; }
+  main[data-computer] > * { max-width: 30rem; }
+  main[data-computer] > .name { margin-bottom: 7vh; }
+  main[data-computer] > h1 { font-size: 3.2rem; }
+  main[data-computer] .end { display: flex; flex-wrap: wrap; margin-top: 0; padding-top: 16px; }
+  main[data-computer] .end > * { width: auto; padding-inline: 26px; }
+  main[data-computer] form { flex: none; }
+}
+
+@media (max-width: 500px) { .field input.code { font-size: min(1.25rem, 4.6vw); letter-spacing: 0; } }

@@ -1,6 +1,7 @@
-//! How a new server gets its name from a phone (spec: docs/specs/usb-install.md, R21 to R27). The drawing on its
-//! screen opens a page of the project, which encrypts the name and the key with the secret of the drawing. Here
-//! there is only a page without a padlock, that takes the encrypted text, once, and says how it goes.
+//! How a new server gets its name (specs: docs/specs/usb-install.md, R21 to R27, and start-on-a-computer.md, R1
+//! to R6). Its screen shows a code of 20 signs for a computer, or a drawing for a phone. A page of the project
+//! encrypts the name and the key with one of the two. Here there is only a page without a padlock, that takes the
+//! encrypted text and says how it goes.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -24,7 +25,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::names::{self, Provider};
 use crate::stick::Lang;
-use crate::{lock, service, system};
+use crate::{code, lock, service, system};
 
 const PORT: u16 = 8470;
 /// Of the project, with a padlock. What goes after the `#` never reaches who serves it.
@@ -72,9 +73,19 @@ pub struct Asked {
 /// Does what was asked, and says how it ended. It says `Working` as soon as the name and the key are good.
 type Work = dyn Fn(Option<Asked>, &dyn Fn(Step)) -> Step + Send + Sync;
 
+/// What lets a name be given. Only one is alive at a time.
+#[derive(Clone)]
+enum Way {
+    /// The secret of the drawing on the screen, that works once.
+    Drawing([u8; 32]),
+    /// The key of the code for a computer. It is spent when the name and the key are right
+    /// (start-on-a-computer, R5), and the numbers used once that came with it are not taken again.
+    Code { key: [u8; 32], seen: Vec<Vec<u8>> },
+}
+
 struct Now {
     step: Step,
-    code: Option<([u8; 32], Instant)>,
+    way: Option<(Way, Instant)>,
 }
 
 /// What is happening with the name.
@@ -86,9 +97,9 @@ pub struct Naming {
 
 impl Naming {
     pub fn new(work: Arc<Work>) -> Self {
-        let (step, code) = (Step::Waiting, None);
+        let (step, way) = (Step::Waiting, None);
         Self {
-            now: Arc::new(Mutex::new(Now { step, code })),
+            now: Arc::new(Mutex::new(Now { step, way })),
             work,
         }
     }
@@ -101,30 +112,60 @@ impl Naming {
         self.lock().step
     }
 
-    /// Whether the last drawing still works.
+    /// Whether the last drawing or code still works.
     pub fn has_code(&self) -> bool {
         self.lock().alive().is_some()
     }
 
-    /// A new secret. The one before no longer works.
+    /// A new secret. Whatever was before no longer works.
     fn renew(&self) -> Result<String, String> {
-        use ring::rand::SecureRandom;
-        let mut secret = [0; 32];
-        ring::rand::SystemRandom::new()
-            .fill(&mut secret)
-            .map_err(|_| "no random numbers")?;
-        self.lock().code = Some((secret, Instant::now() + LIFE));
+        let secret = random()?;
+        cancelled(&self.lock());
+        self.lock().way = Some((Way::Drawing(secret), Instant::now() + LIFE));
         Ok(B64.encode(secret))
     }
 
-    /// The text that comes from the phone.
+    /// A new code for a computer. Whatever was before no longer works.
+    fn renew_code(&self, address: Ipv4Addr) -> Result<String, String> {
+        let bytes: [u8; 32] = random()?;
+        let mut half = [0; 16];
+        half.copy_from_slice(&bytes[..16]);
+        let random = u128::from_be_bytes(half);
+        let text = code::write(address, random).ok_or("the server has no address of a home")?;
+        // It takes a moment, so not with the lock.
+        let way = Way::Code {
+            key: code::key(address, random),
+            seen: vec![],
+        };
+        let mut now = self.lock();
+        cancelled(&now);
+        now.way = Some((way, Instant::now() + LIFE));
+        eprintln!("welcome: a code for a computer was made");
+        Ok(text)
+    }
+
+    /// The text that comes from the phone or the computer.
     fn bring(&self, text: &str) -> Step {
         let mut now = self.lock();
-        // The drawing is spent only by who had it: any other text changes nothing.
-        let asked = now.alive().and_then(|secret| open(&secret, text));
-        let (Some(asked), false) = (asked, now.step.is_busy()) else {
+        if now.step.is_busy() {
+            return Step::Old;
+        }
+        // Only who had the drawing or the code can spend it: any other text changes nothing.
+        let asked = match now.alive() {
+            Some(Way::Drawing(secret)) => {
+                let asked = open(&secret, FOR, text);
+                if asked.is_some() {
+                    now.way = None;
+                }
+                asked
+            }
+            Some(Way::Code { key, .. }) => open_once(&mut now, &key, text),
+            None => None,
+        };
+        let Some(asked) = asked else {
             return Step::Old;
         };
+        eprintln!("welcome: a name and a key arrived, and are tried");
         self.begin(&mut now, Some(asked));
         Step::Trying
     }
@@ -138,7 +179,10 @@ impl Naming {
     }
 
     fn begin(&self, now: &mut Now, asked: Option<Asked>) {
-        now.code = None;
+        // The code stays until the name and the key are right: they can be written again.
+        if !matches!(now.way, Some((Way::Code { .. }, _))) {
+            now.way = None;
+        }
         now.step = if asked.is_some() {
             Step::Trying
         } else {
@@ -146,7 +190,14 @@ impl Naming {
         };
         let me = self.clone();
         std::thread::spawn(move || {
-            let work = || (me.work)(asked, &|step| me.lock().step = step);
+            let say = |step| {
+                let mut now = me.lock();
+                now.step = step;
+                if step == Step::Working && now.way.take().is_some() {
+                    eprintln!("welcome: the code is used");
+                }
+            };
+            let work = || (me.work)(asked, &say);
             let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
             me.lock().step = end.unwrap_or(Step::Failed);
         });
@@ -154,19 +205,50 @@ impl Naming {
 }
 
 impl Now {
-    fn alive(&self) -> Option<[u8; 32]> {
-        let (secret, end) = self.code?;
-        (Instant::now() < end).then_some(secret)
+    fn alive(&self) -> Option<Way> {
+        let (way, end) = self.way.as_ref()?;
+        (Instant::now() < *end).then(|| way.clone())
     }
 }
 
+/// R13 of start-on-a-computer: what happens to a code is logged, never the code.
+fn cancelled(now: &Now) {
+    if matches!(now.way, Some((Way::Code { .. }, _))) && now.alive().is_some() {
+        eprintln!("welcome: the code before no longer works");
+    }
+}
+
+/// A text of the code, if it was not brought before: the same one would only try the same again.
+fn open_once(now: &mut Now, key: &[u8; 32], text: &str) -> Option<Asked> {
+    let all = B64.decode(text.trim()).ok()?;
+    let once = all.get(..NONCE_LEN)?.to_vec();
+    let Some((Way::Code { seen, .. }, _)) = &mut now.way else {
+        return None;
+    };
+    if seen.contains(&once) {
+        return None;
+    }
+    let asked = open(key, code::FOR, text)?;
+    seen.push(once);
+    Some(asked)
+}
+
+fn random() -> Result<[u8; 32], String> {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0; 32];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "no random numbers")?;
+    Ok(bytes)
+}
+
 /// The number that is used once goes first, as the page writes it.
-fn open(secret: &[u8; 32], text: &str) -> Option<Asked> {
+fn open(secret: &[u8; 32], what: &[u8], text: &str) -> Option<Asked> {
     let mut all = B64.decode(text.trim()).ok()?;
     let (once, sealed) = all.split_at_mut_checked(NONCE_LEN)?;
     let once = Nonce::try_assume_unique_for_key(once).ok()?;
     let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, secret).ok()?);
-    let clear = key.open_in_place(once, Aad::from(FOR), sealed).ok()?;
+    let clear = key.open_in_place(once, Aad::from(what), sealed).ok()?;
     serde_json::from_slice(clear).ok()
 }
 
@@ -211,6 +293,11 @@ impl Door {
     /// Whether the router gave the server another address.
     pub fn is_old(&self) -> bool {
         names::home_network().is_ok_and(|(address, _)| address != self.address)
+    }
+
+    /// A new code for a computer.
+    pub fn computer_code(&self, naming: &Naming) -> Result<String, String> {
+        naming.renew_code(self.address)
     }
 
     /// A new drawing: where it takes the phone.
@@ -616,11 +703,83 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), ["marea 0000-1111"]);
     }
 
+    const HOUSE: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 50);
+
+    /// The key of the code on the screen, as the page of the project makes it.
+    fn key_of(naming: &Naming) -> [u8; 32] {
+        match naming.lock().alive() {
+            Some(Way::Code { key, .. }) => key,
+            _ => panic!("no code"),
+        }
+    }
+
+    /// With another number used once each time.
+    fn seal_code(key: [u8; 32], clear: &str, once: u8) -> String {
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).unwrap());
+        let mut text = clear.as_bytes().to_vec();
+        let nonce = Nonce::assume_unique_for_key([once; 12]);
+        key.seal_in_place_append_tag(nonce, Aad::from(code::FOR), &mut text)
+            .unwrap();
+        B64.encode([vec![once; 12], text].concat())
+    }
+
+    #[test]
+    fn a_code_is_spent_only_when_the_name_and_the_key_are_right() {
+        let (naming, seen) = naming(Step::NoKey);
+        naming.renew_code(HOUSE).unwrap();
+        let key = key_of(&naming);
+        assert_eq!(naming.bring(&seal_code(key, CLEAR, 1)), Step::Trying);
+        assert_eq!(wait(&naming), Step::NoKey);
+        assert!(naming.has_code());
+        // The same text again is not tried again; a new one is.
+        assert_eq!(naming.bring(&seal_code(key, CLEAR, 1)), Step::Old);
+        assert_eq!(naming.bring(&seal_code(key, CLEAR, 2)), Step::Trying);
+        wait(&naming);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+
+        // Right: the work says that it is working, and the code is gone.
+        let work = |_: Option<Asked>, say: &dyn Fn(Step)| {
+            say(Step::Working);
+            Step::Waiting
+        };
+        let naming = Naming::new(Arc::new(work));
+        naming.renew_code(HOUSE).unwrap();
+        let key = key_of(&naming);
+        assert_eq!(naming.bring(&seal_code(key, CLEAR, 1)), Step::Trying);
+        wait(&naming);
+        assert!(!naming.has_code());
+        assert_eq!(naming.bring(&seal_code(key, CLEAR, 2)), Step::Old);
+    }
+
+    #[test]
+    fn a_code_and_a_drawing_cancel_each_other_and_are_not_mixed() {
+        let (naming, seen) = naming(Step::Waiting);
+        let secret = naming.renew().unwrap();
+        naming.renew_code(HOUSE).unwrap();
+        // The drawing before.
+        assert_eq!(naming.bring(&seal(&secret, CLEAR, FOR)), Step::Old);
+        let key = key_of(&naming);
+        // A text of the drawing with the key of the code.
+        let text = seal(&B64.encode(key), CLEAR, FOR);
+        assert_eq!(naming.bring(&text), Step::Old);
+        let old = seal_code(key, CLEAR, 1);
+        naming.renew_code(HOUSE).unwrap();
+        assert_eq!(naming.bring(&old), Step::Old);
+        let secret = naming.renew().unwrap();
+        assert_eq!(naming.bring(&seal(&secret, CLEAR, code::FOR)), Step::Old);
+        assert!(seen.lock().unwrap().is_empty());
+        // An old code.
+        naming.renew_code(HOUSE).unwrap();
+        let key = key_of(&naming);
+        naming.lock().way.as_mut().unwrap().1 = Instant::now();
+        assert_eq!(naming.bring(&seal_code(key, CLEAR, 1)), Step::Old);
+    }
+
     #[test]
     fn a_drawing_ends() {
         let (naming, _) = naming(Step::Waiting);
         let secret = naming.renew().unwrap();
-        naming.lock().code.as_mut().unwrap().1 = Instant::now();
+        naming.lock().way.as_mut().unwrap().1 = Instant::now();
         assert_eq!(naming.bring(&seal(&secret, CLEAR, FOR)), Step::Old);
     }
 
@@ -630,7 +789,17 @@ mod tests {
         let made = include_str!("welcome/made-in-a-browser.txt");
         let (secret, text) = made.trim().split_once(' ').unwrap();
         let secret: [u8; 32] = B64.decode(secret).unwrap().try_into().unwrap();
-        let asked = open(&secret, text).unwrap();
+        let asked = open(&secret, FOR, text).unwrap();
+        assert_eq!(asked.name, "marea");
+        assert_eq!(asked.key, "00000000-0000-4000-8000-000000000000");
+    }
+
+    #[test]
+    fn what_the_browser_encrypts_from_a_code_is_understood() {
+        // Made with a browser engine and `pages/name/name.js`, from the code 0004 S4HM ASW9 NF6Y Y093.
+        let text = include_str!("welcome/made-in-a-browser-code.txt").trim();
+        let key = code::key(HOUSE, 0x123_4567_89ab_cdef_0123);
+        let asked = open(&key, code::FOR, text).unwrap();
         assert_eq!(asked.name, "marea");
         assert_eq!(asked.key, "00000000-0000-4000-8000-000000000000");
     }

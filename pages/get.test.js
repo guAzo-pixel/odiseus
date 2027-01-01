@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { device, link, read, ready, words } from './get.js';
+import { device, hasCode, link, read, ready, words } from './get.js';
 
 const text = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const good = { version: '0.8.0', windows: 'a'.repeat(64), image: '0'.repeat(64) };
@@ -43,4 +43,9 @@ test('both languages say the same things', () => {
 
 test('the drawing never stops the page', () => {
   assert.ok(!/^import /m.test(text('./get.js')) && text('./get.js').includes("import('./name/scene.js')"));
+});
+
+test('only a server from 0.9.0 has a code to write', () => {
+  assert.ok(!hasCode(good));
+  assert.ok(hasCode({ ...good, version: '0.9.0' }) && hasCode({ ...good, version: '1.0.0' }));
 });
