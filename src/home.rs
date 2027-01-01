@@ -64,8 +64,10 @@ pub trait World {
     fn number(&mut self) -> Result<String, String>;
     /// What became of this number.
     fn number_state(&mut self, number: &str) -> NumberState;
-    /// The address where the phone gives the name.
+    /// The address where the phone gives the name, for the drawing.
     fn code(&mut self, l: Lang) -> Result<String, String>;
+    /// The code of 20 signs that a computer gives the name with. The last drawing or code is the only one.
+    fn computer_code(&mut self, l: Lang) -> Result<String, String>;
     /// Whether the last one still works.
     fn has_code(&self) -> bool;
     fn step(&self) -> Step;
@@ -183,7 +185,17 @@ fn drawing<const N: usize>(
     }
 }
 
-/// R21 to R23, R26: until there is a name, or no way of having one now. `true` if an expert wants the terminal.
+/// What the screen shows to give the name: the code for a computer, or the drawing for a phone.
+enum Shown {
+    Signs(String),
+    Drawing(Vec<Vec<bool>>),
+}
+
+/// The page of the project, as a person writes it.
+const PAGE: &str = "guazo-pixel.github.io/odiseus";
+
+/// R21 to R23, R26, and start-on-a-computer, R1: until there is a name, or no way of having one now. `true` if an
+/// expert wants the terminal.
 fn name(
     screen: &mut impl Screen,
     world: &mut impl World,
@@ -192,6 +204,8 @@ fn name(
 ) -> Result<bool, Gone> {
     let for_experts = l.t("Para expertos", "For experts");
     let mut shown = None;
+    // The computer first; they can ask for the phone.
+    let mut phone = false;
     // They want another name or key than the ones that were saved.
     let mut other = false;
     let mut until = Instant::now();
@@ -200,7 +214,11 @@ fn name(
         let (how, step) = (world.how(), world.step());
         // First, because the name can be there before what opens with it.
         if step.is_busy() {
-            (shown, worked) = (None, true);
+            // A drawing is spent; a code is not until the name and the key are right.
+            if phone {
+                shown = None;
+            }
+            worked = true;
             // Also after what the phone began: the certificates that fail are counted.
             *next = Instant::now() + AGAIN;
             screen.rest(&busy(l, step), MOMENT / 10)?;
@@ -249,15 +267,23 @@ fn name(
             continue;
         }
         if shown.is_none() || !world.has_code() {
-            shown = match world.code(l).and_then(|link| code(&link)) {
-                Ok(code) => Some(code),
+            let made = if phone {
+                world
+                    .code(l)
+                    .and_then(|link| code(&link))
+                    .map(Shown::Drawing)
+            } else {
+                world.computer_code(l).map(Shown::Signs)
+            };
+            shown = match made {
+                Ok(made) => Some(made),
                 Err(why) => {
                     eprintln!("{why}");
                     None
                 }
             };
         }
-        let Some(code) = &shown else {
+        let Some(what) = &shown else {
             let words = [l.t(
                 "El router todavía no me deja entrar en la red. Sigo probando yo solo.",
                 "The router does not let me into the network yet. I keep trying by myself.",
@@ -272,40 +298,83 @@ fn name(
             }
             continue;
         };
-        let title = match step {
-            Step::NoName => l.t("No encuentro ese nombre.", "I can't find that name."),
-            Step::NoKey => l.t("La clave no es esa.", "That is not the key."),
-            Step::NoInternet => l.t("No llego a internet.", "I can't reach the internet."),
-            Step::Failed => l.t("No he podido terminar.", "I could not finish."),
-            _ => l.t("Coge el móvil.", "Take your phone."),
+        let problem = match step {
+            Step::NoName => Some(l.t("No encuentro ese nombre.", "I can't find that name.")),
+            Step::NoKey => Some(l.t("La clave no es esa.", "That is not the key.")),
+            Step::NoInternet => Some(l.t("No llego a internet.", "I can't reach the internet.")),
+            Step::Failed => Some(l.t("No he podido terminar.", "I could not finish.")),
+            _ => None,
         };
-        let words = [
-            l.t(
-                "Apunta con la cámara a este dibujo.",
-                "Point the camera at this drawing.",
-            ),
-            l.t(
-                "Vale 30 minutos y una sola vez.",
-                "It works once, for 30 minutes.",
-            ),
-        ];
-        let options = [
-            l.t("Hacer otro dibujo", "Make another one"),
-            l.t("No me funciona", "It does not work"),
-            for_experts.clone(),
-        ];
-        let ask = drawing(l, code, title, words, &options);
-        match screen.rest(&ask, LOOK)?.and_then(|key| picked(&ask, key)) {
-            Some(None) => other = false,
-            Some(Some(0)) => shown = None,
-            Some(Some(1)) => {
+        let ask = match what {
+            Shown::Signs(signs) => {
+                // With the same code, the browser still has it and the name.
+                let first = if problem.is_some() {
+                    l.t(
+                        "Vuelve al ordenador y pruébalo otra vez.",
+                        "Go back to the computer and try again.",
+                    )
+                } else {
+                    l.t(
+                        "Allí se me maneja mejor.",
+                        "I am easier to look after there.",
+                    )
+                };
+                let words = [
+                    first,
+                    l.t("Abre esta página:", "Open this page:"),
+                    format!("**{PAGE}**"),
+                    l.t("y escribe este código:", "and write this code:"),
+                    String::new(),
+                    format!("**{signs}**"),
+                    String::new(),
+                    l.t(
+                        "Vale 30 minutos y una sola vez.",
+                        "It works once, for 30 minutes.",
+                    ),
+                ];
+                let options = [
+                    l.t("Hacer otro código", "Make another code"),
+                    l.t("Prefiero el móvil", "I prefer the phone"),
+                    for_experts.clone(),
+                ];
+                let title =
+                    problem.unwrap_or_else(|| l.t("Ve a tu ordenador.", "Go to your computer."));
+                page(l, title, words, &options)
+            }
+            Shown::Drawing(code) => {
+                let words = [
+                    l.t(
+                        "Apunta con la cámara a este dibujo.",
+                        "Point the camera at this drawing.",
+                    ),
+                    l.t(
+                        "Vale 30 minutos y una sola vez.",
+                        "It works once, for 30 minutes.",
+                    ),
+                ];
+                let options = [
+                    l.t("Hacer otro dibujo", "Make another one"),
+                    l.t("No me funciona", "It does not work"),
+                    l.t("Prefiero el ordenador", "I prefer the computer"),
+                    for_experts.clone(),
+                ];
+                let title = problem.unwrap_or_else(|| l.t("Coge el móvil.", "Take your phone."));
+                drawing(l, code, title, words, &options)
+            }
+        };
+        let chosen = screen.rest(&ask, LOOK)?.and_then(|key| picked(&ask, key));
+        match (chosen, phone) {
+            (Some(None), _) => other = false,
+            (Some(Some(0)), _) => shown = None,
+            (Some(Some(1)), false) | (Some(Some(2)), true) => (phone, shown) = (!phone, None),
+            (Some(Some(1)), true) => {
                 let asked = write(screen, l)?;
                 // The phone can have done it meanwhile.
                 if let Some(asked) = asked.filter(|_| world.how().name.is_none()) {
                     world.begin(Some(asked));
                 }
             }
-            Some(Some(_)) if terminal_now(screen, world, l)? => return Ok(true),
+            (Some(Some(_)), _) if terminal_now(screen, world, l)? => return Ok(true),
             _ => {}
         }
     }
@@ -682,6 +751,16 @@ fn program() -> Option<u64> {
 }
 
 impl Real {
+    /// The page at home, which is opened again if the router gave another address.
+    fn door_open(&mut self, l: Lang) -> Result<&welcome::Door, String> {
+        if self.door.as_ref().is_none_or(welcome::Door::is_old) {
+            // First the one before leaves its place.
+            self.door = None;
+            self.door = Some(welcome::Door::open(&self.naming, l)?);
+        }
+        Ok(self.door.as_ref().ok_or("it was just made")?)
+    }
+
     fn new() -> Self {
         let well = Arc::new(Mutex::new(None));
         let write = Arc::clone(&well);
@@ -813,13 +892,15 @@ impl World for Real {
     }
 
     fn code(&mut self, l: Lang) -> Result<String, String> {
-        if self.door.as_ref().is_none_or(welcome::Door::is_old) {
-            // First the one before leaves its place.
-            self.door = None;
-            self.door = Some(welcome::Door::open(&self.naming, l)?);
+        let naming = self.naming.clone();
+        self.door_open(l)?.code(&naming, l)
+    }
+
+    fn computer_code(&mut self, l: Lang) -> Result<String, String> {
+        {
+            let naming = self.naming.clone();
+            self.door_open(l)?.computer_code(&naming)
         }
-        let door = self.door.as_ref().ok_or("it was just made")?;
-        door.code(&self.naming, l)
     }
 
     fn has_code(&self) -> bool {
@@ -1025,6 +1106,10 @@ mod tests {
             self.made += 1;
             self.links.remove(0)
         }
+        fn computer_code(&mut self, _: Lang) -> Result<String, String> {
+            self.made += 1;
+            Ok("0004 S4HM ASW9 NF6Y Y093".into())
+        }
         fn number(&mut self) -> Result<String, String> {
             self.made += 1;
             self.numbers.remove(0)
@@ -1148,6 +1233,9 @@ mod tests {
             fn link(&mut self) -> Result<String, String> {
                 unreachable!()
             }
+            fn computer_code(&mut self, _: Lang) -> Result<String, String> {
+                unreachable!()
+            }
             fn number(&mut self) -> Result<String, String> {
                 unreachable!()
             }
@@ -1265,6 +1353,24 @@ mod tests {
     }
 
     #[test]
+    fn the_pages_of_the_code_fit_in_both_languages() {
+        let steps = [Step::Waiting, Step::NoName, Step::NoKey, Step::NoInternet];
+        for l in [Lang::Es, Lang::En] {
+            for step in steps {
+                // `Hands` fails if a page does not fit.
+                let mut hands = Hands(vec![None], vec![]);
+                let mut world = Fake {
+                    how: how(false, true, None),
+                    step: Some(step),
+                    ..Fake::default()
+                };
+                let _ = stay(&mut hands, &mut world, l);
+                assert!(!hands.1.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn five_wrong_ones_and_the_screen_says_so() {
         let mut hands = Hands(vec![Some('1'), None], vec![]);
         let mut world = Fake {
@@ -1330,8 +1436,24 @@ mod tests {
     fn from_no_name_to_the_first_device() {
         // It stays there without a key, and makes another one when it is asked for.
         let (seen, made, _) = after("...", how(false, true, None), vec![]);
-        assert_eq!((seen[0].title.as_str(), made), ("Coge el móvil.", 1));
+        assert_eq!((seen[0].title.as_str(), made), ("Ve a tu ordenador.", 1));
+        assert!(
+            seen[0]
+                .words
+                .contains(&"**0004 S4HM ASW9 NF6Y Y093**".to_owned())
+        );
         assert_eq!(after("1", how(false, true, None), vec![]).1, 2);
+        // The phone, and back to the computer.
+        let (seen, made, _) = after("2.", how(false, true, None), vec![]);
+        assert_eq!(
+            (seen.last().unwrap().title.as_str(), made),
+            ("Coge el móvil.", 2)
+        );
+        let (seen, made, _) = after("23.", how(false, true, None), vec![]);
+        assert_eq!(
+            (seen.last().unwrap().title.as_str(), made),
+            ("Ve a tu ordenador.", 3)
+        );
     }
 
     #[test]
@@ -1346,12 +1468,12 @@ mod tests {
             let _ = stay(&mut hands, &mut world, Lang::Es);
             (world.begun, hands.1)
         };
-        let (begun, seen) = run("2\nMAR?EA\n0A-1\n");
+        let (begun, seen) = run("22\nMAR?EA\n0A-1\n");
         assert_eq!(begun, ["marea 0a-1"]);
         assert_eq!(seen.last().unwrap().title, "Soy marea. Todo va bien.");
         // Going back, to correct the name and to leave.
-        assert_eq!(run("2MAREA\n<S\n1\n").0, ["mareas 1"]);
-        assert!(run("2MAREA<").0.is_empty());
+        assert_eq!(run("22MAREA\n<S\n1\n").0, ["mareas 1"]);
+        assert!(run("22MAREA<").0.is_empty());
     }
 
     #[test]
@@ -1375,7 +1497,7 @@ mod tests {
         assert!(stay(&mut hands, &mut world, Lang::Es).is_err());
         assert_eq!(world.begun.len(), 2);
         // Another name, when its key no longer works: Enter is for that.
-        let mut hands = Hands("\n2SEA\n1\n".chars().map(Some).collect(), vec![]);
+        let mut hands = Hands("\n22SEA\n1\n".chars().map(Some).collect(), vec![]);
         world.step = Some(Step::NoKey);
         world.begun.clear();
         let _ = stay(&mut hands, &mut world, Lang::Es);
@@ -1386,6 +1508,6 @@ mod tests {
         let mut hands = Hands(vec![Some('2'), None], vec![]);
         world.step = Some(Step::Failed);
         let _ = stay(&mut hands, &mut world, Lang::Es);
-        assert_eq!(hands.1[1].options[0], "Hacer otro dibujo");
+        assert_eq!(hands.1[1].options[0], "Hacer otro código");
     }
 }

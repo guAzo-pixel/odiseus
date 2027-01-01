@@ -13,6 +13,9 @@ export function device({ userAgent = '', maxTouchPoints = 0 }) {
   return /Macintosh/.test(userAgent) ? 'mac' : 'windows';
 }
 
+// Servers before 0.9.0 show only a drawing: there is no code to write (docs/specs/start-on-a-computer.md, R2).
+export const hasCode = (release) => { const [major, minor] = release.version.split('.').map(Number); return major > 0 || minor >= 9; };
+
 const names = ['hello', 'warning', 'open', 'help', 'sha', 'take', 'image', 'flash', 'start'];
 // `#es/warning`: the language and the step.
 export function read(hash, language) {
@@ -23,7 +26,7 @@ export function read(hash, language) {
 // `**` stands out. A step is: title, sentences, steps in order.
 export const words = {
   es: {
-    other: 'English',
+    other: 'English', installed: 'Ya lo he instalado',
     hello: ['Hola. Soy Odiseus.', ['Convierto un ordenador en la casa de tus fotos, tus películas y tus archivos.', 'Solo hace falta un **USB de 2 GB o más**. Lo que tenga se borrará.']],
     only: 'Versión {version}, para Windows 10 y 11. **Descárgame solo desde aquí.**',
     phone: 'Un USB no se prepara desde el móvil. **Abre esta página en un ordenador** con Windows o Mac.',
@@ -50,7 +53,7 @@ export const words = {
     list: 'Saldrá una lista. Elige la línea que diga **USB**. Allí sigo yo.', done: 'Hecho',
   },
   en: {
-    other: 'Español',
+    other: 'Español', installed: 'I have already installed it',
     hello: ['Hello. I am Odiseus.', ['I turn a computer into the home of your photos, your films and your files.', 'All it takes is a **USB stick of 2 GB or more**. What is on it will be erased.']],
     only: 'Version {version}, for Windows 10 and 11. **Download me only from here.**',
     phone: 'A stick cannot be prepared from a phone. **Open this page on a computer** with Windows or a Mac.',
@@ -101,6 +104,9 @@ async function start() {
     textContent: said, href: link(release, which), className: second ? 'second' : '', onclick: () => { if (step) setTimeout(() => go(step), 400); },
   });
 
+  // Who has installed goes on to give the server its name.
+  const named = () => hasCode(release) && Object.assign(document.createElement('a'), { textContent: words[now.lang].installed, href: `name/#${now.lang}`, className: 'second' });
+
   function window_(text) {
     const [title, more, no, yes] = text.draw, line = (said, name = '') => box('span', name, said);
     const it = box('div', 'warning', box('div', '', box('strong', '', title), line(more, 'here'), line(no, 'off')), box('div', '', box('strong', '', title), line('Odiseus.exe'), line(yes, 'off here')));
@@ -120,10 +126,10 @@ async function start() {
     hello: (t) => {
       if (on === 'phone') {
         const send = navigator.share && button(t.send, () => navigator.share({ title: 'Odiseus', url: location.href.split('#')[0] }).catch(() => {}), false);
-        return [[part('p', t.phone, { className: 'small' })], [send, button(t.see, 'warning')].filter(Boolean)];
+        return [[part('p', t.phone, { className: 'small' })], [send, button(t.see, 'warning'), named()].filter(Boolean)];
       }
       const only = part('p', t.only.replace('{version}', release.version), { className: 'small' });
-      return [[only], on === 'mac' ? [button(t.macFirst, 'take', false), download(t.windowsSecond, 'windows', 'warning', true)] : [download(t.windows, 'windows', 'warning'), button(t.mac, 'take')]];
+      return [[only], [...(on === 'mac' ? [button(t.macFirst, 'take', false), download(t.windowsSecond, 'windows', 'warning', true)] : [download(t.windows, 'windows', 'warning'), button(t.mac, 'take')]), named()].filter(Boolean)];
     },
     warning: (t) => [[window_(t)], [button(t.opened, 'open', false), button(t.stuck, 'help'), button(t.check, 'sha')]],
     open: (t) => [[], [button(t.back, 'warning')]],

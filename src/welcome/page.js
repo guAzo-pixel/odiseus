@@ -1,9 +1,12 @@
 // Takes the encrypted text to the server, and says how it goes. It cannot read it: the secret stayed in the
-// page of the project.
+// page of the project. With a code of a computer (`c.` before the text), a wrong name or key goes back there,
+// where the code and the name still are.
+const PROJECT = 'https://guazo-pixel.github.io/odiseus/name/';
+const AGAIN = ['no-name', 'no-key', 'no-internet', 'old'];
 const spanish = document.documentElement.lang === 'es';
 const words = {
-  waiting: ['Mira la otra pantalla.', 'Apunta con la cámara del móvil al dibujo que hay en ella.',
-    'Look at the other screen.', 'Point the camera of your phone at the drawing on it.'],
+  waiting: ['Mira la otra pantalla.', 'Ahí te digo cómo seguir.',
+    'Look at the other screen.', 'It says how to go on.'],
   trying: ['Estoy probando el nombre.', 'Son unos segundos.',
     'I am trying the name.', 'It takes some seconds.'],
   working: ['Ya tengo nombre.', 'Me estoy preparando. Tardo unos minutos, y al terminar la otra pantalla te dice cómo seguir.',
@@ -21,9 +24,9 @@ const words = {
   gone: ['Mira la otra pantalla.', 'Ahí te digo cómo seguir.',
     'Look at the other screen.', 'It says how to go on.'],
 };
-let sea;
+let sea, back = false;
 function say(step) {
-  const [title, text] = words[step].slice(spanish ? 0 : 2);
+  const [title, text] = (back && AGAIN.includes(step) ? [...words[step].slice(0, 1), 'Te llevo de vuelta para que lo pruebes otra vez.', words[step][2], 'I take you back to try again.'] : words[step]).slice(spanish ? 0 : 2);
   document.querySelector('h1').textContent = title;
   document.querySelector('p').textContent = text;
   document.querySelector('main').dataset.ship = ['no-name', 'no-key', 'no-internet', 'failed', 'old'].includes(step) ? 'no' : '';
@@ -35,8 +38,10 @@ async function ask(path, body) {
   return (await answer.json()).step;
 }
 async function start() {
-  const text = location.hash.slice(1);
+  const brought = location.hash.slice(1);
   history.replaceState(null, '', '/');
+  back = brought.startsWith('c.');
+  const text = back ? brought.slice(2) : brought;
   let step = 'waiting', failed = 0;
   if (text) {
     say('trying');
@@ -53,6 +58,8 @@ async function start() {
     else if (now) step = now === 'waiting' && step !== 'waiting' ? 'gone' : now;
     say(step);
   }
+  // A moment to read it.
+  if (back && AGAIN.includes(step)) setTimeout(() => location.replace(`${PROJECT}#back/${step}`), 3000);
 }
 start();
 // Last, and only if it arrives: without its drawing, the page works the same.
