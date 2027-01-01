@@ -226,8 +226,10 @@ pub fn keep_faces(state: &Path, package: &Package, secrets: &SecretStore) -> Res
     }
     let ip = address(&compose::container(&app.name)).ok_or("the photos app is not running")?;
     let password = secrets.get("admin.password").map_err(|e| e.to_string())?;
-    media::Immich::new(&ip).find_faces(&password, !off)?;
+    let changed = media::Immich::new(&ip).find_faces(&password, !off)?;
     match off {
+        // The person had turned it off: it is not Odiseus's to turn on later.
+        true if !changed => return Ok(()),
         true => std::fs::write(&marker, ""),
         false => std::fs::remove_file(&marker),
     }

@@ -346,6 +346,10 @@ pub fn prepare(
     let mut old_package = package.clone();
     let mut others = Vec::new();
     for s in &mut old_package.services {
+        // One that this server does without is not updated: only its image is written down.
+        if !whole.services.iter().any(|w| w.name == s.name) {
+            continue;
+        }
         match state.service_image(&s.name).map_err(db)? {
             Some(image) if image == s.image => {}
             Some(image) if s.name == service => s.image = image,
@@ -1370,6 +1374,35 @@ mod tests {
         assert!(of("immich-ml", &[]).unwrap().contains(&"immich.ready"));
         // Nobody updates a database that is off.
         assert!(of("immich", &["immich-db.start"]).is_err());
+    }
+
+    #[test]
+    fn what_a_server_does_without_does_not_hold_the_update_of_the_rest() {
+        let new = crate::package::check(crate::package::official("photos").unwrap()).unwrap();
+        let mut here = new.clone();
+        crate::adapters::trim(&mut here, 5800);
+        here.services.extend(multimedia().services);
+        crate::adapters::trim(&mut here, 5800);
+        assert!(crate::adapters::without_faces(&here));
+        let dir = tempfile::tempdir().unwrap();
+        let lock = crate::lock::acquire(&dir.path().join("lock")).unwrap();
+        let mut state = State::open(&dir.path().join("odiseus.db"), &lock).unwrap();
+        for s in &new.services {
+            let image = match s.app.as_str() {
+                "immich" | "immich-ml" => s.image.replace("v4.0.1", "v3.2.0"),
+                _ => s.image.clone(),
+            };
+            state
+                .add_service_use("photos", "0.0.9", &s.name, &s.app, &image)
+                .unwrap();
+        }
+        let refused = |whole: &Package| prepare(&state, &new, None, whole, "immich").err();
+        // What is asked later, about the steps of a real install, is not what is tried here.
+        assert!(!refused(&here).unwrap_or_default().contains("also changes"));
+        // With the finder here, its new version counts.
+        let mut all = new.clone();
+        all.services.extend(multimedia().services);
+        assert!(refused(&all).unwrap().contains("immich-ml"));
     }
 
     #[test]

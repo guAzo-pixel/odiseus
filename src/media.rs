@@ -363,8 +363,9 @@ impl Immich {
         Ok(session["isAdmin"] == json!(true))
     }
 
-    /// Turns the finding of faces and of things in the photos on or off, and nothing else.
-    pub fn find_faces(&self, password: &str, on: bool) -> Result<(), String> {
+    /// Turns the finding of faces and of things in the photos on or off, and nothing else. Says
+    /// if it was not like that already.
+    pub fn find_faces(&self, password: &str, on: bool) -> Result<bool, String> {
         let login = self
             .agent
             .post(&format!("{}/auth/login", self.base))
@@ -380,13 +381,16 @@ impl Immich {
             let ml = all["machineLearning"]
                 .as_object_mut()
                 .ok_or("Immich has no settings for finding faces")?;
+            if ml.get("enabled") == Some(&json!(on)) {
+                return Ok(false);
+            }
             ml.insert("enabled".into(), json!(on));
             self.agent
                 .put(&config)
                 .set("Authorization", &token)
                 .send_json(all)
                 .map_err(err)?;
-            Ok(())
+            Ok(true)
         })();
         let _ = self
             .agent

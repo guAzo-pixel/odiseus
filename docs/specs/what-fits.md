@@ -24,6 +24,8 @@ apps fit in the memory of this machine, and what to do if they do not.
   ([decision 0029](../decisions/0029-photos-without-faces.md)). Apps that fit complete stay complete.
   The installer, the panel and the program of the stick say it before the yes. The app of the photos
   has that search turned off while it lasts, and turned on again when the apps fit complete.
+  One who had turned it off keeps it off. A server that already had both complete in 6 GB, by a
+  backup brought back, does without it from its next `install`.
 
 ## Out of scope
 - Limits of memory for each app, the speed of the processor, and how much disk the films need.
