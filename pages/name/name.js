@@ -38,7 +38,7 @@ export const LONG = 20;
 
 // As people write it: capitals and spaces do not matter, and what looks like another sign is read as it.
 export const tidy = (text) => text.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
-export const grouped = (text) => tidy(text).slice(0, LONG).match(/.{1,4}/g)?.join(' ') ?? '';
+export const grouped = (text) => tidy(text).match(/.{1,4}/g)?.join(' ') ?? '';
 
 // `null` if it is not a code, or its address is not of a home: the key must never go to the internet.
 export function readCode(code) {
@@ -75,7 +75,7 @@ const words = {
     badName: 'Solo letras, números y guiones, sin espacios ni acentos.',
     key: ['Pega la clave.', ['En DuckDNS la llaman **token**. Cópiala entera.']], secret: 'Es solo para mí: sale de tu móvil cifrada.', done: 'Listo', key_: 'Mantén pulsado y pega',
     badKey: 'La clave no es esa. Suele pasar si se copia a medias: son 36 letras y números, con guiones.', back: 'Volver',
-    code: ['Escribe el código.', ['Está en la pantalla del servidor. Da igual con espacios o sin ellos.']], codeName: 'Código', next: 'Seguir', noCode: 'No veo ningún código', badCode: 'Ese código no es correcto. Míralo otra vez.',
+    code: ['Escribe el código.', ['Está en la pantalla del servidor. Da igual con espacios o sin ellos.']], codeName: 'Código', next: 'Seguir', noCode: 'No veo ningún código', changeCode: 'Cambiar el código', drawing: 'Si allí ves un dibujo, apunta a él con la cámara.', badCode: 'Ese código no es correcto. Míralo otra vez.',
     nocode: ['¿No ves el código?', ['La pantalla del servidor enseña un código mientras no tiene nombre.', 'Si enseña un dibujo, apunta a él con la cámara del móvil.']],
     all: ['Ponme un nombre.', []], first: '**Abre DuckDNS**, entra con tu cuenta y crea un nombre corto.', second: '**Cópialo aquí**, con su clave. Allí la llaman **token**.', keyName: 'Clave', pasted: 'Pégala entera', ready: 'Ya está',
     secretPc: 'La clave es solo para mí: sale de aquí cifrada.', again: { 'no-name': 'No encuentro ese nombre. Mira que esté igual en DuckDNS.', 'no-key': 'La clave no es esa. Pégala otra vez.', 'no-internet': 'No llego a internet. Mira que el router funcione y prueba otra vez.', old: 'Ese código ya no vale. Escribe el que hay ahora en la pantalla.' },
@@ -88,7 +88,7 @@ const words = {
     badName: 'Only letters, numbers and hyphens, without spaces or accents.',
     key: ['Paste the key.', ['DuckDNS calls it **token**. Copy it whole.']], secret: 'It is only for me: it leaves your phone encrypted.', done: 'Done', key_: 'Hold down and paste',
     badKey: 'That is not the key. It often happens when only part is copied: it has 36 letters and numbers, with hyphens.', back: 'Back',
-    code: ['Write the code.', ['It is on the screen of the server. With or without spaces.']], codeName: 'Code', next: 'Continue', noCode: 'I see no code', badCode: 'That is not the code. Look at it again.',
+    code: ['Write the code.', ['It is on the screen of the server. With or without spaces.']], codeName: 'Code', next: 'Continue', noCode: 'I see no code', changeCode: 'Change the code', drawing: 'If you see a drawing there, point the camera at it.', badCode: 'That is not the code. Look at it again.',
     nocode: ['No code to see?', ['The screen of the server shows a code while it has no name.', 'If it shows a drawing, point the camera of your phone at it.']],
     all: ['Give me a name.', []], first: '**Open DuckDNS**, sign in with your account and make a short name.', second: '**Copy it here**, with its key. They call it **token**.', keyName: 'Key', pasted: 'Paste it whole', ready: 'That\'s it',
     secretPc: 'The key is only for me: it leaves here encrypted.', again: { 'no-name': 'I can\'t find that name. Check that it is the same in DuckDNS.', 'no-key': 'That is not the key. Paste it again.', 'no-internet': 'I can\'t reach the internet. Check that the router works and try again.', old: 'That code no longer works. Write the one on the screen now.' },
@@ -126,7 +126,15 @@ export function opened(hash, saved) {
   }
   // A drawing that cannot be read.
   if (!/^(#(es|en)?)?$/.test(hash)) return saved ?? { step: 'bad' };
+  // A code with a wrong sign can still be a code, of another address: it is shown again, to correct it.
+  if (saved?.code) return { ...saved, step: 'code', again: undefined };
   return saved ?? { step: 'code', lang: /^#(es|en)$/.exec(hash)?.[1] };
+}
+
+// The code in groups, with the cursor after the same sign as before.
+export function regrouped(value, cursor) {
+  const text = grouped(value), before = tidy(value.slice(0, cursor)).length;
+  return { text, cursor: Math.min(text.length, before && before + Math.floor((before - 1) / 4)) };
 }
 
 function start() {
@@ -136,7 +144,8 @@ function start() {
   const now = opened(hash, kept());
   // A computer has room for the name and the key at once.
   const asks = () => (computer ? 'all' : 'key');
-  if (now.again && now.step !== 'code') now.step = asks();
+  // On a phone each thing has its screen: a name that is not found is written again.
+  if (now.again && now.step !== 'code') now.step = !computer && now.again === 'no-name' ? 'name' : asks();
   const lang = now.lang ?? (navigator.language.startsWith('es') ? 'es' : 'en');
   const text = words[lang];
   document.documentElement.lang = lang;
@@ -181,19 +190,28 @@ function start() {
     it.onsubmit = async (event) => { event.preventDefault(); wrong.textContent = await act(entry.value) ?? ''; };
     return it;
   };
+  // The code can always be corrected.
+  const other = () => button(text.changeCode, () => go('code'), true);
   const steps = {
     bad: () => [],
     code: () => {
       const it = document.createElement('form'), wrong = wrongly();
-      const entry = input({ className: 'code', ariaLabel: text.codeName, maxLength: 30, enterKeyHint: 'go', placeholder: '···· ···· ···· ···· ····' });
+      const entry = input({ className: 'code', ariaLabel: text.codeName, maxLength: 40, enterKeyHint: 'go', placeholder: '···· ···· ···· ···· ····', value: grouped(now.code ?? '') });
       const next = part('button', text.next, { disabled: true });
-      entry.oninput = () => {
-        entry.value = grouped(entry.value);
+      const look = () => {
         const signs = tidy(entry.value).length;
-        risen(signs / LONG);
         next.disabled = !readCode(entry.value);
-        wrong.textContent = signs === LONG && next.disabled ? text.badCode : '';
+        wrong.textContent = signs >= LONG && next.disabled ? text.badCode : now.again ? text.again[now.again] : '';
+        return Math.min(1, signs / LONG);
       };
+      entry.oninput = () => {
+        const { text: written, cursor } = regrouped(entry.value, entry.selectionStart);
+        entry.value = written;
+        entry.setSelectionRange(cursor, cursor);
+        now.again = undefined;
+        risen(look());
+      };
+      main.dataset.rise = look();
       it.append(field(entry), wrong, end(next, button(text.noCode, () => go('nocode'), true)));
       it.onsubmit = (event) => {
         event.preventDefault();
@@ -222,11 +240,13 @@ function start() {
         now.name = chosen;
         await send(chosen, key_.value.trim());
       };
+      if (now.code) it.querySelector('.end').append(other());
       return [it];
     },
     enter: () => [end(
       Object.assign(part('a', text.open), { href: 'https://www.duckdns.org/', target: '_blank', rel: 'noopener noreferrer', onclick: () => setTimeout(() => go('name'), 300) }),
       button(text.inside, () => go('name'), true),
+      ...(now.code ? [other()] : []),
     )],
     name: () => [form(Object.assign(document.createElement('input'), { value: now.name, ariaLabel: text.name_, maxLength: 80 }), '.duckdns.org', [part('p', text.also)], text.made, (value) => {
       const name = cleanName(value);
@@ -248,8 +268,10 @@ function start() {
     }
     const [title, said] = text[now.step];
     main.dataset.ship = now.step === 'bad' ? 'no' : '';
-    main.dataset.rise = now.step === 'code' ? 0 : 1;
-    main.replaceChildren(logo, part('h1', title, { tabIndex: -1 }), ...said.map((p) => part('p', p)), ...steps[now.step]());
+    main.dataset.rise = 1;
+    // A phone may also be in front of a drawing, of a server that has no code.
+    const more = now.step === 'code' && !computer ? [text.drawing] : [];
+    main.replaceChildren(logo, part('h1', title, { tabIndex: -1 }), ...[...said, ...more].map((p) => part('p', p)), ...steps[now.step]());
     sea?.();
     // Where something is written at once, the keyboard is there.
     (main.querySelector('input.code') ?? main.querySelector('h1')).focus();

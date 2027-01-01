@@ -120,6 +120,7 @@ impl Naming {
     /// A new secret. Whatever was before no longer works.
     fn renew(&self) -> Result<String, String> {
         let secret = random()?;
+        cancelled(&self.lock());
         self.lock().way = Some((Way::Drawing(secret), Instant::now() + LIFE));
         Ok(B64.encode(secret))
     }
@@ -136,7 +137,10 @@ impl Naming {
             key: code::key(address, random),
             seen: vec![],
         };
-        self.lock().way = Some((way, Instant::now() + LIFE));
+        let mut now = self.lock();
+        cancelled(&now);
+        now.way = Some((way, Instant::now() + LIFE));
+        eprintln!("welcome: a code for a computer was made");
         Ok(text)
     }
 
@@ -161,6 +165,7 @@ impl Naming {
         let Some(asked) = asked else {
             return Step::Old;
         };
+        eprintln!("welcome: a name and a key arrived, and are tried");
         self.begin(&mut now, Some(asked));
         Step::Trying
     }
@@ -188,8 +193,8 @@ impl Naming {
             let say = |step| {
                 let mut now = me.lock();
                 now.step = step;
-                if step == Step::Working {
-                    now.way = None;
+                if step == Step::Working && now.way.take().is_some() {
+                    eprintln!("welcome: the code is used");
                 }
             };
             let work = || (me.work)(asked, &say);
@@ -203,6 +208,13 @@ impl Now {
     fn alive(&self) -> Option<Way> {
         let (way, end) = self.way.as_ref()?;
         (Instant::now() < *end).then(|| way.clone())
+    }
+}
+
+/// R13 of start-on-a-computer: what happens to a code is logged, never the code.
+fn cancelled(now: &Now) {
+    if matches!(now.way, Some((Way::Code { .. }, _))) && now.alive().is_some() {
+        eprintln!("welcome: the code before no longer works");
     }
 }
 

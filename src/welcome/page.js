@@ -24,7 +24,7 @@ const words = {
   gone: ['Mira la otra pantalla.', 'Ahí te digo cómo seguir.',
     'Look at the other screen.', 'It says how to go on.'],
 };
-let sea, back = false;
+let sea, back = false, worked = false;
 function say(step) {
   const [title, text] = (back && AGAIN.includes(step) ? [...words[step].slice(0, 1), 'Te llevo de vuelta para que lo pruebes otra vez.', words[step][2], 'I take you back to try again.'] : words[step]).slice(spanish ? 0 : 2);
   document.querySelector('h1').textContent = title;
@@ -40,8 +40,10 @@ async function ask(path, body) {
 async function start() {
   const brought = location.hash.slice(1);
   history.replaceState(null, '', '/');
-  back = brought.startsWith('c.');
-  const text = back ? brought.slice(2) : brought;
+  // It is remembered, without the text, in case the page is loaded again while it tries.
+  if (brought) sessionStorage.setItem('odiseus-back', brought.startsWith('c.') ? 'yes' : '');
+  back = sessionStorage.getItem('odiseus-back') === 'yes';
+  const text = brought.startsWith('c.') ? brought.slice(2) : brought;
   let step = 'waiting', failed = 0;
   if (text) {
     say('trying');
@@ -56,6 +58,9 @@ async function start() {
     // Its page goes away when the name works.
     if (failed === 4) step = 'gone';
     else if (now) step = now === 'waiting' && step !== 'waiting' ? 'gone' : now;
+    // After it began to get ready there is nothing to write again: the code is spent.
+    worked ||= step === 'working';
+    if (worked && AGAIN.includes(step)) step = 'failed';
     say(step);
   }
   // A moment to read it.

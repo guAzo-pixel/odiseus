@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { grouped, keyOf as key, readCode as read, opened, onComputer } from './name.js';
+import { grouped, keyOf as key, readCode as read, opened, onComputer, regrouped } from './name.js';
 
 // The same ones as in `src/code.rs`.
 test('every kind of address at home', () => {
@@ -39,4 +39,17 @@ test('a computer is not a phone', () => {
   assert.ok(onComputer({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }));
   assert.ok(!onComputer({ userAgent: 'Mozilla/5.0 (Linux; Android 15) Mobile' }));
   assert.ok(!onComputer({ userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 5 }));
+});
+
+test('a sign is corrected where it is', () => {
+  assert.deepEqual(regrouped('0004 S4HM AS9', 12), { text: '0004 S4HM AS9', cursor: 12 });
+  assert.deepEqual(regrouped('0004 S4HM ASW 9NF6', 13), { text: '0004 S4HM ASW9 NF6', cursor: 13 });
+  assert.deepEqual(regrouped('00045', 5), { text: '0004 5', cursor: 6 });
+});
+
+test('a code that was kept is shown again, to correct it', () => {
+  const saved = { code: '0005S4HMASW9NF6YY093', name: 'marea', step: 'all', end: Date.now() + 1000 };
+  for (const hash of ['', '#es', '#en']) assert.equal(opened(hash, saved).step, 'code');
+  assert.equal(opened('#en', saved).code, saved.code);
+  assert.equal(opened('', { secret: 'x', step: 'name' }).step, 'name');
 });
