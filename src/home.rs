@@ -62,8 +62,8 @@ pub trait World {
     fn link(&mut self) -> Result<String, String>;
     /// The six digits that a computer writes to add itself. The same is told.
     fn number(&mut self) -> Result<String, String>;
-    /// What became of the last number.
-    fn number_state(&mut self) -> NumberState;
+    /// What became of this number.
+    fn number_state(&mut self, number: &str) -> NumberState;
     /// The address where the phone gives the name.
     fn code(&mut self, l: Lang) -> Result<String, String>;
     /// Whether the last one still works.
@@ -413,7 +413,8 @@ fn number_words(l: Lang, how: &How, number: &str, on: String) -> [String; 10] {
     [
         on,
         String::new(),
-        format!("**{name}**"),
+        // With it, or a browser may go first without the padlock, where anybody answers.
+        format!("**https://{name}**"),
         String::new(),
         l.t("y escribe este número:", "and write this number:"),
         String::new(),
@@ -483,15 +484,15 @@ fn enter(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<bo
             ),
             Some((Way::Number(number), end)) => {
                 let gone = || l.t("Este número ya no vale.", "This number no longer works.");
-                match world.number_state() {
+                match world.number_state(number) {
                     NumberState::Alive if Instant::now() < *end => {
                         let on = l.t("En tu ordenador, abre:", "On your computer, open:");
                         page(l, title, number_words(l, &how, number, on), &options)
                     }
-                    NumberState::Used => over(
+                    NumberState::Used if Instant::now() < *end => over(
                         l.t(
-                            "Ya has escrito el número. Guarda allí tu entrada.",
-                            "You wrote the number. Save your way in there.",
+                            "Ya han escrito el número. Guarda allí tu entrada. Si no has sido tú, haz otro.",
+                            "The number was written. Save your way in there. If it was not you, make another one.",
                         ),
                         l.t("Sigue en tu ordenador.", "Go on at your computer."),
                     ),
@@ -504,8 +505,8 @@ fn enter(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<bo
                     ),
                     _ => over(
                         l.t(
-                            "Han pasado los 15 minutos y no ha entrado nadie.",
-                            "The 15 minutes are over and nobody came in.",
+                            "Han pasado los 15 minutos, o se ha pedido otra forma de entrar.",
+                            "The 15 minutes are over, or another way in was asked for.",
                         ),
                         gone(),
                     ),
@@ -573,7 +574,7 @@ fn add(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<(), 
                 }
                 Way::Number(number) => {
                     let title = l.t("Añade un ordenador.", "Add a computer.");
-                    match world.number_state() {
+                    match world.number_state(number) {
                         NumberState::Used => page(
                             l,
                             title,
@@ -589,7 +590,13 @@ fn add(screen: &mut impl Screen, world: &mut impl World, l: Lang) -> Result<(), 
                             )],
                             &options,
                         ),
-                        _ => {
+                        NumberState::Gone => page(
+                            l,
+                            title,
+                            [l.t("Este número ya no vale.", "This number no longer works.")],
+                            &options,
+                        ),
+                        NumberState::Alive => {
                             let on = l.t("En él, abre:", "There, open:");
                             page(l, title, number_words(l, &how, number, on), &options)
                         }
@@ -835,9 +842,9 @@ impl World for Real {
         telling(|| service::panel_number().map(|(number, _)| number))
     }
 
-    fn number_state(&mut self) -> NumberState {
+    fn number_state(&mut self, number: &str) -> NumberState {
         // A doubt does not take the number away from the screen.
-        service::panel_number_state().unwrap_or(NumberState::Alive)
+        service::panel_number_state(number).unwrap_or(NumberState::Alive)
     }
 
     fn is_old(&self) -> bool {
@@ -1022,7 +1029,7 @@ mod tests {
             self.made += 1;
             self.numbers.remove(0)
         }
-        fn number_state(&mut self) -> NumberState {
+        fn number_state(&mut self, _: &str) -> NumberState {
             self.became.unwrap_or(NumberState::Alive)
         }
         fn code(&mut self, _: Lang) -> Result<String, String> {
@@ -1144,7 +1151,7 @@ mod tests {
             fn number(&mut self) -> Result<String, String> {
                 unreachable!()
             }
-            fn number_state(&mut self) -> NumberState {
+            fn number_state(&mut self, _: &str) -> NumberState {
                 unreachable!()
             }
             fn code(&mut self, _: Lang) -> Result<String, String> {
@@ -1201,7 +1208,10 @@ mod tests {
         let page = seen.last().unwrap();
         assert_eq!((page.title.as_str(), made), ("Añade un ordenador.", 1));
         assert!(page.words.contains(&"**482 719**".to_owned()), "{page:?}");
-        assert!(page.words.contains(&"**marea.duckdns.org**".to_owned()));
+        assert!(
+            page.words
+                .contains(&"**https://marea.duckdns.org**".to_owned())
+        );
         // The drawing is for the phone, and then another one, and it is done.
         let (seen, made, _) = after("132x1", well(), vec![link(), link()]);
         assert_eq!(
@@ -1227,6 +1237,7 @@ mod tests {
                     NumberState::Alive,
                     NumberState::Used,
                     NumberState::Cancelled,
+                    NumberState::Gone,
                 ] {
                     let keys = if devices {
                         vec![Some('1'), None]

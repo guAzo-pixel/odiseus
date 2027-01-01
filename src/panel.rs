@@ -569,19 +569,20 @@ impl Panel {
         let domain = self.domain()?.ok_or(
             "the panel needs a name with HTTPS first: sudo odiseus name set <name>.duckdns.org",
         )?;
-        let number = Self::new_number(&mut self.live_of(&domain), true, Instant::now());
+        let number = Self::new_number(&mut self.live_of(&domain), true, Instant::now())
+            .map_err(|_| "cannot make the number".to_owned())?;
         log("a number to add a device was made with sudo");
-        let number = number.map_err(|_| "cannot make the number".to_owned())?;
         Ok((number, format!("https://{domain}")))
     }
 
-    /// What became of the last number.
-    pub fn number_state(&self) -> Result<NumberState, String> {
+    /// What became of this number. Gone if another way in took its place.
+    pub fn number_state(&self, number: &str) -> Result<NumberState, String> {
         let Some(domain) = self.domain()? else {
             return Ok(NumberState::Gone);
         };
         let live = self.live_of(&domain);
-        Ok(match &live.number {
+        let of_this = live.number.as_ref().filter(|n| n.hash == hash(number));
+        Ok(match of_this {
             Some(n) if n.state == NumberState::Alive && Instant::now() >= n.until => {
                 NumberState::Gone
             }
@@ -593,7 +594,7 @@ impl Panel {
     /// The last way in is the only one that works.
     fn new_number(live: &mut Live, sudo: bool, now: Instant) -> Result<String, No> {
         let digits = six_digits()?;
-        live.link = None;
+        Self::cancel_way_in(live, now);
         live.number = Some(Number {
             hash: hash(&digits),
             until: now + LINK_LIFE,
@@ -602,6 +603,17 @@ impl Panel {
             state: NumberState::Alive,
         });
         Ok(digits)
+    }
+
+    /// Whatever number or link is waiting stops working.
+    fn cancel_way_in(live: &mut Live, now: Instant) {
+        let number = live.number.take();
+        if number.is_some_and(|n| n.state == NumberState::Alive && now < n.until) {
+            log("the number before was cancelled");
+        }
+        if live.link.take().is_some_and(|l| now < l.until) {
+            log("the link before was cancelled");
+        }
     }
 
     /// The right number becomes a link that only this browser gets, with the time that was left
@@ -651,7 +663,7 @@ impl Panel {
     /// The last link is the only one that works.
     fn new_link(live: &mut Live, domain: &str, sudo: bool, now: Instant) -> Result<String, No> {
         let secret = random(32)?;
-        live.number = None;
+        Self::cancel_way_in(live, now);
         live.link = Some(Link {
             hash: hash(&secret),
             until: now + LINK_LIFE,
@@ -1190,6 +1202,8 @@ impl Panel {
         let mine = token.map(hash);
         live.sessions.retain(|s| Some(&s.token) == mine.as_ref());
         live.waiting.clear();
+        // Nor a way in that it asked for.
+        Self::cancel_way_in(&mut live, now);
         log(&format!("the device {:?} was removed", gone.name));
         Ok(())
     }
@@ -1215,6 +1229,7 @@ impl Panel {
             Self::recent(&live, token, now)?;
             live.sessions.clear();
             live.waiting.clear();
+            Self::cancel_way_in(&mut live, now);
             log("all the sessions were closed");
         } else {
             Self::end(&mut live, token);
@@ -5796,14 +5811,14 @@ mod tests {
         assert_eq!(address, format!("https://{NAME}"));
         assert_eq!(number.len(), 6);
         assert!(number.bytes().all(|b| b.is_ascii_digit()));
-        assert_eq!(p.number_state(), Ok(NumberState::Alive));
+        assert_eq!(p.number_state(&number), Ok(NumberState::Alive));
 
         let mut b = Browser::new();
         // As a person writes it, in two groups.
         let written = format!("{} {}", &number[..3], &number[3..]);
         let (status, got) = write_number(&p, &mut b, &written).await;
         assert_eq!(status, 200, "{got}");
-        assert_eq!(p.number_state(), Ok(NumberState::Used));
+        assert_eq!(p.number_state(&number), Ok(NumberState::Used));
         // Not for another one, not even for the same browser again.
         for who in [&mut b, &mut Browser::new()] {
             assert_eq!(write_number(&p, who, &number).await, (403, NO("number")));
@@ -5833,7 +5848,7 @@ mod tests {
         for one in tries.collect::<Vec<_>>() {
             assert_eq!(one.await.unwrap(), (403, NO("number")));
         }
-        assert_eq!(p.number_state(), Ok(NumberState::Cancelled));
+        assert_eq!(p.number_state(&number), Ok(NumberState::Cancelled));
         assert_eq!(
             write_number(&p, &mut Browser::new(), &number).await,
             (403, NO("number"))
@@ -5906,7 +5921,7 @@ mod tests {
             (403, NO("link"))
         );
         p.link().unwrap();
-        assert_eq!(p.number_state(), Ok(NumberState::Gone));
+        assert_eq!(p.number_state(&number), Ok(NumberState::Gone));
         assert_eq!(
             write_number(&p, &mut Browser::new(), &number).await,
             (403, NO("number"))
@@ -5945,6 +5960,34 @@ mod tests {
         let mut neighbour = Browser::new();
         neighbour.origin = format!("https://sonarr.{NAME}");
         assert_eq!(write_number(&p, &mut neighbour, &number).await.0, 403);
-        assert_eq!(p.number_state(), Ok(NumberState::Alive));
+        assert_eq!(p.number_state(&number), Ok(NumberState::Alive));
+    }
+
+    #[tokio::test]
+    async fn closing_everything_or_removing_a_device_leaves_no_way_in() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let mut first = Browser::new();
+        let link = secret(&p.link().unwrap());
+        assert_eq!(first.add(&p, Some(&link)).await.0, 200);
+        let mut second = Browser::new();
+        let link = secret(&p.link().unwrap());
+        assert_eq!(second.add(&p, Some(&link)).await.0, 200);
+        let seen = second.look(&p).await;
+        let other = seen["devices"][0]["id"].clone();
+
+        let (number, _) = p.number().unwrap();
+        let removed = json!({ "id": other });
+        let got = second.send(&p, "/api/device/remove", Some(removed)).await;
+        assert_eq!(got.0, 200, "{got:?}");
+        assert_eq!(p.number_state(&number), Ok(NumberState::Gone));
+
+        let (number, _) = p.number().unwrap();
+        let all = json!({ "all": true });
+        assert_eq!(second.send(&p, "/api/leave", Some(all)).await.0, 200);
+        assert_eq!(
+            write_number(&p, &mut Browser::new(), &number).await,
+            (403, NO("number"))
+        );
     }
 }

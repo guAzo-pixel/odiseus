@@ -793,20 +793,27 @@ fn router(jobs: Arc<Jobs>, panel: Arc<Panel>) -> Router {
             })
         }
     };
-    let became = move || {
+    let became = move |Json(asked): Json<Asked>| {
         let panel = Arc::clone(&panel_too_again);
-        apart(move || match panel.number_state() {
+        apart(move || match panel.number_state(&asked.number) {
             Ok(state) => Json(json!({ "state": state })).into_response(),
             Err(e) => error(StatusCode::CONFLICT, &e),
         })
     };
     Router::new()
-        .route("/v1/panel/number", axum::routing::post(number).get(became))
+        .route("/v1/panel/number", axum::routing::post(number))
+        .route("/v1/panel/number/state", axum::routing::post(became))
         .route("/v1/panel/link", axum::routing::post(link))
         .route("/v1/health", get(health))
         .route("/v1/jobs", get(list).post(begin))
         .route("/v1/jobs/{id}", get(one))
         .with_state(jobs)
+}
+
+/// The number that the screen of the server shows.
+#[derive(Deserialize)]
+struct Asked {
+    number: String,
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -1121,10 +1128,11 @@ pub fn panel_number() -> Result<(String, String), String> {
     }
 }
 
-/// What became of the last number.
-pub fn panel_number_state() -> Result<NumberState, String> {
+/// What became of this number.
+pub fn panel_number_state(number: &str) -> Result<NumberState, String> {
+    let asked = json!({ "number": number }).to_string();
     let (status, body) =
-        request(Path::new(SOCKET), "GET", "/v1/panel/number", "").map_err(no_service)?;
+        request(Path::new(SOCKET), "POST", "/v1/panel/number/state", &asked).map_err(no_service)?;
     let body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     serde_json::from_value(body["state"].clone())
         .ok()

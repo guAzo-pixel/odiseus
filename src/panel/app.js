@@ -245,7 +245,7 @@ function numberPage(ready) {
 async function numberShare() {
   const { number, address } = await call("/api/device/number", {});
   show(make("section", {}, make("h1", {}, t.other_title), make("p", { class: "first" }, t.share_open),
-    make("p", { class: "link" }, make("b", {}, address.replace("https://", ""))), make("p", { class: "first" }, t.share_write),
+    make("p", { class: "link" }, make("b", {}, address)), make("p", { class: "first" }, t.share_write),
     make("p", { class: "big-number" }, spaced(number)), make("p", {}, t.share_warn),
     make("div", { class: "buttons" }, button(t.back, start), button(t.share_phone, async () => otherPage(await sure(() => call("/api/device/link", {})))))));
 }
