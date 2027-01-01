@@ -25,8 +25,13 @@ const words = {
     'Look at the other screen.', 'It says how to go on.'],
 };
 let sea, back = false, worked = false;
+// For a computer: it goes back to the page where the code and the name still are.
+function ofCode(step) {
+  const [es, , en] = step === 'old' ? ['Ese código ya no vale.', '', 'That code no longer works.'] : words[step];
+  return [es, 'Te llevo de vuelta para que lo pruebes otra vez.', en, 'I take you back to try again.'];
+}
 function say(step) {
-  const [title, text] = (back && AGAIN.includes(step) ? [...words[step].slice(0, 1), 'Te llevo de vuelta para que lo pruebes otra vez.', words[step][2], 'I take you back to try again.'] : words[step]).slice(spanish ? 0 : 2);
+  const [title, text] = (back && AGAIN.includes(step) ? ofCode(step) : words[step]).slice(spanish ? 0 : 2);
   document.querySelector('h1').textContent = title;
   document.querySelector('p').textContent = text;
   document.querySelector('main').dataset.ship = ['no-name', 'no-key', 'no-internet', 'failed', 'old'].includes(step) ? 'no' : '';
