@@ -1139,7 +1139,7 @@ function home(s) {
       s.apps.length ? how.notices : null,
       make("section", {}, make("h2", {}, t.settings_devices), make("ul", { class: "list" }, ...s.devices.map(device)),
         make("div", { class: "buttons" },
-          button(t.add_other, numberShare),
+          button(t.add_other, () => sure(numberShare)),
           button(t.add_here, async () => { await addDevice(guessName()); await start(); }))),
       make("section", {}, make("h2", {}, t.codes_name), make("p", { class: s.codes < 3 ? "bad" : "" }, `${t.codes_left} ${s.codes}`),
         make("div", { class: "buttons" }, button(t.new_codes, async () => {

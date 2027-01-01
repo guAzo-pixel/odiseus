@@ -584,19 +584,17 @@ impl Mealie {
     /// Changes the password and then the mail of the account that it brings. A cut between
     /// the two goes on where it was.
     pub fn make_admin(&self, password: &str) -> Result<(), String> {
-        let token = match self.token(MEALIE_FIRST.0, MEALIE_FIRST.1)? {
-            Some(token) => {
-                self.agent
-                    .put(&format!("{}/users/password", self.base))
-                    .set("Authorization", &format!("Bearer {token}"))
-                    .send_json(json!({"currentPassword": MEALIE_FIRST.1, "newPassword": password}))
-                    .map_err(err)?;
-                token
-            }
-            None => self
-                .token("admin", password)?
-                .ok_or("somebody changed the account of Mealie before Odiseus did")?,
-        };
+        if let Some(token) = self.token(MEALIE_FIRST.0, MEALIE_FIRST.1)? {
+            self.agent
+                .put(&format!("{}/users/password", self.base))
+                .set("Authorization", &format!("Bearer {token}"))
+                .send_json(json!({"currentPassword": MEALIE_FIRST.1, "newPassword": password}))
+                .map_err(err)?;
+        }
+        // Always a new one: Mealie may refuse a token from before the password changed.
+        let token = self
+            .token("admin", password)?
+            .ok_or("somebody changed the account of Mealie before Odiseus did")?;
         let me = json_of(
             self.agent
                 .get(&format!("{}/users/self", self.base))
@@ -782,6 +780,30 @@ mod tests {
         m.make_admin("secret").unwrap();
         let expected = [
             "POST /auth/token",
+            "POST /auth/token",
+            "GET /users/self",
+            "PUT /users/7",
+        ];
+        assert_eq!(seen.join().unwrap(), expected);
+    }
+
+    #[test]
+    fn mealie_enters_again_after_changing_the_password() {
+        let (base, seen) = serve(&[
+            (200, r#"{"access_token":"old"}"#),
+            (200, "{}"),
+            (200, r#"{"access_token":"new"}"#),
+            (200, r#"{"id":"7","email":"changeme@example.com"}"#),
+            (200, "{}"),
+        ]);
+        let m = Mealie {
+            base,
+            agent: agent(0),
+        };
+        m.make_admin("secret").unwrap();
+        let expected = [
+            "POST /auth/token",
+            "PUT /users/password",
             "POST /auth/token",
             "GET /users/self",
             "PUT /users/7",
