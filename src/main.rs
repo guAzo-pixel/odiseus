@@ -638,6 +638,23 @@ fn note_packages(state: &mut State, all: &[installed::One]) -> Result<(), String
     Ok(())
 }
 
+/// The images of the apps that this server does without move with their package, or they would
+/// be asked for an update that never runs.
+fn note_images_without(
+    state: &State,
+    pkg: &package::Package,
+    here: &package::Package,
+) -> Result<(), String> {
+    for s in &pkg.services {
+        if !here.services.iter().any(|h| h.name == s.name) {
+            state
+                .set_image(&s.name, &s.image)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Where OpenCloud has its files, if it is in this package.
 fn files_of(pkg: &package::Package, base: &Layout) -> Option<PathBuf> {
     let mut apps = pkg.services.iter();
@@ -669,10 +686,8 @@ fn prepare(mut names: Vec<&str>) -> Result<ExitCode, String> {
         apps.extend(new.services.into_iter().map(|s| s.app));
     }
     let memory = preflight::memory();
-    if !preflight::fits(
-        memory,
-        odiseus::adapters::memory(apps.iter().map(String::as_str)),
-    ) {
+    let all: Vec<&str> = apps.iter().map(String::as_str).collect();
+    if !odiseus::adapters::fits(memory, &all) {
         return Err(format!(
             "{} and what is already here do not fit together in the {} GB of memory of this server. Nothing was changed.",
             names.join(", "),
@@ -748,6 +763,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let mut facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
     let adds = new.is_some() && !pkg.services.iter().all(|s| is_there(&s.name));
     facts.installed &= !first_apps && !adds;
+    facts.without_faces = odiseus::adapters::without_faces(&pkg);
     if adds {
         facts.memory_needed =
             odiseus::adapters::memory(pkg.services.iter().map(|s| s.app.as_str()));
@@ -779,7 +795,16 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                     .is_some_and(|prog| preflight::is_caddy(prog)))
         })
         .collect();
-    let problems = preflight::decide(&facts, &ports);
+    let mut problems = preflight::decide(&facts, &ports);
+    if facts.without_faces {
+        let edited = std::fs::read_to_string(base.override_file()).unwrap_or_default();
+        if is_about(&edited, "immich-ml") {
+            problems.push(format!(
+                "Your {} has settings for `immich-ml`, which does not fit in this server with the rest. Take them out first, or Docker would refuse all the apps.",
+                base.override_file().display()
+            ));
+        }
+    }
     if args.plan {
         let asked = new.as_ref().map_or(&pkg, |(p, _)| p);
         let apps: Vec<&str> = asked.services.iter().map(|s| s.name.as_str()).collect();
@@ -794,6 +819,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 serde_json::json!({ "free": folder.map(|f| preflight::free_bytes(&f)) })
             }),
             "folder": base.data_root,
+            "without_faces": facts.without_faces,
             "free": facts.free_bytes,
             "needed": facts.min_free(),
             "docker": facts.docker_installed,
@@ -844,6 +870,12 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 .join(", ")
         };
         println!("  - start {}", start(adds));
+        if facts.without_faces {
+            println!(
+                "  - keep the photos without finding faces or things in them: this server has {} GB of memory, and that needs 8",
+                preflight::sold_as(facts.memory)
+            );
+        }
         if adds && before.as_ref().is_some_and(|b| !b.services.is_empty()) {
             println!("  - keep the apps that are already here, with their data");
         }
@@ -963,6 +995,9 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let ops = plan::plan(&pkg);
     let pkg = Arc::new(pkg);
     let installed = base.state().join(preflight::INSTALLED);
+    let state_dir = base.state();
+    // Before the others start, so that they find its memory free.
+    server::remove_faces_finder(&pkg);
     let held = base.downloads == protection::Gate::Held;
     let runner: Arc<dyn Runner> = Arc::new(ServerRunner {
         package: Arc::clone(&pkg),
@@ -1052,6 +1087,11 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 eprintln!("NOTE: {}: {e}", installed.display());
             }
             let _ = std::fs::remove_file(installed.with_file_name(REMOVING));
+            if let Err(e) = server::keep_faces(&state_dir, &pkg, &secrets) {
+                eprintln!(
+                    "NOTE: the settings of the photos app were not changed: {e}. The next `odiseus install` tries again."
+                );
+            }
             if !pkg.services.is_empty() {
                 backup::forget_restore(&here);
             }
@@ -1622,6 +1662,15 @@ fn data_delete(name: &str, items: &[String], yes: bool) -> Result<ExitCode, Stri
     }
     leftovers::forget_secrets(&base, &apps)?;
     leftovers::forget_choices(&base, &gone, &apps, Path::new(player::OWN))?;
+    // The setting of the finding of faces was in that database.
+    if apps.iter().any(|a| a == "immich-db") {
+        match std::fs::remove_file(base.state().join(server::FACES_OFF)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("cannot remove {}: {e}", server::FACES_OFF));
+            }
+            _ => {}
+        }
+    }
     // The profiles of the language are in the databases that are gone.
     if apps.iter().any(|a| a == "radarr" || a == "sonarr") {
         state
@@ -2697,6 +2746,10 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         for id in &manual {
             state.set_manual(id, true).map_err(|e| e.to_string())?;
         }
+        // What the data of the photos says, so that a machine with more memory turns it on.
+        if found.manifest.without_faces {
+            std::fs::write(base.state().join(server::FACES_OFF), "").map_err(|e| e.to_string())?;
+        }
         let keys = base.secrets().join(protection::PRIVATE_KEY).exists();
         restored_choice(found.manifest.downloads.as_deref(), keys)?.save(&base.state())?;
         if let Some(language) = &found.manifest.language {
@@ -2940,6 +2993,28 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
         }
         (_, installed, changes, _) = look()?;
     }
+    // What this machine does without is not updated: it is not here.
+    let here = {
+        let mut all = there(&base)?;
+        all.retain(|(p, _)| p.name != pkg.name);
+        all.push((pkg.clone(), text.to_owned()));
+        installed::together(&all)
+    };
+    let all_changes = changes.len();
+    changes.retain(|(app, _, _)| here.services.iter().any(|s| s.name == *app));
+    // Nothing changes but what is not here.
+    let newer = semver::Version::parse(&installed).is_ok_and(|v| pkg.version > v);
+    if changes.is_empty() && all_changes > 0 && newer {
+        let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
+        let db = base.state().join("odiseus.db");
+        let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
+        note_images_without(&state, pkg, &here)?;
+        let new = (pkg.clone(), text.to_owned());
+        note_packages(&mut state, std::slice::from_ref(&new))?;
+        installed::save(&places(&base).package_dir(), &new)?;
+        println!("Every app is already on the version of this package.");
+        return Ok(ExitCode::SUCCESS);
+    }
     if changes.is_empty() {
         // A cut after the last app may have left the copy of the package behind.
         let places = places(&base);
@@ -2989,7 +3064,8 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
     }
     let of = changes.len();
     for at in 1..=of {
-        let (_, installed, changes, _) = look()?;
+        let (_, installed, mut changes, _) = look()?;
+        changes.retain(|(app, _, _)| here.services.iter().any(|s| s.name == *app));
         let Some((app, _, _)) = changes.first() else {
             break;
         };
@@ -3095,6 +3171,7 @@ fn update_one(
             .map_err(|e| format!("cannot keep a copy of the package: {e}\nNothing was changed."))?;
     }
     let off = state.off().map_err(|e| e.to_string())?;
+    let here = whole.clone();
     let host = ServerHost::new(request.clone(), old, whole, base, Arc::clone(&secrets), off)?;
     let command = format!("update {service}");
     let run = state.start_run(&command).map_err(|e| e.to_string())?;
@@ -3131,7 +3208,8 @@ fn update_one(
                 .iter()
                 .try_for_each(|one| installed::save(&dir, one));
             if kept.is_ok() {
-                kept = installed::save(&dir, &(pkg, pkg_text));
+                kept = note_images_without(&state, &pkg, &here)
+                    .and_then(|()| installed::save(&dir, &(pkg, pkg_text)));
             }
             if let Err(e) = kept {
                 eprintln!("WARNING: could not keep a copy of the package: {e}");
@@ -4975,6 +5053,17 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
                     .set_manual(&format!("{app}.start"), false)
                     .map_err(|e| e.to_string())?;
             }
+            // Also those that this server does without now: they come back with the app.
+            if let Some(s) = service {
+                for h in adapters::helpers(&s.app) {
+                    let id = format!("{h}.start");
+                    if !pkg.services.iter().any(|s| s.app == *h)
+                        && state.operation(&id).map_err(|e| e.to_string())?.is_some()
+                    {
+                        state.set_manual(&id, false).map_err(|e| e.to_string())?;
+                    }
+                }
+            }
             println!("Turning {app} on.");
             let secrets =
                 SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
@@ -5087,6 +5176,12 @@ fn turn(app: &str, how: Turn) -> Result<ExitCode, String> {
         return Err(format!(
             "{app} was started, but it does not answer yet. Look again in some minutes"
         ));
+    }
+    if how == Turn::On && service.is_some_and(|s| s.app == "immich") {
+        let secrets = SecretStore::open_existing(&base.secrets(), 0).map_err(|e| e.to_string())?;
+        if let Err(e) = server::keep_faces(&base.state(), &pkg, &secrets) {
+            eprintln!("NOTE: the settings of the photos app were not changed: {e}");
+        }
     }
     println!("Done.");
     Ok(ExitCode::SUCCESS)

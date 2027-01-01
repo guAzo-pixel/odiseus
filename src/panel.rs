@@ -1365,7 +1365,7 @@ fn choices_in(memory: u64) -> Vec<Vec<&'static str>> {
                 .map(|(_, name)| *name)
         })
         .map(Iterator::collect::<Vec<_>>)
-        .filter(|names| crate::preflight::fits(memory, package::memory(names)))
+        .filter(|names| crate::adapters::fits(memory, &package::apps(names)))
         .collect()
 }
 
@@ -1458,6 +1458,10 @@ impl Panel {
             "offers": self.offers(),
             "tight": self.tight(),
             "choices": self.choices(),
+            "without_faces": crate::adapters::leaves_out_faces(
+                crate::preflight::memory(),
+                &package::apps(&["multimedia", "photos"]),
+            ),
             "users": self.users(),
             "language": self.language(),
             "downloads": self.downloads(),
@@ -1643,7 +1647,7 @@ impl Panel {
     }
 
     fn tight_in(&self, memory: u64, there: &[installed::One]) -> BTreeMap<&'static str, Value> {
-        use crate::preflight::{fits, machine_for, sold_as};
+        use crate::preflight::{machine_for, sold_as};
         let here: Vec<&package::Service> = there.iter().flat_map(|(p, _)| &p.services).collect();
         let mut found = BTreeMap::new();
         for name in self.offers() {
@@ -1652,8 +1656,10 @@ impl Panel {
             let need = |apps: Vec<&package::Service>| {
                 crate::adapters::memory(apps.iter().map(|s| s.app.as_str()))
             };
-            let all = need(here.iter().copied().chain(&new).collect());
-            if !fits(memory, all) {
+            let both: Vec<&package::Service> = here.iter().copied().chain(&new).collect();
+            let apps: Vec<&str> = both.iter().map(|s| s.app.as_str()).collect();
+            if !crate::adapters::fits(memory, &apps) {
+                let all = need(both);
                 let with = !here.is_empty();
                 let v = json!({ "has": sold_as(memory), "needs": machine_for(all), "with": with });
                 found.insert(name, v);

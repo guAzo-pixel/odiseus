@@ -80,8 +80,15 @@ pub fn server(dir: &Path) -> Result<Package, String> {
     read(dir).map(|all| together(&all))
 }
 
-/// All of them as one. What two of them share is there once.
+/// All of them as one, with the apps that this machine can run. What two of them share is there
+/// once.
 pub fn together(all: &[One]) -> Package {
+    let mut whole = all_of_them(all);
+    crate::adapters::trim(&mut whole, crate::preflight::memory());
+    whole
+}
+
+fn all_of_them(all: &[One]) -> Package {
     let mut all = all.iter().map(|(p, _)| p);
     let mut whole = all.next().expect("at least one package").clone();
     for p in all {

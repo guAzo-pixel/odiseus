@@ -423,7 +423,13 @@ fn greeting(l: Lang, seen: &Seen) -> Page {
     let c = &seen.computer;
     let go = [l.t("Seguir", "Go on")];
     let mut words = Vec::new();
-    let title = if c.sold_as < 8 {
+    let title = if c.sold_as == 6 {
+        words.push(l.t(
+            "Con 6 GB de memoria caben **tus fotos y tus películas**. Con las dos, las fotos no se buscarán por caras. Lo eliges al final, en el móvil.",
+            "With 6 GB of memory **your photos and your films** fit. With both, the photos are not searched by faces. You choose at the end, on the phone.",
+        ));
+        l.t("Aquí quepo, pero justo.", "I fit here, just about.")
+    } else if c.sold_as < 8 {
         words.push(l.t(
             &format!("Con {} GB de memoria puedo con tus archivos y **una cosa más: tus fotos o tus películas**. Lo eliges al final, en el móvil.", c.sold_as),
             &format!("With {} GB of memory I can keep your files and **one more thing: your photos or your films**. You choose at the end, on the phone.", c.sold_as),

@@ -209,6 +209,42 @@ pub fn address(name: &str) -> Option<String> {
     }
 }
 
+/// In the state folder: Odiseus turned the finding of faces off in the app of the photos.
+pub const FACES_OFF: &str = "faces-off";
+
+/// Says in the app of the photos if it finds faces and things, after a server began or ended
+/// doing without it (what-fits, R6). Without a change of Odiseus nothing is asked, so what the
+/// person chooses there stays.
+pub fn keep_faces(state: &Path, package: &Package, secrets: &SecretStore) -> Result<(), String> {
+    let Some(app) = package.services.iter().find(|s| s.app == "immich") else {
+        return Ok(());
+    };
+    let off = crate::adapters::without_faces(package);
+    let marker = state.join(FACES_OFF);
+    if off == marker.exists() {
+        return Ok(());
+    }
+    let ip = address(&compose::container(&app.name)).ok_or("the photos app is not running")?;
+    let password = secrets.get("admin.password").map_err(|e| e.to_string())?;
+    let changed = media::Immich::new(&ip).find_faces(&password, !off)?;
+    match off {
+        // The person had turned it off: it is not Odiseus's to turn on later.
+        true if !changed => return Ok(()),
+        true => std::fs::write(&marker, ""),
+        false => std::fs::remove_file(&marker),
+    }
+    .map_err(|e| format!("{}: {e}", marker.display()))
+}
+
+/// Takes away the container that finds faces, which a server that does without it does not have
+/// in its Compose file. One that is not there is not an error.
+pub fn remove_faces_finder(package: &Package) {
+    if crate::adapters::without_faces(package) {
+        let name = compose::container("immich-ml");
+        let _ = system::run("docker", &["rm", "-f", &name], None, secs(120));
+    }
+}
+
 /// Takes away a container of the downloads that has a network of its own. An error of Docker is
 /// not "there is none".
 pub fn stop_if_open(name: &str) -> Result<(), String> {
