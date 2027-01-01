@@ -30,7 +30,7 @@ export function library(k, enter) {
       top: [
         make("div", { class: "crumb" }, make("span", {}, w.name)),
         make("div", { class: "half aside" }, make("h1", { class: "s" }, title), make("p", { class: "first" }, why), p.send,
-          make("div", { class: "buttons" }, p.songs ? make("a", { class: "button", href: k.apps.get(app) }, w.open) : null, make("a", { class: "button", href: "#services" }, t.back))),
+          make("div", { class: "buttons" }, p.songs ? make("a", { class: "button", href: k.apps.get(app), target: "_blank", rel: "noreferrer" }, w.open) : null, make("a", { class: "button", href: "#services" }, t.back))),
       ],
       foot: [make("div", { class: "facts" }, ...facts)],
     };
