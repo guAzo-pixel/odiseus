@@ -33,7 +33,7 @@ if sudo flock /run/odiseus-install.lock env ODISEUS_URL="$good" sh dist/install.
 if [ ! -e /srv/odiseus/state/odiseus.db ]; then
     sudo mkdir -p /srv/odiseus/state
     sudo touch /srv/odiseus/state/odiseus.db
-    printf '#!/bin/sh\necho "! UNFINISHED: the update of `radarr` to x did not finish."\n' > "$bad/old"
+    printf '%s\n' '#!/bin/sh' "echo '! UNFINISHED: the update of \`radarr\` to x did not finish.'" > "$bad/old"
     sudo install -m 755 "$bad/old" /usr/local/bin/odiseus
     if said=$(sudo env ODISEUS_URL="$good" sh dist/install.sh 2>&1); then echo 'updated over half'; exit 1; fi
     echo "$said" | grep -q 'sudo odiseus update radarr /srv/odiseus/state/update-package --rollback'
