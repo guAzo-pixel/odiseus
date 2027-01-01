@@ -1,6 +1,7 @@
 # Starting on a computer
 
-- Status: draft. Marcos chose the way on 2027-01-01 («Todo en el ordenador»); he has not read this text yet.
+- Status: approved by Marcos on 2027-01-01, for v0.9
+- Decision: [0027](../decisions/0027-scope-v09.md)
 - It changes R21 to R27, R29 and R31 of [usb-install](usb-install.md), and R2 of [panel-entry](panel-entry.md).
 
 ## Goal
@@ -83,5 +84,6 @@ looks on a phone.
 2. The long code: the page of the project, the server and its screen.
 3. The icon, the phone at the end, and the advice for who starts on a phone.
 
-## Open questions
-- For Marcos: in which version. It is recommended for v0.9, so that v0.8 does not wait for it.
+## Answered by Marcos on 2027-01-01
+- Everything is done on the computer, instead of giving the name from the phone.
+- It goes in v0.9. v0.8 comes out starting on the phone.
