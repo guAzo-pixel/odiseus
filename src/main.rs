@@ -669,10 +669,8 @@ fn prepare(mut names: Vec<&str>) -> Result<ExitCode, String> {
         apps.extend(new.services.into_iter().map(|s| s.app));
     }
     let memory = preflight::memory();
-    if !preflight::fits(
-        memory,
-        odiseus::adapters::memory(apps.iter().map(String::as_str)),
-    ) {
+    let all: Vec<&str> = apps.iter().map(String::as_str).collect();
+    if !odiseus::adapters::fits(memory, &all) {
         return Err(format!(
             "{} and what is already here do not fit together in the {} GB of memory of this server. Nothing was changed.",
             names.join(", "),
@@ -748,6 +746,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let mut facts = preflight::gather(&base.data_root, given, recorded, &base.state().join("lock"));
     let adds = new.is_some() && !pkg.services.iter().all(|s| is_there(&s.name));
     facts.installed &= !first_apps && !adds;
+    facts.without_faces = odiseus::adapters::without_faces(&pkg);
     if adds {
         facts.memory_needed =
             odiseus::adapters::memory(pkg.services.iter().map(|s| s.app.as_str()));
@@ -794,6 +793,7 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 serde_json::json!({ "free": folder.map(|f| preflight::free_bytes(&f)) })
             }),
             "folder": base.data_root,
+            "without_faces": facts.without_faces,
             "free": facts.free_bytes,
             "needed": facts.min_free(),
             "docker": facts.docker_installed,
@@ -844,6 +844,12 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 .join(", ")
         };
         println!("  - start {}", start(adds));
+        if facts.without_faces {
+            println!(
+                "  - keep the photos without finding faces or things in them: this server has {} GB of memory, and that needs 8",
+                preflight::sold_as(facts.memory)
+            );
+        }
         if adds && before.as_ref().is_some_and(|b| !b.services.is_empty()) {
             println!("  - keep the apps that are already here, with their data");
         }
@@ -963,6 +969,9 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
     let ops = plan::plan(&pkg);
     let pkg = Arc::new(pkg);
     let installed = base.state().join(preflight::INSTALLED);
+    let state_dir = base.state();
+    // Before the others start, so that they find its memory free.
+    server::remove_faces_finder(&pkg);
     let held = base.downloads == protection::Gate::Held;
     let runner: Arc<dyn Runner> = Arc::new(ServerRunner {
         package: Arc::clone(&pkg),
@@ -1052,6 +1061,11 @@ fn install(name: &str, args: InstallArgs) -> ExitCode {
                 eprintln!("NOTE: {}: {e}", installed.display());
             }
             let _ = std::fs::remove_file(installed.with_file_name(REMOVING));
+            if let Err(e) = server::keep_faces(&state_dir, &pkg, &secrets) {
+                eprintln!(
+                    "NOTE: the settings of the photos app were not changed: {e}. The next `odiseus install` tries again."
+                );
+            }
             if !pkg.services.is_empty() {
                 backup::forget_restore(&here);
             }
@@ -2697,6 +2711,10 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         for id in &manual {
             state.set_manual(id, true).map_err(|e| e.to_string())?;
         }
+        // What the data of the photos says, so that a machine with more memory turns it on.
+        if found.manifest.without_faces {
+            std::fs::write(base.state().join(server::FACES_OFF), "").map_err(|e| e.to_string())?;
+        }
         let keys = base.secrets().join(protection::PRIVATE_KEY).exists();
         restored_choice(found.manifest.downloads.as_deref(), keys)?.save(&base.state())?;
         if let Some(language) = &found.manifest.language {
@@ -2940,6 +2958,14 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
         }
         (_, installed, changes, _) = look()?;
     }
+    // What this machine does without is not updated: it is not here.
+    let here = {
+        let mut all = there(&base)?;
+        all.retain(|(p, _)| p.name != pkg.name);
+        all.push((pkg.clone(), text.to_owned()));
+        installed::together(&all)
+    };
+    changes.retain(|(app, _, _)| here.services.iter().any(|s| s.name == *app));
     if changes.is_empty() {
         // A cut after the last app may have left the copy of the package behind.
         let places = places(&base);
@@ -2989,7 +3015,8 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
     }
     let of = changes.len();
     for at in 1..=of {
-        let (_, installed, changes, _) = look()?;
+        let (_, installed, mut changes, _) = look()?;
+        changes.retain(|(app, _, _)| here.services.iter().any(|s| s.name == *app));
         let Some((app, _, _)) = changes.first() else {
             break;
         };

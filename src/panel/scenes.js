@@ -196,7 +196,7 @@ export function scenes(k) {
     const foot = [make("ul", { class: "offers asked" }, ...firsts.map((id) => make("li", { "data-id": id, class: on(id) ? "" : "no" }, make("b", {}, t.firsts[id][0]), make("span", {}, t.firsts[id][1]), end(id))))];
     if (preparing) return { top: [...title(t.first_doing, t.close_ok), ...going(preparing.step ? `${f.at_now ? `${t.firsts[f.at_now][0]}. ` : ""}${at_step({ ...preparing.step, about: "" })}` : t.adding_now, preparing.step)], foot };
     const most = Math.max(...s.choices.map((c) => c.length));
-    return { top: [...title(t.first_what, t.first_fits[most - 1]), buttons(button(t.first_go, k.want({ do: "prepare", packages: keep }), "main"), taken(s))],
+    return { top: [...title(t.first_what, t.first_fits[most - 1]), s.without_faces && on("photos") && on("multimedia") ? make("p", { class: "soft" }, t.no_faces) : null, buttons(button(t.first_go, k.want({ do: "prepare", packages: keep }), "main"), taken(s))],
       foot: [...foot, make("p", { class: "small soft others" }, make("button", { type: "button", class: "plain", onclick: k.one_by_one(true) }, t.first_disk), word("add/back", t.had_before))] };
   }
   // If what it will keep goes in the second copy, and if there is room for it (small-catalog, R14).
@@ -229,6 +229,7 @@ export function scenes(k) {
       return { quiet: true, top: [...title(`${about.short}.`, t.plan_why),
         rows(row(t.plan_put(all_of(mine.map(role))), mine.length > 1 ? t.plan_many(mine.length) : here ? t.plan_one : ""), row(t.plan_time, plan.docker ? (here ? t.plan_keeps : "") : t.will_docker), plan.memory ? row(t.plan_memory(plan.memory >= 1000 ? `${(plan.memory / 1000).toLocaleString(lang, { maximumFractionDigits: 1 })} GB` : `${plan.memory} MB`), t.plan_memory_why) : null, first && plan.disks.length ? null : row(`${about.where} ${plan.folder}`, `${k.size(plan.free)} ${t.will_free}. ${first ? t.where_fixed : ""}`)),
         first && plan.disks.length ? make("label", { class: "field-of" }, about.ask, pick, make("small", { class: "soft" }, t.where_fixed)) : null,
+        plan.without_faces ? make("p", { class: "soft" }, t.no_faces) : null,
         tight ? make("p", { class: "bad" }, t.no_space(k.size(plan.free), k.size(plan.needed))) : stop ? make("p", { class: "bad" }, t.prevented) : null,
         stop && !tight ? make("ul", { class: "said" }, ...plan.problems.map((x) => make("li", {}, x))) : null,
         !stop && plan.second_copy ? second_copy(plan) : null,

@@ -362,6 +362,39 @@ impl Immich {
         }
         Ok(session["isAdmin"] == json!(true))
     }
+
+    /// Turns the finding of faces and of things in the photos on or off, and nothing else.
+    pub fn find_faces(&self, password: &str, on: bool) -> Result<(), String> {
+        let login = self
+            .agent
+            .post(&format!("{}/auth/login", self.base))
+            .send_json(json!({"email": IMMICH_USER, "password": password}));
+        let session = json_of(login)?;
+        let token = session["accessToken"]
+            .as_str()
+            .ok_or("Immich gave no session")?;
+        let token = format!("Bearer {token}");
+        let config = format!("{}/system-config", self.base);
+        let done = (|| {
+            let mut all = json_of(self.agent.get(&config).set("Authorization", &token).call())?;
+            let ml = all["machineLearning"]
+                .as_object_mut()
+                .ok_or("Immich has no settings for finding faces")?;
+            ml.insert("enabled".into(), json!(on));
+            self.agent
+                .put(&config)
+                .set("Authorization", &token)
+                .send_json(all)
+                .map_err(err)?;
+            Ok(())
+        })();
+        let _ = self
+            .agent
+            .post(&format!("{}/auth/logout", self.base))
+            .set("Authorization", &token)
+            .call();
+        done
+    }
 }
 
 /// The mail of Odiseus in Mealie, which asks for one and sends nothing to it.

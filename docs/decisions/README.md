@@ -30,3 +30,4 @@ Numbered in order. To change a decision, add a new file that replaces the old on
 | [0026](0026-the-way-to-v2.md) | The way to v2.0, sources explained and not chosen, Psamate and Ogeno |
 | [0027](0027-scope-v09.md) | Scope of v0.9: choose and remove |
 | [0028](0028-names.md) | Names: Odiseus, Psamate and Ogeno |
+| [0029](0029-photos-without-faces.md) | Films and photos together in 6 GB, without finding faces |

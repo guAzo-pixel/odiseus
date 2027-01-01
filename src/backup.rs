@@ -70,6 +70,9 @@ pub struct Manifest {
     /// secrets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downloads: Option<String>,
+    /// Odiseus turned the finding of faces off in the app of the photos, whose data says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_faces: bool,
     /// Digest of this manifest (with this field empty) and of everything in `PARTS`.
     pub digest: String,
 }
@@ -669,6 +672,7 @@ pub fn backup(
         removed: about.removed,
         language: about.language,
         downloads: about.downloads,
+        without_faces: places.state().join(crate::server::FACES_OFF).exists(),
         digest: String::new(),
     };
     manifest.digest = digest(to, &manifest)?;
@@ -1613,6 +1617,7 @@ mod tests {
             removed: vec![],
             language: None,
             downloads: None,
+            without_faces: false,
             digest: String::new(),
         };
         let mut seen = vec![digest(d.path(), &manifest).unwrap()];

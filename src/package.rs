@@ -695,11 +695,17 @@ pub const OFFICIAL: [&str; 6] = [
     "recipes",
 ];
 
+/// The apps of these official packages.
+pub fn apps(names: &[&str]) -> Vec<&'static str> {
+    let all = names.iter().filter_map(|n| check(official(n)?).ok());
+    let found = all.flat_map(|p| p.services).map(|s| s.app);
+    let known = |app: String| crate::adapters::ADAPTERS.iter().find(|a| a.app == app);
+    found.filter_map(known).map(|a| a.app).collect()
+}
+
 /// What the apps of these official packages need together, in MB.
 pub fn memory(names: &[&str]) -> u64 {
-    let all = names.iter().filter_map(|n| check(official(n)?).ok());
-    let apps: Vec<String> = all.flat_map(|p| p.services).map(|s| s.app).collect();
-    crate::adapters::memory(apps.iter().map(String::as_str))
+    crate::adapters::memory(apps(names).into_iter())
 }
 
 /// The `package.toml` of an official package. They travel inside the program, so that it
