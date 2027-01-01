@@ -144,7 +144,7 @@ seen the new one working, in both styles, so there are never two panels.
 
 ## Out of scope
 - New functions, and everything decision 0023 leaves out.
-- The name and the character Nono, and any drawing that is not ours.
+- Any character of Ulysses 31, and any drawing that is not ours.
 - Keeping the look in the server, so that it is the same in every device.
 - Marking on the drawing what Odiseus does not manage.
 

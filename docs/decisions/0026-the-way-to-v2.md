@@ -11,7 +11,7 @@ Marcos approved this order on 2026-12-30. Each version still gets its own scope 
 | v1.0 | Nothing new: real machines, beginners, a security review by an expert, and the rights to Ulysses 31 |
 | v1.1 | Ask and find: adding sources from Odiseus, eMule as an extra that comes off, and asking and watching in one place |
 | v1.2 | Leaving Google: bringing in the photos and the files, and checking that they arrived |
-| v1.3 | The family: each person enters with their account and sees only what is theirs. Also the safe door that Nono needs |
+| v1.3 | The family: each person enters with their account and sees only what is theirs. Also the safe door that Psamate needs |
 | v1.4 | The home, live: who is connected and what they use, the map of the connections, and repairing from it |
 | v1.5 | Your way: one configuration for everything, an editor for experts, and packages of other people from GitHub |
 | v2.0 | Changing manager: Odiseus takes over a server that already works, without losing anything |
@@ -27,9 +27,9 @@ Marcos asked for this so that GitHub does not take the project down.
 
 This lowers the risk; it does not remove it. It goes into the review of v1.0.
 
-## Nono and Egeo
-Nono is a separate project, with its own versions. It manages servers from away from home, those of Odiseus and
-others too. The ecosystem that holds both is called **Egeo**. Trademarks and domains are to be checked before the
+## Psamate and Ogeno
+Psamate is a separate project, with its own versions. It manages servers from away from home, those of Odiseus and
+others too. The ecosystem that holds both is called **Ogeno**. Both names come from [decision 0028](0028-names.md). Trademarks and domains are to be checked before the
 name is used in public.
 
 ## Why this order
