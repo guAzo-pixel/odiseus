@@ -30,6 +30,11 @@ job does not depend on a terminal or a browser staying open.
   it: whoever can ask systemd or Docker for things controls the server. The real protection is
   R2 and R3, and the login of step 4.
 
+- R8 (added 2027-01-01) **A laptop goes on with its lid closed.** Installing the service, with the
+  command or with the USB stick, and updating it tell `systemd-logind` to ignore the lid, with a
+  drop-in of Odiseus. If somebody set a `HandleLidSwitch` setting by hand, Odiseus writes nothing
+  and takes its drop-in away; one set later is honoured at the next periodic look (about ten minutes).
+
 ## API
 | Request | Answer |
 | --- | --- |
@@ -49,6 +54,11 @@ In the lab (Ubuntu Server 26.04):
 - [x] R4, R5: a backup goes on while the service is restarted; a second job is refused; a job that
   is killed appears as interrupted and the next one works.
 - [x] R6: with the service stopped, `odiseus status` works.
+
+- [x] R8 (a 26.04 container with its `systemd-logind`, not the lab VM): `busctl get-property org.freedesktop.login1 /org/freedesktop/login1
+  org.freedesktop.login1.Manager HandleLidSwitch` says `ignore`, and after setting `suspend` by hand it
+  says `suspend`.
+- [ ] R8: a real laptop with its lid closed answers an hour later.
 
 ## Open questions
 - None.

@@ -18,6 +18,7 @@ pub mod installed;
 pub mod languages;
 pub mod large;
 pub mod letters;
+pub mod lid;
 pub mod listening;
 pub mod lock;
 pub mod lost;

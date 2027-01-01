@@ -975,6 +975,7 @@ pub fn install() -> Result<(), String> {
     let screen =
         fs::symlink_metadata(Path::new(UNITS_DIR).join(SCREEN.0)).is_ok_and(|m| m.is_file());
     write_units(screen)?;
+    crate::lid::keep_awake()?;
     let on = ["odiseus.service", "odiseus-care.timer"];
     systemctl(&["daemon-reload"])?;
     systemctl(&[&["enable", "--quiet"][..], &on].concat())?;
@@ -998,6 +999,7 @@ pub fn prepare() -> Result<(), String> {
         return Err("this is only for the installation with the stick".into());
     }
     write_units(true)?;
+    crate::lid::keep_awake()?;
     systemctl(&[
         "enable",
         "--quiet",
