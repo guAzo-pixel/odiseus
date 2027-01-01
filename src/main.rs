@@ -3003,7 +3003,8 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
     let all_changes = changes.len();
     changes.retain(|(app, _, _)| here.services.iter().any(|s| s.name == *app));
     // Nothing changes but what is not here.
-    if changes.is_empty() && all_changes > 0 {
+    let newer = semver::Version::parse(&installed).is_ok_and(|v| pkg.version > v);
+    if changes.is_empty() && all_changes > 0 && newer {
         let run_lock = lock::acquire(&base.state().join("lock")).map_err(|e| e.to_string())?;
         let db = base.state().join("odiseus.db");
         let mut state = State::open(&db, &run_lock).map_err(|e| e.to_string())?;
@@ -3011,6 +3012,8 @@ fn update_all(pkg: &package::Package, text: &str, args: InstallArgs) -> Result<E
         let new = (pkg.clone(), text.to_owned());
         note_packages(&mut state, std::slice::from_ref(&new))?;
         installed::save(&places(&base).package_dir(), &new)?;
+        println!("Every app is already on the version of this package.");
+        return Ok(ExitCode::SUCCESS);
     }
     if changes.is_empty() {
         // A cut after the last app may have left the copy of the package behind.
