@@ -34,6 +34,7 @@ job does not depend on a terminal or a browser staying open.
   command or with the USB stick, and updating it tell `systemd-logind` to ignore the lid, with a
   drop-in of Odiseus. If somebody set a `HandleLidSwitch` setting by hand, Odiseus writes nothing
   and takes its drop-in away; one set later is honoured at the next periodic look (about ten minutes).
+  A drop-in of Odiseus that somebody edited is left as it is.
 
 ## API
 | Request | Answer |

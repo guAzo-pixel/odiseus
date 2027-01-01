@@ -109,7 +109,7 @@ fn main() -> ExitCode {
         Ok(Command::LanguageSet(language, subtitles)) => or_fail(language_set(language, subtitles)),
         Ok(Command::NameCare) => {
             // Again, as somebody may have chosen otherwise since the service was installed.
-            let _ = or_fail(odiseus::lid::keep_awake().map(|()| ExitCode::SUCCESS));
+            odiseus::lid::keep_awake();
             // First, because the others can take long or fail.
             let _ = or_fail(notices_care());
             let _ = or_fail(downloads_care());
