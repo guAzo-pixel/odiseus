@@ -200,6 +200,11 @@ const command = () => make("p", {}, make("code", {}, "sudo odiseus panel link"))
 
 const phone = () => /Android|iPhone|iPad|Mobile/.test(navigator.userAgent);
 
+// Chrome and Edge say when the panel can have an icon of its own on this computer.
+let installOffer;
+addEventListener("beforeinstallprompt", (event) => { event.preventDefault(); installOffer = event; });
+addEventListener("appinstalled", () => { installOffer = null; });
+
 // With a link, or with a number written on a computer: then the name comes already written.
 function addPage(link, computer = false) {
   const name = make("input", { value: guessName(), maxlength: 40, autocomplete: "off" });
@@ -210,7 +215,8 @@ function addPage(link, computer = false) {
     computer ? make("details", {}, make("summary", {}, t.name_change), label) : label,
     button(computer ? t.save_entry : t.add, async () => {
       const { codes } = await addDevice(name.value, link);
-      return codes ? codesPage(codes) : start();
+      // Codes are given only with the first device of all.
+      return codes ? codesPage(codes, afterFirst) : start();
     }, "main"),
     phone() ? null : pin()));
   if (computer) afloat(1);
@@ -250,7 +256,53 @@ async function numberShare() {
     make("div", { class: "buttons" }, button(t.back, start), button(t.share_phone, async () => otherPage(await sure(() => call("/api/device/link", {})))))));
 }
 
-function codesPage(codes) {
+// After the first way in (start-on-a-computer, R14 and R15): on a computer, its icon and then the phone;
+// on a phone, once, that a computer is better.
+function afterFirst() {
+  if (phone()) return computerAdvice();
+  return installOffer ? iconPage() : phonePage();
+}
+
+function iconPage() {
+  show(make("section", {}, make("h1", {}, t.icon_title), make("p", { class: "first" }, t.icon_why[0], make("b", {}, t.icon_why[1]), t.icon_why[2]),
+    make("div", { class: "buttons" }, button(t.icon_put, async () => {
+      // It can be asked only once. Whatever is answered, the next thing is the phone.
+      const offer = installOffer;
+      installOffer = null;
+      await offer.prompt();
+      await phonePage();
+    }, "main"), button(t.icon_later, phonePage))));
+  head(main);
+}
+
+async function phonePage() {
+  let code;
+  // Without its drawing there is nothing to wait for: it is also in Settings.
+  try { code = await sure(() => call("/api/device/link", {})); } catch { return start(); }
+  show(make("section", {}, make("h1", {}, t.pocket_title), make("p", { class: "first" }, t.pocket_why), picture(code, t.pocket_drawing),
+    make("p", { class: "soft small link" }, code.link), make("p", { class: "soft" }, t.share_warn),
+    make("div", { class: "buttons" }, button(t.pocket_done, start, "main"), button(t.pocket_later, start))));
+  head(main);
+}
+
+function computerAdvice() {
+  show(make("section", {}, make("h1", {}, t.computer_better),
+    make("p", { class: "first" }, t.computer_better_why[0], make("b", {}, t.computer_better_why[1])),
+    make("div", { class: "buttons" }, button(t.computer_continue, computerNumber, "main"), button(t.stay_here, start))));
+  head(main);
+}
+
+async function computerNumber() {
+  const { number, address } = await sure(() => call("/api/device/number", {}));
+  show(make("section", {}, make("h1", {}, t.computer_number), make("p", { class: "first" }, t.computer_open),
+    make("p", { class: "link computer-address" }, make("b", {}, address)), make("p", { class: "first" }, t.share_write),
+    make("p", { class: "big-number" }, spaced(number)),
+    make("p", {}, t.computer_number_why[0], make("b", {}, t.computer_number_why[1])),
+    make("div", { class: "buttons" }, button(t.computer_new_number, computerNumber), button(t.back, computerAdvice))));
+  head(main);
+}
+
+function codesPage(codes, done = start) {
   const copy = button(t.copy, async () => {
     await navigator.clipboard.writeText(codes.join("\n"));
     copy.textContent = t.copied;
@@ -258,7 +310,7 @@ function codesPage(codes) {
   show(make("section", {},
     make("h1", {}, t.codes_title), make("p", { class: "first" }, t.codes_why),
     make("ul", { class: "codes" }, ...codes.map((c) => make("li", {}, c))),
-    make("div", { class: "buttons" }, button(t.saved, () => (chosen() ? start() : stylePage()), "main"), copy)));
+    make("div", { class: "buttons" }, button(t.saved, () => (chosen() ? done() : stylePage(done)), "main"), copy)));
 }
 
 // The two ways to see the panel. It is changed as soon as one is touched.
@@ -301,16 +353,16 @@ function lookPage(again) {
     make("div", { class: "buttons looks-end" }, button(t.look_reset, () => { change(readLook("{}")); again(); })),
   ];
 }
-function stylePage() {
-  const again = (style) => { stylePage(); document.querySelector(`.sample.${style}`)?.parentElement.focus(); };
+function stylePage(done = start) {
+  const again = (style) => { stylePage(done); document.querySelector(`.sample.${style}`)?.parentElement.focus(); };
   show(make("section", {}, make("h1", {}, t.style_pick), make("p", { class: "first" }, t.style_later), styles(again),
-    make("div", { class: "buttons" }, button(t.style_go, () => { change({}); return start(); }, "main"))));
+    make("div", { class: "buttons" }, button(t.style_go, () => { change({}); return done(); }, "main"))));
 }
 
-function picture({ width, dark }) {
+function picture({ width, dark }, label = "QR") {
   // Black on white with a margin in any theme, or cameras do not read it.
   const size = 6, edge = 4, side = (width + 2 * edge) * size;
-  const canvas = make("canvas", { width: side, height: side, class: "qr", role: "img", "aria-label": "QR" });
+  const canvas = make("canvas", { width: side, height: side, class: "qr", role: "img", "aria-label": label });
   const ink = canvas.getContext("2d");
   ink.fillStyle = "#fff";
   ink.fillRect(0, 0, side, side);
