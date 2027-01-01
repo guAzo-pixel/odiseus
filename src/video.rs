@@ -7,6 +7,7 @@
 pub mod address;
 pub mod engine;
 pub mod isolate;
+pub(crate) use isolate::own_networks;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};

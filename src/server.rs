@@ -1488,6 +1488,9 @@ impl ServerRunner {
                 if l.outside {
                     tunnel::make_network()?;
                 }
+                // Before the ports open. If it cannot, they open as before and doctor says it.
+                let ports = compose::published_ports(&self.package, l.domain.as_deref());
+                let _ = crate::lan::apply(&self.base.state(), &ports);
                 let o = self.compose(
                     &l,
                     &["up", "-d", "--no-deps", "--quiet-pull", compose::CADDY],

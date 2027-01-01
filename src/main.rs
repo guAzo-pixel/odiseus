@@ -37,7 +37,7 @@ usage:
   odiseus backup <folder>|now
   odiseus backup every day|week [<disk>]
   odiseus backup off
-  odiseus restore <file> [--yes] [--data-root <path>] [--key-file <path>] [--without-copies]
+  odiseus restore <file> [--yes] [--data-root <path>] [--key-file <path>] [--without-copies] [--unencrypted]
   odiseus copies
   odiseus copies stop
   odiseus copies get <copy> <file or folder> <new folder>
@@ -49,6 +49,7 @@ usage:
   odiseus name set <name>.duckdns.org|<name>.<your domain at Cloudflare>
   odiseus name off
   odiseus outside on|off
+  odiseus network [allow|remove <range>]
   odiseus downloads
   odiseus downloads protect <wireguard file> [--company proton|airvpn|mullvad|other] [--port <n>]
   odiseus downloads unprotected|stop|check
@@ -110,6 +111,8 @@ fn main() -> ExitCode {
         Ok(Command::NameCare) => {
             // Again, as somebody may have chosen otherwise since the service was installed.
             odiseus::lid::keep_awake();
+            // The networks of the server may have changed.
+            let _ = or_fail(network_apply().map(|()| ExitCode::SUCCESS));
             // First, because the others can take long or fail.
             let _ = or_fail(notices_care());
             let _ = or_fail(downloads_care());
@@ -124,6 +127,10 @@ fn main() -> ExitCode {
             }
         }
         Ok(Command::OutsideOn) => or_fail(outside_on()),
+        Ok(Command::Network) => or_fail(network_show()),
+        Ok(Command::NetworkAllow(range)) => or_fail(network_change(range, true)),
+        Ok(Command::NetworkRemove(range)) => or_fail(network_change(range, false)),
+        Ok(Command::NetworkApply) => or_fail(network_apply().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Downloads) => or_fail(downloads_status()),
         Ok(Command::DownloadsProtect(file, company, port)) => {
             or_fail(downloads_protect(Path::new(file), company, port))
@@ -292,6 +299,12 @@ enum Command<'a> {
     OutsideOff,
     /// For the timer: corrects the address, renews the certificates and minds the tunnel.
     NameCare,
+    /// Who reaches the apps and the panel.
+    Network,
+    NetworkAllow(&'a str),
+    NetworkRemove(&'a str),
+    /// For systemd, before Docker opens the ports.
+    NetworkApply,
     /// How the downloads are protected.
     Downloads,
     /// With the file of the VPN, its company and the port opened on its page.
@@ -354,9 +367,9 @@ impl<'a> Command<'a> {
                 Ok(Self::Prepare(names.to_vec()))
             }
             ["install", dir, rest @ ..] => match InstallArgs::parse(rest)? {
-                a if a.key_file.is_some() || a.without_photos => {
-                    Err("--key-file and --without-copies are only for restore".into())
-                }
+                a if a.key_file.is_some() || a.without_photos || a.unencrypted => Err(
+                    "--key-file, --without-copies and --unencrypted are only for restore".into(),
+                ),
                 a if a.rollback || a.finish => Err("that is only for update".into()),
                 a => Ok(Self::Install(dir, a)),
             },
@@ -406,6 +419,10 @@ impl<'a> Command<'a> {
             ["name", "set", name] if !name.starts_with('-') => Ok(Self::NameSet(name)),
             ["name", "off"] => Ok(Self::NameOff),
             ["name", "care"] => Ok(Self::NameCare),
+            ["network"] => Ok(Self::Network),
+            ["network", "allow", range] => Ok(Self::NetworkAllow(range)),
+            ["network", "remove", range] => Ok(Self::NetworkRemove(range)),
+            ["network", "apply"] => Ok(Self::NetworkApply),
             ["downloads"] => Ok(Self::Downloads),
             ["downloads", "protect", file, rest @ ..] if !file.starts_with('-') => {
                 protect_args(file, rest).ok_or_else(|| USAGE.to_owned())
@@ -496,6 +513,8 @@ struct InstallArgs {
     second_copy: Option<bool>,
     /// Only for `restore`: the user knows that the photos do not come.
     without_photos: bool,
+    /// Only for `restore`: a backup without encryption is wanted.
+    unencrypted: bool,
     /// Only for `restore`: the file with the key, instead of asking for it.
     key_file: Option<PathBuf>,
 }
@@ -514,6 +533,7 @@ impl InstallArgs {
                 "--finish" => a.finish = true,
                 "--without-copies" | "--without-photos" => a.without_photos = true,
                 "--plan" => a.plan = true,
+                "--unencrypted" => a.unencrypted = true,
                 "--second-copy" => {
                     a.second_copy = match it.next() {
                         Some(&"yes") => Some(true),
@@ -2431,6 +2451,21 @@ fn logins_already_set(
     logins.filter(|id| held.contains(id)).filter(set).collect()
 }
 
+/// A file without encryption is taken only when it is asked for by name.
+fn may_restore(encrypted: bool, should_be: bool, unencrypted: bool) -> Result<(), &'static str> {
+    match (encrypted, should_be, unencrypted) {
+        (true, _, _) => Ok(()),
+        // Somebody may have put it in the place of the good one.
+        (false, true, _) => {
+            Err("should be encrypted and it is not: it is not a backup that Odiseus made.")
+        }
+        (false, false, false) => Err(
+            "is not encrypted. Only the first version of Odiseus made backups like that, and whoever could change the file controls this server afterwards. If you trust where it has been, add --unencrypted.",
+        ),
+        (false, false, true) => Ok(()),
+    }
+}
+
 /// Brings a backup to a server without Odiseus, then runs the normal install on it.
 fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
     // From the panel. Whatever happens next, it does not stay there.
@@ -2445,6 +2480,11 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
     let (base, given) = layout(args.data_root.as_ref())?;
     let places = places(&base);
     if backup::is_in_place(&places, file) {
+        // Going on needs no look at the file, but one without encryption is still asked for.
+        if matches!(saving::is_encrypted(file), Ok(false)) {
+            may_restore(false, args.key_file.is_some(), args.unencrypted)
+                .map_err(|why| format!("{} {why}", file.display()))?;
+        }
         println!("The files of that backup are in place already. Going on with its apps.");
         let package = places.package_dir();
         return Ok(install(
@@ -2463,6 +2503,15 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         )),
     };
     check(&facts, &[])?;
+    let named_age = file.extension().is_some_and(|e| e == "age");
+    let encrypted = saving::is_encrypted(file)?;
+    // Said before asking anything.
+    may_restore(
+        encrypted,
+        named_age || args.key_file.is_some(),
+        args.unencrypted,
+    )
+    .map_err(|why| format!("{} {why}\nNothing was put in place.", file.display()))?;
     println!(
         "Odiseus will restore the apps, settings and passwords in {}, and your photos and files if they are beside it.\nFilms, series and downloads are not in a backup. Copy them to {} BEFORE going on: apps can forget files they do not find.",
         file.display(),
@@ -2472,18 +2521,10 @@ fn restore_command(file: &Path, args: InstallArgs) -> Result<ExitCode, String> {
         println!("Nothing was changed.");
         return Ok(ExitCode::from(1));
     }
-    let named_age = file.extension().is_some_and(|e| e == "age");
-    let key = match (saving::is_encrypted(file)?, &args.key_file) {
-        // Somebody may have put it in the place of the good one.
-        (false, key) if named_age || key.is_some() => {
-            return Err(format!(
-                "{} should be encrypted and it is not: it is not a backup that Odiseus made.\nNothing was put in place.",
-                file.display()
-            ));
-        }
+    let key = match (encrypted, &args.key_file) {
         (false, _) => {
             println!(
-                "WARNING: this file is not encrypted, as in the first version of Odiseus. Whoever could change it can put anything in this server."
+                "WARNING: this file is not encrypted, as in the first version of Odiseus. Whoever could change it controls this server afterwards."
             );
             if !args.yes && !confirm() {
                 println!("Nothing was changed.");
@@ -4173,6 +4214,55 @@ fn downloads_care() -> Result<ExitCode, String> {
 }
 
 /// Looks without the lock, which others need; takes it only to do something.
+/// The ports that Caddy publishes on this server.
+fn published(base: &Layout) -> Result<Vec<u16>, String> {
+    let dir = places(base).package_dir();
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let package = installed::server(&dir)
+        .map_err(|_| format!("what is installed cannot be read in {}", dir.display()))?;
+    Ok(compose::published_ports(&package, base.domain.as_deref()))
+}
+
+fn network_apply() -> Result<(), String> {
+    let (base, _) = layout(None)?;
+    odiseus::lan::apply(&base.state(), &published(&base)?)
+}
+
+fn network_show() -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    println!(
+        "The apps and the panel answer only to the networks of the home:\n  private addresses, and the ones of a VPN such as Tailscale on this server"
+    );
+    for net in odiseus::lan::connected()? {
+        println!("  {net}   this server is connected to it");
+    }
+    for net in odiseus::lan::added(&base.state())? {
+        println!("  {net}   added by you");
+    }
+    println!("To let another one in: sudo odiseus network allow <range>");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn network_change(range: &str, allow: bool) -> Result<ExitCode, String> {
+    let (base, _) = layout(None)?;
+    let range: odiseus::lan::Range = range.parse()?;
+    if allow {
+        make_state_dir(&base.state())?;
+        odiseus::lan::allow(&base.state(), range)?;
+    } else if !odiseus::lan::remove(&base.state(), range)? {
+        println!("{range} was not added: nothing was changed.");
+        return Ok(ExitCode::from(1));
+    }
+    network_apply()?;
+    match allow {
+        true => println!("{range} reaches the apps and the panel now."),
+        false => println!("{range} was taken away."),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn name_care() -> Result<ExitCode, String> {
     let (mut base, _) = layout(None)?;
     let Some(name) = names::read(&base.state())? else {
@@ -4659,6 +4749,15 @@ fn doctor_command(service: Option<&str>, json: bool) -> Result<ExitCode, String>
         format!("PROBLEM  the folder with the apps' passwords cannot be read: {e}\nBring back {} from a backup; `install` would not know the old passwords.", base.secrets().display())
     })?;
     let secrets = Arc::new(secrets);
+    let published = compose::published_ports(&pkg, base.domain.as_deref());
+    if let Err(e) = odiseus::lan::check(&base.state(), &published) {
+        facts.first.push(Cause {
+            kind: Kind::Network,
+            fact: format!("the rule that keeps the apps for the home is not right: {e}"),
+            remedy: "sudo odiseus network apply".into(),
+            action: Action::Words,
+        });
+    }
     let ports = odiseus::compose::web_ports(&pkg);
     let plan = plan::plan(&pkg);
     let off = state.off().map_err(|e| e.to_string())?;
@@ -5435,6 +5534,7 @@ mod tests {
                     finish: false,
                     second_copy: None,
                     without_photos: false,
+                    unencrypted: false,
                     replace: None,
                     seen: None,
                     plan: false,
@@ -5479,6 +5579,7 @@ mod tests {
             vec!["install", "pkg", "--key-file", "/k"],
             vec!["restore"],
             vec!["restore", "f.tar", "--rollback"],
+            vec!["install", "dir", "--unencrypted"],
             vec!["update", "radarr"],
             vec!["update", "--yes", "pkg"],
         ] {
@@ -5638,5 +5739,14 @@ mod tests {
         assert!(photos_trouble(&plan, true).is_empty());
         plan.large.as_mut().unwrap().damaged = true;
         assert_eq!(photos_trouble(&plan, true).len(), 1);
+    }
+
+    #[test]
+    fn a_backup_without_encryption_has_to_be_asked_for() {
+        assert!(may_restore(true, true, false).is_ok());
+        assert!(may_restore(false, false, false).is_err());
+        assert!(may_restore(false, false, true).is_ok());
+        // Not even then, if it should have been encrypted.
+        assert!(may_restore(false, true, true).is_err());
     }
 }
