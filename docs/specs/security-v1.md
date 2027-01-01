@@ -1,6 +1,6 @@
 # Security fixes before v1.0
 
-- Status: draft
+- Status: approved
 - Issue: none
 
 ## Goal
