@@ -18,6 +18,9 @@ sudo odiseus name set <name>.duckdns.org
 sudo odiseus panel link
 ```
 
+The last command gives a number of six digits to write on a computer, at `https://<name>.duckdns.org`.
+With `--phone` it gives a drawing for the camera of a phone.
+
 To check the installer before running it, download it and verify that GitHub built it from this
 repository, with the [GitHub CLI](https://cli.github.com) signed in (it can be done on another
 computer, and then compare the file):

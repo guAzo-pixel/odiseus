@@ -1152,3 +1152,7 @@ button.drop-here:hover { background: var(--over); color: var(--ink); }
 .theirs summary em { grid-area: 1 / 2 / 3 / 3; font-style: normal; }
 .theirs .reason { margin: 0 0 12px; background: light-dark(#e3e8f8, #131b3f); border-radius: 24px; }
 .theirs .reason p:last-child { margin: 0; }
+
+/* The number that is written on a computer, and the one that is read to another. */
+input.number { font: 700 2.4rem "JetBrains Mono", ui-monospace, monospace; letter-spacing: .12em; max-width: 14ch; }
+.big-number { font: 700 2.8rem "JetBrains Mono", ui-monospace, monospace; letter-spacing: .1em; }

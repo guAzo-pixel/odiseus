@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::backup::{RESTORE_PLACING, STOPPED_FOR_BACKUP};
-use crate::panel::{self, Panel};
+use crate::panel::{self, NumberState, Panel};
 use crate::{lock, package, saving, system};
 
 pub const PROGRAM: &str = "/usr/local/bin/odiseus";
@@ -774,13 +774,34 @@ fn launch_with_systemd(id: u64) -> Result<(), String> {
 }
 
 fn router(jobs: Arc<Jobs>, panel: Arc<Panel>) -> Router {
+    let (panel_too, panel_too_again) = (Arc::clone(&panel), Arc::clone(&panel));
     let link = move || {
         apart(move || match panel.link() {
             Ok(link) => Json(json!({ "link": link })).into_response(),
             Err(e) => error(StatusCode::CONFLICT, &e),
         })
     };
+    let number = {
+        let panel = Arc::clone(&panel_too);
+        move || {
+            let panel = Arc::clone(&panel);
+            apart(move || match panel.number() {
+                Ok((number, address)) => {
+                    Json(json!({ "number": number, "address": address })).into_response()
+                }
+                Err(e) => error(StatusCode::CONFLICT, &e),
+            })
+        }
+    };
+    let became = move || {
+        let panel = Arc::clone(&panel_too_again);
+        apart(move || match panel.number_state() {
+            Ok(state) => Json(json!({ "state": state })).into_response(),
+            Err(e) => error(StatusCode::CONFLICT, &e),
+        })
+    };
     Router::new()
+        .route("/v1/panel/number", axum::routing::post(number).get(became))
         .route("/v1/panel/link", axum::routing::post(link))
         .route("/v1/health", get(health))
         .route("/v1/jobs", get(list).post(begin))
@@ -1079,15 +1100,42 @@ fn look_at_backups(
 /// `odiseus panel link`: the address that adds a device to the panel.
 pub fn panel_link() -> Result<String, String> {
     let (status, body) =
-        request(Path::new(SOCKET), "POST", "/v1/panel/link", "").map_err(|e| match e.kind() {
-            std::io::ErrorKind::PermissionDenied => "run this as root, with sudo".to_owned(),
-            _ => "the service does not answer; `systemctl status odiseus` says why".to_owned(),
-        })?;
+        request(Path::new(SOCKET), "POST", "/v1/panel/link", "").map_err(no_service)?;
     let body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let say = |key: &str| body[key].as_str().map(str::to_owned);
     match say("link") {
         Some(link) if status == 200 => Ok(link),
         _ => Err(say("error").unwrap_or("the service failed; see its log".into())),
+    }
+}
+
+/// A number to enter from a computer, and the address where it is written.
+pub fn panel_number() -> Result<(String, String), String> {
+    let (status, body) =
+        request(Path::new(SOCKET), "POST", "/v1/panel/number", "").map_err(no_service)?;
+    let body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let say = |key: &str| body[key].as_str().map(str::to_owned);
+    match (say("number"), say("address")) {
+        (Some(number), Some(address)) if status == 200 => Ok((number, address)),
+        _ => Err(say("error").unwrap_or("the service failed; see its log".into())),
+    }
+}
+
+/// What became of the last number.
+pub fn panel_number_state() -> Result<NumberState, String> {
+    let (status, body) =
+        request(Path::new(SOCKET), "GET", "/v1/panel/number", "").map_err(no_service)?;
+    let body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    serde_json::from_value(body["state"].clone())
+        .ok()
+        .filter(|_| status == 200)
+        .ok_or("the service failed; see its log".into())
+}
+
+fn no_service(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => "run this as root, with sudo".to_owned(),
+        _ => "the service does not answer; `systemctl status odiseus` says why".to_owned(),
     }
 }
 
