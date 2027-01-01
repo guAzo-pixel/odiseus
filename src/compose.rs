@@ -176,8 +176,17 @@ fn names_inside(package: &Package, layout: &Layout) -> Vec<String> {
     services.map(|s| format!("{}.{domain}", s.name)).collect()
 }
 
+/// What a container says is kept in two files of 5 MB at most, or an app that repeats the same
+/// error fills the disk. Another `logging` in compose.override.yaml wins over this one.
+const LOGS: &str =
+    "    logging: {driver: \"json-file\", options: {max-size: \"5m\", max-file: \"2\"}}\n";
+
 /// One service's settings, without its label.
 fn service_block(package: &Package, s: &Service, layout: &Layout) -> String {
+    app_block(package, s, layout) + LOGS
+}
+
+fn app_block(package: &Package, s: &Service, layout: &Layout) -> String {
     if s.app.starts_with("immich") {
         return immich_block(package, s, layout);
     }
@@ -411,12 +420,13 @@ pub const IMMICH_DB: &str = "immich";
 /// The container that the downloads are in, when they are not open, and its settings.
 fn gate_block(package: &Package, layout: &Layout) -> Option<String> {
     let downloads = package.services.iter().find(|s| s.app == "qbittorrent")?;
-    protection::block(
+    let block = protection::block(
         layout.downloads,
         &downloads.name,
         &layout.secrets(),
         &layout.tz,
-    )
+    );
+    block.map(|b| b + LOGS)
 }
 
 /// Fingerprint of a service's settings, stored as the container label
@@ -608,6 +618,7 @@ pub fn caddy_block(package: &Package, layout: &Layout) -> String {
             q(&format!("{0}:{0}:ro", crate::service::PANEL_DIR))
         ));
     }
+    y.push_str(LOGS);
     y
 }
 
@@ -947,6 +958,31 @@ mod tests {
                 s.name
             );
             assert!(a.contains(&format!("container_name: \"odiseus-{}\"", s.name)));
+        }
+    }
+
+    #[test]
+    fn no_container_writes_logs_without_limit() {
+        let all = [
+            "multimedia",
+            "photos",
+            "files",
+            "music",
+            "audiobooks",
+            "recipes",
+        ]
+        .map(|name| {
+            let text = crate::package::official(name).unwrap();
+            (crate::package::check(text).unwrap(), text.to_owned())
+        });
+        let all = crate::installed::together(&all);
+        let mut l = layout();
+        for downloads in [Gate::Open, Gate::Held] {
+            l.downloads = downloads;
+            let y = generate(&all, &l);
+            let containers = y.matches("    container_name: ").count();
+            assert!(containers > all.services.len());
+            assert_eq!(y.matches(LOGS).count(), containers);
         }
     }
 
