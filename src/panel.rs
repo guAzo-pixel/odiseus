@@ -5231,6 +5231,14 @@ mod tests {
                 ] {
                     assert!(!code.contains(bad), "{name}: {bad}");
                 }
+                // An app opens in another tab, so nobody loses the panel.
+                for (at, _) in code.match_indices("apps.get(") {
+                    let (before, after) = code.split_at(at);
+                    if before.ends_with("href: ") || before.ends_with("href: k.") {
+                        let tag = after.split('}').next().unwrap();
+                        assert!(tag.contains(r#"target: "_blank""#), "{name}: {tag}");
+                    }
+                }
                 // A text over several lines would lose its spaces in `lean`.
                 for line in lean(&code).lines() {
                     assert!(line.matches('`').count() % 2 == 0, "{name}: {line}");

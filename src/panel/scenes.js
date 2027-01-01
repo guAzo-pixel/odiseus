@@ -44,9 +44,10 @@ export function scenes(k) {
   const { make, button, role } = k;
   // What was chosen on the plan, kept while the page is drawn again.
   const in_copies = {};
-  const link = (to, label, kind = "") => make("a", { class: `button ${kind}`, href: to.startsWith("http") ? to : `#${to}` }, label);
-  const word = (to, label) => make("a", { href: `#${to}` }, label);
   const site = (url, label, kind = "") => make("a", { class: `button ${kind}`, href: url, target: "_blank", rel: "noreferrer" }, label);
+  // An app opens in another tab, so the panel stays where it was.
+  const link = (to, label, kind = "") => (to.startsWith("http") ? site(to, label, kind) : make("a", { class: `button ${kind}`, href: `#${to}` }, label));
+  const word = (to, label) => make("a", { href: `#${to}` }, label);
   const title = (text, why, kind) => [make("h1", { class: kind }, text), why ? make("p", { class: "first" }, why) : null];
   const buttons = (...all) => (all.some(Boolean) ? make("div", { class: "buttons" }, ...all.filter(Boolean)) : null);
   const small = (...all) => make("p", { class: "small soft" }, ...all);
@@ -154,7 +155,7 @@ export function scenes(k) {
       // What it is for comes first, and then what it is called in the shop (small-catalog, R2).
       else if (k.stores[a]) box.push(details(t.to_phone, make("p", {}, t.phone_app[a]),
         buttons(...k.stores[a].map(([name, to]) => site(to, name)), button(t.copy_url, async (b) => { await navigator.clipboard.writeText(url); b.textContent = t.copied_url; }))));
-      box.push(details(t.experts, make("p", { class: "soft" }, t.experts_why(k.capital(a)), " ", make("a", { href: url }, url))));
+      box.push(details(t.experts, make("p", { class: "soft" }, t.experts_why(k.capital(a)), " ", make("a", { href: url, target: "_blank", rel: "noreferrer" }, url))));
     }
     return make("div", { class: "card solid" }, ...box.filter(Boolean));
   }
