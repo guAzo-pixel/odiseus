@@ -21,7 +21,7 @@ HandleLidSwitchDocked=ignore
 ";
 /// Where somebody can have chosen what the lid does. What comes with Ubuntu, in /usr/lib, is
 /// not a choice of theirs.
-const MAIN: &str = "etc/systemd/logind.conf";
+const MAIN: [&str; 2] = ["etc/systemd/logind.conf", "run/systemd/logind.conf"];
 const DROP_INS: [&str; 3] = [
     "etc/systemd/logind.conf.d",
     "run/systemd/logind.conf.d",
@@ -29,33 +29,43 @@ const DROP_INS: [&str; 3] = [
 ];
 
 /// Writes the drop-in, or takes it away if somebody chose by hand, and tells logind if it
-/// changed. A server that cannot be told reads it when it next starts.
-pub fn keep_awake() -> Result<(), String> {
-    if write(Path::new("/"))? {
-        let args = ["reload", "systemd-logind"];
-        let told = system::run("systemctl", &args, None, Duration::from_secs(30));
-        if !told.is_ok_and(|out| out.ok()) {
-            eprintln!("closing the lid keeps the server on only after it is restarted");
+/// changed. A problem here is said and nothing else: it must not stop what asked for it.
+pub fn keep_awake() {
+    match write(Path::new("/")) {
+        Ok(false) => {}
+        Ok(true) => {
+            let args = ["reload", "systemd-logind"];
+            let told = system::run("systemctl", &args, None, Duration::from_secs(30));
+            if !told.is_ok_and(|out| out.ok()) {
+                eprintln!("what the lid does changes when the server is next restarted");
+            }
         }
+        Err(e) => eprintln!("closing the lid may suspend this server: {e}"),
     }
-    Ok(())
 }
 
 /// Whether something changed under `root`.
 fn write(root: &Path) -> Result<bool, String> {
     let path = root.join(OURS);
     let failed = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
-    let now = fs::read_to_string(&path).ok();
+    let now = match fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(failed(e)),
+    };
+    // Somebody edited our file: it is theirs now, to keep.
+    if now.as_deref().is_some_and(|text| text != TEXT) {
+        return Ok(false);
+    }
     // A rule for one key alone would change what the others do for them, so all or nothing.
     // Their lines in the main file would lose to a drop-in, so ours cannot stay.
     if chosen_by_hand(root, &path)? {
-        return match fs::remove_file(&path) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(failed(e)),
-        };
+        if now.is_none() {
+            return Ok(false);
+        }
+        return fs::remove_file(&path).map(|()| true).map_err(failed);
     }
-    if now.as_deref() == Some(TEXT) {
+    if now.is_some() {
         return Ok(false);
     }
     let dir = path.parent().expect("inside a folder");
@@ -70,7 +80,7 @@ fn write(root: &Path) -> Result<bool, String> {
 }
 
 fn chosen_by_hand(root: &Path, ours: &Path) -> Result<bool, String> {
-    let mut files = vec![root.join(MAIN)];
+    let mut files: Vec<_> = MAIN.iter().map(|file| root.join(file)).collect();
     for dir in DROP_INS {
         match fs::read_dir(root.join(dir)) {
             Ok(entries) => files.extend(
@@ -105,7 +115,7 @@ mod tests {
     fn a_closed_lid_is_ignored_and_saying_it_again_changes_nothing() {
         let d = tempfile::tempdir().unwrap();
         // What Ubuntu ships: only comments.
-        put(d.path(), MAIN, "[Login]\n#HandleLidSwitch=suspend\n");
+        put(d.path(), MAIN[0], "[Login]\n#HandleLidSwitch=suspend\n");
         assert!(write(d.path()).unwrap());
         assert_eq!(fs::read_to_string(d.path().join(OURS)).unwrap(), TEXT);
         assert!(!write(d.path()).unwrap());
@@ -114,7 +124,8 @@ mod tests {
     #[test]
     fn what_was_chosen_by_hand_wins_also_when_chosen_later() {
         for file in [
-            MAIN,
+            MAIN[0],
+            MAIN[1],
             "etc/systemd/logind.conf.d/mine.conf",
             "run/systemd/logind.conf.d/50-x.conf",
         ] {
@@ -128,9 +139,20 @@ mod tests {
     }
 
     #[test]
+    fn our_file_edited_by_hand_is_left_as_it_is() {
+        let d = tempfile::tempdir().unwrap();
+        let mine = "[Login]\nHandleLidSwitch=suspend\n";
+        put(d.path(), OURS, mine);
+        assert!(!write(d.path()).unwrap());
+        put(d.path(), MAIN[0], "HandleLidSwitch=lock\n");
+        assert!(!write(d.path()).unwrap());
+        assert_eq!(fs::read_to_string(d.path().join(OURS)).unwrap(), mine);
+    }
+
+    #[test]
     fn other_settings_of_logind_change_nothing() {
         let d = tempfile::tempdir().unwrap();
-        put(d.path(), MAIN, "[Login]\nHandlePowerKey=ignore\n");
+        put(d.path(), MAIN[0], "[Login]\nHandlePowerKey=ignore\n");
         put(
             d.path(),
             "etc/systemd/logind.conf.d/a.txt",
