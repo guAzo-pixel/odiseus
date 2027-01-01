@@ -24,6 +24,10 @@ command updates Odiseus.
   built. The tag and the version in `Cargo.toml` must match. Only the job that publishes can sign, and it runs none of our code or its
   dependencies'. A version such as `1.2.3-rc1` never becomes the latest one.
 
+- R6 **Nothing half done is left behind.** While the installed program says that an app update
+  did not finish, or cannot say, the script changes nothing and says how to finish or undo it.
+  `ODISEUS_ANYWAY=1` updates anyway.
+
 ## Out of scope
 - Odiseus updating itself, `apt` packages, arm64, and uninstalling.
 
