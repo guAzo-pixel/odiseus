@@ -210,7 +210,10 @@ mod tests {
         assert_eq!(store.look(token, 10 + DAY - 1).unwrap(), "Alice");
         assert_eq!(store.list(10 + DAY - 1).unwrap()[0].state, State::Pending);
         assert_eq!(store.look(token, 10 + DAY).unwrap_err(), UNAVAILABLE);
-        assert_eq!(store.accept(token, "TV", 10 + DAY).unwrap_err(), UNAVAILABLE);
+        assert_eq!(
+            store.accept(token, "TV", 10 + DAY).unwrap_err(),
+            UNAVAILABLE
+        );
         assert_eq!(store.list(10 + DAY).unwrap()[0].state, State::Expired);
     }
 
