@@ -32,6 +32,7 @@ pub mod moving;
 pub mod names;
 pub mod notices;
 pub mod others;
+pub mod own;
 pub mod package;
 pub mod page;
 pub mod panel;
