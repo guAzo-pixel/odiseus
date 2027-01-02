@@ -130,6 +130,25 @@ pub struct Jellyfin {
     agent: ureq::Agent,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoViewer {
+    BadName,
+    Taken,
+    Failed(String),
+}
+
+/// The names that an account of the player can have here.
+pub fn viewer_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    ((1..=20).contains(&name.chars().count())
+        // Jellyfin refuses a name of only signs, such as `..`.
+        && name.chars().any(char::is_alphanumeric)
+        && name.chars().all(|c| {
+            c.is_alphanumeric() || matches!(c, ' ' | '-' | '\'' | '.' | '_' | '@' | '+')
+        }))
+    .then_some(name)
+}
+
 impl Jellyfin {
     pub fn new(ip: &str) -> Self {
         Jellyfin {
@@ -218,6 +237,107 @@ impl Jellyfin {
         let anon = self.agent.get(&format!("{}/Users", self.base)).call();
         let refused = matches!(anon, Err(ureq::Error::Status(401 | 403, _)));
         Ok(admin && refused)
+    }
+
+    /// An account only for watching, with a password that nobody keeps (first-entry, R7 and R15).
+    pub fn add_viewer(&self, token: &str, name: &str) -> Result<String, NoViewer> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use ring::rand::{SecureRandom, SystemRandom};
+
+        let name = viewer_name(name).ok_or(NoViewer::BadName)?;
+        let auth = format!("{JF_AUTH}, Token=\"{token}\"");
+        let users_url = format!("{}/Users", self.base);
+        let failed = |message: &str| NoViewer::Failed(message.into());
+        let users = json_of(
+            self.agent
+                .get(&users_url)
+                .set("Authorization", &auth)
+                .call(),
+        )
+        .map_err(|_| failed("Could not list Jellyfin users"))?;
+        let users = users
+            .as_array()
+            .ok_or_else(|| failed("Invalid Jellyfin user list"))?;
+        let folded_name = name.to_lowercase();
+        for user in users {
+            let existing = user["Name"]
+                .as_str()
+                .ok_or_else(|| failed("Missing name in Jellyfin user list"))?;
+            if existing.to_lowercase() == folded_name {
+                return Err(NoViewer::Taken);
+            }
+        }
+
+        let mut bytes = [0; 32];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| failed("Could not generate a viewer password"))?;
+        let mut created: Value = self
+            .agent
+            .post(&format!("{users_url}/New"))
+            .set("Authorization", &auth)
+            .send_json(json!({"Name": name, "Password": STANDARD.encode(bytes)}))
+            .map_err(|_| failed("Could not create Jellyfin viewer"))?
+            .into_json()
+            .map_err(|_| failed("Invalid Jellyfin viewer creation response"))?;
+        let id = created["Id"]
+            .as_str()
+            .filter(|id| {
+                !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
+            .ok_or_else(|| failed("Jellyfin did not return a valid viewer ID"))?
+            .to_owned();
+        if users.iter().any(|user| {
+            user["Id"]
+                .as_str()
+                .is_some_and(|existing| existing.eq_ignore_ascii_case(&id))
+        }) {
+            return Err(failed("Jellyfin returned an existing user ID"));
+        }
+
+        let user_url = format!("{users_url}/{id}");
+        let policy = created.get_mut("Policy").and_then(Value::as_object_mut);
+        let message = if let Some(policy) = policy {
+            for key in [
+                "IsAdministrator",
+                // With it, an account can empty its own password or change its name.
+                "EnableUserPreferenceAccess",
+                "EnablePublicSharing",
+                "EnableContentDeletion",
+                "EnableCollectionManagement",
+                "EnableSubtitleManagement",
+                "EnableLyricManagement",
+                "EnableRemoteControlOfOtherUsers",
+                "EnableLiveTvManagement",
+            ] {
+                policy.insert(key.into(), json!(false));
+            }
+            policy.insert("EnableContentDeletionFromFolders".into(), json!([]));
+            if self
+                .agent
+                .post(&format!("{user_url}/Policy"))
+                .set("Authorization", &auth)
+                .send_json(policy)
+                .is_ok()
+            {
+                return Ok(id);
+            }
+            "Could not set Jellyfin viewer policy"
+        } else {
+            "Jellyfin did not return a viewer policy"
+        };
+        if self
+            .agent
+            .delete(&user_url)
+            .set("Authorization", &auth)
+            .call()
+            .is_err()
+        {
+            return Err(NoViewer::Failed(format!(
+                "{message}. Could not delete the new Jellyfin viewer"
+            )));
+        }
+        Err(failed(message))
     }
 
     pub fn libraries(&self, token: &str) -> Result<Vec<Value>, String> {
@@ -713,6 +833,13 @@ mod tests {
     fn serve(
         answers: &'static [(u16, &'static str)],
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        serve_with(answers, |request, _| request)
+    }
+
+    fn serve_with<T: Send + 'static>(
+        answers: &'static [(u16, &'static str)],
+        record: impl Fn(String, Vec<u8>) -> T + Send + 'static,
+    ) -> (String, std::thread::JoinHandle<Vec<T>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -735,14 +862,16 @@ mod tests {
                         break;
                     }
                 }
-                reader.read_exact(&mut vec![0; length]).unwrap();
+                let mut request_body = vec![0; length];
+                reader.read_exact(&mut request_body).unwrap();
                 let n = body.len();
                 write!(
                     reader.get_mut(),
                     "HTTP/1.1 {status} X\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n{body}"
                 )
                 .unwrap();
-                seen.push(first.split(' ').take(2).collect::<Vec<_>>().join(" "));
+                let request = first.split(' ').take(2).collect::<Vec<_>>().join(" ");
+                seen.push(record(request, request_body));
             }
             seen
         });
@@ -858,6 +987,145 @@ mod tests {
                 "POST /Startup/RemoteAccess",
                 "POST /Startup/Complete",
             ]
+        );
+    }
+
+    #[test]
+    fn jellyfin_creates_a_viewer_with_a_restricted_policy() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let (base, seen) = serve_with(
+            &[
+                (200, "[]"),
+                (
+                    200,
+                    r#"{"Id":"viewer-1","Policy":{
+                        "IsAdministrator":true,
+                        "EnableUserPreferenceAccess":true,
+                        "EnablePublicSharing":true,
+                        "EnableContentDeletion":true,
+                        "EnableContentDeletionFromFolders":["films"],
+                        "EnableCollectionManagement":true,
+                        "EnableSubtitleManagement":true,
+                        "EnableLyricManagement":true,
+                        "EnableRemoteControlOfOtherUsers":true,
+                        "EnableLiveTvManagement":true,
+                        "EnableAllFolders":true
+                    }}"#,
+                ),
+                (204, ""),
+            ],
+            |request, body| (request, body),
+        );
+        let j = Jellyfin {
+            base,
+            agent: agent(5),
+        };
+        assert_eq!(j.add_viewer("token", "  Éva + ٢  "), Ok("viewer-1".into()));
+
+        let seen = seen.join().unwrap();
+        assert_eq!(
+            seen.iter()
+                .map(|(line, _)| line.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "GET /Users",
+                "POST /Users/New",
+                "POST /Users/viewer-1/Policy"
+            ]
+        );
+        let new_user: Value = serde_json::from_slice(&seen[1].1).unwrap();
+        assert_eq!(new_user["Name"], "Éva + ٢");
+        let password = new_user["Password"].as_str().unwrap();
+        assert!(
+            STANDARD
+                .decode(password)
+                .is_ok_and(|bytes| bytes.len() == 32)
+        );
+        let policy: Value = serde_json::from_slice(&seen[2].1).unwrap();
+        assert_eq!(
+            policy,
+            json!({
+                "IsAdministrator": false,
+                "EnableUserPreferenceAccess": false,
+                "EnablePublicSharing": false,
+                "EnableContentDeletion": false,
+                "EnableContentDeletionFromFolders": [],
+                "EnableCollectionManagement": false,
+                "EnableSubtitleManagement": false,
+                "EnableLyricManagement": false,
+                "EnableRemoteControlOfOtherUsers": false,
+                "EnableLiveTvManagement": false,
+                "EnableAllFolders": true,
+            })
+        );
+    }
+
+    #[test]
+    fn jellyfin_leaves_an_existing_user_alone() {
+        let (base, seen) = serve(&[(200, r#"[{"Name":"ÉVA","Id":"existing-1"}]"#)]);
+        let j = Jellyfin {
+            base,
+            agent: agent(5),
+        };
+        assert_eq!(j.add_viewer("token", " éva "), Err(NoViewer::Taken));
+        assert_eq!(seen.join().unwrap(), ["GET /Users"]);
+    }
+
+    #[test]
+    fn jellyfin_rejects_bad_viewer_names_before_sending_requests() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let j = Jellyfin {
+            base: format!("http://{}", listener.local_addr().unwrap()),
+            agent: agent(5),
+        };
+        for name in [" \t ", "..", "one/two", "one\ttwo", "abcdefghijklmnopqrstu"] {
+            assert_eq!(j.add_viewer("token", name), Err(NoViewer::BadName));
+        }
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn jellyfin_deletes_the_new_viewer_if_its_policy_is_refused() {
+        let (base, seen) = serve(&[
+            (200, "[]"),
+            (200, r#"{"Id":"viewer-1","Policy":{}}"#),
+            (403, "{}"),
+            (204, ""),
+        ]);
+        let j = Jellyfin {
+            base,
+            agent: agent(5),
+        };
+        let failure = NoViewer::Failed("Could not set Jellyfin viewer policy".into());
+        assert_eq!(j.add_viewer("token", "Eva"), Err(failure));
+        assert_eq!(
+            seen.join().unwrap(),
+            [
+                "GET /Users",
+                "POST /Users/New",
+                "POST /Users/viewer-1/Policy",
+                "DELETE /Users/viewer-1",
+            ]
+        );
+    }
+
+    #[test]
+    fn jellyfin_deletes_the_new_viewer_if_its_policy_is_missing() {
+        let (base, seen) = serve(&[(200, "[]"), (200, r#"{"Id":"viewer-1"}"#), (204, "")]);
+        let j = Jellyfin {
+            base,
+            agent: agent(5),
+        };
+        let failure = NoViewer::Failed("Jellyfin did not return a viewer policy".into());
+        assert_eq!(j.add_viewer("token", "Eva"), Err(failure));
+        assert_eq!(
+            seen.join().unwrap(),
+            ["GET /Users", "POST /Users/New", "DELETE /Users/viewer-1"]
         );
     }
 }
