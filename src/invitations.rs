@@ -15,6 +15,8 @@ use crate::media::viewer_name;
 use crate::service::write_json;
 
 const DAY: u64 = 24 * 60 * 60;
+/// So much can the clock go back. One made further ahead was made with a wrong clock.
+const SKEW: u64 = 5 * 60;
 const UNAVAILABLE: &str = "invitation is unavailable";
 // Every handle in this process shares the lock across read, change and write.
 static WRITE: Mutex<()> = Mutex::new(());
@@ -59,7 +61,9 @@ struct Entry {
 
 impl Invitation {
     fn pending(&self, now: u64) -> bool {
-        self.state == State::Pending && now.saturating_sub(self.made) < DAY
+        self.state == State::Pending
+            && self.made <= now.saturating_add(SKEW)
+            && now.saturating_sub(self.made) < DAY
     }
 }
 
@@ -126,14 +130,13 @@ impl Invitations {
         })
     }
 
-    pub fn cancel(&self, id: &str) -> Result<(), String> {
+    /// False if there was nothing to cancel: it was used already, or there is no such one.
+    pub fn cancel(&self, id: &str) -> Result<bool, String> {
         self.edit(|entries| {
-            for entry in entries {
-                if entry.invitation.id == id && entry.invitation.state == State::Pending {
-                    entry.invitation.state = State::Cancelled;
-                }
-            }
-            Ok(())
+            let found = entries.iter_mut().map(|entry| &mut entry.invitation).find(
+                |invitation| invitation.id == id && invitation.state == State::Pending,
+            );
+            Ok(found.map(|invitation| invitation.state = State::Cancelled).is_some())
         })
     }
 
@@ -207,6 +210,8 @@ mod tests {
         assert!(!format!("{secret:?}").contains(token));
         assert!(!fs::read_to_string(&store.0).unwrap().contains(token));
         assert_eq!(store.look(token, 9).unwrap(), "Alice");
+        let ahead = store.invite("Later", 10 + SKEW + 1).unwrap();
+        assert!(store.look(ahead.as_str(), 10).is_err());
         assert_eq!(store.look(token, 10 + DAY - 1).unwrap(), "Alice");
         assert_eq!(store.list(10 + DAY - 1).unwrap()[0].state, State::Pending);
         assert_eq!(store.look(token, 10 + DAY).unwrap_err(), UNAVAILABLE);
@@ -230,7 +235,8 @@ mod tests {
         assert_eq!(entries[0].state, State::Cancelled);
         assert_eq!(entries[1].state, State::Pending);
         assert_ne!(entries[1].id, second.as_str());
-        store.cancel(&entries[1].id).unwrap();
+        assert!(store.cancel(&entries[1].id).unwrap());
+        assert!(!store.cancel(&entries[1].id).unwrap());
         for token in [first.as_str(), second.as_str(), "unknown"] {
             assert_eq!(store.look(token, 1).unwrap_err(), UNAVAILABLE);
             assert_eq!(store.accept(token, "TV", 1).unwrap_err(), UNAVAILABLE);
@@ -263,7 +269,7 @@ mod tests {
         assert_eq!(used.unwrap(), "Alice");
         assert_eq!(refused.unwrap_err(), UNAVAILABLE);
         let entries = store.list(11).unwrap();
-        store.cancel(&entries[0].id).unwrap();
+        assert!(!store.cancel(&entries[0].id).unwrap());
         assert_eq!(
             store.list(11).unwrap()[0].state,
             State::Used {

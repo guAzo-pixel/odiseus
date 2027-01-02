@@ -37,6 +37,8 @@ Whoever presses «Open» is never left before a login that they know nothing abo
 - R13 The password of the administrator, the tickets and the sessions never reach a guest or a log.
 - R14 Invitations, tickets and entering without a password work only at home, never through the tunnel.
 - R15 An account that somebody made by hand in the player is never changed, and a name that exists is not taken.
+  Odiseus enters only into the accounts that it made, known by their number in the player and never by their name, and
+  never into an administrator.
 - R16 The other apps keep the sheet.
 - R17 On a shared computer, whoever is inside can say that it is not them: that browser's session is closed and it
   asks again who enters.

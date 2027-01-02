@@ -300,6 +300,9 @@ impl Jellyfin {
         let message = if let Some(policy) = policy {
             for key in [
                 "IsAdministrator",
+                // With it, an account can empty its own password or change its name.
+                "EnableUserPreferenceAccess",
+                "EnablePublicSharing",
                 "EnableContentDeletion",
                 "EnableCollectionManagement",
                 "EnableSubtitleManagement",
@@ -998,6 +1001,8 @@ mod tests {
                     200,
                     r#"{"Id":"viewer-1","Policy":{
                         "IsAdministrator":true,
+                        "EnableUserPreferenceAccess":true,
+                        "EnablePublicSharing":true,
                         "EnableContentDeletion":true,
                         "EnableContentDeletionFromFolders":["films"],
                         "EnableCollectionManagement":true,
@@ -1042,6 +1047,8 @@ mod tests {
             policy,
             json!({
                 "IsAdministrator": false,
+                "EnableUserPreferenceAccess": false,
+                "EnablePublicSharing": false,
                 "EnableContentDeletion": false,
                 "EnableContentDeletionFromFolders": [],
                 "EnableCollectionManagement": false,
