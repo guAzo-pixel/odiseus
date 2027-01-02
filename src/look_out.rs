@@ -76,7 +76,14 @@ pub fn configured(daily: bool) -> Result<(), String> {
     }
     let installed = Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
     let base_url = option_env!("ODISEUS_SELF_URL").unwrap_or(BASE_URL);
-    look(base_url, keys, &installed, dir, now, Duration::from_secs(10))
+    look(
+        base_url,
+        keys,
+        &installed,
+        dir,
+        now,
+        Duration::from_secs(10),
+    )
 }
 
 /// Download and record a verified release. Transport failures are retried by the next look.
@@ -136,14 +143,19 @@ fn fetch(
     limit: usize,
     oversized: Refused,
 ) -> Result<Option<Vec<u8>>, String> {
-    let url = base.join(name).map_err(|_| "invalid release download URL")?;
+    let url = base
+        .join(name)
+        .map_err(|_| "invalid release download URL")?;
     let response = match agent.get(url.as_str()).call() {
         Ok(response) => response,
         Err(ureq::Error::Transport(_)) => return Ok(None),
         Err(e) => return Err(crate::http_error(e)),
     };
     if response.status() != 200 {
-        return Err(format!("release download returned HTTP {}", response.status()));
+        return Err(format!(
+            "release download returned HTTP {}",
+            response.status()
+        ));
     }
     let mut bytes = Vec::new();
     if response
@@ -290,12 +302,23 @@ mod tests {
             assert_eq!(seen.first_seen, BTreeMap::from([("0.9.0".into(), 100)]));
             let offer = seen.offer.unwrap();
             assert_eq!(offer.file.as_bytes(), file.as_bytes());
-            assert_eq!(STANDARD.decode(offer.signature).unwrap(), signature.as_ref());
+            assert_eq!(
+                STANDARD.decode(offer.signature).unwrap(),
+                signature.as_ref()
+            );
         }
 
         let file = manifest("0.8.0");
         let signature = key.sign(file.as_bytes());
-        check(dir, &key, signed(&file, signature.as_ref()), 300, TIMEOUT, false).unwrap();
+        check(
+            dir,
+            &key,
+            signed(&file, signature.as_ref()),
+            300,
+            TIMEOUT,
+            false,
+        )
+        .unwrap();
         let seen = read_seen(dir).unwrap().unwrap();
         assert_eq!(seen.last_look, 300);
         assert_eq!(seen.first_seen["0.8.0"], 300);
