@@ -1255,7 +1255,11 @@ mod caddy_tests {
         }
         let first = &servers["by_name"]["routes"][0];
         assert_eq!(first["match"][0]["host"][0], "jellyfin.h.duckdns.org");
-        assert_eq!(first["handle"], servers["jellyfin"]["routes"][0]["handle"]);
+        // Over HTTPS the player also has the way in without a password.
+        assert_eq!(
+            without_button_in(first)["handle"],
+            without_button_in(&servers["jellyfin"]["routes"][0])["handle"]
+        );
         assert_eq!(servers["to_https"]["listen"][0], ":80");
         assert!(without["apps"].get("tls").is_none());
 

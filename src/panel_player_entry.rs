@@ -215,18 +215,20 @@ pub(super) fn routes() -> Router<Arc<Panel>> {
             get(|| async {
                 Html(include_str!("panel/player-entry.html").replace("<!-- script -->", script()))
             })
-            .post(|State(p): Shared, Extension(v): Who, body: Bytes| async move {
-                if body.len() != LENGTH {
-                    return StatusCode::FORBIDDEN.into_response();
-                }
-                apart(p, v, move |p, d, _| {
-                    Ok(std::str::from_utf8(&body).map_or_else(
-                        |_| StatusCode::FORBIDDEN.into_response(),
-                        |ticket| p.spend_player_ticket(d, ticket),
-                    ))
-                })
-                .await
-            }),
+            .post(
+                |State(p): Shared, Extension(v): Who, body: Bytes| async move {
+                    if body.len() != LENGTH {
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
+                    apart(p, v, move |p, d, _| {
+                        Ok(std::str::from_utf8(&body).map_or_else(
+                            |_| StatusCode::FORBIDDEN.into_response(),
+                            |ticket| p.spend_player_ticket(d, ticket),
+                        ))
+                    })
+                    .await
+                },
+            ),
         )
 }
 

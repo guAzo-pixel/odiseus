@@ -5585,7 +5585,8 @@ mod tests {
         b.add(&p, Some(&secret(&p.link().unwrap()))).await;
         p.link().unwrap();
         let token = b.cookie.as_deref();
-        let seen = |name: &str| p.look(name, token, Instant::now()).unwrap()["entered"] == true;
+        let seen =
+            |name: &str| p.look(name, token, false, Instant::now()).unwrap()["entered"] == true;
         assert!(seen(NAME));
         assert!(!seen("other.duckdns.org"));
         assert!(!seen(NAME), "it does not come back with the name");

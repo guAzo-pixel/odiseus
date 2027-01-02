@@ -184,7 +184,10 @@ impl Jellyfin {
         let _ = self
             .agent
             .post(&format!("{}/Sessions/Logout", self.base))
-            .set("Authorization", &format!("{JF_ENTRY_ADMIN}, Token=\"{token}\""))
+            .set(
+                "Authorization",
+                &format!("{JF_ENTRY_ADMIN}, Token=\"{token}\""),
+            )
             .call();
         result
     }
@@ -1184,10 +1187,7 @@ mod tests {
 
     #[test]
     fn quick_connect_refuses_a_recorded_user_who_is_now_an_administrator() {
-        let (base, seen) = serve(&[(
-            200,
-            r#"{"Id":"viewer","Policy":{"IsAdministrator":true}}"#,
-        )]);
+        let (base, seen) = serve(&[(200, r#"{"Id":"viewer","Policy":{"IsAdministrator":true}}"#)]);
         let player = Jellyfin {
             base,
             agent: agent(0),
