@@ -129,7 +129,12 @@ pub fn read(
     {
         return Err(Refused::Signature);
     }
-    if file.iter().copied().find(|byte| !byte.is_ascii_whitespace()) != Some(b'{') {
+    if file
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+        != Some(b'{')
+    {
         return Err(Refused::Json);
     }
     let manifest: Manifest = serde_json::from_slice(file).map_err(|_| Refused::Json)?;
@@ -283,7 +288,13 @@ fn entry(header: &[u8; BLOCK]) -> Result<(bool, u64), Refused> {
     let sum: u64 = header
         .iter()
         .enumerate()
-        .map(|(index, &byte)| u64::from(if (148..156).contains(&index) { b' ' } else { byte }))
+        .map(|(index, &byte)| {
+            u64::from(if (148..156).contains(&index) {
+                b' '
+            } else {
+                byte
+            })
+        })
         .sum();
     if checksum != sum {
         return Err(Refused::TarChecksum);
@@ -507,7 +518,10 @@ mod tests {
         };
         let executable = ("odiseus", b'0', b"binary".as_slice());
         for kind in [b'1', b'2', b'5', b'x'] {
-            check(&tar(&[executable, ("extra", kind, b"")]), Refused::EntryType);
+            check(
+                &tar(&[executable, ("extra", kind, b"")]),
+                Refused::EntryType,
+            );
         }
         for path in ["../odiseus", "sub/../odiseus", "/odiseus"] {
             check(&tar(&[executable, (path, b'0', b"")]), Refused::EntryPath);
