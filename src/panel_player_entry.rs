@@ -35,15 +35,17 @@ pub(super) struct Ticket {
     until: Instant,
 }
 
-fn take(live: &mut Live, ticket: &str, now: Instant) -> Option<String> {
+fn take(live: &mut Live, ticket: &str, now: Instant) -> Option<(String, String)> {
     live.player_tickets.retain(|t| now < t.until);
     let wanted = hash(ticket);
     let at = live.player_tickets.iter().position(|t| t.hash == wanted)?;
     let ticket = live.player_tickets.remove(at)?;
-    live.sessions
+    let session = live
+        .sessions
         .iter()
-        .any(|s| s.token == ticket.session && now.duration_since(s.began) < SESSION_LIFE)
-        .then_some(ticket.user)
+        .find(|s| s.token == ticket.session && now.duration_since(s.began) < SESSION_LIFE)?;
+    let device = hash(&format!("{}\0{}", ticket.user, session.who));
+    Some((ticket.user, device))
 }
 
 fn unavailable() -> No {
@@ -95,8 +97,21 @@ impl Panel {
             .ok_or_else(unavailable)?;
         let _turn = self.player_entry.try_lock().map_err(|_| No::Busy)?;
         let file = self.viewer_file();
+        let player = Jellyfin::for_entry(port);
         let id = match read_viewer(&file)? {
-            Viewer::Ready { id } => id,
+            Viewer::Ready { id } => {
+                Uuid::parse_str(&id).map_err(|_| unavailable())?;
+                let password = self.app_password().map_err(|_| unavailable())?;
+                let exists = player
+                    .with_viewer_admin(&password, |token| player.viewer_exists(token, &id))
+                    .ok_or_else(unavailable)?
+                    .map_err(|_| unavailable())?;
+                if !exists {
+                    write_json(&file, &Viewer::New).map_err(|_| unavailable())?;
+                    return Ok(json!({"name_needed": true}));
+                }
+                id
+            }
             Viewer::Creating { .. } => return Err(unavailable()),
             Viewer::New => {
                 let Some(name) = name else {
@@ -104,7 +119,6 @@ impl Panel {
                 };
                 let name = viewer_name(name).ok_or(No::Name)?;
                 let password = self.app_password().map_err(|_| unavailable())?;
-                let player = Jellyfin::for_entry(port);
                 write_json(&file, &Viewer::Creating { name: name.into() })
                     .map_err(|_| unavailable())?;
                 match player.with_viewer_admin(&password, |token| player.add_viewer(token, name)) {
@@ -113,17 +127,15 @@ impl Panel {
                             .map_err(|_| unavailable())?;
                         id
                     }
-                    Some(Err(NoViewer::Taken)) => {
+                    Some(Err(NoViewer::MayHaveCreated(_))) => return Err(unavailable()),
+                    failure => {
                         write_json(&file, &Viewer::New).map_err(|_| unavailable())?;
-                        return Err(No::Taken);
+                        return Err(match failure {
+                            Some(Err(NoViewer::Taken)) => No::Taken,
+                            Some(Err(NoViewer::BadName)) => No::Name,
+                            _ => unavailable(),
+                        });
                     }
-                    None => {
-                        write_json(&file, &Viewer::New).map_err(|_| unavailable())?;
-                        return Err(unavailable());
-                    }
-                    // A failed request may have created a viewer. Keep the record without
-                    // looking up the account by name.
-                    Some(Err(_)) => return Err(unavailable()),
                 }
             }
         };
@@ -148,23 +160,23 @@ impl Panel {
     }
 
     fn spend_player_ticket(&self, domain: &str, ticket: &str) -> Response {
-        let id = {
+        let entry = {
             let mut live = self.live();
             if live.domain != domain {
                 return StatusCode::FORBIDDEN.into_response();
             }
             take(&mut live, ticket, Instant::now())
         };
-        let Some(id) = id else {
+        let Some((id, device)) = entry else {
             return StatusCode::FORBIDDEN.into_response();
         };
-        self.player_session(&id).map_or_else(
+        self.player_session(&id, &device).map_or_else(
             || StatusCode::SERVICE_UNAVAILABLE.into_response(),
             |credentials| Json(credentials).into_response(),
         )
     }
 
-    fn player_session(&self, id: &str) -> Option<Value> {
+    fn player_session(&self, id: &str, device: &str) -> Option<Value> {
         let _turn = self.player_entry.try_lock().ok()?;
         if !matches!(read_viewer(&self.viewer_file()), Ok(Viewer::Ready { id: saved }) if saved == id)
             || Uuid::parse_str(id).is_err()
@@ -173,8 +185,7 @@ impl Panel {
         }
         let player = Jellyfin::for_entry(self.entry_port()?);
         let password = self.app_password().ok()?;
-        let device = random(LENGTH).ok()?;
-        player.with_viewer_admin(&password, |token| player.viewer_session(token, id, &device))?
+        player.with_viewer_admin(&password, |token| player.viewer_session(token, id, device))?
     }
 }
 
@@ -254,20 +265,21 @@ mod tests {
             player_tickets: VecDeque::from([
                 ticket("one", now + LIFE),
                 ticket("two", now + LIFE),
-                ticket("three", now + LIFE + LIFE),
+                ticket("three", now + LIFE),
+                ticket("four", now + LIFE + LIFE),
             ]),
             sessions: VecDeque::from([session]),
             ..Live::default()
         };
         assert_eq!(take(&mut live, "unknown", now), None);
-        assert_eq!(
-            take(&mut live, "one", now).as_deref(),
-            Some("the recorded id")
-        );
+        let (id, device) = take(&mut live, "one", now).unwrap();
+        assert_eq!(id, "the recorded id");
+        assert_eq!(device, hash("the recorded id\0Browser"));
         assert_eq!(take(&mut live, "one", now), None);
-        assert_eq!(take(&mut live, "two", now + LIFE), None);
-        live.sessions.clear();
+        assert_eq!(take(&mut live, "two", now), Some((id, device)));
         assert_eq!(take(&mut live, "three", now + LIFE), None);
+        live.sessions.clear();
+        assert_eq!(take(&mut live, "four", now + LIFE), None);
     }
 
     #[test]
