@@ -20,23 +20,41 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::backup::{RESTORE_PLACING, STOPPED_FOR_BACKUP};
-use crate::panel::{self, Panel};
+use crate::panel::{self, NumberState, Panel};
 use crate::{lock, package, saving, system};
 
 pub const PROGRAM: &str = "/usr/local/bin/odiseus";
 pub const SOCKET: &str = "/run/odiseus/odiseus.sock";
 /// The key of a backup that the panel asked to bring back: in memory, for root, until it is read.
 pub const KEY: &str = "/run/odiseus/restore.key";
+/// The account of OpenSubtitles.com that the panel was given: in memory, for root, until it is read.
+pub const ACCOUNT: &str = "/run/odiseus/account.json";
+/// The file of a VPN that the panel was given: in memory, for root, until it is read.
+pub const DOWNLOADS: &str = "/run/odiseus/vpn.conf";
 /// Caddy sees this folder. The socket in it is the panel, with its login.
 pub const PANEL_DIR: &str = "/run/odiseus-panel";
 /// The devices that can enter the panel. Not in /srv/odiseus: they are of this name.
 pub(crate) const PANEL_FILE: &str = "/var/lib/odiseus/panel.json";
+
+/// Nobody who comes from outside opens `apps` any more, until it is chosen again. A server
+/// without the panel's folder has given nobody anything.
+pub fn forget_outside(apps: &[&str]) -> Result<(), String> {
+    let chosen = Path::new(PANEL_FILE).with_file_name("outside.json");
+    match apps.is_empty() {
+        true => Ok(()),
+        false => crate::door::forget_apps(&chosen, apps),
+    }
+}
 /// Only records of what was run. What Odiseus knows about the server is in /srv/odiseus.
 pub const JOBS: &str = "/var/lib/odiseus/jobs";
 /// The place for local programs' units: a file or drop-in in /etc/systemd/system wins over it, so
 /// a person's changes are never overwritten.
 const UNITS_DIR: &str = "/usr/local/lib/systemd/system";
-const UNITS: [(&str, &str); 3] = [
+const UNITS: [(&str, &str); 4] = [
+    (
+        "odiseus-firewall.service",
+        include_str!("odiseus-firewall.service"),
+    ),
     ("odiseus.service", include_str!("odiseus.service")),
     ("odiseus-care.service", include_str!("odiseus-care.service")),
     ("odiseus-care.timer", include_str!("odiseus-care.timer")),
@@ -71,6 +89,28 @@ pub enum Order {
         /// Another disk for the films and downloads. Only before there are apps.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data_root: Option<String>,
+        /// If what it keeps goes in the second copy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second_copy: Option<bool>,
+    },
+    /// Takes away a package. Its data stays.
+    Remove {
+        package: String,
+    },
+    /// What `Remove` would do. The output of the job is JSON.
+    RemovePlan {
+        package: String,
+    },
+    /// What was removed and what there is to delete of it. The output of the job is JSON.
+    DataList {},
+    /// A backup with the photos or files of a removed package too.
+    CopyData {
+        package: String,
+    },
+    /// Deletes for ever what is named, of a removed package.
+    DeleteData {
+        package: String,
+        items: Vec<String>,
     },
     /// Several packages one after another, so that the page can be closed meanwhile.
     Prepare {
@@ -113,6 +153,37 @@ pub enum Order {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data_root: Option<String>,
     },
+    /// The language of films and series.
+    Language {
+        language: String,
+        /// Of the subtitles, for who watches things as they were filmed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtitles: Option<String>,
+    },
+    /// Of one film or series: search it now, or leave it as it was filmed.
+    LanguageTitle {
+        app: String,
+        id: i64,
+        search: bool,
+    },
+    /// The account of OpenSubtitles.com that waits in `ACCOUNT`.
+    LanguageAccount {},
+    /// Puts the downloads behind the VPN whose file waits in `DOWNLOADS`.
+    Protect {
+        company: String,
+        /// The open port that the company gave, where it is chosen on its page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+    },
+    /// The downloads go on without a VPN.
+    Unprotected {},
+    /// The downloads stop until it is chosen again how.
+    StopDownloads {},
+    /// Looks now where the downloads go out.
+    CheckDownloads {},
+    /// Adds the function of downloading a video, or takes it away.
+    VideoAdd {},
+    VideoRemove {},
     /// To the folder of the schedule.
     Save {},
     /// Starts the apps that a cut backup left stopped.
@@ -166,7 +237,10 @@ pub enum Order {
 impl Order {
     /// It only looks, and only its last answer matters.
     pub fn only_looks(&self) -> bool {
-        matches!(self, Order::Doctor {} | Order::Plan { .. })
+        matches!(
+            self,
+            Order::Doctor {} | Order::Plan { .. } | Order::RemovePlan { .. } | Order::DataList {}
+        )
     }
 
     /// It takes something out of the copies.
@@ -210,15 +284,46 @@ impl Order {
             ]
         };
         let args = match self {
-            Order::Install { package, data_root } | Order::Plan { package, data_root } => {
-                let how = match self {
-                    Order::Plan { .. } => "--plan",
-                    _ => "--yes",
-                };
-                let mut args = vec!["install".into(), official(package)?, how.into()];
+            Order::Install {
+                package,
+                data_root,
+                second_copy,
+            } => {
+                let mut args = vec!["install".into(), official(package)?, "--yes".into()];
                 if let Some(disk) = data_root {
                     args.extend(["--data-root".into(), other_disk(disk)?]);
                 }
+                if let Some(keep) = second_copy {
+                    let keep = if *keep { "yes" } else { "no" };
+                    args.extend(["--second-copy".into(), keep.into()]);
+                }
+                args
+            }
+            Order::Plan { package, data_root } => {
+                let mut args = vec!["install".into(), official(package)?, "--plan".into()];
+                if let Some(disk) = data_root {
+                    args.extend(["--data-root".into(), other_disk(disk)?]);
+                }
+                args
+            }
+            Order::Remove { package } => {
+                vec!["remove".into(), official(package)?, "--yes".into()]
+            }
+            Order::RemovePlan { package } => {
+                vec!["remove".into(), official(package)?, "--plan".into()]
+            }
+            Order::DataList {} => vec!["data".into(), "list".into(), "--json".into()],
+            Order::CopyData { package } => {
+                vec!["data".into(), "copy".into(), official(package)?]
+            }
+            Order::DeleteData { package, items } => {
+                // Each one is a name that was listed: it is compared, never used as a path.
+                if items.is_empty() || items.iter().any(|i| i.is_empty() || i.starts_with('-')) {
+                    return Err("that is nothing to delete".into());
+                }
+                let mut args = vec!["data".into(), "delete".into(), official(package)?];
+                args.extend(items.iter().cloned());
+                args.push("--yes".into());
                 args
             }
             Order::Prepare { packages } => {
@@ -261,6 +366,47 @@ impl Order {
                 let mut args = args.map(str::to_owned).to_vec();
                 args.extend(["--data-root".into(), disk]);
                 args
+            }
+            Order::Language {
+                language,
+                subtitles,
+            } => {
+                let known = |id: &String| match crate::languages::ALL.iter().any(|l| l.id() == id) {
+                    true => Ok(id.clone()),
+                    false => Err("that is not a language that is offered".to_owned()),
+                };
+                let mut args = vec!["language".into(), "set".into(), known(language)?];
+                if let Some(subtitles) = subtitles {
+                    args.extend(["--subtitles".into(), known(subtitles)?]);
+                }
+                args
+            }
+            Order::LanguageTitle { app, id, search } => {
+                if !matches!(app.as_str(), "radarr" | "sonarr") || *id < 1 {
+                    return Err("that is not a film or series".into());
+                }
+                let how = if *search { "search" } else { "leave" };
+                vec!["language".into(), how.into(), app.clone(), id.to_string()]
+            }
+            Order::Protect { company, port } => {
+                if !["proton", "airvpn", "mullvad", "other"].contains(&company.as_str()) {
+                    return Err("that is not a company of VPN".into());
+                }
+                let args = ["downloads", "protect", DOWNLOADS, "--company", company];
+                let mut args = args.map(str::to_owned).to_vec();
+                if let Some(port) = port {
+                    args.extend(["--port".into(), port.to_string()]);
+                }
+                args
+            }
+            Order::Unprotected {} => vec!["downloads".into(), "unprotected".into()],
+            Order::StopDownloads {} => vec!["downloads".into(), "stop".into()],
+            Order::CheckDownloads {} => vec!["downloads".into(), "check".into()],
+            Order::VideoAdd {} => vec!["video".into(), "add".into()],
+            Order::VideoRemove {} => vec!["video".into(), "remove".into()],
+            Order::LanguageAccount {} => {
+                let args = ["language", "account", "--from", ACCOUNT];
+                args.map(str::to_owned).to_vec()
             }
             Order::Save {} => vec!["backup".into(), "now".into()],
             Order::Resume {} => vec!["backup".into(), "resume".into()],
@@ -628,18 +774,46 @@ fn launch_with_systemd(id: u64) -> Result<(), String> {
 }
 
 fn router(jobs: Arc<Jobs>, panel: Arc<Panel>) -> Router {
+    let (panel_too, panel_too_again) = (Arc::clone(&panel), Arc::clone(&panel));
     let link = move || {
         apart(move || match panel.link() {
             Ok(link) => Json(json!({ "link": link })).into_response(),
             Err(e) => error(StatusCode::CONFLICT, &e),
         })
     };
+    let number = {
+        let panel = Arc::clone(&panel_too);
+        move || {
+            let panel = Arc::clone(&panel);
+            apart(move || match panel.number() {
+                Ok((number, address)) => {
+                    Json(json!({ "number": number, "address": address })).into_response()
+                }
+                Err(e) => error(StatusCode::CONFLICT, &e),
+            })
+        }
+    };
+    let became = move |Json(asked): Json<Asked>| {
+        let panel = Arc::clone(&panel_too_again);
+        apart(move || match panel.number_state(&asked.number) {
+            Ok(state) => Json(json!({ "state": state })).into_response(),
+            Err(e) => error(StatusCode::CONFLICT, &e),
+        })
+    };
     Router::new()
+        .route("/v1/panel/number", axum::routing::post(number))
+        .route("/v1/panel/number/state", axum::routing::post(became))
         .route("/v1/panel/link", axum::routing::post(link))
         .route("/v1/health", get(health))
         .route("/v1/jobs", get(list).post(begin))
         .route("/v1/jobs/{id}", get(one))
         .with_state(jobs)
+}
+
+/// The number that the screen of the server shows.
+#[derive(Deserialize)]
+struct Asked {
+    number: String,
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -775,7 +949,9 @@ pub fn serve() -> Result<(), String> {
         let folder = Path::new(KEY).parent().expect("it is in a folder");
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             if entry.file_name().to_string_lossy().starts_with(".tmp")
-                || entry.path() == Path::new(KEY)
+                || [KEY, DOWNLOADS, ACCOUNT]
+                    .iter()
+                    .any(|f| entry.path() == Path::new(f))
             {
                 let _ = fs::remove_file(entry.path());
             }
@@ -790,6 +966,12 @@ pub fn serve() -> Result<(), String> {
         loop {
             look_at_backups(&nights, &place, now(), clock_is_right, &mut resumes);
             look_at_photos(&place, now(), &mut photos, || crate::large::start(PROGRAM));
+            let base = crate::compose::Layout::standard(0, 0, "Etc/UTC");
+            if crate::video::needs_care(&base)
+                && let Err(e) = crate::video::apart(&crate::video::Ask::Care {}, PROGRAM)
+            {
+                eprintln!("video: {e}");
+            }
             if !nights.list().iter().any(|j| j.state == JobState::Running) {
                 crate::lost::tidy(Path::new(crate::lost::DIR));
             }
@@ -925,15 +1107,43 @@ fn look_at_backups(
 /// `odiseus panel link`: the address that adds a device to the panel.
 pub fn panel_link() -> Result<String, String> {
     let (status, body) =
-        request(Path::new(SOCKET), "POST", "/v1/panel/link", "").map_err(|e| match e.kind() {
-            std::io::ErrorKind::PermissionDenied => "run this as root, with sudo".to_owned(),
-            _ => "the service does not answer; `systemctl status odiseus` says why".to_owned(),
-        })?;
+        request(Path::new(SOCKET), "POST", "/v1/panel/link", "").map_err(no_service)?;
     let body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let say = |key: &str| body[key].as_str().map(str::to_owned);
     match say("link") {
         Some(link) if status == 200 => Ok(link),
         _ => Err(say("error").unwrap_or("the service failed; see its log".into())),
+    }
+}
+
+/// A number to enter from a computer, and the address where it is written.
+pub fn panel_number() -> Result<(String, String), String> {
+    let (status, body) =
+        request(Path::new(SOCKET), "POST", "/v1/panel/number", "").map_err(no_service)?;
+    let body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let say = |key: &str| body[key].as_str().map(str::to_owned);
+    match (say("number"), say("address")) {
+        (Some(number), Some(address)) if status == 200 => Ok((number, address)),
+        _ => Err(say("error").unwrap_or("the service failed; see its log".into())),
+    }
+}
+
+/// What became of this number.
+pub fn panel_number_state(number: &str) -> Result<NumberState, String> {
+    let asked = json!({ "number": number }).to_string();
+    let (status, body) =
+        request(Path::new(SOCKET), "POST", "/v1/panel/number/state", &asked).map_err(no_service)?;
+    let body: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    serde_json::from_value(body["state"].clone())
+        .ok()
+        .filter(|_| status == 200)
+        .ok_or("the service failed; see its log".into())
+}
+
+fn no_service(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => "run this as root, with sudo".to_owned(),
+        _ => "the service does not answer; `systemctl status odiseus` says why".to_owned(),
     }
 }
 
@@ -976,7 +1186,11 @@ pub fn install() -> Result<(), String> {
         fs::symlink_metadata(Path::new(UNITS_DIR).join(SCREEN.0)).is_ok_and(|m| m.is_file());
     write_units(screen)?;
     crate::lid::keep_awake();
-    let on = ["odiseus.service", "odiseus-care.timer"];
+    let on = [
+        "odiseus-firewall.service",
+        "odiseus.service",
+        "odiseus-care.timer",
+    ];
     systemctl(&["daemon-reload"])?;
     systemctl(&[&["enable", "--quiet"][..], &on].concat())?;
     systemctl(&[&["restart"][..], &on].concat())?;
@@ -1003,6 +1217,7 @@ pub fn prepare() -> Result<(), String> {
     systemctl(&[
         "enable",
         "--quiet",
+        "odiseus-firewall.service",
         "odiseus.service",
         "odiseus-care.timer",
         SCREEN.0,
@@ -1107,6 +1322,32 @@ mod tests {
     }
 
     #[test]
+    fn the_language_orders_take_only_what_is_offered() {
+        let language = |language: &str, subtitles: Option<&str>| Order::Language {
+            language: language.into(),
+            subtitles: subtitles.map(str::to_owned),
+        };
+        let line = |order: Order| order.args().map(|a| a.join(" "));
+        assert_eq!(line(language("es-ES", None)).unwrap(), "language set es-ES");
+        let filmed = line(language("original", Some("es-ES")));
+        assert_eq!(filmed.unwrap(), "language set original --subtitles es-ES");
+        assert!(line(language("--help", None)).is_err());
+        assert!(line(language("original", Some("klingon"))).is_err());
+        let title = |app: &str, id| Order::LanguageTitle {
+            app: app.into(),
+            id,
+            search: false,
+        };
+        assert_eq!(line(title("radarr", 4)).unwrap(), "language leave radarr 4");
+        assert!(line(title("bazarr", 4)).is_err() && line(title("radarr", -1)).is_err());
+        let account = line(Order::LanguageAccount {});
+        assert_eq!(
+            account.unwrap(),
+            format!("language account --from {ACCOUNT}")
+        );
+    }
+
+    #[test]
     fn a_restore_says_where_the_key_is_and_not_the_key() {
         let order = |file: &str, data_root: Option<&str>| Order::Bring {
             file: file.into(),
@@ -1135,6 +1376,26 @@ mod tests {
             ["update", "radarr", "multimedia", "--yes"]
         );
         assert_eq!(args(r#"{"do":"doctor"}"#).unwrap(), ["doctor", "--json"]);
+        let remove = args(r#"{"do":"remove","package":"photos"}"#).unwrap();
+        assert_eq!(remove, ["remove", "photos", "--yes"]);
+        assert!(args(r#"{"do":"remove","package":"/tmp/mine"}"#).is_err());
+        let copy = args(r#"{"do":"copydata","package":"photos"}"#).unwrap();
+        assert_eq!(copy, ["data", "copy", "photos"]);
+        let delete =
+            args(r#"{"do":"deletedata","package":"multimedia","items":["movies/A b","settings"]}"#);
+        let expected = [
+            "data",
+            "delete",
+            "multimedia",
+            "movies/A b",
+            "settings",
+            "--yes",
+        ];
+        assert_eq!(delete.unwrap(), expected);
+        for items in [r#"[]"#, r#"["--yes"]"#, r#"[""]"#] {
+            let said = format!(r#"{{"do":"deletedata","package":"photos","items":{items}}}"#);
+            assert!(args(&said).is_err(), "{said}");
+        }
         let outside = args(r#"{"do":"outside","on":false}"#).unwrap();
         assert_eq!(outside, ["outside", "off"]);
         for bad in [

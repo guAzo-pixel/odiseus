@@ -367,10 +367,12 @@ fn words(problem: &str, spanish: bool) -> &'static str {
         }
         ("copies", false) => "The last backup failed, or it is too old.",
         ("copies", true) => "La última copia de seguridad ha fallado o es demasiado antigua.",
-        ("photos", false) => "The copy of your photos and files is not right.",
-        ("photos", true) => "La copia de tus fotos y archivos no está bien.",
+        ("photos", false) => "The second copy of your things is not right.",
+        ("photos", true) => "La segunda copia de tus cosas no está bien.",
         ("stopped", false) => "A backup was cut and the apps are still stopped.",
         ("stopped", true) => "Una copia se cortó y las aplicaciones siguen paradas.",
+        ("downloads", false) => "The downloads are stopped: the protection is not connected.",
+        ("downloads", true) => "Las descargas están paradas: la protección no está conectada.",
         ("disk", false) => "The disk with your data is not connected.",
         ("disk", true) => "El disco de tus datos no está conectado.",
         ("space", false) => "There is little space left on the disk.",
@@ -928,7 +930,15 @@ mod tests {
 
     #[test]
     fn every_problem_has_its_words() {
-        for problem in ["test", "copies", "photos", "stopped", "disk", "space"] {
+        for problem in [
+            "test",
+            "copies",
+            "photos",
+            "stopped",
+            "downloads",
+            "disk",
+            "space",
+        ] {
             for spanish in [false, true] {
                 assert_ne!(
                     words(problem, spanish),

@@ -4,7 +4,13 @@ import { away, left } from "/away.js";
 import { files as folders, trash } from "/files.js";
 import { photos as gallery } from "/photos.js";
 import { sending } from "/send.js";
-import { films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
+import { languages, pending, screens } from "/language.js";
+import { others, screen as theirs_screen } from "/others.js";
+import { removing } from "/removing.js";
+import { video, screen as video_screen } from "/video.js";
+import { library, libraries } from "/library.js";
+import { broken, downloads, screens as down_screens, state as ship_state } from "/downloads.js";
+import { ago, films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
 import { acts, brand, menu, route, shut, tool } from "/shell.js";
 import { grounds, hulls, sea, tones } from "/sea.js";
 import { allowed, change, chosen, code as lookCode, decode, follow, less, longest, look, parts as homeParts, read as readLook, sets, suits } from "/look.js";
@@ -40,11 +46,14 @@ const modern = () => look.style === "modern";
 const show = (...parts) => {
   shut();
   document.body.className = "out";
+  drawing.tell({ rise: null });
   main.replaceChildren(...parts);
   if (modern()) document.body.prepend(drawing.canvas);
   else drawing.canvas.remove?.();
   drawing.at("door");
 };
+// The page of a number has the ship on the water instead of the door: `rise` says how much of it is out.
+const afloat = (rise) => { drawing.tell({ rise }); drawing.at("home"); };
 // `data-own`: a part that opens itself, by what the page remembers of it.
 // Draws a part again without taking the focus away from the button that somebody is on.
 function redraw(box, parts) {
@@ -189,18 +198,111 @@ const guessName = () => (/Android|iPhone|iPad|Mobile/.test(navigator.userAgent) 
 const day = (s) => new Date(s * 1000).toLocaleDateString(lang, { dateStyle: "medium" });
 const command = () => make("p", {}, make("code", {}, "sudo odiseus panel link"));
 
-function addPage(link) {
+const phone = () => /Android|iPhone|iPad|Mobile/.test(navigator.userAgent);
+
+// Chrome and Edge say when the panel can have an icon of its own on this computer.
+let installOffer;
+addEventListener("beforeinstallprompt", (event) => { event.preventDefault(); installOffer = event; });
+addEventListener("appinstalled", () => { installOffer = null; });
+
+// With a link, or with a number written on a computer: then the name comes already written.
+function addPage(link, computer = false) {
   const name = make("input", { value: guessName(), maxlength: 40, autocomplete: "off" });
+  const label = make("label", {}, t.name, name);
+  const pin = () => make("details", {}, make("summary", {}, t.no_unlock), ...t.pin_how.map((how) => make("p", { class: "soft" }, how)));
   show(make("section", {},
-    make("h1", {}, t.add_first), make("p", { class: "first" }, t.add_first_why),
-    make("label", {}, t.name, name),
-    button(t.add, async () => {
+    make("h1", {}, computer ? t.only_you : t.add_first), make("p", { class: "first" }, computer ? t.only_you_why : t.add_first_why),
+    computer ? make("details", {}, make("summary", {}, t.name_change), label) : label,
+    button(computer ? t.save_entry : t.add, async () => {
       const { codes } = await addDevice(name.value, link);
-      return codes ? codesPage(codes) : start();
-    }, "main")));
+      // Codes are given only with the first device of all.
+      return codes ? codesPage(codes, afterFirst) : start();
+    }, "main"),
+    phone() ? null : pin()));
+  if (computer) afloat(1);
 }
 
-function codesPage(codes) {
+const spaced = (number) => `${number.slice(0, 3)} ${number.slice(3)}`.trim();
+
+// The first way in from a computer, and the next ones (start-on-a-computer, R7).
+function numberPage(ready) {
+  const field = make("input", { class: "number", inputmode: "numeric", autocomplete: "off", maxlength: 7, placeholder: "··· ···", "aria-label": t.number_name });
+  const go = button(t.enter, async () => {
+    const { link } = await call("/api/enter/number", { number: field.value.replace(/\D/g, "") });
+    addPage(link, true);
+  }, "main");
+  const written = () => {
+    const digits = field.value.replace(/\D/g, "").slice(0, 6);
+    field.value = spaced(digits);
+    afloat(digits.length / 6);
+    if (digits.length < 6) go.setAttribute("aria-disabled", "true");
+    else go.removeAttribute("aria-disabled");
+  };
+  field.addEventListener("input", written);
+  field.addEventListener("keydown", (e) => { if (e.key === "Enter" && field.value.length === 7) go.click(); });
+  show(make("section", {}, make("h1", {}, t.number_title), make("p", { class: "first" }, ready ? t.number_why : t.number_first),
+    make("label", {}, t.number_name, field), make("div", { class: "buttons" }, go, ready ? button(t.back, enterPage) : null),
+    ready ? null : make("details", {}, make("summary", {}, t.no_screen), make("p", { class: "soft" }, t.no_screen_why), command())));
+  written();
+  field.focus();
+}
+
+// The number for another computer, from a device that is in (start-on-a-computer, R12).
+async function numberShare() {
+  const { number, address } = await call("/api/device/number", {});
+  show(make("section", {}, make("h1", {}, t.other_title), make("p", { class: "first" }, t.share_open),
+    make("p", { class: "link" }, make("b", {}, address)), make("p", { class: "first" }, t.share_write),
+    make("p", { class: "big-number" }, spaced(number)), make("p", {}, t.share_warn),
+    make("div", { class: "buttons" }, button(t.back, start), button(t.share_phone, async () => otherPage(await sure(() => call("/api/device/link", {})))))));
+}
+
+// After the first way in (start-on-a-computer, R14 and R15): on a computer, its icon and then the phone;
+// on a phone, once, that a computer is better.
+function afterFirst() {
+  if (phone()) return computerAdvice();
+  return installOffer ? iconPage() : phonePage();
+}
+
+function iconPage() {
+  show(make("section", {}, make("h1", {}, t.icon_title), make("p", { class: "first" }, t.icon_why[0], make("b", {}, t.icon_why[1]), t.icon_why[2]),
+    make("div", { class: "buttons" }, button(t.icon_put, async () => {
+      // It can be asked only once. Whatever is answered, the next thing is the phone.
+      const offer = installOffer;
+      installOffer = null;
+      await offer.prompt();
+      await phonePage();
+    }, "main"), button(t.icon_later, phonePage))));
+  head(main);
+}
+
+async function phonePage() {
+  let code;
+  // Without its drawing there is nothing to wait for: it is also in Settings.
+  try { code = await sure(() => call("/api/device/link", {})); } catch { return start(); }
+  show(make("section", {}, make("h1", {}, t.pocket_title), make("p", { class: "first" }, t.pocket_why), picture(code, t.pocket_drawing),
+    make("p", { class: "soft small link" }, code.link), make("p", { class: "soft" }, t.share_warn),
+    make("div", { class: "buttons" }, button(t.pocket_done, start, "main"), button(t.pocket_later, start))));
+  head(main);
+}
+
+function computerAdvice() {
+  show(make("section", {}, make("h1", {}, t.computer_better),
+    make("p", { class: "first" }, t.computer_better_why[0], make("b", {}, t.computer_better_why[1])),
+    make("div", { class: "buttons" }, button(t.computer_continue, computerNumber, "main"), button(t.stay_here, start))));
+  head(main);
+}
+
+async function computerNumber() {
+  const { number, address } = await sure(() => call("/api/device/number", {}));
+  show(make("section", {}, make("h1", {}, t.computer_number), make("p", { class: "first" }, t.computer_open),
+    make("p", { class: "link computer-address" }, make("b", {}, address)), make("p", { class: "first" }, t.share_write),
+    make("p", { class: "big-number" }, spaced(number)),
+    make("p", {}, t.computer_number_why[0], make("b", {}, t.computer_number_why[1])),
+    make("div", { class: "buttons" }, button(t.computer_new_number, computerNumber), button(t.back, computerAdvice))));
+  head(main);
+}
+
+function codesPage(codes, done = start) {
   const copy = button(t.copy, async () => {
     await navigator.clipboard.writeText(codes.join("\n"));
     copy.textContent = t.copied;
@@ -208,7 +310,7 @@ function codesPage(codes) {
   show(make("section", {},
     make("h1", {}, t.codes_title), make("p", { class: "first" }, t.codes_why),
     make("ul", { class: "codes" }, ...codes.map((c) => make("li", {}, c))),
-    make("div", { class: "buttons" }, button(t.saved, () => (chosen() ? start() : stylePage()), "main"), copy)));
+    make("div", { class: "buttons" }, button(t.saved, () => (chosen() ? done() : stylePage(done)), "main"), copy)));
 }
 
 // The two ways to see the panel. It is changed as soon as one is touched.
@@ -251,16 +353,16 @@ function lookPage(again) {
     make("div", { class: "buttons looks-end" }, button(t.look_reset, () => { change(readLook("{}")); again(); })),
   ];
 }
-function stylePage() {
-  const again = (style) => { stylePage(); document.querySelector(`.sample.${style}`)?.parentElement.focus(); };
+function stylePage(done = start) {
+  const again = (style) => { stylePage(done); document.querySelector(`.sample.${style}`)?.parentElement.focus(); };
   show(make("section", {}, make("h1", {}, t.style_pick), make("p", { class: "first" }, t.style_later), styles(again),
-    make("div", { class: "buttons" }, button(t.style_go, () => { change({}); return start(); }, "main"))));
+    make("div", { class: "buttons" }, button(t.style_go, () => { change({}); return done(); }, "main"))));
 }
 
-function picture({ width, dark }) {
+function picture({ width, dark }, label = "QR") {
   // Black on white with a margin in any theme, or cameras do not read it.
   const size = 6, edge = 4, side = (width + 2 * edge) * size;
-  const canvas = make("canvas", { width: side, height: side, class: "qr", role: "img", "aria-label": "QR" });
+  const canvas = make("canvas", { width: side, height: side, class: "qr", role: "img", "aria-label": label });
   const ink = canvas.getContext("2d");
   ink.fillStyle = "#fff";
   ink.fillRect(0, 0, side, side);
@@ -279,7 +381,7 @@ function otherPage(code) {
 function enterPage() {
   show(make("section", {},
     make("h1", {}, t.hello), make("p", { class: "first" }, t.enter_why),
-    make("div", { class: "buttons" }, button(t.enter, async () => { await enter(); await start(); }, "main"), button(t.lost, lostPage))));
+    make("div", { class: "buttons" }, button(t.enter, async () => { await enter(); await start(); }, "main"), button(t.have_number, () => numberPage(true)), button(t.lost, lostPage))));
 }
 
 function lostPage() {
@@ -317,7 +419,7 @@ function status(apps, bar, codes, secret, entry) {
         await new Promise((ok) => setTimeout(ok, 1000));
       }
     }
-    seen = !["look", "plan"].includes(order.do); tired = false;
+    seen = !["look", "plan", "removeplan", "datalist"].includes(order.do); tired = false;
     asks_off = null;
     await refresh();
   };
@@ -519,7 +621,7 @@ function status(apps, bar, codes, secret, entry) {
 
   // The server does not answer: nothing of what was known is said as if it were now.
   let gone = false, missed = 0;
-  const problems = ["disk", "space", "port", "backup", "update", "stopped", "silent", "missing", "unfinished", "gone", "changed", "name", "save", "kept", "copies", "outside", "newer", "unknown"];
+  const problems = ["disk", "space", "port", "network", "backup", "update", "stopped", "silent", "missing", "unfinished", "gone", "changed", "name", "save", "kept", "copies", "outside", "newer", "unknown"];
   // The last look, unless it says nothing about now.
   const seenNow = (s) => (!gone && s.look_failed == null && !(s.old && !s.busy) ? s.report : null);
   // Everything that is wrong, the most serious first. The backups know more than the last look.
@@ -598,7 +700,7 @@ function status(apps, bar, codes, secret, entry) {
     if (night) night = Math.max(0, nights.findIndex((n) => n.at === night_at));
     return {
       preparing, at_now, choosing, keep: choosing ? group_of(s) : null, s, bad, waits, gone, turned, turning, entering, group, uses, sub, packs, offers, adding_now, o, b, boats, boat, picks, night, nights, picked, asks_off, states, cinema, back_failed: back_failed(s), first: bad[0], doing: doing(s), report: r, saving: saving(s),
-      owner, opening: opening(s), state: (a) => states.get(a), name_of: nameOf, plan: asked && s.plan?.package === asked ? s.plan : null,
+      owner, down: !!s.downloads && at === "services" && down_screens.includes(sub), sign: s.language && at === "services" && screens.includes(sub) ? tongue.sign(s, sub) : null, opening: opening(s), state: (a) => states.get(a), name_of: nameOf, plan: asked && s.plan?.package === asked ? s.plan : null,
       islands: group ? cinema.map((a) => isle(a, role(a), [a])) : [...(cinema.length > 1 ? [isle("cinema", t.films, cinema)] : cinema.map((a) => isle(a, role(a), [a]))), ...rest.map((a) => isle(a, role(a), [a]))],
       failed: s.look_failed != null ? t.look_failed : work && !back_failed(s) ? (bad.length || !r ? t.work_failed : t.work_failed_fine) : "",
       // As in the terminal, with its own titles.
@@ -609,6 +711,15 @@ function status(apps, bar, codes, secret, entry) {
   function ideas(f) {
     const { s, b, o } = f, go = (to, label) => goto([to, label]);
     const must = [
+      // Nothing of films changes until this is answered, and what is not in the language is seen here.
+      s.language && !s.language.language && !s.busy ? [t.tongue.ask, t.tongue.ask_why, go("services/language", t.tongue.choose)] : null,
+      // The same choice as a notice until it is answered (protected-downloads, R3), and a VPN that fell.
+      s.downloads?.choice === "unasked" ? [t.down.leak.join(" "), t.down.leak_why, go("services/downloads", t.down.cover)] : null,
+      s.downloads?.choice === "held" ? (s.downloads.problem === "homeaddress" ? [t.down.stopped.join(" "), t.down.home_why, go("services/downloads", t.down.cover)] : [t.down.first.join(" "), t.down.first_why, go("services/downloads", t.down.cover)]) : null,
+      s.downloads?.choice === "vpn" && !s.downloads.protected && !s.downloads.problem && !s.busy && f.state("qbittorrent") !== "off" ? [t.down.checking, t.down.checking_why, go("services/downloads", t.down.try_now)] : null,
+      broken(s.downloads) ? [t.down.stopped.join(" "), t.down.problems[s.downloads.problem]?.(t.down.names[s.downloads.company] ?? t.down.a_vpn) ?? "", go("services/downloads", t.down.try_now)] : null,
+      s.language?.nowhere ? [t.tongue.nowhere, t.tongue.nowhere_why, apps.has("prowlarr") ? make("a", { class: "button", ...entry.way("prowlarr") }, t.tongue.nowhere_go) : null] : null,
+      s.language?.language && pending(s).length ? [t.tongue.count(pending(s).length), t.tongue.count_why, go("services/other", t.tongue.see)] : null,
       ...f.waits.slice(f.bad.length || !f.report ? 0 : 1).map((p) => [t.waits(who(p)), t.waits_why, button(t.wants_in_go, () => k.person(p))]),
       apps.size && b && !b.key ? [t.copy_none, t.no_copies_why, go("backups", t.copy_begin)] : null,
       b?.key && b.every === "never" ? [t.copies_off, t.no_copies_why, go("backups/where", t.copies_change)] : null,
@@ -626,7 +737,7 @@ function status(apps, bar, codes, secret, entry) {
     return { must: must.length, todo: [...must, ...could.slice(0, Math.max(0, 2 - must.length))] };
   }
   const k = {
-    make, button, apps, want, matter, secret, entry, capital, size, picture, run, call, stores, role, classic: !modern(), refresh: () => refresh(),
+    make, button, apps, want, matter, secret, entry, capital, size, picture, run, call, stores, role, again, classic: !modern(), refresh: () => refresh(),
     show: (a) => { next = { picked: a }; const to = films.includes(a) && films.filter((x) => apps.has(x)).length > 1 ? "services/films" : "services"; if (location.hash === `#${to}`) { picked = a; again(); } else location.hash = to; },
     touch(id) {
       if (id === "cinema") return void (location.hash = "services/films");
@@ -636,7 +747,7 @@ function status(apps, bar, codes, secret, entry) {
     ask_off: (a) => { asks_off = a; again(); },
     password: () => { next = { secret: true }; if (here() === "services/password") secret.show.click(); else location.hash = "services/password"; },
     update: (name) => async () => { if (confirm([t.update_sure, "", ...last.updates.filter((u) => u.package === name).map((u) => `${nameOf(u.app)}: ${u.from} → ${u.to}`)].join("\n"))) await want({ do: "update", package: name })(); },
-    plan: (name, disk = null) => async () => { asked = name; await want({ do: "plan", package: name, disk })(); if (here() !== "add/") location.hash = "add"; },
+    plan: (name, disk = null) => async () => { asked = name; if (!apps.size) by_one = true; await want({ do: "plan", package: name, disk })(); if (here() !== "add/") location.hash = "add"; },
     // One more, or one less. When it does not fit with the others, it takes the place of what is needed.
     keep(name) {
       const less = keep.filter((n) => n !== name), stay = (c) => c.filter((n) => keep.includes(n)).length + (c.includes("files") ? 0.5 : 0);
@@ -659,10 +770,23 @@ function status(apps, bar, codes, secret, entry) {
     look_at: (id) => { picked = id; again(); }, prove: (id) => trip.prove(id),
     // It says before if the one who closes it is left outside.
     close: async () => { if (!confirm(last.outside?.here ? t.away_off_here : t.away_off_sure)) return false; await want({ do: "outside", on: false })(); return true; },
-    sure, redraw, head, scene: (f) => say_all.devices(f),
+    sure, redraw, head, role, drawing: () => tell_drawing(), want_sure: (order) => () => sure(want(typeof order === "function" ? order() : order)), scene: (f) => say_all.devices(f),
     tell: async (body, said) => { await call("/api/outside/who", body); if (said) say(said); drawn = ""; await refresh(); },
     make_key: makeKey, night: (i) => { night = i; night_at = facts.nights[i]?.at; again(); },
   };
+  const tongue = languages(k);
+  k.tongue = tongue;
+  const theirs = others(k);
+  k.theirs = theirs;
+  const videos = video(k);
+  k.videos = videos;
+  k.busy = () => !!last?.busy;
+  const removal = removing(k);
+  const lib = library(k, start);
+  k.library = lib;
+  k.removing = removal;
+  k.downloads = downloads(k);
+  k.ago = ago;
   const say_all = scenes(k), trip = away(k);
   const visits = make("ul", { class: "list" });
   const look_visits = async () => {
@@ -678,11 +802,14 @@ function status(apps, bar, codes, secret, entry) {
     const f = facts;
     if (!f) return drawing.tell({ hurt: 0, known: false });
     const { s, report: r, bad, b } = f, { at, sub } = route(), mending = s.busy && s.work?.order.do === "repair" && s.work.step, adding = f.adding_now;
-    const own = look.server.trim();
+    const own = look.server.trim(), foreign = at === "services" && sub === theirs_screen ? theirs.islands() : at === "services" && sub === video_screen ? videos.islands() : at === "services" && Object.hasOwn(libraries, sub) && lib.has(sub) ? lib.islands(sub, role(libraries[sub])) : null, taken = at === "services" ? removal.islands({ ...f, sub }) : null;
+    // On its pages the ship is beside the words, and the islands are not there.
+    const boat = f.down && k.downloads.boat(sub);
     drawing.tell({
+      downloads: ship_state(s.downloads, f.down ? sub : "", f.down && ["hire", "key", "give"].includes(sub) ? k.downloads.hiring() : null), boat: !!boat,
       hurt: mending ? 1 - (mending.at - 1) / mending.of : !bad.length ? 0 : ["save", "copies", "kept", "update"].includes(bad[0].kind) ? 0.6 : 1, known: !gone && (!!mending || !!r),
-      islands: f.islands, group: f.group, picked,
-      offers: f.keep || f.preparing ? firsts.map((id) => ({ id, name: t.firsts[id][0], tight: f.keep && !s.choices.some((c) => c.includes(id)), chosen: (f.keep ?? f.preparing.order.packages).includes(id), have: !!f.preparing && !s.offers.includes(id), step: f.at_now === id && s.offers.includes(id) ? (f.preparing.step.at - 0.5) / f.preparing.step.of : null })) : [...Object.keys(packages).map((id) => ({ id, name: t.packages[id].short, have: !f.offers.includes(id), tight: !!s.tight?.[id], step: adding?.order.package === id ? (adding.step ? (adding.step.at - 0.5) / adding.step.of : 0.02) : null })), ...Object.keys(t.later).map((id) => ({ id, name: t.later[id][0], later: true }))],
+      islands: f.down ? [] : foreign ?? taken ?? f.islands, group: !foreign && !taken && f.group, picked: foreign || taken ? null : picked,
+      offers: f.keep || f.preparing ? firsts.map((id) => ({ id, name: t.firsts[id][0], tight: f.keep && !s.choices.some((c) => c.includes(id)), chosen: (f.keep ?? f.preparing.order.packages).includes(id), have: !!f.preparing && !s.offers.includes(id), step: f.at_now === id && s.offers.includes(id) ? (f.preparing.step.at - 0.5) / f.preparing.step.of : null })) : [...Object.keys(packages).map((id) => ({ id, name: t.packages[id].short, have: !f.offers.includes(id), tight: !!s.tight?.[id], step: adding?.order.package === id ? (adding.step ? (adding.step.at - 0.5) / adding.step.of : 0.02) : null })), { id: "video", name: t.video.title, have: !!s.video?.added }],
       tunnel: ["ready", "offline"].includes(f.o?.stage), nights: f.nights.map((n, i) => (i && i < 6 && new Date(n.at * 1000).toDateString() !== new Date(f.nights[i - 1].at * 1000).toDateString() ? when(n.at).split(",")[0] : when(n.at))), night, copying: f.saving || !!b?.photos?.running, photos: apps.has("immich"), empty: !apps.size,
       quiet: at === "mine" ? !!sub : !!views[at]?.quiet,
       guides: { ...t.guides, add: f.keep || f.preparing ? t.guides.keep : t.guides.add, home: t.guides.home(own || t.guide_own), hurt: mending ? t.guides.mending : t.guides.hurt },
@@ -699,10 +826,22 @@ function status(apps, bar, codes, secret, entry) {
     led = true;
     const f = facts = know(s), { bad, waits, report: r, turned, o, b } = f;
     Object.assign(f, ideas(f));
+    // The island of the films, with the sign of what is being asked.
+    if (f.sign && apps.has("jellyfin")) f.islands = [{ id: "jellyfin", name: role("jellyfin"), sign: f.sign, x: 0.74, uses: [] }];
+    tongue.after(s);
+    if (route().at === "services") theirs.ask();
+    if (here() === `services/${video_screen}`) videos.ask();
+    if (route().at === "services" && Object.hasOwn(libraries, route().sub) && lib.has(route().sub)) lib.ask(route().sub);
     lost.hidden = !b?.photos?.last;
+    // Removed: what there is to delete of it and how to have it back, on the page without it.
+    if (!s.busy && s.work?.order.do === "remove" && s.work.state === "done" && seen) {
+      location.hash = `services/gone-${s.work.order.package}`;
+      over = true;
+      return void start();
+    }
     // New apps are here: the page is another one now.
     if (!s.busy && ["install", "bring", "prepare"].includes(s.work?.order.do) && (s.work.state === "done" || s.work.order.do !== "install") && seen) {
-      location.hash = s.work.order.do === "install" ? "services" : "home";
+      location.hash = s.work.order.do !== "install" ? "home" : { multimedia: "services/language", music: "services/songs", audiobooks: "services/books" }[s.work.order.package] ?? "services";
       over = true;
       return void start();
     }
@@ -852,9 +991,10 @@ function status(apps, bar, codes, secret, entry) {
     go().catch((e) => { if (still()) fail(at, e, () => { sure_key = asked_key; return go(); }); });
   }
   Object.assign(acts, {
-    can: (what) => (what === "update" ? !!facts?.packs.length : what === "save" ? !!apps.size : what === look.style),
+    can: (what) => (what === "update" ? !!facts?.packs.length : what === "save" ? !!apps.size : what === "other" || what === look.style),
     update: () => { location.hash = "services"; const [p] = facts?.packs ?? []; if (p) k.update(p.name)().catch(failed); },
     save: () => { const b = last?.backup; location.hash = "backups"; if (b?.key && b.every !== "never" && !last.busy) want({ do: "save" })().catch(failed); },
+    other: () => { location.hash = "settings"; sure(numberShare).catch(failed); },
     guides: () => { change({ labels: look.labels === "yes" ? "no" : "yes" }); say(look.labels === "yes" ? t.guides_on : t.guides_off); },
   });
   function failed(e) { if (e.message === "enter") return void start(); say(t[`e_${e.message}`] ?? t.e_failed); }
@@ -911,6 +1051,8 @@ function notices(list) {
 const stores = {
   immich: [["iPhone", "https://apps.apple.com/app/id1613945652"], ["Android", "https://play.google.com/store/apps/details?id=app.alextran.immich"]],
   opencloud: [["iPhone", "https://apps.apple.com/app/id6743121005"], ["Android", "https://play.google.com/store/apps/details?id=eu.opencloud.android"]],
+  navidrome: [["iPhone", "https://apps.apple.com/app/id1530145038"], ["Android", "https://play.google.com/store/apps/details?id=org.moire.ultrasonic"]],
+  audiobookshelf: [["iPhone", "https://apps.apple.com/app/id6475201956"], ["Android", "https://play.google.com/store/apps/details?id=com.audiobookshelf.app"]],
   computer: [["Windows", "https://apps.microsoft.com/detail/9pbx43hcmldq"], ["Mac, Linux", "https://opencloud.eu/en/product/download-apps"]],
 };
 
@@ -959,7 +1101,9 @@ function entries(apps) {
       make("div", { class: "buttons" }, make("a", { class: "button main", href: apps.get(a), target: "_blank", rel: "noreferrer" }, t.enter_open(purpose(a))), make("a", { class: "button", href: "#services" }, t.back)),
       make("p", { class: "small soft" }, `${t.enter_mind} ${t.enter_yours}`)];
   };
-  return { sheet, hide, known: (a) => known.includes(a) };
+  const knows = (a) => known.includes(a);
+  // Where a link to an app goes: to the app, or to the sheet for who does not know yet.
+  return { sheet, hide, known: knows, way: (a) => (knows(a) ? { href: apps.get(a), target: "_blank", rel: "noreferrer" } : { href: `#services/enter-${a}` }) };
 }
 
 function home(s) {
@@ -1046,7 +1190,7 @@ function home(s) {
       s.apps.length ? how.notices : null,
       make("section", {}, make("h2", {}, t.settings_devices), make("ul", { class: "list" }, ...s.devices.map(device)),
         make("div", { class: "buttons" },
-          button(t.add_other, async () => otherPage(await call("/api/device/link", {}))),
+          button(t.add_other, () => sure(numberShare)),
           button(t.add_here, async () => { await addDevice(guessName()); await start(); }))),
       make("section", {}, make("h2", {}, t.codes_name), make("p", { class: s.codes < 3 ? "bad" : "" }, `${t.codes_left} ${s.codes}`),
         make("div", { class: "buttons" }, button(t.new_codes, async () => {
@@ -1062,7 +1206,7 @@ function home(s) {
   for (const style of ["classic", "modern"]) acts[style] = () => { change({ style }); home(s); };
   touched = (place, id) => {
     if (place === "services") how.k.touch(id);
-    else if (place === "add") { if (Object.hasOwn(packages, id)) box_of("add").querySelector(`.foot [data-id="${id}"] :is(a, button)`)?.click(); }
+    else if (place === "add") { if (Object.hasOwn(packages, id) || id === "video") box_of("add").querySelector(`.foot [data-id="${id}"] :is(a, button)`)?.click(); }
     else if (place === "mine") location.hash = "mine/recover";
     else if (place === "backups") how.k.night(+id.split(" ")[1]);
     else if (place === "devices") location.hash = "devices/away";
@@ -1138,9 +1282,11 @@ async function start() {
   }
   try {
     const s = await call("/api/look");
-    if (s.entered) home(s);
+    // Somebody came from the look of the player, and had to enter first.
+    if (s.entered && location.hash === "#look") location.replace("/look");
+    else if (s.entered) home(s);
     else if (s.ready) enterPage();
-    else show(make("section", {}, make("h1", {}, t.not_ready), make("p", { class: "first" }, t.not_ready_why), command()));
+    else numberPage(false);
   } catch (e) {
     show(make("section", {}, make("p", { class: "bad", role: "alert" }, t[`e_${e.message}`] ?? t.e_failed)));
   }

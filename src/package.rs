@@ -252,8 +252,9 @@ pub fn valid_service_name(name: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && name.len() <= 32
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        // Reserved for Odiseus's own reverse proxy.
+        // Reserved for Odiseus's own reverse proxy and for the VPN of the downloads.
         && name != crate::compose::CADDY
+        && name != crate::protection::SERVICE
 }
 
 /// The name of a package is the name of a file.
@@ -685,13 +686,26 @@ fn check_operations(c: &mut Checker<'_>, services: &[Service], connections: &[(S
 }
 
 /// The packages that Odiseus brings, in the order in which the panel offers them.
-pub const OFFICIAL: [&str; 3] = ["multimedia", "photos", "files"];
+pub const OFFICIAL: [&str; 6] = [
+    "multimedia",
+    "photos",
+    "files",
+    "music",
+    "audiobooks",
+    "recipes",
+];
+
+/// The apps of these official packages.
+pub fn apps(names: &[&str]) -> Vec<&'static str> {
+    let all = names.iter().filter_map(|n| check(official(n)?).ok());
+    let found = all.flat_map(|p| p.services).map(|s| s.app);
+    let known = |app: String| crate::adapters::ADAPTERS.iter().find(|a| a.app == app);
+    found.filter_map(known).map(|a| a.app).collect()
+}
 
 /// What the apps of these official packages need together, in MB.
 pub fn memory(names: &[&str]) -> u64 {
-    let all = names.iter().filter_map(|n| check(official(n)?).ok());
-    let apps: Vec<String> = all.flat_map(|p| p.services).map(|s| s.app).collect();
-    crate::adapters::memory(apps.iter().map(String::as_str))
+    crate::adapters::memory(apps(names).into_iter())
 }
 
 /// The `package.toml` of an official package. They travel inside the program, so that it
@@ -701,6 +715,9 @@ pub fn official(name: &str) -> Option<&'static str> {
         "multimedia" => Some(include_str!("../packages/multimedia/package.toml")),
         "photos" => Some(include_str!("../packages/photos/package.toml")),
         "files" => Some(include_str!("../packages/files/package.toml")),
+        "music" => Some(include_str!("../packages/music/package.toml")),
+        "audiobooks" => Some(include_str!("../packages/audiobooks/package.toml")),
+        "recipes" => Some(include_str!("../packages/recipes/package.toml")),
         _ => None,
     }
 }

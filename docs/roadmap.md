@@ -59,7 +59,7 @@ approval, and gets its own decision then.
   name and look of Ulysses 31.
 - **v1.1 to v2.0** Approved by Marcos on 2026-12-30: asking and finding, leaving Google, the family, the home
   live, your way, and changing manager. See [decision 0026](decisions/0026-the-way-to-v2.md).
-- **Nono** is a separate project with its own versions.
+- **Psamate** is a separate project with its own versions.
 
 ## v0.4: your server away from home
 Defined in [decision 0021](decisions/0021-scope-v04.md).

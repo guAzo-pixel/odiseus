@@ -3,6 +3,7 @@
 //! PR A covers the host adapter, folders, env files, qBittorrent's config, starting the
 //! containers and waiting until each app answers. Connections come in PR B.
 
+use crate::protection::{self, Gate};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -41,8 +42,67 @@ pub fn app_port(app: &str) -> Option<u16> {
         "qbittorrent" => 8080,
         "immich" => 2283,
         "opencloud" => 9200,
+        "navidrome" => 4533,
+        "audiobookshelf" => 13378,
+        "mealie" => 9000,
         _ => return None,
     })
+}
+
+/// The apps of the small catalog, whose first account Odiseus makes.
+fn own_login(app: &str) -> bool {
+    matches!(app, "navidrome" | "audiobookshelf" | "mealie")
+}
+
+/// The first account of one of them.
+enum Account {
+    Navidrome(media::Navidrome),
+    Audiobookshelf(media::Audiobookshelf),
+    Mealie(media::Mealie),
+}
+
+fn first_account(app: &str, ip: &str) -> Result<Account, String> {
+    Ok(match app {
+        "navidrome" => Account::Navidrome(media::Navidrome::new(ip)),
+        "audiobookshelf" => Account::Audiobookshelf(media::Audiobookshelf::new(ip)),
+        "mealie" => Account::Mealie(media::Mealie::new(ip)),
+        _ => return Err("unknown app".into()),
+    })
+}
+
+impl Account {
+    fn has_admin(&self) -> Result<bool, String> {
+        match self {
+            Account::Navidrome(a) => a.has_admin(),
+            Account::Audiobookshelf(a) => a.has_admin(),
+            Account::Mealie(a) => a.has_admin(),
+        }
+    }
+
+    fn make_admin(&self, password: &str) -> Result<(), String> {
+        match self {
+            Account::Navidrome(a) => a.make_admin(password),
+            Account::Audiobookshelf(a) => a.make_admin(password),
+            Account::Mealie(a) => a.make_admin(password),
+        }
+    }
+
+    fn admin_enters(&self, password: &str) -> Result<bool, String> {
+        match self {
+            Account::Navidrome(a) => a.admin_enters(password),
+            Account::Audiobookshelf(a) => Ok(a.token(password)?.is_some()),
+            Account::Mealie(a) => a.admin_enters(password),
+        }
+    }
+}
+
+/// Name, kind and folder inside the container of each library of the audiobooks.
+fn shelf(which: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match which {
+        "books" => Some(("Audiobooks", "book", "/audiobooks/books")),
+        "podcasts" => Some(("Podcasts", "podcast", "/audiobooks/podcasts")),
+        _ => None,
+    }
 }
 
 /// The uid and gid of the `odiseus` user, if it exists.
@@ -77,7 +137,10 @@ fn secs(n: u64) -> Duration {
 /// `01` if a container is in the network that it was made for, and `0` if it is not.
 macro_rules! in_its_network {
     () => {
-        "0{{range $n, $_ := .NetworkSettings.Networks}}{{if eq $n $.HostConfig.NetworkMode}}1{{end}}{{end}}"
+        concat!(
+            "0{{range $n, $_ := .NetworkSettings.Networks}}{{if eq $n $.HostConfig.NetworkMode}}1{{end}}{{end}}",
+            "{{if eq (printf \"%.10s\" .HostConfig.NetworkMode) \"container:\"}}1{{end}}"
+        )
     };
 }
 
@@ -126,6 +189,99 @@ pub fn reconnect(name: &str) -> Result<(), String> {
         true => tunnel::let_in(name),
         false => Ok(()),
     }
+}
+
+/// The address of a container. One that shares the network of another has that one's.
+pub fn address(name: &str) -> Option<String> {
+    let format =
+        "{{.HostConfig.NetworkMode}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}";
+    let args = ["inspect", "-f", format, name];
+    let o = system::run("docker", &args, None, secs(15)).ok()?;
+    let mut words = o.stdout.split_whitespace();
+    let mode = words.next()?;
+    if !o.ok() {
+        return None;
+    }
+    match mode.strip_prefix("container:") {
+        Some(other) => address(other),
+        // This server reaches all of its networks: any address is good.
+        None => words.next().map(str::to_owned),
+    }
+}
+
+/// In the state folder: Odiseus turned the finding of faces off in the app of the photos.
+pub const FACES_OFF: &str = "faces-off";
+
+/// Says in the app of the photos if it finds faces and things, after a server began or ended
+/// doing without it (what-fits, R6). Without a change of Odiseus nothing is asked, so what the
+/// person chooses there stays.
+pub fn keep_faces(state: &Path, package: &Package, secrets: &SecretStore) -> Result<(), String> {
+    let Some(app) = package.services.iter().find(|s| s.app == "immich") else {
+        return Ok(());
+    };
+    let off = crate::adapters::without_faces(package);
+    let marker = state.join(FACES_OFF);
+    if off == marker.exists() {
+        return Ok(());
+    }
+    let ip = address(&compose::container(&app.name)).ok_or("the photos app is not running")?;
+    let password = secrets.get("admin.password").map_err(|e| e.to_string())?;
+    let changed = media::Immich::new(&ip).find_faces(&password, !off)?;
+    match off {
+        // The person had turned it off: it is not Odiseus's to turn on later.
+        true if !changed => return Ok(()),
+        true => std::fs::write(&marker, ""),
+        false => std::fs::remove_file(&marker),
+    }
+    .map_err(|e| format!("{}: {e}", marker.display()))
+}
+
+/// Takes away the container that finds faces, which a server that does without it does not have
+/// in its Compose file. One that is not there is not an error.
+pub fn remove_faces_finder(package: &Package) {
+    if crate::adapters::without_faces(package) {
+        let name = compose::container("immich-ml");
+        let _ = system::run("docker", &["rm", "-f", &name], None, secs(120));
+    }
+}
+
+/// Takes away a container of the downloads that has a network of its own. An error of Docker is
+/// not "there is none".
+pub fn stop_if_open(name: &str) -> Result<(), String> {
+    let exact = format!("name=^{name}$");
+    let args = ["ps", "-a", "-q", "--filter", &exact];
+    if crate::update::command("docker", &args, secs(15))?
+        .trim()
+        .is_empty()
+    {
+        return Ok(());
+    }
+    let args = ["inspect", "-f", "{{.HostConfig.NetworkMode}}", name];
+    let mode = crate::update::command("docker", &args, secs(15))?;
+    if !mode.trim().starts_with("container:") {
+        crate::update::command("docker", &["stop", "-t", "60", name], secs(120))?;
+        crate::update::command("docker", &["rm", name], secs(60))?;
+    }
+    Ok(())
+}
+
+/// Stops and takes away a container, if there is one.
+pub fn remove_container(name: &str) -> Result<(), String> {
+    let exact = format!("name=^{name}$");
+    let args = ["ps", "-a", "-q", "--filter", &exact];
+    if !crate::update::command("docker", &args, secs(15))?
+        .trim()
+        .is_empty()
+    {
+        crate::update::command("docker", &["stop", "-t", "60", name], secs(120))?;
+        crate::update::command("docker", &["rm", "-f", name], secs(60))?;
+    }
+    Ok(())
+}
+
+/// Takes away the VPN's container, if there is one.
+pub fn remove_gate() -> Result<(), String> {
+    remove_container(&compose::container(protection::SERVICE))
 }
 
 /// Is it running with folders that it must not see? Its container is older than them.
@@ -564,6 +720,7 @@ impl ServerRunner {
                 (300..400).contains(&status) && location.contains("/login")
             }
             "jellyfin" => (300..400).contains(&status) && location.contains("web"),
+            "navidrome" => (300..400).contains(&status) && location.contains("app"),
             _ => status == 200,
         };
         Some((status, right))
@@ -624,6 +781,42 @@ impl ServerRunner {
         system::run("docker", &a, None, limit).map_err(|e| e.to_string())
     }
 
+    /// Are the settings that Docker Compose will use still those that protect the downloads?
+    pub(crate) fn check_gate(&self, l: &Layout, service: &str) -> Result<(), String> {
+        // During a first install some env files are not made yet, and Compose refuses to say
+        // anything while one is missing, also when told not to read them. So it is asked about a
+        // copy without them: what keeps the downloads in is not in those files.
+        let text =
+            fs::read_to_string(l.compose_file()).map_err(|e| format!("compose.yaml: {e}"))?;
+        let mut copy = tempfile::Builder::new()
+            .prefix(".check-")
+            .suffix(".yaml")
+            .tempfile_in(l.apps())
+            .map_err(|e| e.to_string())?;
+        copy.write_all(without_env_files(&text).as_bytes())
+            .map_err(|e| e.to_string())?;
+        let file = copy.path().to_string_lossy().into_owned();
+        let over = l.override_file().to_string_lossy().into_owned();
+        let args = [
+            "compose",
+            "-p",
+            "odiseus",
+            "-f",
+            &file,
+            "-f",
+            &over,
+            "config",
+            "--format",
+            "json",
+            "--no-env-resolution",
+        ];
+        let o = system::run("docker", &args, None, secs(60)).map_err(|e| e.to_string())?;
+        if !o.ok() {
+            return Err("Docker Compose does not accept compose.yaml with your override".into());
+        }
+        protection::check_effective(&o.stdout, l.downloads, service)
+    }
+
     /// Starts one app as its settings are now: a container made from older ones is made again.
     pub fn up(&self, l: &Layout, service: &str) -> Result<Apply, String> {
         let app = self.package.services.iter().find(|s| s.name == service);
@@ -646,11 +839,32 @@ impl ServerRunner {
                 }
             }
         }
+        // The downloads that are not open need the container they are in first.
+        if app.is_some_and(|s| s.app == "qbittorrent") && l.downloads != Gate::Open {
+            // One that is still open stops first, whatever happens to the VPN after.
+            stop_if_open(&compose::container(service))?;
+            if let Err(why) = self.check_gate(l, service) {
+                return Ok(Apply::Refused(why));
+            }
+            let args = ["up", "-d", "--no-deps", "--quiet-pull", protection::SERVICE];
+            let o = self.compose(l, &args, secs(900))?;
+            if !o.ok() {
+                return Ok(Apply::Failed(self.secrets.redact(&format!(
+                    "the protection of the downloads did not start: {}",
+                    o.stderr.trim()
+                ))));
+            }
+        }
         let name = compose::container(service);
         reconnect(&name)?;
         let args = ["up", "-d", "--no-deps", "--quiet-pull", service];
         let o = self.compose(l, &args, secs(900))?;
         if o.ok() {
+            // With the downloads open again, the VPN's container has nothing to do, and its name
+            // for them would take some of their visitors.
+            if app.is_some_and(|s| s.app == "qbittorrent") && l.downloads == Gate::Open {
+                remove_gate()?;
+            }
             return Ok(Apply::Ok);
         }
         // Not the app's own log: it can hold passwords Odiseus does not know, and this text
@@ -662,21 +876,7 @@ impl ServerRunner {
     }
 
     fn container_ip(&self, service: &str) -> Option<String> {
-        let o = system::run(
-            "docker",
-            &[
-                "inspect",
-                "-f",
-                "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
-                &compose::container(service),
-            ],
-            None,
-            secs(15),
-        )
-        .ok()?;
-        // This server reaches all of its networks: any address is good.
-        let ip = o.stdout.split_whitespace().next()?.to_owned();
-        o.ok().then_some(ip)
+        address(&compose::container(service))
     }
 
     /// Reads a secret. Only applies may create one (`create`); checks never do, so a
@@ -707,6 +907,11 @@ impl ServerRunner {
         if app == "opencloud" {
             let password = self.admin_password(create)?;
             return Ok(format!("IDM_ADMIN_PASSWORD={password}\n"));
+        }
+        // Without its own key, it hides the passwords it keeps with one that everybody knows.
+        if app == "navidrome" {
+            let key = self.secret(&format!("{service}.encryption_key"), create)?;
+            return Ok(format!("ND_PASSWORDENCRYPTIONKEY={key}\n"));
         }
         let key = self.secret(&format!("{service}.api_key"), create)?;
         let p = app.to_ascii_uppercase();
@@ -1109,7 +1314,19 @@ impl ServerRunner {
                                 if !runs {
                                     return Ok(Check::Missing);
                                 }
-                                let (ports, _) = self.published(&service)?;
+                                let (ports, net) = self.published(&service)?;
+                                if svc.app == "qbittorrent"
+                                    && l.downloads != Gate::Open
+                                    && !net.starts_with("container:")
+                                {
+                                    return Ok(Check::Changed {
+                                        field: format!("network of {service}"),
+                                        current: net,
+                                        wanted: "only that of the VPN".into(),
+                                        secret: false,
+                                        observed: Known::default(),
+                                    });
+                                }
                                 let none = ports.is_null()
                                     || ports.as_object().is_some_and(|m| m.is_empty());
                                 if none {
@@ -1307,6 +1524,9 @@ impl ServerRunner {
                 if l.outside {
                     tunnel::make_network()?;
                 }
+                // Before the ports open. If it cannot, they open as before and doctor says it.
+                let ports = compose::published_ports(&self.package, l.domain.as_deref());
+                let _ = crate::lan::apply(&self.base.state(), &ports);
                 let o = self.compose(
                     &l,
                     &["up", "-d", "--no-deps", "--quiet-pull", compose::CADDY],
@@ -1616,6 +1836,9 @@ pub struct Memory {
     pub told: subtitles::Told,
     /// What the panel says of each title, by app. An app that fails keeps what it had.
     pub shown: BTreeMap<String, Vec<shown::Title>>,
+    /// As `shown::Shown`: both keep what they had when an app does not answer.
+    pub nowhere: bool,
+    pub out_of_subtitles: bool,
 }
 
 /// Listening to what is downloaded (spec: your-language, R11 to R16).
@@ -1635,6 +1858,8 @@ impl ServerRunner {
             waiting,
             told,
             shown,
+            nowhere,
+            out_of_subtitles,
         } = memory;
         // Profiles changed for a search go back before anything reads them, and even when
         // qBittorrent does not answer.
@@ -1721,6 +1946,14 @@ impl ServerRunner {
         for titles in shown.values_mut() {
             shown::finish(titles, &without);
         }
+        match self.nowhere_to_search() {
+            Ok(none) => *nowhere = none,
+            Err(e) => all.problems.push(e),
+        }
+        match self.out_of_subtitles() {
+            Ok(out) => *out_of_subtitles = out,
+            Err(e) => all.problems.push(format!("bazarr: {e}")),
+        }
         Ok(all)
     }
 
@@ -1754,10 +1987,38 @@ impl ServerRunner {
         }
     }
 
+    /// Whether neither Radarr nor Sonarr has a site to search in (R31).
+    pub fn nowhere_to_search(&self) -> Result<bool, String> {
+        for name in ["radarr", "sonarr"] {
+            let Some(service) = self.service_for_app(name) else {
+                continue;
+            };
+            if self.off.contains(name) {
+                continue;
+            }
+            let none = self
+                .arr(&service, name)
+                .and_then(|arr| shown::nowhere(&arr));
+            if !none.map_err(|e| format!("{name}: {e}"))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn out_of_subtitles(&self) -> Result<bool, String> {
+        match self.service_for_app("bazarr") {
+            Some(service) if !self.off.contains("bazarr") => {
+                subtitles::out_for_today(&self.bazarr(&service)?)
+            }
+            _ => Ok(false),
+        }
+    }
+
     fn opensubtitles(&self) -> (Result<String, String>, Result<String, String>) {
         (
-            self.secret("opensubtitles.user", false),
-            self.secret("opensubtitles.password", false),
+            self.secret(subtitles::SECRETS[0], false),
+            self.secret(subtitles::SECRETS[1], false),
         )
     }
 
@@ -1883,7 +2144,14 @@ impl ServerRunner {
     ) -> Option<Result<Check, String>> {
         if !matches!(
             app,
-            "bazarr" | "jellyfin" | "seerr" | "immich" | "opencloud"
+            "bazarr"
+                | "jellyfin"
+                | "seerr"
+                | "immich"
+                | "opencloud"
+                | "navidrome"
+                | "audiobookshelf"
+                | "mealie"
         ) {
             return None;
         }
@@ -2016,6 +2284,59 @@ impl ServerRunner {
                         false => Check::Missing,
                     },
                 )
+            })(),
+            (_, ["first_run"]) if own_login(app) => (|| {
+                let ip = match self.ip(service) {
+                    Ok(ip) => ip,
+                    Err(e) => return unavailable(e),
+                };
+                Ok(match first_account(app, &ip)?.has_admin()? {
+                    true => correct("admin".into()),
+                    false => Check::Missing,
+                })
+            })(),
+            (_, ["ready"]) if own_login(app) => (|| {
+                let Ok(ip) = self.ip(service) else {
+                    return Ok(Check::Missing);
+                };
+                let account = first_account(app, &ip)?;
+                // Once it was right, its password is of whoever changes it there.
+                let before = known.fingerprint.is_some();
+                let pw = self.admin_password(false)?;
+                Ok(
+                    match account.has_admin() == Ok(true)
+                        && (before || account.admin_enters(&pw) == Ok(true))
+                    {
+                        true => correct("ready".into()),
+                        false => Check::Missing,
+                    },
+                )
+            })(),
+            ("audiobookshelf", ["library", which]) => (|| {
+                let a = media::Audiobookshelf::new(&self.ip(service)?);
+                let Some(token) = a.token(&self.admin_password(false)?)? else {
+                    // Once it was made, the password is of whoever changes it there. Before,
+                    // applying it says what to do.
+                    return Ok(match &known.fingerprint {
+                        Some(made) => correct(made.clone()),
+                        None => Check::Missing,
+                    });
+                };
+                let (name, _, path) = shelf(which).ok_or("no such library")?;
+                let libraries = a.libraries(&token)?;
+                if libraries.iter().any(|(_, f)| f.iter().any(|f| f == path)) {
+                    return Ok(correct(format!("{name}={path}")));
+                }
+                Ok(match libraries.into_iter().find(|(n, _)| n == name) {
+                    None => Check::Missing,
+                    Some((_, folders)) => Check::Changed {
+                        field: format!("folder of library {name}"),
+                        current: folders.join(", "),
+                        wanted: path.into(),
+                        secret: false,
+                        observed: Known::default(),
+                    },
+                })
             })(),
             ("jellyfin", ["library", which]) => (|| {
                 let j = media::Jellyfin::new(&self.ip(service)?);
@@ -2155,26 +2476,26 @@ impl ServerRunner {
                                     });
                                 }
                             }
-                            // Ask Seerr to test the connection; it answers with the profiles,
-                            // so the chosen profile must be among them.
+                            // Ask Seerr to test the connection.
                             let test = s.send(
                                 "POST",
                                 &format!("settings/{target}/test"),
                                 Some(json!({"hostname": tsvc, "port": port, "apiKey": key,
                                             "useSsl": false, "baseUrl": ""})),
                             );
-                            let profiles = match test {
-                                Ok(v) => v["profiles"].as_array().cloned().unwrap_or_default(),
-                                Err(e) => {
-                                    return Ok(Check::Changed {
-                                        field: format!("{target} connection test in Seerr"),
-                                        current: e,
-                                        wanted: format!("Seerr reaches {target}"),
-                                        secret: false,
-                                        observed: Known::default(),
-                                    });
-                                }
-                            };
+                            if let Err(e) = test {
+                                return Ok(Check::Changed {
+                                    field: format!("{target} connection test in Seerr"),
+                                    current: e,
+                                    wanted: format!("Seerr reaches {target}"),
+                                    secret: false,
+                                    observed: Known::default(),
+                                });
+                            }
+                            // The app itself is asked for its profiles: Seerr answers with
+                            // those it remembers, without one that was just created.
+                            let profiles = self.arr(&tsvc, target)?.get("qualityprofile")?;
+                            let profiles = profiles.as_array().ok_or("no list of profiles")?;
                             if !profiles.iter().any(|p| p["id"] == item["activeProfileId"]) {
                                 return Ok(Check::Changed {
                                     field: format!("{target} in Seerr: activeProfileId"),
@@ -2203,7 +2524,14 @@ impl ServerRunner {
     ) -> Option<Result<Apply, String>> {
         if !matches!(
             app,
-            "bazarr" | "jellyfin" | "seerr" | "immich" | "opencloud"
+            "bazarr"
+                | "jellyfin"
+                | "seerr"
+                | "immich"
+                | "opencloud"
+                | "navidrome"
+                | "audiobookshelf"
+                | "mealie"
         ) {
             return None;
         }
@@ -2254,6 +2582,36 @@ impl ServerRunner {
                 Ok(Apply::Ok)
             })(),
             ("jellyfin", ["ready"]) => Ok(Apply::Ok),
+            (_, ["first_run"]) if own_login(app) => (|| {
+                let pw = self.admin_password(true)?;
+                first_account(app, &self.ip(service)?)?.make_admin(&pw)?;
+                Ok(Apply::Ok)
+            })(),
+            (_, ["ready"]) if own_login(app) => (|| {
+                let pw = self.admin_password(false)?;
+                let ip = self.ip(service);
+                let refused = ip.is_ok_and(|ip| {
+                    first_account(app, &ip).is_ok_and(|a| a.admin_enters(&pw) == Ok(false))
+                });
+                if refused {
+                    return Ok(Apply::Refused(format!(
+                        "{service} does not accept the login of Odiseus: somebody made its first account or changed the password. Put back the one that `sudo odiseus password` shows, or keep yours: sudo odiseus manual {app}.ready on, and then the same command again"
+                    )));
+                }
+                Ok(Apply::Ok)
+            })(),
+            ("audiobookshelf", ["library", which]) => (|| {
+                let a = media::Audiobookshelf::new(&self.ip(service)?);
+                let Some(token) = a.token(&self.admin_password(false)?)? else {
+                    return Ok(Apply::Refused(format!(
+                        "{service} does not accept the login of Odiseus: somebody changed the password. Put back the one that `sudo odiseus password` shows, or make the libraries yourself: sudo odiseus manual {} on, and then the same command again",
+                        op.id
+                    )));
+                };
+                let (name, kind, path) = shelf(which).ok_or("no such library")?;
+                a.add_library(&token, name, kind, path)?;
+                Ok(Apply::Ok)
+            })(),
             ("immich", ["first_run"]) => (|| {
                 media::Immich::new(&self.ip(service)?).make_admin(&self.admin_password(true)?)?;
                 Ok(Apply::Ok)
@@ -2458,7 +2816,14 @@ impl Runner for ServerRunner {
                 apply: secs(1200),
                 ..base
             })
-        } else if matches!(op.id, "jellyfin.first_run" | "immich.first_run") {
+        } else if matches!(
+            op.id,
+            "jellyfin.first_run"
+                | "immich.first_run"
+                | "navidrome.first_run"
+                | "audiobookshelf.first_run"
+                | "mealie.first_run"
+        ) {
             // Jellyfin answers 503 for minutes on its first start, and again after the wizard.
             Some(Timing {
                 apply: secs(960),
@@ -2486,6 +2851,15 @@ impl Runner for ServerRunner {
     }
 }
 
+/// `compose.yaml` without the lines that name the env files of the apps.
+fn without_env_files(compose: &str) -> String {
+    compose
+        .lines()
+        .filter(|line| !line.starts_with("    env_file:"))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2497,6 +2871,15 @@ mod tests {
         l.root = dir.path().to_owned();
         fs::create_dir_all(l.caddy_dir()).unwrap();
         (dir, l)
+    }
+
+    #[test]
+    fn the_check_of_the_downloads_does_not_need_the_env_files() {
+        let compose = "services:\n  sonarr:\n    env_file: [\"/s/sonarr.env\"]\n    image: \"x\"\n";
+        assert_eq!(
+            without_env_files(compose),
+            "services:\n  sonarr:\n    image: \"x\"\n"
+        );
     }
 
     #[test]

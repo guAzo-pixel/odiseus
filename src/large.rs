@@ -4,6 +4,7 @@
 //! nothing else waits for it.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -97,8 +98,62 @@ impl Large {
     }
 }
 
+/// In the folder of the apps, so that it goes in the backup and comes back with them: the
+/// roles whose folders were chosen to be left out of these copies (small-catalog, R14).
+pub const OFF: &str = "second-copy.off";
+
+pub fn left_out(apps: &Path) -> BTreeSet<String> {
+    let text = std::fs::read_to_string(apps.join(OFF)).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
+}
+
+/// The only ones that can be left out: photos and files always go (photo-backups).
+pub const OPTIONAL: [&str; 2] = ["media.music", "media.audiobooks"];
+
+pub fn can_leave_out(pkg: &Package) -> bool {
+    let mut folders = pkg.folders.iter();
+    folders.any(|f| OPTIONAL.contains(&f.role.as_str()))
+}
+
+/// Puts the folders of `pkg` in these copies, or leaves them out.
+pub fn keep_in_copies(apps: &Path, pkg: &Package, keep: bool) -> Result<(), String> {
+    let mut off = left_out(apps);
+    for f in &pkg.folders {
+        if !OPTIONAL.contains(&f.role.as_str()) {
+            continue;
+        }
+        match keep {
+            true => off.remove(&f.role),
+            false => off.insert(f.role.clone()),
+        };
+    }
+    let file = apps.join(OFF);
+    let said = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
+    if off.is_empty() {
+        return match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(said(e)),
+            _ => Ok(()),
+        };
+    }
+    std::fs::create_dir_all(apps).map_err(said)?;
+    let text: String = off.iter().map(|role| format!("{role}\n")).collect();
+    crate::names::put(&file, &text, None)
+}
+
+/// The package without the folders of the roles that are left out.
+pub fn without(pkg: &Package, off: &BTreeSet<String>) -> Package {
+    let mut kept = pkg.clone();
+    kept.folders.retain(|f| !off.contains(&f.role));
+    kept
+}
+
 /// The folders of the package that need these copies.
 pub fn folders(base: &Layout, pkg: &Package) -> Vec<PathBuf> {
+    all_folders(base, &without(pkg, &left_out(&base.apps())))
+}
+
+/// Also the ones left out: who asks for a copy of one of them gets it.
+pub fn all_folders(base: &Layout, pkg: &Package) -> Vec<PathBuf> {
     let kept = pkg.folders.iter().filter(|f| f.is_kept());
     kept.map(|f| base.data_root.join(f.default.trim_end_matches('/')))
         .collect()
@@ -192,7 +247,7 @@ pub fn stop(base: &Layout) -> Result<(), String> {
     if !is_running() {
         return Err(match progress(&base.state()) {
             Some(_) => "this copy was started in a terminal: stop it there, with Ctrl+C",
-            None => "no copy of your photos and files is running",
+            None => "no second copy of your things is running",
         }
         .into());
     }
@@ -203,6 +258,16 @@ pub fn stop(base: &Layout) -> Result<(), String> {
     }
     let plan = saving::read(&base.state())?.unwrap_or_default();
     note(&plan.folder, base, stopped)
+}
+
+/// There is no folder left that needs a copy: nothing is owed, and nothing is wrong.
+pub fn nothing_to_copy(base: &Layout) -> Result<(), String> {
+    saving::change(&base.state(), |plan| {
+        if let Some(l) = plan.as_mut().and_then(|p| p.large.as_mut()) {
+            (l.owed, l.problem) = (None, None);
+        }
+        Ok(())
+    })
 }
 
 fn stopped(l: &mut Large) {
@@ -381,9 +446,13 @@ fn run(
         return Err(format!("part of the copies is damaged: {why}"));
     }
     // Both, the one before and this: a cut here leaves the one before as the good one.
+    // And the ones that are kept for what was removed, or deleted and added again, their photos
+    // would be thinned away.
+    let held = saving::read(&base.state())?.unwrap_or_default().held;
     let pairs: Vec<&str> = [&backup, &known.pair]
         .into_iter()
         .flatten()
+        .chain(held.values())
         .map(String::as_str)
         .collect();
     vault.forget_old(week, &pairs)?;
@@ -698,7 +767,7 @@ pub(crate) fn own_vault(base: &Layout) -> Result<Vault, String> {
     let known = plan.large.as_ref().map(|l| l.id.clone());
     let id = known
         .filter(|i| !i.is_empty())
-        .ok_or("there is no copy of your photos and files yet: sudo odiseus backup now")?;
+        .ok_or("there is no second copy of your things yet: sudo odiseus backup now")?;
     let vault = Vault::new(
         &saving::folder(&plan)?,
         &base.secrets().join(PASSWORD),
@@ -774,6 +843,30 @@ fn note(folder: &Path, base: &Layout, f: impl FnOnce(&mut Large)) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_is_left_out_of_the_copies_is_not_copied_until_chosen_again() {
+        let d = tempfile::tempdir().unwrap();
+        let apps = d.path().join("apps");
+        let music = crate::package::official("music").unwrap();
+        let music = crate::package::check(music).unwrap();
+        keep_in_copies(&apps, &music, false).unwrap();
+        assert_eq!(left_out(&apps), BTreeSet::from(["media.music".to_owned()]));
+        assert!(
+            without(&music, &left_out(&apps))
+                .folders
+                .iter()
+                .all(|f| !f.is_kept())
+        );
+        // Photos always go.
+        let photos = crate::package::official("photos").unwrap();
+        let photos = crate::package::check(photos).unwrap();
+        keep_in_copies(&apps, &photos, false).unwrap();
+        assert!(!left_out(&apps).contains("photos"));
+        keep_in_copies(&apps, &music, true).unwrap();
+        assert!(left_out(&apps).is_empty());
+        assert!(!apps.join(OFF).exists());
+    }
+
     use super::*;
     use crate::saving::Every;
     use std::fs;

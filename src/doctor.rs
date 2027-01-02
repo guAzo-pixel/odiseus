@@ -46,6 +46,8 @@ pub enum Kind {
     Copies,
     /// Another program has a port.
     Port,
+    /// The rule that keeps the ports for the home is not there.
+    Network,
     /// A container that does not run.
     Stopped,
     /// It runs, but does not answer.
