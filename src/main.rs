@@ -17,14 +17,15 @@ use odiseus::state::{OpRecord, OpState};
 use odiseus::update::{self, Host, ServerHost};
 use odiseus::vault::Back;
 use odiseus::{
-    adapters, choice, installed, large, leftovers, lock, lost, names, notices, package, plan,
-    player, preflight, removed, saving, secrets::SecretStore, service, state::State, tunnel,
+    adapters, choice, installed, large, leftovers, lock, look_out, lost, names, notices, package,
+    plan, player, preflight, removed, saving, secrets::SecretStore, service, state::State, tunnel,
 };
 
 const USAGE: &str =
     "<package> is `multimedia`, `photos`, `files`, `music`, `audiobooks`, `recipes`, or a folder with a package.toml, such as ./my-package
 usage:
   odiseus --version
+  odiseus self look
   odiseus package check <package>
   odiseus install <package> [--yes] [--data-root <path>]
   odiseus prepare <package>...
@@ -67,6 +68,7 @@ fn main() -> ExitCode {
             println!("{}", odiseus::version_line());
             ExitCode::SUCCESS
         }
+        Ok(Command::SelfLook) => or_fail(self_look(false).map(|()| ExitCode::SUCCESS)),
         Ok(Command::PackageCheck(p)) => package_check(p),
         Ok(Command::Install(p, a)) => install(p, a),
         Ok(Command::Prepare(names)) => or_fail(prepare(names)),
@@ -119,6 +121,9 @@ fn main() -> ExitCode {
             let name = or_fail(name_care());
             let outside = or_fail(outside_care());
             files_care();
+            if let Err(e) = self_look(true) {
+                eprintln!("odiseus: release check: {e}");
+            }
             // Last: its searches take the longest.
             let _ = or_fail(language_care());
             match outside {
@@ -259,6 +264,7 @@ enum VideoWhat<'a> {
 #[derive(Debug, PartialEq, Eq)]
 enum Command<'a> {
     Version,
+    SelfLook,
     PackageCheck(&'a str),
     Install(&'a str, InstallArgs),
     Prepare(Vec<&'a str>),
@@ -344,6 +350,7 @@ impl<'a> Command<'a> {
     fn parse(args: &[&'a str]) -> Result<Self, String> {
         match args {
             [] | ["--version"] | ["-V"] => Ok(Self::Version),
+            ["self", "look"] => Ok(Self::SelfLook),
             ["package", "check", dir] => Ok(Self::PackageCheck(dir)),
             ["remove", name] if !name.starts_with('-') => Ok(Self::Remove(name, false)),
             ["remove", name, "--yes"] if !name.starts_with('-') => Ok(Self::Remove(name, true)),
@@ -4354,6 +4361,13 @@ fn network_change(range: &str, allow: bool) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn self_look(daily: bool) -> Result<(), String> {
+    if !rustix::process::geteuid().is_root() {
+        return Err("run this as root, with sudo".into());
+    }
+    look_out::configured(daily)
+}
+
 fn name_care() -> Result<ExitCode, String> {
     let (mut base, _) = layout(None)?;
     let Some(name) = names::read(&base.state())? else {
@@ -5610,6 +5624,12 @@ mod tests {
         ] {
             assert!(!is_about(text, "radarr"), "{text}");
         }
+    }
+
+    #[test]
+    fn parses_self_look() {
+        assert_eq!(Command::parse(&["self", "look"]), Ok(Command::SelfLook));
+        assert!(Command::parse(&["self", "look", "extra"]).is_err());
     }
 
     #[test]
