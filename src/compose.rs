@@ -792,7 +792,7 @@ pub fn caddy_config(package: &Package, domain: Option<&str>, outside: bool) -> S
         for svc in web_ports(package).into_iter().map(|(svc, _)| svc) {
             let app = package.services.iter().find(|s| s.name == svc);
             if app.is_some_and(|s| s.app == "jellyfin") {
-                add_look_button(&mut servers, &svc);
+                add_player_routes(&mut servers, &svc);
             }
         }
     }
@@ -810,16 +810,20 @@ fn needing_name(package: &Package) -> impl Iterator<Item = &str> {
     services.map(|s| s.name.as_str())
 }
 
-/// The settings file of Jellyfin's web client: the only one the panel answers for it.
+/// The settings file of Jellyfin's web client.
 pub const PLAYER_SETTINGS: &str = "/web/config.json";
+/// The same-origin sign-in page (first-entry, R8).
+pub const PLAYER_ENTRY: &str = "/odiseus/entry";
 /// Asked with it, the player answers for itself. So the panel reads what the image brings.
 pub const PLAIN: &str = "Odiseus-Plain";
 
 /// The button "Customize" of the player (spec: player-look, R1 and R3). Caddy asks the panel
-/// for that one file, which is the player's with the button added. When the panel does not
+/// for the settings file with the button added. When the panel does not
 /// answer, Caddy asks the player, and it opens all the same, without the button.
-fn add_look_button(servers: &mut serde_json::Map<String, serde_json::Value>, svc: &str) {
-    for server in servers.values_mut() {
+fn add_player_routes(servers: &mut serde_json::Map<String, serde_json::Value>, svc: &str) {
+    use crate::door::DEVICE;
+
+    for (name, server) in servers {
         let Some(routes) = server["routes"].as_array_mut() else {
             continue;
         };
@@ -834,7 +838,7 @@ fn add_look_button(servers: &mut serde_json::Map<String, serde_json::Value>, svc
             }) else {
                 continue;
             };
-            let button = serde_json::json!({
+            let mut player = serde_json::json!({
                 "handler": "subroute",
                 "routes": [{
                     "match": [{"path": [PLAYER_SETTINGS], "not": [{"header": {PLAIN: ["*"]}}]}],
@@ -860,8 +864,26 @@ fn add_look_button(servers: &mut serde_json::Map<String, serde_json::Value>, svc
                     "terminal": true
                 }]
             });
+            if matches!(name.as_str(), "by_name" | "by_tunnel") {
+                let headers = if name == "by_tunnel" {
+                    serde_json::json!({"set": {DEVICE: ["{http.request.remote.host}"]}})
+                } else {
+                    serde_json::json!({"delete": [DEVICE]})
+                };
+                player["routes"].as_array_mut().expect("written above").push(
+                    serde_json::json!({
+                        "match": [{"path": [PLAYER_ENTRY]}],
+                        "handle": [{
+                            "handler": "reverse_proxy",
+                            "upstreams": [{"dial": format!("unix/{}/panel.sock", crate::service::PANEL_DIR)}],
+                            "headers": {"request": headers}
+                        }],
+                        "terminal": true
+                    }),
+                );
+            }
             // After who asks the door, which goes first from outside.
-            handle.insert(handle.len() - 1, button);
+            handle.insert(handle.len() - 1, player);
         }
     }
 }
@@ -1127,6 +1149,41 @@ mod caddy_tests {
         assert_eq!(outside.as_array().unwrap().len(), 3);
         // Only the player's.
         assert_eq!(cfg.to_string().matches("subroute").count(), 3);
+    }
+
+    #[test]
+    fn player_entry_routes_only_on_its_https_name_and_marks_the_tunnel() {
+        let pkg =
+            crate::package::check(include_str!("../packages/multimedia/package.toml")).unwrap();
+        let cfg: serde_json::Value =
+            serde_json::from_str(&caddy_config(&pkg, Some("h.duckdns.org"), true)).unwrap();
+        let servers = &cfg["apps"]["http"]["servers"];
+        for (server, handler) in [("by_name", 0), ("by_tunnel", 1)] {
+            let route = &servers[server]["routes"][0];
+            assert_eq!(route["match"][0]["host"][0], "jellyfin.h.duckdns.org");
+            let entry = &route["handle"][handler]["routes"][1];
+            assert_eq!(entry["match"][0]["path"][0], PLAYER_ENTRY);
+            let proxy = &entry["handle"][0];
+            assert_eq!(
+                proxy["upstreams"][0]["dial"],
+                "unix//run/odiseus-panel/panel.sock"
+            );
+            let headers = &proxy["headers"]["request"];
+            if server == "by_name" {
+                assert_eq!(headers["delete"][0], crate::door::DEVICE);
+            } else {
+                assert_eq!(
+                    headers["set"][crate::door::DEVICE][0],
+                    "{http.request.remote.host}"
+                );
+                assert_eq!(
+                    route["handle"][0]["upstreams"][0]["dial"],
+                    "unix//run/odiseus-panel/door.sock"
+                );
+            }
+        }
+        assert_eq!(cfg.to_string().matches(PLAYER_ENTRY).count(), 2);
+        assert!(!caddy_config(&pkg, None, true).contains(PLAYER_ENTRY));
     }
 
     #[test]

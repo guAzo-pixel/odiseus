@@ -124,6 +124,7 @@ impl Bazarr {
 
 pub const JF_AUTH: &str =
     "MediaBrowser Client=\"Odiseus\", Device=\"server\", DeviceId=\"odiseus\", Version=\"0.1\"";
+const JF_ENTRY_ADMIN: &str = "MediaBrowser Client=\"Odiseus\", Device=\"panel\", DeviceId=\"odiseus-entry\", Version=\"0.1\"";
 
 pub struct Jellyfin {
     base: String,
@@ -155,6 +156,89 @@ impl Jellyfin {
             base: format!("http://{ip}:8096"),
             agent: agent(5),
         }
+    }
+
+    /// The local port published by Caddy. Never forward credentials through a redirect.
+    pub(crate) fn for_entry(port: u16) -> Self {
+        Self {
+            base: format!("http://127.0.0.1:{port}"),
+            agent: agent(0),
+        }
+    }
+
+    pub(crate) fn with_viewer_admin<T>(
+        &self,
+        password: &str,
+        use_token: impl FnOnce(&str) -> T,
+    ) -> Option<T> {
+        let login: Value = self
+            .agent
+            .post(&format!("{}/Users/AuthenticateByName", self.base))
+            .set("Authorization", JF_ENTRY_ADMIN)
+            .send_json(json!({"Username": "admin", "Pw": password}))
+            .ok()?
+            .into_json()
+            .ok()?;
+        let token = login["AccessToken"].as_str().filter(|t| !t.is_empty())?;
+        let result = (login["User"]["Policy"]["IsAdministrator"] == true).then(|| use_token(token));
+        let _ = self
+            .agent
+            .post(&format!("{}/Sessions/Logout", self.base))
+            .set("Authorization", &format!("{JF_ENTRY_ADMIN}, Token=\"{token}\""))
+            .call();
+        result
+    }
+
+    pub(crate) fn viewer_session(&self, token: &str, id: &str, device: &str) -> Option<Value> {
+        let admin = format!("{JF_ENTRY_ADMIN}, Token=\"{token}\"");
+        let client = format!(
+            "MediaBrowser Client=\"Jellyfin Web\", Device=\"Browser\", DeviceId=\"{device}\", Version=\"12.2.0\""
+        );
+        let ask =
+            |method: &str, path: &str| self.agent.request(method, &format!("{}{path}", self.base));
+        let is_viewer = |user: &Value| {
+            user["Id"].as_str() == Some(id) && user["Policy"]["IsAdministrator"] == false
+        };
+        let user = ask("GET", &format!("/Users/{id}"))
+            .set("Authorization", &admin)
+            .call()
+            .ok()?
+            .into_json()
+            .ok()?;
+        if !is_viewer(&user) {
+            return None;
+        }
+        let pending: Value = ask("POST", "/QuickConnect/Initiate")
+            .set("Authorization", &client)
+            .call()
+            .ok()?
+            .into_json()
+            .ok()?;
+        let code = pending["Code"].as_str()?;
+        let secret = pending["Secret"].as_str().filter(|s| !s.is_empty())?;
+        let authorized: bool = ask("POST", "/QuickConnect/Authorize")
+            .set("Authorization", &admin)
+            .query("code", code)
+            .query("userId", id)
+            .call()
+            .ok()?
+            .into_json()
+            .ok()?;
+        if !authorized {
+            return None;
+        }
+        let login: Value = ask("POST", "/Users/AuthenticateWithQuickConnect")
+            .set("Authorization", &client)
+            .send_json(json!({"Secret": secret}))
+            .ok()?
+            .into_json()
+            .ok()?;
+        if !is_viewer(&login["User"]) {
+            return None;
+        }
+        let server = login["ServerId"].as_str().filter(|s| !s.is_empty())?;
+        let token = login["AccessToken"].as_str().filter(|s| !s.is_empty())?;
+        Some(json!({"Id": server, "UserId": id, "AccessToken": token}))
     }
 
     pub fn wizard_done(&self) -> Result<bool, String> {
@@ -1059,6 +1143,61 @@ mod tests {
                 "EnableAllFolders": true,
             })
         );
+    }
+
+    #[test]
+    fn quick_connect_uses_the_recorded_id_and_only_returns_viewer_credentials() {
+        let (base, seen) = serve_with(
+            &[
+                (200, r#"{"Id":"viewer","Policy":{"IsAdministrator":false}}"#),
+                (200, r#"{"Code":"123456","Secret":"quick-connect-secret"}"#),
+                (200, "true"),
+                (
+                    200,
+                    r#"{"ServerId":"player","AccessToken":"viewer-token","User":{"Id":"viewer","Policy":{"IsAdministrator":false}}}"#,
+                ),
+            ],
+            |request, body| (request, serde_json::from_slice::<Value>(&body).ok()),
+        );
+        let player = Jellyfin {
+            base,
+            agent: agent(0),
+        };
+        let session = player.viewer_session("admin-token", "viewer", "browser");
+        assert_eq!(
+            session,
+            Some(json!({"Id": "player", "UserId": "viewer", "AccessToken": "viewer-token"}))
+        );
+        let requests = seen.join().unwrap();
+        assert_eq!(requests[0].0, "GET /Users/viewer");
+        assert_eq!(requests[1].0, "POST /QuickConnect/Initiate");
+        assert_eq!(
+            requests[2].0,
+            "POST /QuickConnect/Authorize?code=123456&userId=viewer"
+        );
+        assert_eq!(requests[3].0, "POST /Users/AuthenticateWithQuickConnect");
+        assert_eq!(
+            requests[3].1,
+            Some(json!({"Secret": "quick-connect-secret"}))
+        );
+    }
+
+    #[test]
+    fn quick_connect_refuses_a_recorded_user_who_is_now_an_administrator() {
+        let (base, seen) = serve(&[(
+            200,
+            r#"{"Id":"viewer","Policy":{"IsAdministrator":true}}"#,
+        )]);
+        let player = Jellyfin {
+            base,
+            agent: agent(0),
+        };
+        assert!(
+            player
+                .viewer_session("admin-token", "viewer", "browser")
+                .is_none()
+        );
+        assert_eq!(seen.join().unwrap(), ["GET /Users/viewer"]);
     }
 
     #[test]
