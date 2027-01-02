@@ -1,7 +1,7 @@
 # Update Odiseus from the panel
 
-- Status: draft. Marcos asked for it on 2027-01-02, for v0.9. This text and [the sketch](https://claude.ai/artifact/HTupeJX9Endk3PprbPoiLz) wait for his
-  approval, and nothing of it is built yet
+- Status: approved by Marcos on 2027-01-02, for v0.9. Nothing of it is built yet
+- [The sketch](https://claude.ai/artifact/HTupeJX9Endk3PprbPoiLz), approved the same day, is the reference for the screens
 - Decision: [0030](../decisions/0030-signed-releases.md)
 
 ## Goal
@@ -134,4 +134,4 @@ In the lab, with a build that trusts a test key and looks at a local address:
 - [ ] An independent audit.
 
 ## Open questions
-- None beyond approving this text and the sketch.
+- None.

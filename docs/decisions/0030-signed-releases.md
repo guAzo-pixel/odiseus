@@ -2,7 +2,7 @@
 
 Date: 2027-01-02
 
-- Status: proposed. It waits for Marcos's approval, with [update-odiseus](../specs/update-odiseus.md)
+- Approved by Marcos on 2027-01-02, with [update-odiseus](../specs/update-odiseus.md)
 
 ## Decision
 The panel installs a new Odiseus as root, so it has to know that it is the real one. Each release has a small file with
