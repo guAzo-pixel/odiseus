@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "odiseus"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "age",
  "axum",
@@ -2060,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "odiseus-usb"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "axum",
  "ring",

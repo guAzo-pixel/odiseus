@@ -1,6 +1,6 @@
 [package]
 name = "odiseus-usb"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "Prepares the USB stick that installs Odiseus, from Windows"
 license = "AGPL-3.0-or-later"

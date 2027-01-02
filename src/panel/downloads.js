@@ -197,7 +197,7 @@ export function downloads(k) {
     const app = k.apps.get("qbittorrent");
     return {
       top: [crumb(w.crumb), big(w.covered), make("p", { class: "first" }, make("b", {}, name), w.covered_why),
-        ...(working(s) ?? [...failed(s), buttons(app ? site(app, w.go_downloads, "main") : null, link("choose", w.change)), take_off()])],
+        ...(working(s) ?? [...failed(s), buttons(app ? make("a", { class: "button main", ...k.entry.way("qbittorrent") }, w.go_downloads) : null, link("choose", w.change)), take_off()])],
       foot: [facts([[w.they_see, address(d.outside), w.of_vpn(name)], [w.of_home, address(d.home), w.not_out], [w.if_falls, w.if_falls_why]]),
         make("p", { class: "fine" }, d.port ? w.port(d.port) : w.no_port, " ", w.searches)],
     };

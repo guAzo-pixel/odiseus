@@ -60,7 +60,7 @@ export function languages(k) {
   const theirs = (s) => (s.language.changed_by_others?.length ? make("p", { class: "fine" }, `${w.theirs} ${s.language.changed_by_others.join(", ")}`) : null);
 
   // With no site to search in, nothing else matters (R31). Which ones is the person's choice.
-  const sites = () => (k.apps.has("prowlarr") ? make("a", { class: "button", href: k.apps.get("prowlarr"), target: "_blank", rel: "noreferrer" }, w.nowhere_go) : null);
+  const sites = () => (k.apps.has("prowlarr") ? make("a", { class: "button", ...k.entry.way("prowlarr") }, w.nowhere_go) : null);
   const nowhere = (s) => (s.language.nowhere ? make("div", { role: "status" }, make("p", { class: "bad" }, w.nowhere), make("p", { class: "fine" }, w.nowhere_why), buttons(sites())) : null);
   // The day's subtitles ran out (R24).
   const out = (s) => (s.language.out_of_subtitles ? make("p", { class: "fine", role: "status" }, w.out) : null);

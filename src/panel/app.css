@@ -686,6 +686,8 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 .list, .under, .offers, .ideas, .three ul { margin: 0; }
 .list li { display: flex; justify-content: space-between; align-items: center; gap: 6px 18px; margin: 0; padding: 8px 0; border-top: 1px solid var(--line); }
 .list li:first-child { border-top: 0; }
+.pair-of { display: flex; gap: 8px; }
+.entry { max-width: 34rem; }
 .list li > div:first-child { flex: 1; overflow-wrap: anywhere; }
 .list b, .list span, .ideas b, .ideas span, .under b, .under span, .offers b, .offers span { display: block; }
 .list span, .list i, .ideas span, .under span, .offers span, .offers i { color: var(--soft); font-style: normal; font-size: .94rem; line-height: 1.3; }

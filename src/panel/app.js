@@ -398,7 +398,7 @@ const role = (s) => (modern() ? purpose(s) : capital(s));
 const nameOf = (about) => (about === "host" ? t.server : about === "caddy" ? t.caddy : t.roles[about] ? role(about) : capital(about));
 
 // How the server is, and what each place says of it. It draws itself again while something is being done.
-function status(apps, bar, codes, secret) {
+function status(apps, bar, codes, secret, entry) {
   const view = () => ({ top: make("div", { class: "top" }), foot: make("div", { class: "foot" }), quiet: false });
   const views = { home: view(), services: view(), add: view(), devices: view(), backups: view(), mine: view() };
   const warned = make("div");
@@ -679,7 +679,7 @@ function status(apps, bar, codes, secret) {
     if (turned?.state === "done" && s.looking && !(r && s.looked > turned.ended)) states.set(turned.order.app, turned.order.do === "stop" ? "off" : "right");
     // A part that is not a service by itself, such as `immich-db`, is of the one that needs it.
     for (const m of bad) if (!apps.has(m.about) && states.get(owner(m.about)) !== "off" && apps.has(owner(m.about))) states.set(owner(m.about), "wrong");
-    const cinema = films.filter((a) => apps.has(a)), rest = mine.filter((a) => !films.includes(a)), group = at === "services" && sub === "films" && cinema.length > 1, uses = (a) => mine.filter((x) => (s.users[x] ?? []).includes(a));
+    const cinema = films.filter((a) => apps.has(a)), rest = mine.filter((a) => !films.includes(a)), entering = at === "services" && sub.startsWith("enter-") && apps.has(sub.slice(6)) ? sub.slice(6) : null, group = at === "services" && (sub === "films" || films.includes(entering)) && cinema.length > 1, uses = (a) => mine.filter((x) => (s.users[x] ?? []).includes(a));
     const updating = s.busy && !s.looking && ["update", "finish", "rollback"].includes(s.work?.order.do) ? s.work.step?.about : null;
     const isle = (id, name, all) => { const off = all.filter((a) => states.get(a) === "off").length; return { id, name, off: off === all.length, parts_off: off === all.length ? 0 : off, wrong: all.some((a) => states.get(a) === "wrong"), updating: all.includes(updating), changed: bad.some((m) => m.action.do === "decide" && all.includes(m.about)), uses: uses(id) }; };
     const adding_now = s.busy && s.work?.order.do === "install" ? s.work : null;
@@ -699,7 +699,7 @@ function status(apps, bar, codes, secret) {
     // The one that was chosen, also when a newer one comes before it.
     if (night) night = Math.max(0, nights.findIndex((n) => n.at === night_at));
     return {
-      preparing, at_now, choosing, keep: choosing ? group_of(s) : null, s, bad, waits, gone, turned, turning, group, uses, sub, packs, offers, adding_now, o, b, boats, boat, picks, night, nights, picked, asks_off, states, cinema, back_failed: back_failed(s), first: bad[0], doing: doing(s), report: r, saving: saving(s),
+      preparing, at_now, choosing, keep: choosing ? group_of(s) : null, s, bad, waits, gone, turned, turning, entering, group, uses, sub, packs, offers, adding_now, o, b, boats, boat, picks, night, nights, picked, asks_off, states, cinema, back_failed: back_failed(s), first: bad[0], doing: doing(s), report: r, saving: saving(s),
       owner, down: !!s.downloads && at === "services" && down_screens.includes(sub), sign: s.language && at === "services" && screens.includes(sub) ? tongue.sign(s, sub) : null, opening: opening(s), state: (a) => states.get(a), name_of: nameOf, plan: asked && s.plan?.package === asked ? s.plan : null,
       islands: group ? cinema.map((a) => isle(a, role(a), [a])) : [...(cinema.length > 1 ? [isle("cinema", t.films, cinema)] : cinema.map((a) => isle(a, role(a), [a]))), ...rest.map((a) => isle(a, role(a), [a]))],
       failed: s.look_failed != null ? t.look_failed : work && !back_failed(s) ? (bad.length || !r ? t.work_failed : t.work_failed_fine) : "",
@@ -718,7 +718,7 @@ function status(apps, bar, codes, secret) {
       s.downloads?.choice === "held" ? (s.downloads.problem === "homeaddress" ? [t.down.stopped.join(" "), t.down.home_why, go("services/downloads", t.down.cover)] : [t.down.first.join(" "), t.down.first_why, go("services/downloads", t.down.cover)]) : null,
       s.downloads?.choice === "vpn" && !s.downloads.protected && !s.downloads.problem && !s.busy && f.state("qbittorrent") !== "off" ? [t.down.checking, t.down.checking_why, go("services/downloads", t.down.try_now)] : null,
       broken(s.downloads) ? [t.down.stopped.join(" "), t.down.problems[s.downloads.problem]?.(t.down.names[s.downloads.company] ?? t.down.a_vpn) ?? "", go("services/downloads", t.down.try_now)] : null,
-      s.language?.nowhere ? [t.tongue.nowhere, t.tongue.nowhere_why, apps.has("prowlarr") ? make("a", { class: "button", href: apps.get("prowlarr"), target: "_blank", rel: "noreferrer" }, t.tongue.nowhere_go) : null] : null,
+      s.language?.nowhere ? [t.tongue.nowhere, t.tongue.nowhere_why, apps.has("prowlarr") ? make("a", { class: "button", ...entry.way("prowlarr") }, t.tongue.nowhere_go) : null] : null,
       s.language?.language && pending(s).length ? [t.tongue.count(pending(s).length), t.tongue.count_why, go("services/other", t.tongue.see)] : null,
       ...f.waits.slice(f.bad.length || !f.report ? 0 : 1).map((p) => [t.waits(who(p)), t.waits_why, button(t.wants_in_go, () => k.person(p))]),
       apps.size && b && !b.key ? [t.copy_none, t.no_copies_why, go("backups", t.copy_begin)] : null,
@@ -737,10 +737,11 @@ function status(apps, bar, codes, secret) {
     return { must: must.length, todo: [...must, ...could.slice(0, Math.max(0, 2 - must.length))] };
   }
   const k = {
-    make, button, apps, want, matter, secret, capital, size, picture, run, call, stores, role, again, classic: !modern(), refresh: () => refresh(),
+    make, button, apps, want, matter, secret, entry, capital, size, picture, run, call, stores, role, again, classic: !modern(), refresh: () => refresh(),
     show: (a) => { next = { picked: a }; const to = films.includes(a) && films.filter((x) => apps.has(x)).length > 1 ? "services/films" : "services"; if (location.hash === `#${to}`) { picked = a; again(); } else location.hash = to; },
     touch(id) {
       if (id === "cinema") return void (location.hash = "services/films");
+      if (picked === id && route().sub.startsWith("enter-")) return void (location.hash = "services");
       if (!route().sub || route().sub === "films") { picked = picked === id ? null : id; asks_off = null; again(); if (picked) head(views.services.foot.querySelector(".card") ? views.services.foot : views.services.top); } else k.show(id);
     },
     ask_off: (a) => { asks_off = a; again(); },
@@ -968,13 +969,13 @@ function status(apps, bar, codes, secret) {
       if (now !== "add/") asked = null;
       been = now;
       opened = held = "";
-      picked = next.picked ?? null;
+      picked = next.picked ?? (now.startsWith("services/enter-") && apps.has(now.slice(15)) ? now.slice(15) : null);
       asks_off = boat = null;
       night = 0;
       next.boat?.();
       const see = next.secret;
       next = {};
-      if (!first) draw(last);
+      if (!first || picked) draw(last);
       else if (now.startsWith("mine")) draw_mine();
       tell_drawing();
       if (see) secret.show.click();
@@ -1055,6 +1056,56 @@ const stores = {
   computer: [["Windows", "https://apps.microsoft.com/detail/9pbx43hcmldq"], ["Mac, Linux", "https://opencloud.eu/en/product/download-apps"]],
 };
 
+// What an app is going to ask for, before it opens. What is known by heart is remembered in this browser.
+function entries(apps) {
+  const key = "odiseus-known";
+  let known = [], app = "", all = null, hiding, turn = 0, parts = [];
+  try { const v = JSON.parse(localStorage.getItem(key)); if (Array.isArray(v)) known = v; } catch { /* private window */ }
+  const pass = make("span", {}), see = button(t.enter_see, async () => { if (shown()) return hide(); await ask(); reveal(); });
+  const shown = () => !!pass.querySelector("code");
+  const reveal = () => { if (all) { pass.replaceChildren(make("code", {}, all.password)); see.textContent = t.hide; } };
+  // Gone from the page as soon as it is not needed.
+  function hide() { turn++; clearTimeout(hiding); all = null; pass.textContent = t.enter_covered; see.textContent = t.enter_see; }
+  async function ask() {
+    if (all) return;
+    const mine = ++turn, got = await sure(() => call("/api/password", {}));
+    if (mine !== turn || document.hidden) return;
+    all = got;
+    clearTimeout(hiding);
+    hiding = setTimeout(hide, 60000);
+  }
+  const copier = (what) => button(t.enter_copy, async (b) => {
+    await what();
+    if (b === copy_pass && !all) return;
+    // A browser may not let it copy after asking for the passkey: then it is seen, and the next touch copies.
+    try { await navigator.clipboard.writeText(b === copy_pass ? all.password : "admin"); } catch { return b === copy_pass ? reveal() : undefined; }
+    say(t.enter_copied);
+    b.textContent = t.enter_copied;
+    setTimeout(() => { b.textContent = t.enter_copy; }, 3000);
+  });
+  const copy_user = copier(async () => {}), copy_pass = copier(ask);
+  copy_user.setAttribute("aria-label", `${t.enter_copy}: ${t.user}`);
+  copy_pass.setAttribute("aria-label", `${t.enter_copy}: ${t.pass}`);
+  const line = (what, value, ...end) => make("li", {}, make("div", {}, make("b", {}, what), value), make("div", { class: "pair-of" }, ...end));
+  const sheet = (a) => {
+    if (a === app) return parts;
+    app = a;
+    hide();
+    const knows = make("input", { type: "checkbox", checked: known.includes(a), onchange: () => {
+      known = known.filter((x) => x !== a).concat(knows.checked ? a : []);
+      try { localStorage.setItem(key, JSON.stringify(known)); } catch { /* private window */ }
+    } });
+    return parts = [make("h1", {}, t.enter_title), make("p", { class: "first" }, t.enter_sheet),
+      make("ul", { class: "list entry" }, line(t.user, make("span", {}, make("code", {}, "admin")), copy_user), line(t.pass, pass, see, copy_pass)),
+      make("label", { class: "pick" }, knows, t.enter_known),
+      make("div", { class: "buttons" }, make("a", { class: "button main", href: apps.get(a), target: "_blank", rel: "noreferrer" }, t.enter_open(purpose(a))), make("a", { class: "button", href: "#services" }, t.back)),
+      make("p", { class: "small soft" }, `${t.enter_mind} ${t.enter_yours}`)];
+  };
+  const knows = (a) => known.includes(a);
+  // Where a link to an app goes: to the app, or to the sheet for who does not know yet.
+  return { sheet, hide, known: knows, way: (a) => (knows(a) ? { href: apps.get(a), target: "_blank", rel: "noreferrer" } : { href: `#services/enter-${a}` }) };
+}
+
 function home(s) {
   const apps = new Map(s.apps.map((a) => [a.name, a.url])), bar = menu(apps, named_as());
   // Gone from the page as soon as it is not needed.
@@ -1075,8 +1126,8 @@ function home(s) {
     }, "main");
     return { box, hide, show };
   };
-  const secret = shown_secret(), how = status(apps, bar, s.codes, secret);
-  leave = secret.hide;
+  const secret = shown_secret(), entry = entries(apps), how = status(apps, bar, s.codes, secret, entry);
+  leave = () => { secret.hide(); entry.hide(); };
   const device = (d) => make("li", {}, make("div", {}, make("b", {}, d.name), make("span", {}, `${t.added} ${day(d.added)}, ${t.used} ${day(d.used)}`)),
     button(t.remove, async () => {
       if (!confirm(t.remove_sure)) return;
@@ -1175,7 +1226,7 @@ function home(s) {
     if (!over && !flat) { under = at; close.href = `#${now.replace(/\/$/, "")}`; }
     before = now;
     shut();
-    if (moved) secret.hide();
+    if (moved) leave();
     for (const [name, box] of boxes) {
       box.hidden = name !== at && !(over && name === under);
       box.inert = over && name === under;
@@ -1221,6 +1272,7 @@ let move = () => {}, leave = () => {}, look_again = () => {}, look_photos = () =
 addEventListener("visibilitychange", () => (document.hidden ? leave() : look_again()));
 
 async function start() {
+  leave();
   move = leave = look_again = look_photos = () => {};
   const link = new URLSearchParams(location.hash.slice(1)).get("link");
   if (link) {
