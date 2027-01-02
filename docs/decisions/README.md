@@ -31,3 +31,4 @@ Numbered in order. To change a decision, add a new file that replaces the old on
 | [0027](0027-scope-v09.md) | Scope of v0.9: choose and remove |
 | [0028](0028-names.md) | Names: Odiseus, Psamate and Ogeno |
 | [0029](0029-photos-without-faces.md) | Films and photos together in 6 GB, without finding faces |
+| [0030](0030-signed-releases.md) | Releases signed with a key of their own (proposed) |
