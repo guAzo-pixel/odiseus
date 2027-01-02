@@ -11,6 +11,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::media::viewer_name;
 use crate::service::write_json;
 
 const DAY: u64 = 24 * 60 * 60;
@@ -69,10 +70,9 @@ impl Invitations {
 
     pub fn invite(&self, name: &str, now: u64) -> Result<Secret, String> {
         self.edit(|entries| {
-            let name = name.trim();
-            if !(1..=20).contains(&name.chars().count()) || name.chars().any(char::is_control) {
-                return Err("invitation name must have 1 to 20 characters without controls".into());
-            }
+            let name = viewer_name(name).ok_or(
+                "invitation name must have 1 to 20 letters, digits, spaces or - ' . _ @ +",
+            )?;
             entries.retain(|entry| {
                 let invitation = &entry.invitation;
                 invitation.pending(now) || now.saturating_sub(invitation.made) <= 90 * DAY
