@@ -1,4 +1,4 @@
-//! Passwordless entry from the panel to the player (first-entry, R7 to R9 and R13 to R15).
+//! Passwordless entry from the panel to the player (first-entry, R7 to R10 and R13 to R15).
 
 use axum::response::Html;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -8,6 +8,7 @@ use crate::compose::PLAYER_ENTRY;
 use crate::media::{Jellyfin, NoViewer, viewer_name};
 
 pub(super) const ISSUE: &str = "/api/player/entry";
+pub(super) const NUMBER: &str = "/api/player/number";
 const LIFE: Duration = Duration::from_secs(60);
 const LENGTH: usize = 32;
 
@@ -84,20 +85,20 @@ impl Panel {
             .is_ok_and(|config| config.contains(PLAYER_ENTRY))
     }
 
-    fn issue_player_ticket(
-        &self,
-        domain: &str,
-        cookie: Option<&str>,
-        name: Option<&str>,
-    ) -> Result<Value, No> {
-        Self::session(&self.live_of(domain), cookie, Instant::now())?;
-        let port = self
-            .entry_port()
+    fn entry_player(&self) -> Result<Jellyfin, No> {
+        self.entry_port()
             .filter(|_| self.player_entry_configured())
-            .ok_or_else(unavailable)?;
-        let _turn = self.player_entry.try_lock().map_err(|_| No::Busy)?;
+            .map(Jellyfin::for_entry)
+            .ok_or_else(unavailable)
+    }
+
+    // The caller holds the player_entry lock through account lookup and use.
+    fn find_or_create_viewer(
+        &self,
+        player: &Jellyfin,
+        name: Option<&str>,
+    ) -> Result<Option<String>, No> {
         let file = self.viewer_file();
-        let player = Jellyfin::for_entry(port);
         let id = match read_viewer(&file)? {
             Viewer::Ready { id } => {
                 Uuid::parse_str(&id).map_err(|_| unavailable())?;
@@ -108,14 +109,14 @@ impl Panel {
                     .map_err(|_| unavailable())?;
                 if !exists {
                     write_json(&file, &Viewer::New).map_err(|_| unavailable())?;
-                    return Ok(json!({"name_needed": true}));
+                    return Ok(None);
                 }
                 id
             }
             Viewer::Creating { .. } => return Err(unavailable()),
             Viewer::New => {
                 let Some(name) = name else {
-                    return Ok(json!({"name_needed": true}));
+                    return Ok(None);
                 };
                 let name = viewer_name(name).ok_or(No::Name)?;
                 let password = self.app_password().map_err(|_| unavailable())?;
@@ -138,6 +139,79 @@ impl Panel {
                     }
                 }
             }
+        };
+        Ok(Some(id))
+    }
+
+    fn number_viewer(&self, domain: &str, cookie: Option<&str>) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), cookie, Instant::now())?;
+        let player = self.entry_player()?;
+        let _turn = self.player_entry.try_lock().map_err(|_| No::Busy)?;
+        let id = match read_viewer(&self.viewer_file())? {
+            Viewer::New => return Ok(json!({"name_needed": true})),
+            Viewer::Creating { .. } => return Err(unavailable()),
+            Viewer::Ready { id } => id,
+        };
+        Uuid::parse_str(&id).map_err(|_| unavailable())?;
+        let password = self.app_password().map_err(|_| unavailable())?;
+        let user = player
+            .with_viewer_admin(&password, |token| player.viewer(token, &id))
+            .ok_or_else(unavailable)?
+            .map_err(|_| unavailable())?;
+        match user {
+            Some(user) => {
+                let name = user["Name"].as_str().ok_or_else(unavailable)?;
+                Ok(json!({"name": name}))
+            }
+            None => Ok(json!({"name_needed": true})),
+        }
+    }
+
+    fn allow_number(&self, domain: &str, cookie: Option<&str>, body: &[u8]) -> Result<Value, No> {
+        Self::recent(&self.live_of(domain), cookie, Instant::now())?;
+        let number: Number = serde_json::from_slice(body).map_err(|_| No::PlayerNumber)?;
+        let code = player_number(&number.code).ok_or(No::PlayerNumber)?;
+        let player = self.entry_player()?;
+        let _turn = self.player_entry.try_lock().map_err(|_| No::Busy)?;
+        let name = number.name.as_deref();
+        let mut id = self.find_or_create_viewer(&player, name)?;
+        if id.is_none() && name.is_some() {
+            // The first lookup cleared a record for a viewer deleted in Jellyfin.
+            id = self.find_or_create_viewer(&player, name)?;
+        }
+        let Some(id) = id else {
+            return Ok(json!({"name_needed": true}));
+        };
+        Uuid::parse_str(&id).map_err(|_| unavailable())?;
+        let password = self.app_password().map_err(|_| unavailable())?;
+        let authorized = player
+            .with_viewer_admin(&password, |token| {
+                if !player.viewer_exists(token, &id).map_err(|_| unavailable())? {
+                    return Err(unavailable());
+                }
+                player
+                    .authorize_number(token, &id, &code)
+                    .map_err(|_| unavailable())
+            })
+            .ok_or_else(unavailable)??;
+        if !authorized {
+            return Err(No::PlayerNumber);
+        }
+        log("a device was let into the player");
+        Ok(json!({}))
+    }
+
+    fn issue_player_ticket(
+        &self,
+        domain: &str,
+        cookie: Option<&str>,
+        name: Option<&str>,
+    ) -> Result<Value, No> {
+        Self::session(&self.live_of(domain), cookie, Instant::now())?;
+        let player = self.entry_player()?;
+        let _turn = self.player_entry.try_lock().map_err(|_| No::Busy)?;
+        let Some(id) = self.find_or_create_viewer(&player, name)? else {
+            return Ok(json!({"name_needed": true}));
         };
         let mut live = self.live();
         let now = Instant::now();
@@ -194,6 +268,17 @@ struct Name {
     name: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct Number {
+    code: String,
+    name: Option<String>,
+}
+
+fn player_number(code: &str) -> Option<String> {
+    let code = code.replace(' ', "");
+    (code.len() == 6 && code.bytes().all(|c| c.is_ascii_digit())).then_some(code)
+}
+
 fn script() -> &'static str {
     static SCRIPT: OnceLock<String> = OnceLock::new();
     SCRIPT.get_or_init(|| include_str!("panel/player-entry.js").replace("\r\n", "\n"))
@@ -222,6 +307,19 @@ pub(super) fn routes() -> Router<Arc<Panel>> {
             }),
         )
         .route(
+            NUMBER,
+            get(|State(p): Shared, Extension(v): Who| {
+                apart(p, v, |p, d, t| {
+                    Ok(Json(p.number_viewer(d, t)?).into_response())
+                })
+            })
+            .post(|State(p): Shared, Extension(v): Who, body: Bytes| {
+                apart(p, v, move |p, d, t| {
+                    Ok(Json(p.allow_number(d, t, &body)?).into_response())
+                })
+            }),
+        )
+        .route(
             PLAYER_ENTRY,
             get(|| async {
                 Html(include_str!("panel/player-entry.html").replace("<!-- script -->", script()))
@@ -246,6 +344,14 @@ pub(super) fn routes() -> Router<Arc<Panel>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_number_has_six_ascii_digits_and_can_contain_spaces() {
+        assert_eq!(player_number(" 012 345 "), Some("012345".into()));
+        for code in ["12345", "1234567", "123\t456", "123-456", "１２３４５６"] {
+            assert_eq!(player_number(code), None);
+        }
+    }
 
     #[test]
     fn a_ticket_is_spent_once_before_expiry_and_while_its_panel_session_lives() {
@@ -305,10 +411,19 @@ mod tests {
         let cookie = Panel::begin(&mut panel.live_of(domain), None, "Browser", Instant::now())
             .unwrap_or_else(|_| panic!("could not start a panel session"));
         let file = panel.viewer_file();
+        assert_eq!(
+            panel.number_viewer(domain, Some(&cookie)).unwrap(),
+            json!({"name_needed": true})
+        );
+        assert!(!file.exists());
         for contents in [r#"{"state":"creating","name":"Ana"}"#, "broken"] {
             fs::write(&file, contents).unwrap();
             assert!(matches!(
                 panel.issue_player_ticket(domain, Some(&cookie), Some("Ana")),
+                Err(No::Failed(_))
+            ));
+            assert!(matches!(
+                panel.allow_number(domain, Some(&cookie), br#"{"code":"123 456","name":"Ana"}"#),
                 Err(No::Failed(_))
             ));
             assert_eq!(fs::read_to_string(&file).unwrap(), contents);
