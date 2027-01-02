@@ -11,13 +11,15 @@ import { video, screen as video_screen } from "/video.js";
 import { library, libraries } from "/library.js";
 import { broken, downloads, screens as down_screens, state as ship_state } from "/downloads.js";
 import { ago, films, firsts, packages, purpose, scenes, when, who } from "/scenes.js";
-import { acts, brand, menu, route, shut, tool } from "/shell.js";
+import { acts, brand, menu, places, route, shut, tool } from "/shell.js";
 import { grounds, hulls, sea, tones } from "/sea.js";
 import { allowed, change, chosen, code as lookCode, decode, follow, less, longest, look, parts as homeParts, read as readLook, sets, suits } from "/look.js";
 
 document.documentElement.lang = lang;
 const main = document.getElementById("main");
 document.querySelector("header").replaceChildren(brand());
+
+places.services.push("tele");
 
 // make("p", {class: "soft"}, "text", child…)
 function make(tag, props = {}, ...children) {
@@ -849,7 +851,7 @@ function status(apps, bar, codes, secret, entry) {
     if (told_gone !== gone) draw_mine();
     for (const [name, v] of Object.entries(views)) {
       if (name === held || name === "mine") continue;
-      const said = say_all[name](f);
+      const said = name === "services" ? entry.services(f, say_all[name]) : say_all[name](f);
       v.quiet = !!said.quiet;
       redraw(v.top, [...(gone && name !== "home" ? lost_it() : []), ...said.top].filter(Boolean));
       redraw(v.foot, (said.foot ?? []).filter(Boolean));
@@ -1061,6 +1063,7 @@ const stores = {
 function entries(apps, state) {
   const key = "odiseus-known";
   let known = [], app = "", all = null, hiding, turn = 0, parts = [];
+  let viewer_failed = false, tele;
   try { const v = JSON.parse(localStorage.getItem(key)); if (Array.isArray(v)) known = v; } catch { /* private window */ }
   const pass = make("span", {}), see = button(t.enter_see, async () => { if (shown()) return hide(); await ask(); reveal(); });
   const shown = () => !!pass.querySelector("code");
@@ -1123,19 +1126,99 @@ function entries(apps, state) {
         if (e instanceof Refused && ["name", "taken", "enter", "busy"].includes(e.message)) throw e;
       }
     }
+    viewer_failed = true;
     location.hash = "services/enter-jellyfin";
-    say(t.viewer_failed);
   };
-  const name = make("input", { id: "viewer-name", type: "text", maxlength: 20, autocomplete: "off", required: true });
+  const name_input = (id) => make("input", { id, type: "text", maxlength: 20, autocomplete: "off", required: true });
+  const name = name_input("viewer-name");
   const submit = make("button", { type: "submit", class: "main" }, t.viewer_open);
   const form = make("form", { onsubmit: (e) => { e.preventDefault(); run(submit, () => open_viewer(name.value)); } },
     make("label", { for: name.id }, t.viewer_name, name), make("div", { class: "buttons" }, submit,
       make("a", { class: "button", href: "#services/enter-jellyfin" }, t.viewer_password)));
   const first_viewer = () => [make("h1", {}, t.viewer_title), make("p", { class: "first" }, t.viewer_why, " ", make("b", {}, t.viewer_no_password)), form];
+  const tele_link = (href = "#services/tele") => make("a", { class: "button", href }, t.tele.link);
+  function quick_connect() {
+    const w = t.tele, path = "/api/player/number";
+    const heading = make("h1", {}, w.title), content = make("div");
+    const notes = make("div", { class: "three" }, ...w.notes.map(([title, why]) => make("section", {}, make("h2", {}, title), make("p", {}, why))));
+    const steps = make("ol", { class: "steps" }, make("li", {}, w.install),
+      make("li", {}, w.address, " ", make("b", { class: "addr" }, apps.get("jellyfin"))), make("li", {}, w.choose));
+    const back = goto(["services", t.back]);
+    async function load() {
+      heading.textContent = w.title;
+      content.replaceChildren(steps, make("p", { role: "status" }, t.looking), back);
+      let viewer;
+      try {
+        viewer = await call(path);
+      } catch (e) {
+        if (!content.isConnected || location.hash !== "#services/tele") return;
+        if (e.message === "enter") return start();
+        content.replaceChildren(steps, make("p", { class: "bad", role: "alert" }, t[`e_${e.message}`] ?? t.e_failed),
+          make("div", { class: "buttons" }, button(t.look, load), back));
+        return;
+      }
+      const code = make("input", { type: "text", class: "number", maxlength: 7, inputmode: "numeric", autocomplete: "off", placeholder: "··· ···", "aria-label": w.number });
+      const name = name_input("tele-name"), label = make("label", { for: name.id }, t.viewer_name, name);
+      const account = make("p");
+      const submit = make("button", { type: "submit", class: "main", disabled: true }, w.allow);
+      const digits = () => code.value.replaceAll(" ", "");
+      const show_account = () => {
+        label.hidden = name.disabled = !viewer.name_needed;
+        account.textContent = w.as(viewer.name ?? name.value.trim());
+        submit.disabled = !/^[0-9]{6}$/.test(digits());
+      };
+      code.addEventListener("input", show_account);
+      name.addEventListener("input", show_account);
+      const form = make("form", { onsubmit: (e) => {
+        e.preventDefault();
+        if (submit.disabled) return;
+        run(submit, async () => {
+          const body = { code: digits(), name: viewer.name_needed ? name.value : undefined };
+          let answer;
+          try {
+            answer = await sure(() => call(path, body));
+          } catch (e) {
+            if (viewer.name_needed && e.message === "player_number") {
+              viewer = await call(path).catch(() => viewer);
+              show_account();
+            }
+            throw e;
+          }
+          if (answer.name_needed) {
+            viewer = answer;
+            show_account();
+            name.focus();
+            return;
+          }
+          state.player_entry = "ready";
+          heading.textContent = w.done;
+          content.replaceChildren(make("p", { class: "first" }, w.done_why),
+            make("div", { class: "buttons" }, goto(["services", w.finish]), button(w.more, load)));
+          if (heading.isConnected) head(heading.parentElement);
+        });
+      } }, code, label, account, make("div", { class: "buttons" }, submit, back));
+      show_account();
+      content.replaceChildren(steps, form, notes);
+    }
+    void load();
+    return { quiet: true, top: [heading, content], foot: [] };
+  }
   const knows = (a) => known.includes(a);
   // Where a link to an app goes: to the app, or to the sheet for who does not know yet.
   return {
     sheet, hide, known: knows, first_viewer, viewer: !!state.player_entry,
+    services(f, scene) {
+      if (f.entering !== "jellyfin") viewer_failed = false;
+      if (f.sub === "tele" && f.s.player_entry) return tele ??= quick_connect();
+      tele = null;
+      const said = scene(f);
+      if (f.s.player_entry && (f.sub === "films" || f.entering === "jellyfin")) {
+        const href = viewer_failed ? `https://${location.host}/#services/tele` : undefined;
+        const why = viewer_failed ? make("p", { role: "status" }, t.viewer_failed) : null;
+        return { ...said, top: [...said.top, why, make("div", { class: "buttons" }, tele_link(href))] };
+      }
+      return said;
+    },
     open_viewer: () => {
       if (state.player_entry === "new") location.hash = "services/player-name";
       else return open_viewer();

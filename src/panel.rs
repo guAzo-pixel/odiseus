@@ -332,6 +332,7 @@ enum No {
     /// A file cannot be called that, or too many are, or a folder does not go there.
     Name,
     Taken,
+    PlayerNumber,
     Inside,
     /// Why the file of a VPN is not used.
     Vpn(crate::protection::Refused),
@@ -371,6 +372,7 @@ impl IntoResponse for No {
             No::Binless => (StatusCode::CONFLICT, "no_bin"),
             No::Name => (StatusCode::UNPROCESSABLE_ENTITY, "name"),
             No::Taken => (StatusCode::CONFLICT, "taken"),
+            No::PlayerNumber => (StatusCode::UNPROCESSABLE_ENTITY, "player_number"),
             No::Inside => (StatusCode::CONFLICT, "inside"),
             No::Vpn(why) => {
                 use crate::protection::Refused;
@@ -2855,6 +2857,7 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
     let inside = request.uri().path().starts_with("/api/files/see/");
     let player = request.uri().path() == crate::compose::PLAYER_ENTRY;
     let ticket = request.uri().path() == player_entry::ISSUE;
+    let number = request.uri().path() == player_entry::NUMBER;
     let headers = request.headers();
     let says = |h: header::HeaderName| headers.get(h).and_then(|v| v.to_str().ok());
     let mut response = match panel.domain() {
@@ -2869,8 +2872,8 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
             let tunnel = headers.contains_key(DEVICE);
             if says(header::HOST) != Some(host.as_str()) {
                 StatusCode::MISDIRECTED_REQUEST.into_response()
-            } else if !safe
-                && (says(header::ORIGIN) != Some(&origin) || (player || ticket) && tunnel)
+            } else if (number || !safe && (player || ticket)) && tunnel
+                || !safe && says(header::ORIGIN) != Some(&origin)
             {
                 StatusCode::FORBIDDEN.into_response()
             } else {
@@ -4957,6 +4960,7 @@ mod tests {
             ("/api/codes", json!({})),
             ("/api/device/link", json!({})),
             ("/api/password", json!({})),
+            (player_entry::NUMBER, json!({"code": "123 456", "name": "Ana"})),
             ("/api/outside/link", json!({})),
             ("/api/outside/who", json!({ "what": "startover" })),
             ("/api/backup/key", json!({})),
@@ -5243,6 +5247,14 @@ mod tests {
             ask(Method::POST, issue, NAME, origin, false).await.status(),
             401
         );
+        for method in [Method::GET, Method::POST] {
+            let path = player_entry::NUMBER;
+            assert_eq!(
+                ask(method.clone(), path, NAME, origin, true).await.status(),
+                403
+            );
+            assert_eq!(ask(method, path, NAME, origin, false).await.status(), 401);
+        }
     }
 
     #[tokio::test]

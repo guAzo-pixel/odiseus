@@ -198,6 +198,10 @@ impl Jellyfin {
     }
 
     pub(crate) fn viewer_exists(&self, token: &str, id: &str) -> Result<bool, String> {
+        self.viewer(token, id).map(|user| user.is_some())
+    }
+
+    pub(crate) fn viewer(&self, token: &str, id: &str) -> Result<Option<Value>, String> {
         let response = self
             .agent
             .get(&format!("{}/Users/{id}", self.base))
@@ -207,11 +211,11 @@ impl Jellyfin {
             )
             .call();
         match response {
-            Err(ureq::Error::Status(404, _)) => Ok(false),
+            Err(ureq::Error::Status(404, _)) => Ok(None),
             Ok(r) if (200..300).contains(&r.status()) => {
                 let user = r.into_json().map_err(|e| e.to_string())?;
                 if Self::is_viewer(&user, id) {
-                    Ok(true)
+                    Ok(Some(user))
                 } else {
                     Err("Jellyfin did not return the recorded viewer".into())
                 }
@@ -220,11 +224,34 @@ impl Jellyfin {
         }
     }
 
+    pub(crate) fn authorize_number(
+        &self,
+        token: &str,
+        id: &str,
+        code: &str,
+    ) -> Result<bool, &'static str> {
+        let failed = "Could not authorize Quick Connect";
+        match self
+            .agent
+            .post(&format!("{}/QuickConnect/Authorize", self.base))
+            .set(
+                "Authorization",
+                &format!("{JF_ENTRY_ADMIN}, Token=\"{token}\""),
+            )
+            .query("code", code)
+            .query("userId", id)
+            .call()
+        {
+            Err(ureq::Error::Status(404, _)) => Ok(false),
+            Ok(r) if (200..300).contains(&r.status()) => r.into_json().map_err(|_| failed),
+            _ => Err(failed),
+        }
+    }
+
     pub(crate) fn viewer_session(&self, token: &str, id: &str, device: &str) -> Option<Value> {
         if !self.viewer_exists(token, id).ok()? {
             return None;
         }
-        let admin = format!("{JF_ENTRY_ADMIN}, Token=\"{token}\"");
         let client = format!(
             "MediaBrowser Client=\"Jellyfin Web\", Device=\"Browser\", DeviceId=\"{device}\", Version=\"12.2.0\""
         );
@@ -238,15 +265,7 @@ impl Jellyfin {
             .ok()?;
         let code = pending["Code"].as_str()?;
         let secret = pending["Secret"].as_str().filter(|s| !s.is_empty())?;
-        let authorized: bool = ask("POST", "/QuickConnect/Authorize")
-            .set("Authorization", &admin)
-            .query("code", code)
-            .query("userId", id)
-            .call()
-            .ok()?
-            .into_json()
-            .ok()?;
-        if !authorized {
+        if !self.authorize_number(token, id, code).ok()? {
             return None;
         }
         let login: Value = ask("POST", "/Users/AuthenticateWithQuickConnect")
@@ -1209,6 +1228,22 @@ mod tests {
         assert_eq!(
             requests[3].1,
             Some(json!({"Secret": "quick-connect-secret"}))
+        );
+    }
+
+    #[test]
+    fn quick_connect_distinguishes_an_unknown_number_from_a_player_failure() {
+        let (base, seen) = serve(&[(404, ""), (200, "false"), (503, "")]);
+        let player = Jellyfin {
+            base,
+            agent: agent(0),
+        };
+        assert_eq!(player.authorize_number("token", "viewer", "123456"), Ok(false));
+        assert_eq!(player.authorize_number("token", "viewer", "123456"), Ok(false));
+        assert!(player.authorize_number("token", "viewer", "123456").is_err());
+        assert_eq!(
+            seen.join().unwrap(),
+            ["POST /QuickConnect/Authorize?code=123456&userId=viewer"; 3]
         );
     }
 
