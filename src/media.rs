@@ -124,6 +124,7 @@ impl Bazarr {
 
 pub const JF_AUTH: &str =
     "MediaBrowser Client=\"Odiseus\", Device=\"server\", DeviceId=\"odiseus\", Version=\"0.1\"";
+const JF_ENTRY_ADMIN: &str = "MediaBrowser Client=\"Odiseus\", Device=\"panel\", DeviceId=\"odiseus-entry\", Version=\"0.1\"";
 
 pub struct Jellyfin {
     base: String,
@@ -134,7 +135,8 @@ pub struct Jellyfin {
 pub enum NoViewer {
     BadName,
     Taken,
-    Failed(String),
+    NotCreated(String),
+    MayHaveCreated(String),
 }
 
 /// The names that an account of the player can have here.
@@ -155,6 +157,110 @@ impl Jellyfin {
             base: format!("http://{ip}:8096"),
             agent: agent(5),
         }
+    }
+
+    /// The local port published by Caddy. Never forward credentials through a redirect.
+    pub(crate) fn for_entry(port: u16) -> Self {
+        Self {
+            base: format!("http://127.0.0.1:{port}"),
+            agent: agent(0),
+        }
+    }
+
+    pub(crate) fn with_viewer_admin<T>(
+        &self,
+        password: &str,
+        use_token: impl FnOnce(&str) -> T,
+    ) -> Option<T> {
+        let login: Value = self
+            .agent
+            .post(&format!("{}/Users/AuthenticateByName", self.base))
+            .set("Authorization", JF_ENTRY_ADMIN)
+            .send_json(json!({"Username": "admin", "Pw": password}))
+            .ok()?
+            .into_json()
+            .ok()?;
+        let token = login["AccessToken"].as_str().filter(|t| !t.is_empty())?;
+        let result = (login["User"]["Policy"]["IsAdministrator"] == true).then(|| use_token(token));
+        let _ = self
+            .agent
+            .post(&format!("{}/Sessions/Logout", self.base))
+            .set(
+                "Authorization",
+                &format!("{JF_ENTRY_ADMIN}, Token=\"{token}\""),
+            )
+            .call();
+        result
+    }
+
+    fn is_viewer(user: &Value, id: &str) -> bool {
+        user["Id"].as_str() == Some(id) && user["Policy"]["IsAdministrator"] == false
+    }
+
+    pub(crate) fn viewer_exists(&self, token: &str, id: &str) -> Result<bool, String> {
+        let response = self
+            .agent
+            .get(&format!("{}/Users/{id}", self.base))
+            .set(
+                "Authorization",
+                &format!("{JF_ENTRY_ADMIN}, Token=\"{token}\""),
+            )
+            .call();
+        match response {
+            Err(ureq::Error::Status(404, _)) => Ok(false),
+            Ok(r) if (200..300).contains(&r.status()) => {
+                let user = r.into_json().map_err(|e| e.to_string())?;
+                if Self::is_viewer(&user, id) {
+                    Ok(true)
+                } else {
+                    Err("Jellyfin did not return the recorded viewer".into())
+                }
+            }
+            _ => Err("Could not look up the Jellyfin viewer".into()),
+        }
+    }
+
+    pub(crate) fn viewer_session(&self, token: &str, id: &str, device: &str) -> Option<Value> {
+        if !self.viewer_exists(token, id).ok()? {
+            return None;
+        }
+        let admin = format!("{JF_ENTRY_ADMIN}, Token=\"{token}\"");
+        let client = format!(
+            "MediaBrowser Client=\"Jellyfin Web\", Device=\"Browser\", DeviceId=\"{device}\", Version=\"12.2.0\""
+        );
+        let ask =
+            |method: &str, path: &str| self.agent.request(method, &format!("{}{path}", self.base));
+        let pending: Value = ask("POST", "/QuickConnect/Initiate")
+            .set("Authorization", &client)
+            .call()
+            .ok()?
+            .into_json()
+            .ok()?;
+        let code = pending["Code"].as_str()?;
+        let secret = pending["Secret"].as_str().filter(|s| !s.is_empty())?;
+        let authorized: bool = ask("POST", "/QuickConnect/Authorize")
+            .set("Authorization", &admin)
+            .query("code", code)
+            .query("userId", id)
+            .call()
+            .ok()?
+            .into_json()
+            .ok()?;
+        if !authorized {
+            return None;
+        }
+        let login: Value = ask("POST", "/Users/AuthenticateWithQuickConnect")
+            .set("Authorization", &client)
+            .send_json(json!({"Secret": secret}))
+            .ok()?
+            .into_json()
+            .ok()?;
+        if !Self::is_viewer(&login["User"], id) {
+            return None;
+        }
+        let server = login["ServerId"].as_str().filter(|s| !s.is_empty())?;
+        let token = login["AccessToken"].as_str().filter(|s| !s.is_empty())?;
+        Some(json!({"Id": server, "UserId": id, "AccessToken": token}))
     }
 
     pub fn wizard_done(&self) -> Result<bool, String> {
@@ -247,22 +353,23 @@ impl Jellyfin {
         let name = viewer_name(name).ok_or(NoViewer::BadName)?;
         let auth = format!("{JF_AUTH}, Token=\"{token}\"");
         let users_url = format!("{}/Users", self.base);
-        let failed = |message: &str| NoViewer::Failed(message.into());
+        let not_created = |message: &str| NoViewer::NotCreated(message.into());
+        let may_have_created = |message: &str| NoViewer::MayHaveCreated(message.into());
         let users = json_of(
             self.agent
                 .get(&users_url)
                 .set("Authorization", &auth)
                 .call(),
         )
-        .map_err(|_| failed("Could not list Jellyfin users"))?;
+        .map_err(|_| not_created("Could not list Jellyfin users"))?;
         let users = users
             .as_array()
-            .ok_or_else(|| failed("Invalid Jellyfin user list"))?;
+            .ok_or_else(|| not_created("Invalid Jellyfin user list"))?;
         let folded_name = name.to_lowercase();
         for user in users {
             let existing = user["Name"]
                 .as_str()
-                .ok_or_else(|| failed("Missing name in Jellyfin user list"))?;
+                .ok_or_else(|| not_created("Missing name in Jellyfin user list"))?;
             if existing.to_lowercase() == folded_name {
                 return Err(NoViewer::Taken);
             }
@@ -271,28 +378,35 @@ impl Jellyfin {
         let mut bytes = [0; 32];
         SystemRandom::new()
             .fill(&mut bytes)
-            .map_err(|_| failed("Could not generate a viewer password"))?;
-        let mut created: Value = self
+            .map_err(|_| not_created("Could not generate a viewer password"))?;
+        let response = self
             .agent
             .post(&format!("{users_url}/New"))
             .set("Authorization", &auth)
-            .send_json(json!({"Name": name, "Password": STANDARD.encode(bytes)}))
-            .map_err(|_| failed("Could not create Jellyfin viewer"))?
+            .send_json(json!({"Name": name, "Password": STANDARD.encode(bytes)}));
+        let response = match response {
+            Ok(r) if (200..300).contains(&r.status()) => r,
+            Err(ureq::Error::Status(400..=499, _)) => {
+                return Err(not_created("Could not create Jellyfin viewer"));
+            }
+            _ => return Err(may_have_created("Could not create Jellyfin viewer")),
+        };
+        let mut created: Value = response
             .into_json()
-            .map_err(|_| failed("Invalid Jellyfin viewer creation response"))?;
+            .map_err(|_| may_have_created("Invalid Jellyfin viewer creation response"))?;
         let id = created["Id"]
             .as_str()
             .filter(|id| {
                 !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
             })
-            .ok_or_else(|| failed("Jellyfin did not return a valid viewer ID"))?
+            .ok_or_else(|| may_have_created("Jellyfin did not return a valid viewer ID"))?
             .to_owned();
         if users.iter().any(|user| {
             user["Id"]
                 .as_str()
                 .is_some_and(|existing| existing.eq_ignore_ascii_case(&id))
         }) {
-            return Err(failed("Jellyfin returned an existing user ID"));
+            return Err(may_have_created("Jellyfin returned an existing user ID"));
         }
 
         let user_url = format!("{users_url}/{id}");
@@ -318,7 +432,7 @@ impl Jellyfin {
                 .post(&format!("{user_url}/Policy"))
                 .set("Authorization", &auth)
                 .send_json(policy)
-                .is_ok()
+                .is_ok_and(|r| (200..300).contains(&r.status()))
             {
                 return Ok(id);
             }
@@ -331,13 +445,13 @@ impl Jellyfin {
             .delete(&user_url)
             .set("Authorization", &auth)
             .call()
-            .is_err()
+            .is_ok_and(|r| (200..300).contains(&r.status()))
         {
-            return Err(NoViewer::Failed(format!(
-                "{message}. Could not delete the new Jellyfin viewer"
-            )));
+            return Err(not_created(message));
         }
-        Err(failed(message))
+        Err(NoViewer::MayHaveCreated(format!(
+            "{message}. Could not delete the new Jellyfin viewer"
+        )))
     }
 
     pub fn libraries(&self, token: &str) -> Result<Vec<Value>, String> {
@@ -1062,6 +1176,79 @@ mod tests {
     }
 
     #[test]
+    fn quick_connect_uses_the_recorded_id_and_only_returns_viewer_credentials() {
+        let (base, seen) = serve_with(
+            &[
+                (200, r#"{"Id":"viewer","Policy":{"IsAdministrator":false}}"#),
+                (200, r#"{"Code":"123456","Secret":"quick-connect-secret"}"#),
+                (200, "true"),
+                (
+                    200,
+                    r#"{"ServerId":"player","AccessToken":"viewer-token","User":{"Id":"viewer","Policy":{"IsAdministrator":false}}}"#,
+                ),
+            ],
+            |request, body| (request, serde_json::from_slice::<Value>(&body).ok()),
+        );
+        let player = Jellyfin {
+            base,
+            agent: agent(0),
+        };
+        let session = player.viewer_session("admin-token", "viewer", "browser");
+        assert_eq!(
+            session,
+            Some(json!({"Id": "player", "UserId": "viewer", "AccessToken": "viewer-token"}))
+        );
+        let requests = seen.join().unwrap();
+        assert_eq!(requests[0].0, "GET /Users/viewer");
+        assert_eq!(requests[1].0, "POST /QuickConnect/Initiate");
+        assert_eq!(
+            requests[2].0,
+            "POST /QuickConnect/Authorize?code=123456&userId=viewer"
+        );
+        assert_eq!(requests[3].0, "POST /Users/AuthenticateWithQuickConnect");
+        assert_eq!(
+            requests[3].1,
+            Some(json!({"Secret": "quick-connect-secret"}))
+        );
+    }
+
+    #[test]
+    fn quick_connect_refuses_a_recorded_user_who_is_now_an_administrator() {
+        let (base, seen) = serve(&[(200, r#"{"Id":"viewer","Policy":{"IsAdministrator":true}}"#)]);
+        let player = Jellyfin {
+            base,
+            agent: agent(0),
+        };
+        assert!(
+            player
+                .viewer_session("admin-token", "viewer", "browser")
+                .is_none()
+        );
+        assert_eq!(seen.join().unwrap(), ["GET /Users/viewer"]);
+    }
+
+    #[test]
+    fn only_a_jellyfin_404_means_the_recorded_viewer_is_gone() {
+        let (base, seen) = serve(&[
+            (200, r#"{"Id":"viewer","Policy":{"IsAdministrator":false}}"#),
+            (404, ""),
+            (403, ""),
+            (503, ""),
+            (200, "{}"),
+        ]);
+        let j = Jellyfin {
+            base,
+            agent: agent(0),
+        };
+        assert_eq!(j.viewer_exists("token", "viewer"), Ok(true));
+        assert_eq!(j.viewer_exists("token", "viewer"), Ok(false));
+        for _ in 0..3 {
+            assert!(j.viewer_exists("token", "viewer").is_err());
+        }
+        assert_eq!(seen.join().unwrap(), ["GET /Users/viewer"; 5]);
+    }
+
+    #[test]
     fn jellyfin_leaves_an_existing_user_alone() {
         let (base, seen) = serve(&[(200, r#"[{"Name":"ÉVA","Id":"existing-1"}]"#)]);
         let j = Jellyfin {
@@ -1090,6 +1277,46 @@ mod tests {
     }
 
     #[test]
+    fn jellyfin_creation_failures_distinguish_refusal_from_uncertainty() {
+        let (base, seen) = serve(&[
+            (503, ""),
+            (200, "[]"),
+            (400, ""),
+            (200, "[]"),
+            (503, ""),
+            // The server closes after this list, leaving the following POST without a response.
+            (200, "[]"),
+        ]);
+        let j = Jellyfin {
+            base,
+            agent: agent(0),
+        };
+        for _ in 0..2 {
+            assert!(matches!(
+                j.add_viewer("token", "Eva"),
+                Err(NoViewer::NotCreated(_))
+            ));
+        }
+        for _ in 0..2 {
+            assert!(matches!(
+                j.add_viewer("token", "Eva"),
+                Err(NoViewer::MayHaveCreated(_))
+            ));
+        }
+        assert_eq!(
+            seen.join().unwrap(),
+            [
+                "GET /Users",
+                "GET /Users",
+                "POST /Users/New",
+                "GET /Users",
+                "POST /Users/New",
+                "GET /Users",
+            ]
+        );
+    }
+
+    #[test]
     fn jellyfin_deletes_the_new_viewer_if_its_policy_is_refused() {
         let (base, seen) = serve(&[
             (200, "[]"),
@@ -1101,7 +1328,7 @@ mod tests {
             base,
             agent: agent(5),
         };
-        let failure = NoViewer::Failed("Could not set Jellyfin viewer policy".into());
+        let failure = NoViewer::NotCreated("Could not set Jellyfin viewer policy".into());
         assert_eq!(j.add_viewer("token", "Eva"), Err(failure));
         assert_eq!(
             seen.join().unwrap(),
@@ -1121,8 +1348,25 @@ mod tests {
             base,
             agent: agent(5),
         };
-        let failure = NoViewer::Failed("Jellyfin did not return a viewer policy".into());
+        let failure = NoViewer::NotCreated("Jellyfin did not return a viewer policy".into());
         assert_eq!(j.add_viewer("token", "Eva"), Err(failure));
+        assert_eq!(
+            seen.join().unwrap(),
+            ["GET /Users", "POST /Users/New", "DELETE /Users/viewer-1"]
+        );
+    }
+
+    #[test]
+    fn a_failed_cleanup_may_leave_the_new_viewer_in_jellyfin() {
+        let (base, seen) = serve(&[(200, "[]"), (200, r#"{"Id":"viewer-1"}"#), (503, "")]);
+        let j = Jellyfin {
+            base,
+            agent: agent(0),
+        };
+        assert!(matches!(
+            j.add_viewer("token", "Eva"),
+            Err(NoViewer::MayHaveCreated(_))
+        ));
         assert_eq!(
             seen.join().unwrap(),
             ["GET /Users", "POST /Users/New", "DELETE /Users/viewer-1"]

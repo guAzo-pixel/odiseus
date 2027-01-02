@@ -805,10 +805,11 @@ function status(apps, bar, codes, secret, entry) {
     const own = look.server.trim(), foreign = at === "services" && sub === theirs_screen ? theirs.islands() : at === "services" && sub === video_screen ? videos.islands() : at === "services" && Object.hasOwn(libraries, sub) && lib.has(sub) ? lib.islands(sub, role(libraries[sub])) : null, taken = at === "services" ? removal.islands({ ...f, sub }) : null;
     // On its pages the ship is beside the words, and the islands are not there.
     const boat = f.down && k.downloads.boat(sub);
+    const viewer = at === "services" && sub === "player-name" && entry.viewer;
     drawing.tell({
       downloads: ship_state(s.downloads, f.down ? sub : "", f.down && ["hire", "key", "give"].includes(sub) ? k.downloads.hiring() : null), boat: !!boat,
       hurt: mending ? 1 - (mending.at - 1) / mending.of : !bad.length ? 0 : ["save", "copies", "kept", "update"].includes(bad[0].kind) ? 0.6 : 1, known: !gone && (!!mending || !!r),
-      islands: f.down ? [] : foreign ?? taken ?? f.islands, group: !foreign && !taken && f.group, picked: foreign || taken ? null : picked,
+      islands: viewer ? [{ id: "jellyfin", name: role("jellyfin"), x: 0.74, uses: [] }] : f.down ? [] : foreign ?? taken ?? f.islands, group: !foreign && !taken && f.group, picked: foreign || taken || viewer ? null : picked,
       offers: f.keep || f.preparing ? firsts.map((id) => ({ id, name: t.firsts[id][0], tight: f.keep && !s.choices.some((c) => c.includes(id)), chosen: (f.keep ?? f.preparing.order.packages).includes(id), have: !!f.preparing && !s.offers.includes(id), step: f.at_now === id && s.offers.includes(id) ? (f.preparing.step.at - 0.5) / f.preparing.step.of : null })) : [...Object.keys(packages).map((id) => ({ id, name: t.packages[id].short, have: !f.offers.includes(id), tight: !!s.tight?.[id], step: adding?.order.package === id ? (adding.step ? (adding.step.at - 0.5) / adding.step.of : 0.02) : null })), { id: "video", name: t.video.title, have: !!s.video?.added }],
       tunnel: ["ready", "offline"].includes(f.o?.stage), nights: f.nights.map((n, i) => (i && i < 6 && new Date(n.at * 1000).toDateString() !== new Date(f.nights[i - 1].at * 1000).toDateString() ? when(n.at).split(",")[0] : when(n.at))), night, copying: f.saving || !!b?.photos?.running, photos: apps.has("immich"), empty: !apps.size,
       quiet: at === "mine" ? !!sub : !!views[at]?.quiet,
@@ -1057,7 +1058,7 @@ const stores = {
 };
 
 // What an app is going to ask for, before it opens. What is known by heart is remembered in this browser.
-function entries(apps) {
+function entries(apps, state) {
   const key = "odiseus-known";
   let known = [], app = "", all = null, hiding, turn = 0, parts = [];
   try { const v = JSON.parse(localStorage.getItem(key)); if (Array.isArray(v)) known = v; } catch { /* private window */ }
@@ -1101,9 +1102,46 @@ function entries(apps) {
       make("div", { class: "buttons" }, make("a", { class: "button main", href: apps.get(a), target: "_blank", rel: "noreferrer" }, t.enter_open(purpose(a))), make("a", { class: "button", href: "#services" }, t.back)),
       make("p", { class: "small soft" }, `${t.enter_mind} ${t.enter_yours}`)];
   };
+  const open_viewer = async (name) => {
+    const tab = window.open("about:blank", "_blank");
+    if (tab) {
+      tab.opener = null;
+      try {
+        const answer = await call("/api/player/entry", { name });
+        if (answer.name_needed) {
+          tab.close();
+          state.player_entry = "new";
+          location.hash = "services/player-name";
+          return;
+        }
+        tab.location.replace(answer.url);
+        state.player_entry = "ready";
+        if (name !== undefined) location.hash = "services";
+        return;
+      } catch (e) {
+        tab.close();
+        if (e instanceof Refused && ["name", "taken", "enter", "busy"].includes(e.message)) throw e;
+      }
+    }
+    location.hash = "services/enter-jellyfin";
+    say(t.viewer_failed);
+  };
+  const name = make("input", { id: "viewer-name", type: "text", maxlength: 20, autocomplete: "off", required: true });
+  const submit = make("button", { type: "submit", class: "main" }, t.viewer_open);
+  const form = make("form", { onsubmit: (e) => { e.preventDefault(); run(submit, () => open_viewer(name.value)); } },
+    make("label", { for: name.id }, t.viewer_name, name), make("div", { class: "buttons" }, submit,
+      make("a", { class: "button", href: "#services/enter-jellyfin" }, t.viewer_password)));
+  const first_viewer = () => [make("h1", {}, t.viewer_title), make("p", { class: "first" }, t.viewer_why, " ", make("b", {}, t.viewer_no_password)), form];
   const knows = (a) => known.includes(a);
   // Where a link to an app goes: to the app, or to the sheet for who does not know yet.
-  return { sheet, hide, known: knows, way: (a) => (knows(a) ? { href: apps.get(a), target: "_blank", rel: "noreferrer" } : { href: `#services/enter-${a}` }) };
+  return {
+    sheet, hide, known: knows, first_viewer, viewer: !!state.player_entry,
+    open_viewer: () => {
+      if (state.player_entry === "new") location.hash = "services/player-name";
+      else return open_viewer();
+    },
+    way: (a) => (knows(a) ? { href: apps.get(a), target: "_blank", rel: "noreferrer" } : { href: `#services/enter-${a}` }),
+  };
 }
 
 function home(s) {
@@ -1126,7 +1164,7 @@ function home(s) {
     }, "main");
     return { box, hide, show };
   };
-  const secret = shown_secret(), entry = entries(apps), how = status(apps, bar, s.codes, secret, entry);
+  const secret = shown_secret(), entry = entries(apps, s), how = status(apps, bar, s.codes, secret, entry);
   leave = () => { secret.hide(); entry.hide(); };
   const device = (d) => make("li", {}, make("div", {}, make("b", {}, d.name), make("span", {}, `${t.added} ${day(d.added)}, ${t.used} ${day(d.used)}`)),
     button(t.remove, async () => {

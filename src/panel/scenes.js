@@ -48,7 +48,8 @@ export function scenes(k) {
   // An app opens in another tab, so the panel stays where it was.
   const link = (to, label, kind = "") => (to.startsWith("http") ? site(to, label, kind) : make("a", { class: `button ${kind}`, href: `#${to}` }, label));
   // Who does not know yet what an app will ask for sees it first (docs/specs/first-entry.md).
-  const go_in = (a, kind) => link(own[a] ?? (k.entry.known(a) ? k.apps.get(a) : `services/enter-${a}`), t.app_open, kind);
+  const go_in = (a, kind) => a === "jellyfin" && k.entry.viewer ? button(t.app_open, k.entry.open_viewer, kind)
+    : link(own[a] ?? (k.entry.known(a) ? k.apps.get(a) : `services/enter-${a}`), t.app_open, kind);
   const word = (to, label) => make("a", { href: `#${to}` }, label);
   const title = (text, why, kind) => [make("h1", { class: kind }, text), why ? make("p", { class: "first" }, why) : null];
   const buttons = (...all) => (all.some(Boolean) ? make("div", { class: "buttons" }, ...all.filter(Boolean)) : null);
@@ -153,7 +154,7 @@ export function scenes(k) {
       const decide = wrong.filter((m) => m.action.do !== "repair");
       if (decide.length) box.push(make("ul", { class: "matters" }, ...decide.map(k.matter)));
       box.push(make("p", { class: "soft" }, needs.length || needed.length ? [needs.length && t.works_with(all_of(needs)), needed.length && t.needed_by(all_of(needed), needed.length)].filter(Boolean).join(" ") : t.works_alone));
-      if (!own[a] && !off && k.entry.known(a)) box.push(buttons(link(`services/enter-${a}`, t.enter_how)));
+      if (!own[a] && !off && (a === "jellyfin" || k.entry.known(a))) box.push(buttons(link(`services/enter-${a}`, t.enter_how)));
       if (own[a]) box.push(buttons(link("mine/phone", t.to_phone)));
       // What it is for comes first, and then what it is called in the shop (small-catalog, R2).
       else if (k.stores[a]) box.push(details(t.to_phone, make("p", {}, t.phone_app[a]),
@@ -178,6 +179,10 @@ export function scenes(k) {
     if (Object.hasOwn(libraries, f.sub) && k.library.has(f.sub)) return k.library.scene(f.sub);
     if (!k.apps.size) return { top: [...title(t.isles_none, t.isles_none_why), buttons(link("add", t.at.add, "main"), taken(s), k.theirs.link(), s.video?.added && k.videos.link())], foot: [] };
     const foot = [k.classic ? table(f) : islands(f)];
+    if (f.sub === "player-name" && k.entry.viewer && !f.gone && !["off", "wrong"].includes(f.state("jellyfin"))) {
+      const notes = t.viewer_notes.map(([heading, why]) => make("section", {}, make("h2", {}, heading), make("p", {}, why)));
+      return { top: [make("p", { class: "soft" }, role("jellyfin")), ...k.entry.first_viewer()], foot: [make("div", { class: "three" }, ...notes)] };
+    }
     // Off or broken, the card says it instead.
     if (f.entering && !f.gone && !["off", "wrong"].includes(f.state(f.entering))) return { top: k.entry.sheet(f.entering), foot: [k.classic ? table({ ...f, picked: null }) : islands(f)] };
     if (f.sub === "password") return { top: [...title(t.pass_title, t.pass_why), k.secret.box, buttons(k.secret.show, link("services", t.back))], foot };

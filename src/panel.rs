@@ -186,6 +186,7 @@ struct Live {
     sessions: VecDeque<Session>,
     waiting: VecDeque<Waiting>,
     new_key: Option<NewKey>,
+    player_tickets: VecDeque<player_entry::Ticket>,
 }
 
 /// A key for the backups that was shown, but nobody has said yet that it is saved.
@@ -217,6 +218,8 @@ pub struct Panel {
     chosen: Mutex<Vec<(String, Instant, Vec<String>)>>,
     /// Held while the look of the player is written.
     styling: Mutex<()>,
+    /// Serializes viewer creation and the temporary administrator sessions for entry.
+    player_entry: Mutex<()>,
     /// For the player's settings file, which anyone asks for.
     settings: Arc<Semaphore>,
     /// The same of the files, and how each zip is called.
@@ -495,6 +498,7 @@ impl Panel {
             seeing: Arc::new(Semaphore::new(PHOTOS_AT_ONCE)),
             photos: Photos::default(),
             styling: Mutex::default(),
+            player_entry: Mutex::default(),
             settings: Arc::new(Semaphore::new(4)),
             files: Files::default(),
             held: Mutex::default(),
@@ -1238,7 +1242,13 @@ impl Panel {
     }
 
     /// What the page shows. Without a session, only whether there is a way in (R6).
-    fn look(&self, domain: &str, token: Option<&str>, now: Instant) -> Result<Value, No> {
+    fn look(
+        &self,
+        domain: &str,
+        token: Option<&str>,
+        tunnel: bool,
+        now: Instant,
+    ) -> Result<Value, No> {
         let saved = self.read(domain)?;
         let live = self.live_of(domain);
         if Self::session(&live, token, now).is_err() {
@@ -1249,6 +1259,8 @@ impl Panel {
             .iter()
             .map(|d| json!({ "id": d.id, "name": d.name, "added": d.added, "used": d.used }))
             .collect();
+        let recent = Self::recent(&live, token, now).is_ok();
+        drop(live);
         let apps: Vec<Value> = installed::server(&self.state.join("package"))
             .map(|p| compose::web_ports(&p))
             .unwrap_or_default()
@@ -1257,11 +1269,13 @@ impl Panel {
             .collect();
         Ok(json!({
             "entered": true,
-            "recent": Self::recent(&live, token, now).is_ok(),
+            "recent": recent,
             "version": env!("CARGO_PKG_VERSION"),
             "devices": devices,
             "codes": saved.codes.len(),
-            "apps": apps
+            "apps": apps,
+            "player_entry": (!tunnel && self.player_entry_available())
+                .then(|| self.player_entry_state()),
         }))
     }
 }
@@ -2814,6 +2828,7 @@ struct Visit {
     token: Option<String>,
     /// The device in the tunnel that it comes from. Caddy takes it away from what comes otherwise.
     device: Option<IpAddr>,
+    tunnel: bool,
 }
 
 fn cookie(headers: &HeaderMap) -> Option<String> {
@@ -2838,15 +2853,25 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
     let sample = request.uri().path().starts_with("/look/sample/");
     // A PDF opens inside the page. The page itself goes inside nothing.
     let inside = request.uri().path().starts_with("/api/files/see/");
+    let player = request.uri().path() == crate::compose::PLAYER_ENTRY;
+    let ticket = request.uri().path() == player_entry::ISSUE;
     let headers = request.headers();
     let says = |h: header::HeaderName| headers.get(h).and_then(|v| v.to_str().ok());
     let mut response = match panel.domain() {
         Ok(Some(domain)) => {
-            let origin = format!("https://{domain}");
+            let host = if player {
+                format!("jellyfin.{domain}")
+            } else {
+                domain.clone()
+            };
+            let origin = format!("https://{host}");
             let safe = request.method() == Method::GET || request.method() == Method::HEAD;
-            if says(header::HOST) != Some(&domain) {
+            let tunnel = headers.contains_key(DEVICE);
+            if says(header::HOST) != Some(host.as_str()) {
                 StatusCode::MISDIRECTED_REQUEST.into_response()
-            } else if !safe && says(header::ORIGIN) != Some(&origin) {
+            } else if !safe
+                && (says(header::ORIGIN) != Some(&origin) || (player || ticket) && tunnel)
+            {
                 StatusCode::FORBIDDEN.into_response()
             } else {
                 let token = cookie(headers);
@@ -2856,6 +2881,7 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
                     domain,
                     token,
                     device,
+                    tunnel,
                 });
                 next.run(request).await
             }
@@ -2867,7 +2893,9 @@ async fn guard(State(panel): State<Arc<Panel>>, mut request: Request, next: Next
     for (name, value) in [
         (
             "content-security-policy",
-            if sample {
+            if player {
+                player_entry::csp()
+            } else if sample {
                 "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
             } else if inside {
                 "default-src 'none'; frame-ancestors 'self'"
@@ -3485,6 +3513,8 @@ fn takes_gzip(headers: &HeaderMap) -> bool {
 
 #[path = "panel_look.rs"]
 mod look_page;
+#[path = "panel_player_entry.rs"]
+mod player_entry;
 
 /// What Caddy reaches. Nothing of the root's socket is here (R8).
 pub fn router(panel: Arc<Panel>) -> Router {
@@ -3695,8 +3725,9 @@ pub fn router(panel: Arc<Panel>) -> Router {
         .route(
             "/api/look",
             get(|State(p): Shared, Extension(v): Who| {
-                apart(p, v, |p, d, t| {
-                    Ok(Json(p.look(d, t, Instant::now())?).into_response())
+                let tunnel = v.tunnel;
+                apart(p, v, move |p, d, t| {
+                    Ok(Json(p.look(d, t, tunnel, Instant::now())?).into_response())
                 })
             }),
         )
@@ -4394,6 +4425,7 @@ pub fn router(panel: Arc<Panel>) -> Router {
             ),
         )
         .merge(look_page::routes())
+        .merge(player_entry::routes())
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(Arc::clone(&panel), guard))
         .with_state(panel)
@@ -5153,6 +5185,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn player_entry_checks_the_origin_and_tunnel_before_the_ticket() {
+        let d = tempfile::tempdir().unwrap();
+        let p = panel(d.path());
+        let player = "jellyfin.h.duckdns.org";
+        let entry = crate::compose::PLAYER_ENTRY;
+        let ask = async |method, path, host, origin, tunnel| {
+            let mut r = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, host)
+                .header(header::ORIGIN, origin);
+            if tunnel {
+                r = r.header(DEVICE, "unknown");
+            }
+            let body = if path == entry {
+                "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+            } else {
+                "{}"
+            };
+            router(Arc::clone(&p))
+                .oneshot(r.body(Body::from(body)).unwrap())
+                .await
+                .unwrap()
+        };
+        let r = ask(Method::GET, entry, player, "null", false).await;
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(r.headers()[header::REFERRER_POLICY], "no-referrer");
+        let policy = r.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(policy.contains("script-src 'sha256-"));
+        assert!(policy.contains("frame-ancestors 'none'"));
+        assert_eq!(
+            ask(Method::GET, entry, NAME, "null", false).await.status(),
+            421
+        );
+
+        let origin = "https://jellyfin.h.duckdns.org";
+        for (origin, tunnel) in [
+            ("https://h.duckdns.org", false),
+            (origin, true),
+            (origin, false),
+        ] {
+            let r = ask(Method::POST, entry, player, origin, tunnel).await;
+            assert_eq!(r.status(), 403);
+            assert!(to_bytes(r.into_body(), 1024).await.unwrap().is_empty());
+        }
+        let issue = player_entry::ISSUE;
+        let origin = "https://h.duckdns.org";
+        assert_eq!(
+            ask(Method::POST, issue, NAME, origin, true).await.status(),
+            403
+        );
+        assert_eq!(
+            ask(Method::POST, issue, NAME, origin, false).await.status(),
+            401
+        );
+    }
+
+    #[tokio::test]
     async fn the_files_are_only_for_who_is_in() {
         let d = tempfile::tempdir().unwrap();
         let p = panel(d.path());
@@ -5492,7 +5585,8 @@ mod tests {
         b.add(&p, Some(&secret(&p.link().unwrap()))).await;
         p.link().unwrap();
         let token = b.cookie.as_deref();
-        let seen = |name: &str| p.look(name, token, Instant::now()).unwrap()["entered"] == true;
+        let seen =
+            |name: &str| p.look(name, token, false, Instant::now()).unwrap()["entered"] == true;
         assert!(seen(NAME));
         assert!(!seen("other.duckdns.org"));
         assert!(!seen(NAME), "it does not come back with the name");
