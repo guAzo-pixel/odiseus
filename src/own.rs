@@ -117,6 +117,23 @@ pub fn read(
     keys: &[[u8; 32]],
     installed: &Version,
 ) -> Result<Release, Refused> {
+    match read_offer(file, signature, keys, installed)? {
+        Offer::Newer(release) => Ok(release),
+        Offer::NotNewer(_) => Err(Refused::NotNewer),
+    }
+}
+
+pub(crate) enum Offer {
+    Newer(Release),
+    NotNewer(Version),
+}
+
+pub(crate) fn read_offer(
+    file: &[u8],
+    signature: &[u8],
+    keys: &[[u8; 32]],
+    installed: &Version,
+) -> Result<Offer, Refused> {
     if file.len() > FILE_LIMIT {
         return Err(Refused::FileTooLarge);
     }
@@ -146,13 +163,17 @@ pub fn read(
         return Err(Refused::Prerelease);
     }
     if !version.cmp_precedence(installed).is_gt() {
-        return Err(Refused::NotNewer);
+        return Ok(Offer::NotNewer(version));
     }
     let from = parse_version(&manifest.from).ok_or(Refused::FromVersion)?;
     if installed.cmp_precedence(&from).is_lt() {
         return Err(Refused::InstalledTooOld);
     }
-    let sha256 = parse_digest(&manifest.sha256).ok_or(Refused::DigestField)?;
+    let sha256 = manifest
+        .sha256
+        .as_str()
+        .and_then(hex_32)
+        .ok_or(Refused::DigestField)?;
     let size = manifest
         .size
         .as_u64()
@@ -172,21 +193,20 @@ pub fn read(
     }) {
         return Err(Refused::News);
     }
-    Ok(Release {
+    Ok(Offer::Newer(Release {
         version,
         from,
         news,
         size,
         sha256,
-    })
+    }))
 }
 
 fn parse_version(value: &Value) -> Option<Version> {
     Version::parse(value.as_str()?).ok()
 }
 
-fn parse_digest(value: &Value) -> Option<[u8; 32]> {
-    let hex = value.as_str()?;
+pub(crate) fn hex_32(hex: &str) -> Option<[u8; 32]> {
     if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }

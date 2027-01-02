@@ -1,8 +1,13 @@
 #!/bin/sh
 # Builds what a release publishes, in dist/ (spec: docs/specs/ready-download.md).
 set -eu
-cd "$(dirname "$0")/.."
 
+if [ -n "${ODISEUS_SELF_URL+x}${ODISEUS_SELF_KEYS+x}" ]; then
+    echo "Unset ODISEUS_SELF_URL and ODISEUS_SELF_KEYS before building a release." >&2
+    exit 1
+fi
+
+cd "$(dirname "$0")/.."
 cargo build --release --locked
 version=$(target/release/odiseus --version | cut -d' ' -f2)
 rm -rf dist
