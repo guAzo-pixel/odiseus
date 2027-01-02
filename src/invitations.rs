@@ -133,10 +133,13 @@ impl Invitations {
     /// False if there was nothing to cancel: it was used already, or there is no such one.
     pub fn cancel(&self, id: &str) -> Result<bool, String> {
         self.edit(|entries| {
-            let found = entries.iter_mut().map(|entry| &mut entry.invitation).find(
-                |invitation| invitation.id == id && invitation.state == State::Pending,
-            );
-            Ok(found.map(|invitation| invitation.state = State::Cancelled).is_some())
+            let found = entries
+                .iter_mut()
+                .map(|entry| &mut entry.invitation)
+                .find(|invitation| invitation.id == id && invitation.state == State::Pending);
+            Ok(found
+                .map(|invitation| invitation.state = State::Cancelled)
+                .is_some())
         })
     }
 
