@@ -17,6 +17,7 @@ pub mod files;
 pub mod home;
 pub mod install;
 pub mod installed;
+pub mod invitations;
 pub mod lan;
 pub mod languages;
 pub mod large;
