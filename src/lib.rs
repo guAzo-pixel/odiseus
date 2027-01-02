@@ -5,6 +5,7 @@ pub mod audio;
 pub mod backup;
 pub mod choice;
 pub mod cloudflare;
+pub mod code;
 pub mod compose;
 pub mod computer;
 pub mod doctor;

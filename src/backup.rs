@@ -36,6 +36,8 @@ const FORMAT_LANGUAGE: u32 = 3;
 const FORMAT_REMOVED: u32 = 4;
 /// The one with `downloads`: an older Odiseus would open them.
 const FORMAT_DOWNLOADS: u32 = 5;
+/// The one with `without_faces`, which an older Odiseus would not carry over.
+const FORMAT_WITHOUT_FACES: u32 = 6;
 /// Name of the file while it is being written.
 const PARTIAL: (&str, &str) = (".odiseus-backup-", ".partial");
 const PARTS: [&str; 3] = ["package", "apps", "secrets"];
@@ -70,6 +72,9 @@ pub struct Manifest {
     /// secrets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downloads: Option<String>,
+    /// Odiseus turned the finding of faces off in the app of the photos, whose data says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_faces: bool,
     /// Digest of this manifest (with this field empty) and of everything in `PARTS`.
     pub digest: String,
 }
@@ -649,8 +654,10 @@ pub fn backup(
     for part in PARTS {
         tidy(&to.join(part), true)?;
     }
+    let without_faces = places.state().join(crate::server::FACES_OFF).exists();
     let mut manifest = Manifest {
         format: match (&about.downloads, &about.language, about.hidden.is_empty()) {
+            _ if without_faces => FORMAT_WITHOUT_FACES,
             (Some(_), ..) => FORMAT_DOWNLOADS,
             _ if !about.removed.is_empty() => FORMAT_REMOVED,
             (None, Some(_), _) => FORMAT_LANGUAGE,
@@ -669,6 +676,7 @@ pub fn backup(
         removed: about.removed,
         language: about.language,
         downloads: about.downloads,
+        without_faces,
         digest: String::new(),
     };
     manifest.digest = digest(to, &manifest)?;
@@ -763,7 +771,7 @@ pub fn only_the_door(places: &Places) -> bool {
 
 const DOOR: &str = "before-restore";
 /// What a restore writes in `state` besides the database. The way in finds its own again.
-const RECORDS: [&str; 7] = [
+const RECORDS: [&str; 8] = [
     RESTORED,
     crate::protection::FILE,
     "data-root",
@@ -771,6 +779,7 @@ const RECORDS: [&str; 7] = [
     "data-root-device",
     "hidden-folders",
     crate::removed::FILE,
+    crate::server::FACES_OFF,
 ];
 const DATABASE: [&str; 4] = [
     "odiseus.db",
@@ -967,10 +976,11 @@ fn verify(file: &Path, to: &Path, key: Option<&str>) -> Result<Unpacked, String>
         FORMAT_LANGUAGE,
         FORMAT_REMOVED,
         FORMAT_DOWNLOADS,
+        FORMAT_WITHOUT_FACES,
     ];
     if !known.iter().any(|f| format["format"] == *f) {
         return Err(format!(
-            "this backup has format {}, and this Odiseus knows up to {FORMAT_DOWNLOADS}. Use a newer Odiseus",
+            "this backup has format {}, and this Odiseus knows up to {FORMAT_WITHOUT_FACES}. Use a newer Odiseus",
             format["format"]
         ));
     }
@@ -1613,6 +1623,7 @@ mod tests {
             removed: vec![],
             language: None,
             downloads: None,
+            without_faces: false,
             digest: String::new(),
         };
         let mut seen = vec![digest(d.path(), &manifest).unwrap()];

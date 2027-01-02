@@ -500,6 +500,15 @@ impl State {
             .optional()?)
     }
 
+    /// A new image for an app that this server does not run, so there is nothing to update.
+    pub fn set_image(&self, name: &str, image: &str) -> Result<(), StateError> {
+        self.db.execute(
+            "UPDATE services SET image = ?2 WHERE name = ?1",
+            params![name, image],
+        )?;
+        Ok(())
+    }
+
     /// The image of an app that some package has.
     pub fn service_image(&self, name: &str) -> Result<Option<String>, StateError> {
         match self.is_removable(name)? {

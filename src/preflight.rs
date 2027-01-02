@@ -41,6 +41,8 @@ pub struct Facts {
     /// The memory of this machine, and what all its apps need, in MB. Zero is not known.
     pub memory: u64,
     pub memory_needed: u64,
+    /// They fit because they do without finding faces in the photos.
+    pub without_faces: bool,
     /// A new app that only opens by a name, on a server without one.
     pub needs_name: Option<String>,
     /// New apps write hidden attributes in their files, and the disk of the data refuses them.
@@ -240,7 +242,7 @@ pub fn decide(f: &Facts, ports_needed: &[u16]) -> Vec<String> {
             "The data folder {root} is not on the disk Odiseus installed to. Is the disk mounted?"
         ));
     }
-    if !fits(f.memory, f.memory_needed) {
+    if !fits(f.memory, f.memory_needed) && !f.without_faces {
         p.push(format!(
             "This machine has {} GB of memory, and all its apps need one with {} GB. {}dd memory to the machine.",
             sold_as(f.memory),
@@ -440,6 +442,7 @@ pub fn gather(
         memory: memory(),
         // Only for whoever adds apps: what is here already is never stopped by this.
         memory_needed: 0,
+        without_faces: false,
         needs_name: None,
         loses_attributes: false,
         taken: None,
@@ -472,6 +475,7 @@ mod tests {
             lock_busy: false,
             memory: 3800,
             memory_needed: 0,
+            without_faces: false,
             needs_name: None,
             loses_attributes: false,
             taken: None,
@@ -532,6 +536,37 @@ mod tests {
             Some(7424)
         );
         assert!(fits(0, 9000), "not known");
+    }
+
+    #[test]
+    fn a_machine_of_6_has_films_and_photos_without_finding_faces() {
+        use crate::adapters::{fits, leaves_out_faces, trim, without_faces};
+        let apps = |names: &[&str]| crate::package::apps(names);
+        let (films, photos) = (apps(&["multimedia"]), apps(&["photos"]));
+        let both = apps(&["multimedia", "photos"]);
+        // What the system sees in machines of 4, 6 and 8 GB.
+        for (memory, fit, left) in [
+            (3900, false, false),
+            (5800, true, true),
+            (6041, true, true),
+            (7800, true, false),
+        ] {
+            assert_eq!(fits(memory, &both), fit, "{memory}");
+            assert_eq!(leaves_out_faces(memory, &both), left, "{memory}");
+            // Alone they are complete.
+            assert!(!leaves_out_faces(memory, &photos));
+            assert!(!leaves_out_faces(memory, &films));
+        }
+        // Only what was asked for: the files do not come in too.
+        assert!(!fits(5800, &apps(&["multimedia", "photos", "files"])));
+        let read = |name| crate::package::check(crate::package::official(name).unwrap()).unwrap();
+        let mut whole = read("photos");
+        whole.services.extend(read("multimedia").services);
+        let mut little = whole.clone();
+        trim(&mut little, 5800);
+        assert!(without_faces(&little) && little.services.len() == whole.services.len() - 1);
+        trim(&mut whole, 7800);
+        assert!(!without_faces(&whole));
     }
 
     #[test]

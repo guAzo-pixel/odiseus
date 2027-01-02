@@ -44,9 +44,12 @@ export function scenes(k) {
   const { make, button, role } = k;
   // What was chosen on the plan, kept while the page is drawn again.
   const in_copies = {};
-  const link = (to, label, kind = "") => make("a", { class: `button ${kind}`, href: to.startsWith("http") ? to : `#${to}` }, label);
-  const word = (to, label) => make("a", { href: `#${to}` }, label);
   const site = (url, label, kind = "") => make("a", { class: `button ${kind}`, href: url, target: "_blank", rel: "noreferrer" }, label);
+  // An app opens in another tab, so the panel stays where it was.
+  const link = (to, label, kind = "") => (to.startsWith("http") ? site(to, label, kind) : make("a", { class: `button ${kind}`, href: `#${to}` }, label));
+  // Who does not know yet what an app will ask for sees it first (docs/specs/first-entry.md).
+  const go_in = (a, kind) => link(own[a] ?? (k.entry.known(a) ? k.apps.get(a) : `services/enter-${a}`), t.app_open, kind);
+  const word = (to, label) => make("a", { href: `#${to}` }, label);
   const title = (text, why, kind) => [make("h1", { class: kind }, text), why ? make("p", { class: "first" }, why) : null];
   const buttons = (...all) => (all.some(Boolean) ? make("div", { class: "buttons" }, ...all.filter(Boolean)) : null);
   const small = (...all) => make("p", { class: "small soft" }, ...all);
@@ -102,7 +105,7 @@ export function scenes(k) {
     if (bad.length > 1 || (first && !["repair", "words"].includes(first.action.do))) foot.push(make("ul", { class: "matters" }, ...bad.map(k.matter)));
     const open = ["jellyfin", "seerr", "immich", "opencloud", "navidrome", "audiobookshelf", "mealie"].filter((a) => k.apps.has(a)).map((a) => {
       const state = f.state(a);
-      return row(role(a), t.opens[a], state === "wrong" ? make("i", {}, t.not_answering) : state === "off" ? make("i", {}, t.isle_off) : link(own[a] ?? k.apps.get(a), t.app_open));
+      return row(role(a), t.opens[a], state === "wrong" ? make("i", {}, t.not_answering) : state === "off" ? make("i", {}, t.isle_off) : go_in(a));
     });
     const b = s.backup, ideas = [];
     for (const [name, why, end] of f.todo) ideas.push(make("li", {}, make("b", {}, name), make("span", {}, why), end));
@@ -122,9 +125,9 @@ export function scenes(k) {
 
   // For who knows the name of each program: all of them, one under another.
   const state_of = (f, a) => { const now = f.turning && f.turned.order.app === a ? "waiting" : f.state(a); return make("span", { class: `state ${now ?? "unknown"}` }, now === "waiting" && f.turning ? t.working : now ? t.states[now] : t.not_known); };
-  const lines = (f, more) => make("table", {}, more ? make("thead", {}, make("tr", {}, make("th", {}, t.col_app), make("th", {}, t.col_state), make("th", {}))) : null, make("tbody", {}, ...[...k.apps].map(([a, url]) => make("tr", { "data-id": a, "data-find": more ? plain(`${role(a)} ${k.capital(a)} ${purpose(a)} ${t.fors[a] ?? ""}`) : null, class: f.picked === a ? "picked" : "" },
+  const lines = (f, more) => make("table", {}, more ? make("thead", {}, make("tr", {}, make("th", {}, t.col_app), make("th", {}, t.col_state), make("th", {}))) : null, make("tbody", {}, ...[...k.apps.keys()].map((a) => make("tr", { "data-id": a, "data-find": more ? plain(`${role(a)} ${k.capital(a)} ${purpose(a)} ${t.fors[a] ?? ""}`) : null, class: f.picked === a ? "picked" : "" },
     make("td", {}, make("button", { type: "button", class: "name", onclick: () => (more ? k.touch(a) : k.show(a)) }, role(a)), more ? make("small", {}, `${purpose(a)}. ${t.fors[a] ?? ""}`) : null), make("td", {}, state_of(f, a)),
-    more ? make("td", { class: "do" }, f.gone || f.turning ? null : f.state(a) === "off" ? (f.s.busy ? null : button(t.app_on, k.want({ do: "start", app: a }))) : f.state(a) === "wrong" ? null : link(own[a] ?? url, t.app_open)) : null))));
+    more ? make("td", { class: "do" }, f.gone || f.turning ? null : f.state(a) === "off" ? (f.s.busy ? null : button(t.app_on, k.want({ do: "start", app: a }))) : f.state(a) === "wrong" ? null : go_in(a)) : null))));
   let sought = "";
   const plain = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   const sift = (box) => { for (const e of box.querySelectorAll("tr[data-find]")) e.hidden = !e.dataset.find.includes(plain(sought.trim())); return box; };
@@ -142,7 +145,7 @@ export function scenes(k) {
       buttons(button(t.off_yes, async () => { await k.want({ do: "stop", app: a })(); }, "main"), button(t.cancel, () => k.ask_off(null))));
     else {
       box.push(buttons(wrong.some((m) => m.action.do === "repair") && button(t.repair, k.want({ do: "repair" }), "main"),
-        !off && !wrong.length && !f.gone && link(own[a] ?? url, t.app_open, "main"),
+        !off && !wrong.length && !f.gone && go_in(a, "main"),
         ...Object.entries(libraries).map(([x, app]) => a === app && !f.gone && link(`services/${x}`, t.lib[x].add)),
         a === "jellyfin" && !off && !f.gone && make("a", { class: "button", href: "/look" }, t.player_look),
         !f.s.busy && !f.gone && (off ? button(t.app_on, k.want({ do: "start", app: a }), "main") : button(t.app_off, () => k.ask_off(a))), button(t.close, () => k.touch(a))));
@@ -150,11 +153,12 @@ export function scenes(k) {
       const decide = wrong.filter((m) => m.action.do !== "repair");
       if (decide.length) box.push(make("ul", { class: "matters" }, ...decide.map(k.matter)));
       box.push(make("p", { class: "soft" }, needs.length || needed.length ? [needs.length && t.works_with(all_of(needs)), needed.length && t.needed_by(all_of(needed), needed.length)].filter(Boolean).join(" ") : t.works_alone));
+      if (!own[a] && !off && k.entry.known(a)) box.push(buttons(link(`services/enter-${a}`, t.enter_how)));
       if (own[a]) box.push(buttons(link("mine/phone", t.to_phone)));
       // What it is for comes first, and then what it is called in the shop (small-catalog, R2).
       else if (k.stores[a]) box.push(details(t.to_phone, make("p", {}, t.phone_app[a]),
         buttons(...k.stores[a].map(([name, to]) => site(to, name)), button(t.copy_url, async (b) => { await navigator.clipboard.writeText(url); b.textContent = t.copied_url; }))));
-      box.push(details(t.experts, make("p", { class: "soft" }, t.experts_why(k.capital(a)), " ", make("a", { href: url }, url))));
+      box.push(details(t.experts, make("p", { class: "soft" }, t.experts_why(k.capital(a)), " ", make("a", { href: url, target: "_blank", rel: "noreferrer" }, url))));
     }
     return make("div", { class: "card solid" }, ...box.filter(Boolean));
   }
@@ -174,6 +178,8 @@ export function scenes(k) {
     if (Object.hasOwn(libraries, f.sub) && k.library.has(f.sub)) return k.library.scene(f.sub);
     if (!k.apps.size) return { top: [...title(t.isles_none, t.isles_none_why), buttons(link("add", t.at.add, "main"), taken(s), k.theirs.link(), s.video?.added && k.videos.link())], foot: [] };
     const foot = [k.classic ? table(f) : islands(f)];
+    // Off or broken, the card says it instead.
+    if (f.entering && !f.gone && !["off", "wrong"].includes(f.state(f.entering))) return { top: k.entry.sheet(f.entering), foot: [k.classic ? table({ ...f, picked: null }) : islands(f)] };
     if (f.sub === "password") return { top: [...title(t.pass_title, t.pass_why), k.secret.box, buttons(k.secret.show, link("services", t.back))], foot };
     if (f.picked && !k.classic) return { top: [card(f)], foot };
     if (f.group && !k.classic) return { top: [...title(t.films_in, t.films_in_why), buttons(...tongue_links(f), link("services", t.films_out))], foot };
@@ -196,7 +202,7 @@ export function scenes(k) {
     const foot = [make("ul", { class: "offers asked" }, ...firsts.map((id) => make("li", { "data-id": id, class: on(id) ? "" : "no" }, make("b", {}, t.firsts[id][0]), make("span", {}, t.firsts[id][1]), end(id))))];
     if (preparing) return { top: [...title(t.first_doing, t.close_ok), ...going(preparing.step ? `${f.at_now ? `${t.firsts[f.at_now][0]}. ` : ""}${at_step({ ...preparing.step, about: "" })}` : t.adding_now, preparing.step)], foot };
     const most = Math.max(...s.choices.map((c) => c.length));
-    return { top: [...title(t.first_what, t.first_fits[most - 1]), buttons(button(t.first_go, k.want({ do: "prepare", packages: keep }), "main"), taken(s))],
+    return { top: [...title(t.first_what, t.first_fits[most - 1]), s.without_faces && on("photos") && on("multimedia") ? make("p", { class: "soft" }, t.no_faces) : null, buttons(button(t.first_go, k.want({ do: "prepare", packages: keep }), "main"), taken(s))],
       foot: [...foot, make("p", { class: "small soft others" }, make("button", { type: "button", class: "plain", onclick: k.one_by_one(true) }, t.first_disk), word("add/back", t.had_before))] };
   }
   // If what it will keep goes in the second copy, and if there is room for it (small-catalog, R14).
@@ -229,6 +235,7 @@ export function scenes(k) {
       return { quiet: true, top: [...title(`${about.short}.`, t.plan_why),
         rows(row(t.plan_put(all_of(mine.map(role))), mine.length > 1 ? t.plan_many(mine.length) : here ? t.plan_one : ""), row(t.plan_time, plan.docker ? (here ? t.plan_keeps : "") : t.will_docker), plan.memory ? row(t.plan_memory(plan.memory >= 1000 ? `${(plan.memory / 1000).toLocaleString(lang, { maximumFractionDigits: 1 })} GB` : `${plan.memory} MB`), t.plan_memory_why) : null, first && plan.disks.length ? null : row(`${about.where} ${plan.folder}`, `${k.size(plan.free)} ${t.will_free}. ${first ? t.where_fixed : ""}`)),
         first && plan.disks.length ? make("label", { class: "field-of" }, about.ask, pick, make("small", { class: "soft" }, t.where_fixed)) : null,
+        plan.without_faces ? make("p", { class: "soft" }, t.no_faces) : null,
         tight ? make("p", { class: "bad" }, t.no_space(k.size(plan.free), k.size(plan.needed))) : stop ? make("p", { class: "bad" }, t.prevented) : null,
         stop && !tight ? make("ul", { class: "said" }, ...plan.problems.map((x) => make("li", {}, x))) : null,
         !stop && plan.second_copy ? second_copy(plan) : null,

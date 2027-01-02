@@ -201,6 +201,41 @@ pub fn memory<'a>(apps: impl Iterator<Item = &'a str>) -> u64 {
     }
 }
 
+/// The apps of films and of photos do not fit complete in a machine of 6 GB, and do without the one
+/// that finds faces and things in the photos (what-fits, R6). This is what they may then need.
+const MOST_WITHOUT_FACES: u64 = 5200;
+const FINDS_FACES: &str = "immich-ml";
+
+/// Do these apps fit in `memory` only without finding faces? Never when they fit complete.
+pub fn leaves_out_faces(memory: u64, apps: &[&str]) -> bool {
+    let without = apps.iter().copied().filter(|a| *a != FINDS_FACES);
+    apps.contains(&FINDS_FACES)
+        && !crate::preflight::fits(memory, self::memory(apps.iter().copied()))
+        && crate::preflight::sold_as(memory) == 6
+        && self::memory(without) <= MOST_WITHOUT_FACES
+}
+
+/// Can a machine of this memory have these apps, complete or without finding faces?
+pub fn fits(memory: u64, apps: &[&str]) -> bool {
+    crate::preflight::fits(memory, self::memory(apps.iter().copied()))
+        || leaves_out_faces(memory, apps)
+}
+
+/// Takes out of the apps of a server what its memory leaves out. The saved package keeps all of
+/// them, so that they come back when there is more memory.
+pub fn trim(package: &mut crate::package::Package, memory: u64) {
+    let apps: Vec<&str> = package.services.iter().map(|s| s.app.as_str()).collect();
+    if leaves_out_faces(memory, &apps) {
+        package.services.retain(|s| s.app != FINDS_FACES);
+    }
+}
+
+/// Are these the apps of a server that does without finding faces?
+pub fn without_faces(package: &crate::package::Package) -> bool {
+    let has = |app| package.services.iter().any(|s| s.app == app);
+    has("immich") && !has(FINDS_FACES)
+}
+
 pub fn is_helper(app: &str) -> bool {
     ADAPTERS.iter().any(|a| helpers(a.app).contains(&app))
 }

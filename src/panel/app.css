@@ -132,6 +132,7 @@ li.row { display: flex; gap: 1rem; align-items: center; justify-content: space-b
 li.row > span { overflow-wrap: anywhere; }
 li.row > button { flex: none; }
 .qr { display: block; width: 100%; max-width: 15rem; margin: 1rem 0; }
+.computer-address { font-size: 1.4rem; }
 .link { overflow-wrap: anywhere; }
 summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: .6rem; }
 summary::before { content: "+"; font-weight: 600; width: 1ch; }
@@ -685,6 +686,8 @@ dialog.place::backdrop { background: rgb(4 8 20 / .7); }
 .list, .under, .offers, .ideas, .three ul { margin: 0; }
 .list li { display: flex; justify-content: space-between; align-items: center; gap: 6px 18px; margin: 0; padding: 8px 0; border-top: 1px solid var(--line); }
 .list li:first-child { border-top: 0; }
+.pair-of { display: flex; gap: 8px; }
+.entry { max-width: 34rem; }
 .list li > div:first-child { flex: 1; overflow-wrap: anywhere; }
 .list b, .list span, .ideas b, .ideas span, .under b, .under span, .offers b, .offers span { display: block; }
 .list span, .list i, .ideas span, .under span, .offers span, .offers i { color: var(--soft); font-style: normal; font-size: .94rem; line-height: 1.3; }
@@ -1152,3 +1155,7 @@ button.drop-here:hover { background: var(--over); color: var(--ink); }
 .theirs summary em { grid-area: 1 / 2 / 3 / 3; font-style: normal; }
 .theirs .reason { margin: 0 0 12px; background: light-dark(#e3e8f8, #131b3f); border-radius: 24px; }
 .theirs .reason p:last-child { margin: 0; }
+
+/* The number that is written on a computer, and the one that is read to another. */
+input.number { font: 700 2.4rem "JetBrains Mono", ui-monospace, monospace; letter-spacing: .12em; max-width: 14ch; }
+.big-number { font: 700 2.8rem "JetBrains Mono", ui-monospace, monospace; letter-spacing: .1em; }
