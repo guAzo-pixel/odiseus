@@ -517,7 +517,7 @@ mod tests {
             assert_eq!(program(&archive, &release), Err(reason));
         };
         let executable = ("odiseus", b'0', b"binary".as_slice());
-        for kind in [b'1', b'2', b'5', b'x'] {
+        for kind in *b"125x" {
             check(
                 &tar(&[executable, ("extra", kind, b"")]),
                 Refused::EntryType,
