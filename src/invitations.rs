@@ -85,12 +85,15 @@ impl Invitations {
             let mut pending = 0;
             for entry in &mut *entries {
                 let invitation = &mut entry.invitation;
-                if !invitation.pending(now) {
+                // One dated ahead of the clock would hold again later: it is cancelled too.
+                let holds = invitation.pending(now);
+                let ahead = invitation.state == State::Pending && invitation.made > now;
+                if !holds && !ahead {
                     continue;
                 }
                 if invitation.name.to_lowercase() == name_key {
                     invitation.state = State::Cancelled;
-                } else {
+                } else if holds {
                     pending += 1;
                 }
             }
